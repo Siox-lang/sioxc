@@ -3,9 +3,8 @@
 //! - In hardware an output connected to a slice of a parent signal was
 //!   dropped, the parent reported as never driven. It now drives that slice,
 //!   as `y[3..0] = child.y;` would.
-//! - In a testbench a slice input was bound as storage and did not lower; it
-//!   is now read like any expression connection. A testbench output into a
-//!   slice, which has no storage write to make, is an error.
+//! - In a testbench a slice was bound as storage and did not lower. Either
+//!   way it is an assignment, as in hardware.
 
 use std::process::Command;
 
@@ -56,16 +55,18 @@ fn slice_connections_drive_and_read() {
 }
 
 #[test]
-fn a_testbench_output_cannot_drive_a_slice() {
-    let (ok, text, _) = build(
+fn a_testbench_output_drives_a_slice() {
+    let (ok, text, binary) = build(
         "output",
         &format!(
             "{INC}#[test] entity T {{}}\n\
-             impl T {{ let a: unsigned<4> = 4; let y: unsigned<8>; let c: Inc = {{ .a = a, .y = y[3..0] }}; }}\n"
+             impl T {{ let a: unsigned<4> = 4; let y: unsigned<8> = 48; let c: Inc = {{ .a = a, .y = y[3..0] }};\n\
+               check: process {{ await 1ns; print!(\"|{{}}\", y); a = 8; await 1ns; print!(\"|{{}}\", y); }} }}\n"
         ),
     );
-    assert!(
-        !ok && text.contains("cannot drive a slice of a testbench signal"),
-        "{text}"
-    );
+    assert!(ok, "{text}");
+    let report =
+        String::from_utf8_lossy(&Command::new(&binary).output().unwrap().stdout).into_owned();
+    // The upper nibble stays the test's own 3.
+    assert!(report.contains("|53\n|57\n"), "{report}");
 }

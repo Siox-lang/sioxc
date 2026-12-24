@@ -65,6 +65,7 @@ impl SourceValues {
                     left,
                     right,
                     span,
+                    value: false,
                 },
             },
             None,
@@ -151,16 +152,6 @@ impl Lowering<'_> {
         } else {
             Some(self.source_and(previous.clone(), hit, span))
         }
-    }
-
-    pub(in crate::ir::lower) fn source_not(
-        &self,
-        condition: &Expr,
-        span: crate::diag::Span,
-    ) -> Expr {
-        self.source_values
-            .borrow_mut()
-            .unary(ProcessUnaryOp::Not, condition, span)
     }
 
     /// Select aggregate leaves by name, sharing the condition's single value.
@@ -274,7 +265,11 @@ mod tests {
                 id(&condition),
             );
         }
-        let negative = lowering.source_not(&condition, span);
+        let negative =
+            lowering
+                .source_values
+                .borrow_mut()
+                .unary(ProcessUnaryOp::Not, &condition, span);
         let guard = lowering
             .source_write_guard(&Some(condition.clone()), negative.clone(), span)
             .unwrap();
@@ -540,8 +535,13 @@ mod tests {
             span: operand_span,
             kind: LayoutKind::Packed {
                 width: 128,
+                field: 1,
                 family: "UserWord".into(),
+                owner: None,
+                signed: false,
                 element_enum: None,
+                element: None,
+                element_owner: None,
                 range: Some(LayoutRange {
                     left: 127,
                     right: 0,
@@ -610,9 +610,9 @@ mod tests {
             target: SignalId(0),
             cond: None,
             expr: root,
-            meta: None,
             ctx: 0,
             span: Some(index_span),
+            part: Vec::new(),
         });
         values.retain_reachable(&mut draft);
         assert_eq!(values.ir.value_layouts[base.0 as usize], Some(layout));

@@ -6,7 +6,7 @@ use crate::diag::FileId;
 /// A minimal `ClockLike` impl so self-contained test sources can use the
 /// `clk.rising()` edge methods (std provides these for real designs).
 const CLK_PRELUDE: &str = "\n\
-        enum Bool { false, true }\n\
+        use core::primitive::Bool;\n\
         enum Bit { '0', '1' }\n\
         enum ULogic { 'U' = 4, 'X' = 3, '0' = 0, '1' = 1, 'Z' = 2, 'W' = 5, 'L' = 6, 'H' = 7, '-' = 8 }\n\
         enum Logic(ULogic);\n\
@@ -14,11 +14,19 @@ const CLK_PRELUDE: &str = "\n\
         impl LogicEncoding for Logic { fn to_bool() -> Bool { return self == '1' or self == 'H'; } fn is_binary() -> Bool { return self == '0' or self == '1'; } fn is_high_impedance() -> Bool { return self == 'Z'; } fn to_x01() -> Logic { if self == '0' or self == 'L' { return '0'; } if self == '1' or self == 'H' { return '1'; } return 'X'; } }\n\
         impl Boolean for Bit { fn as_bool() -> Bool { return true; } }\n\
         impl Boolean for Bool { fn as_bool() -> Bool { return self; } }\n\
-        impl And<Bool, Bool> for Bool { fn and(rhs: Bool) -> Bool { return self; } }\n\
-        impl Or<Bool, Bool> for Bool { fn or(rhs: Bool) -> Bool { return self; } }\n\
-        impl Not<Bool> for Bool { fn not() -> Bool { return self; } }\n\
+        impl And<Bool, Bool> for Bool { fn and(rhs: Bool) -> Bool { if self { return rhs; } return false; } }\n\
+        impl Or<Bool, Bool> for Bool { fn or(rhs: Bool) -> Bool { if self { return true; } return rhs; } }\n\
+        impl Not<Bool> for Bool { fn not() -> Bool { if self { return false; } return true; } }\n\
         trait ClockLike { fn rising() -> Bool; fn falling() -> Bool; fn edge() -> Bool; }\n\
         impl ClockLike for Bit { fn rising() -> Bool { return self::event and self::old == '0' and self == '1'; } fn falling() -> Bool { return self::event and self::old == '1' and self == '0'; } fn edge() -> Bool { return self::event; } }\n";
+
+/// The code `design` stores for the variant `symbol` of `name`. Codes are the
+/// compiler's choice, so a test looks one up.
+fn code_of(design: &Design, name: &str, symbol: &str) -> u64 {
+    let mut variants = design.enum_syms[name].iter();
+    let variant = variants.find(|(_, variant)| *variant == symbol);
+    *variant.expect("a variant of that name").0
+}
 
 /// A match naming every variant of its scrutinee is as complete as one
 /// ending in `_`, so a signal every arm assigns is not a latch. Only the
@@ -157,18 +165,50 @@ fn an_exhaustive_match_is_not_an_inferred_latch() {
 }
 
 /// Lower `src` with the minimal library types the tests need.
+/// Resolve a [`CLK_PRELUDE`] fixture: its `ULogic` is the default logic
+/// type and its `unsigned`/`signed` the integer words, the roles std binds
+/// with `attr lang` (reserved to `core`/`std`).
+fn resolve_fixture(
+    modules: &mut [crate::syntax::ast::Module],
+    sink: &mut DiagnosticSink,
+) -> crate::resolve::Resolved {
+    let mut resolved = crate::resolve::resolve(modules, sink);
+    let ulogic = resolved
+        .defs()
+        .iter()
+        .position(|d| d.name == "ULogic" && d.kind == crate::resolve::DefKind::Enum);
+    if let Some(index) = ulogic {
+        resolved.bind_lang("default_logic", crate::resolve::DefId(index as u32));
+    }
+    for (name, role) in [("unsigned", "packed_word"), ("signed", "signed_word")] {
+        let word = resolved
+            .defs()
+            .iter()
+            .position(|d| d.name == name && d.kind == crate::resolve::DefKind::Struct);
+        if let Some(index) = word {
+            resolved.bind_lang(role, crate::resolve::DefId(index as u32));
+        }
+    }
+    resolved
+}
+
 fn lower_src(src: &str) -> Design {
     // unsigned/signed are library types (attribute-marked vectors), not seeded.
-    let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
+    let src = format!("{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n{CLK_PRELUDE}");
     let src = src.as_str();
     let mut sink = DiagnosticSink::new();
-    let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
+    let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
     assert_eq!(sink.error_count(), 0, "parse errors:\n{src}");
-    let modules = std::slice::from_mut(&mut module);
-    let resolved = crate::resolve::resolve(modules, &mut sink);
+    let core = crate::syntax::parse_module(
+        FileId(1),
+        include_str!("../../core/primitive.siox"),
+        &mut sink,
+    );
+    let modules = &mut [module, core];
+    let resolved = resolve_fixture(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
-    let mut design = lower(modules, &resolved, &hier, &mut sink);
+    let mut design = lower(modules, &resolved, &typed, &hier, &mut sink);
     expand_fixture_expressions(&mut design);
     design
 }
@@ -205,16 +245,130 @@ fn expand_fixture_expressions(design: &mut Design) {
     }
 }
 
+/// What the design writes to the whole of `signal`, as an expression: the
+/// driver of a wire (a connection, a resolution), or else the last whole write
+/// of the first hardware process that writes it.
+fn written(design: &Design, signal: SignalId) -> Option<Expr> {
+    if let Some(driver) = (design.drivers.iter()).find(|driver| driver.target == signal) {
+        return Some(driver.expr.clone());
+    }
+    let ir = &design.process_ir;
+    ir.processes.iter().find_map(|process| {
+        let mut last = None;
+        for block in &process.blocks {
+            for instruction in &block.instructions {
+                let ProcessInstruction::Assign { target, value, .. } = instruction else {
+                    continue;
+                };
+                if matches!(
+                    &ir.values[target.0 as usize].kind,
+                    ProcessValueKind::Signal { signals, state: ProcessSignalState::Current }
+                        if signals.as_slice() == [signal]
+                ) {
+                    last = Some(*value);
+                }
+            }
+        }
+        // A struct of one field is that field.
+        let value = match &ir.values[last?.0 as usize].kind {
+            ProcessValueKind::Construct {
+                fields,
+                spread: None,
+                ..
+            } if fields.len() == 1 => fields[0].value?,
+            _ => last?,
+        };
+        super::derive::materialize_digital_expression(ir, value).ok()
+    })
+}
+
+/// The values `design`'s processes use ([`ProcessIr::reachable_values`]).
+fn reachable_values(design: &Design) -> std::collections::HashSet<ProcessValueId> {
+    design.process_ir.reachable_values()
+}
+
+/// Whether a wire's driver or a hardware process writes `signal`, alone or
+/// in a group of signals written as one.
+fn writes(design: &Design, signal: SignalId) -> bool {
+    let ir = &design.process_ir;
+    (design.drivers.iter()).any(|driver| driver.target == signal)
+        || (ir.processes.iter())
+            .flat_map(|process| &process.blocks)
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| {
+                let ProcessInstruction::Assign { target, .. } = instruction else {
+                    return false;
+                };
+                let mut at = *target;
+                loop {
+                    match &ir.values[at.0 as usize].kind {
+                        ProcessValueKind::Signal { signals, .. } => {
+                            return signals.contains(&signal)
+                        }
+                        ProcessValueKind::Index { base, .. }
+                        | ProcessValueKind::Field { base, .. }
+                        | ProcessValueKind::BitSlice { base, .. }
+                        | ProcessValueKind::PackedSlice { base, .. } => at = *base,
+                        _ => return false,
+                    }
+                }
+            })
+}
+
+/// [`written`], of the signal whose path is `path`, or ends with it when it
+/// starts with a `.`.
+fn written_to(design: &Design, path: &str) -> Option<Expr> {
+    let signal = (design.signals.iter())
+        .position(|signal| match path.starts_with('.') {
+            true => signal.path.ends_with(path),
+            false => signal.path == path,
+        })
+        .unwrap_or_else(|| panic!("no signal `{path}`"));
+    written(design, SignalId(signal as u32))
+}
+
+/// What the last whole assignment of the signal at `path` writes, as the
+/// process holds it: the signal alone or the group it is a leaf of.
+fn written_kind(design: &Design, path: &str) -> ProcessValueKind {
+    let signal = (design.signals.iter())
+        .position(|signal| match path.starts_with('.') {
+            true => signal.path.ends_with(path),
+            false => signal.path == path,
+        })
+        .unwrap_or_else(|| panic!("no signal `{path}`"));
+    let signal = SignalId(signal as u32);
+    let ir = &design.process_ir;
+    let assigned = (ir.processes.iter())
+        .flat_map(|process| &process.blocks)
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            ProcessInstruction::Assign { target, value, .. } => Some((*target, *value)),
+            _ => None,
+        })
+        .filter(|(target, _)| {
+            matches!(&ir.values[target.0 as usize].kind,
+                ProcessValueKind::Signal { signals, .. } if signals.contains(&signal))
+        })
+        .next_back();
+    let (_, value) = assigned.unwrap_or_else(|| panic!("nothing writes `{path}`"));
+    ir.values[value.0 as usize].kind.clone()
+}
+
 /// Lower `src` and return the diagnostics it produced.
 fn lower_diagnostics(src: &str) -> Vec<crate::diag::Diagnostic> {
-    let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n{CLK_PRELUDE}");
+    let src = format!("{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n{CLK_PRELUDE}");
     let mut sink = DiagnosticSink::new();
-    let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-    let modules = std::slice::from_mut(&mut module);
-    let resolved = crate::resolve::resolve(modules, &mut sink);
+    let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+    let core = crate::syntax::parse_module(
+        FileId(1),
+        include_str!("../../core/primitive.siox"),
+        &mut sink,
+    );
+    let modules = &mut [module, core];
+    let resolved = resolve_fixture(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
-    let _ = lower(modules, &resolved, &hier, &mut sink);
+    let _ = lower(modules, &resolved, &typed, &hier, &mut sink);
     sink.diagnostics().to_vec()
 }
 
@@ -256,6 +410,7 @@ const COUNTER: &str = "module m;\n\
         }\n";
 
 mod behavior;
+mod constant_values;
 mod control;
 mod diagnostics;
 mod identity;

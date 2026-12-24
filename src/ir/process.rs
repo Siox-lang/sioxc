@@ -4,7 +4,9 @@ use std::collections::HashSet;
 
 use crate::resolve::DefId;
 
-use super::{BinOp, LayoutDirection, LookupTableId, SignalId, SourceLayout};
+use super::{
+    BinOp, LayoutDirection, LayoutKind, LookupTableId, ScalarDomain, SignalId, SourceLayout,
+};
 #[cfg(test)]
 use super::{Expr, UnOp};
 /// Index of a [`ProcessCfg`] in [`ProcessIr::processes`].
@@ -66,8 +68,9 @@ pub struct ProcessIr {
 }
 
 /// `value`, an inlined function body, is also `function(arguments)`. The
-/// expanded value defines the meaning; a backend may emit the call instead
-/// wherever the two are interchangeable.
+/// expanded value defines the meaning; the native backend may make the call
+/// instead wherever the two are interchangeable, as a
+/// [`ProcessValueKind::SharedCall`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessCall {
     /// The expanded result at the call site.
@@ -76,6 +79,19 @@ pub struct ProcessCall {
     pub function: ProcessFunctionId,
     /// Arguments in [`ProcessFunction::parameters`] order.
     pub arguments: Vec<ProcessValueId>,
+}
+
+/// How the native backend runs the calls it can make or run in place. What a
+/// design does never depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Calls {
+    /// By how often each function is called.
+    #[default]
+    Chosen,
+    /// Run every function in place that can be.
+    InPlace,
+    /// Call every function that can be.
+    Called,
 }
 
 /// One shared copy of a pure value function, specialized for one set of
@@ -94,6 +110,12 @@ pub struct ProcessFunction {
     pub parameters: Vec<ProcessValueId>,
     /// The body's result.
     pub result: ProcessValueId,
+    /// Whether the source asks for calls of it (`#[inline(never)]`).
+    pub never_inline: bool,
+    /// Whether it calls itself. Known once the calls are chosen.
+    pub recursive: bool,
+    /// Whether running it may fail (`a / b`). Known once the calls are chosen.
+    pub fails: bool,
 }
 
 /// Persistent state declared in a test entity implementation.
@@ -309,6 +331,30 @@ pub enum ProcessRegion {
     },
 }
 
+/// The blocks `terminator` may go to.
+pub(crate) fn successors(terminator: &ProcessTerminator) -> Vec<ProcessBlockId> {
+    match terminator {
+        ProcessTerminator::Goto(next) => vec![*next],
+        ProcessTerminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => vec![*then_block, *else_block],
+        ProcessTerminator::Match { arms, fallback, .. } => {
+            arms.iter().map(|arm| arm.block).chain(*fallback).collect()
+        }
+        ProcessTerminator::For { body, exit, .. } => vec![*body, *exit],
+        ProcessTerminator::Suspend {
+            operation, resume, ..
+        } => std::iter::once(*resume)
+            .chain(operation.timeout())
+            .collect(),
+        ProcessTerminator::Return { .. }
+        | ProcessTerminator::Stop { .. }
+        | ProcessTerminator::Finish { .. } => Vec::new(),
+    }
+}
+
 /// One value whose committed change activates a reactive process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessSensitivity {
@@ -342,6 +388,10 @@ pub struct ProcessLocal {
     pub ty: Option<crate::types::Ty>,
     /// The local's source layout, when one was derived.
     pub layout: Option<SourceLayout>,
+    /// A vector of a logic enum to which only known elements are ever
+    /// written ([`super::known_locals`]): it holds no codes, so it has no
+    /// companion.
+    pub known: bool,
 }
 
 /// One basic block: a straight-line instruction run ending in exactly one
@@ -523,8 +573,8 @@ pub enum ProcessHostValueOp {
     /// is one), which are copied too.
     ArrayCopy,
     /// Read a text file of a character enum's symbols (`read<[Logic]>`) into
-    /// a runtime array of codes: the path, and the symbols in code order.
-    /// Whitespace is skipped.
+    /// a runtime array of the codes they are stored as: the path, the symbols,
+    /// and one code for each. Whitespace is skipped.
     ReadSymbols,
     /// Append one element to a runtime array (the handle, the value); the
     /// result is the array's handle, a new one when it was empty (zero).
@@ -670,6 +720,10 @@ pub enum ProcessTerminator {
         /// A non-exhaustive statement match continues through this block when
         /// no arm matches. Exhaustive matches have no fallback edge.
         fallback: Option<ProcessBlockId>,
+        /// Whether the arms name every value of the scrutinee's type with no
+        /// wildcard among them: only a value outside the type, as a
+        /// metavalue is, takes the fallback then.
+        covered: bool,
     },
     /// Iterate a range/array value. Entry chooses the first element or `exit`;
     /// a body back-edge to this block advances the iterator before choosing
@@ -1023,6 +1077,18 @@ pub enum ProcessValueKind {
     Definition(DefId),
     /// A compiler/runtime name that intentionally has no source declaration.
     Intrinsic(String),
+    /// An associated function selected by its owner's identity: `T::f`
+    /// (`owner` `None` selects blanket impls only), or trait `Tr`'s member
+    /// for `T`. `name` is the member's; the call is never selected by a
+    /// spelled owner.
+    Associated {
+        /// The implementing owner.
+        owner: Option<crate::ir::ImplOwner>,
+        /// The trait whose member is meant, when it is a trait's.
+        trait_: Option<DefId>,
+        /// The member's name.
+        name: String,
+    },
     /// The recursive default value of the declared [`ProcessValue::ty`].
     ///
     /// This represents zero-argument type construction (`T()` and
@@ -1084,6 +1150,9 @@ pub enum ProcessValueKind {
         right: i64,
         /// Original access site used by diagnostics.
         span: crate::diag::Span,
+        /// Whether `index` is a value of a type with this range, not an
+        /// index into labels.
+        value: bool,
     },
     /// Read one elaboration-owned constant lookup table. An out-of-range index
     /// yields zero, matching the normalized digital expression.
@@ -1163,6 +1232,15 @@ pub enum ProcessValueKind {
         function: ProcessFunctionId,
         /// Position in [`ProcessFunction::parameters`].
         index: u32,
+    },
+    /// A call of a shared function, chosen over the copy expanded there.
+    /// Before the native backend chooses, a value that can be one is listed
+    /// in [`ProcessIr::calls`] instead.
+    SharedCall {
+        /// The function called.
+        function: ProcessFunctionId,
+        /// Arguments in [`ProcessFunction::parameters`] order.
+        arguments: Vec<ProcessValueId>,
     },
     /// A function, method, intrinsic, or conversion call.
     Call {
@@ -1285,26 +1363,102 @@ pub(crate) fn process_binary_is_signed(operation: &ProcessBinaryOp) -> bool {
 /// Dependencies precede their users, so no recursion guard is needed. Values
 /// outside this closed integer subset deliberately return `None`.
 pub(crate) fn arena_constant_integer(id: ProcessValueId, values: &[ProcessValue]) -> Option<i128> {
+    arena_constant_integer_with_layouts(id, values, &[])
+}
+
+/// Fold typed storage boundaries only with their declared representation.
+pub(crate) fn arena_constant_integer_with_layouts(
+    id: ProcessValueId,
+    values: &[ProcessValue],
+    layouts: &[Option<SourceLayout>],
+) -> Option<i128> {
     let value = values.get(id.0 as usize)?;
     match &value.kind {
         ProcessValueKind::Number(ProcessNumber::Integer(words)) => {
             let mut result = 0i128;
             for &word in words.iter().rev() {
-                result = result.checked_shl(64)?.checked_add(i128::from(word))?;
+                result = result
+                    .checked_mul(1i128 << 64)?
+                    .checked_add(i128::from(word))?;
+            }
+            // Kernel numbers store a signed value's bits; packed/untyped words
+            // keep their raw mathematical interpretation.
+            if matches!(&value.ty, Some(ty @ crate::types::Ty::Integer)
+                if ty.bit_width() == value.bit_width)
+            {
+                result = i128::from(result as u64 as i64);
             }
             Some(result)
         }
         ProcessValueKind::Unary {
             operation: ProcessUnaryOp::Neg,
             operand,
-        } => arena_constant_integer(*operand, values)?.checked_neg(),
+        } => arena_constant_integer_with_layouts(*operand, values, layouts)?.checked_neg(),
+        ProcessValueKind::InlineCall { operand, .. } => {
+            arena_constant_integer_with_layouts(*operand, values, layouts)
+        }
+        ProcessValueKind::RawResize { operand } => {
+            let number = arena_constant_integer_with_layouts(*operand, values, layouts)?;
+            if matches!(layouts.get(id.0 as usize).and_then(Option::as_ref),
+                Some(SourceLayout { kind: LayoutKind::Scalar { value_range: Some((left, right)), .. }, .. })
+                    if number < i128::from(*left) || number > i128::from(*right))
+            {
+                return None;
+            }
+            let (width, domain) = match layouts.get(id.0 as usize).and_then(Option::as_ref) {
+                Some(SourceLayout {
+                    kind: LayoutKind::Packed { width, .. },
+                    ..
+                }) => (*width, &ScalarDomain::Bits),
+                Some(SourceLayout {
+                    kind: LayoutKind::Scalar { width, domain, .. },
+                    ..
+                }) => (*width, domain),
+                _ => match value.ty {
+                    Some(crate::types::Ty::Integer) => (64, &ScalarDomain::Integer),
+                    Some(crate::types::Ty::Natural) => (64, &ScalarDomain::Natural),
+                    Some(crate::types::Ty::Char) => (32, &ScalarDomain::Character),
+                    _ => return None,
+                },
+            };
+            if width == 0 || matches!(domain, ScalarDomain::Real) {
+                return None;
+            }
+            if matches!(domain, ScalarDomain::Natural) {
+                let number = u64::try_from(number).ok()?;
+                return (width >= 64 || number < (1u64 << width)).then_some(i128::from(number));
+            }
+            if matches!(domain, ScalarDomain::Character) {
+                return char::from_u32(u32::try_from(number).ok()?)
+                    .map(|character| i128::from(u32::from(character)));
+            }
+            if width >= i128::BITS {
+                return (number >= 0).then_some(number);
+            }
+            let bits = (number as u128) & ((1u128 << width) - 1);
+            if matches!(domain, ScalarDomain::Integer) {
+                let shift = i128::BITS - width;
+                Some(((bits << shift) as i128) >> shift)
+            } else {
+                i128::try_from(bits).ok()
+            }
+        }
+        ProcessValueKind::BitSlice { base, high, low } => {
+            if high < low || *high >= i128::BITS {
+                return None;
+            }
+            let bits = arena_constant_integer_with_layouts(*base, values, layouts)? as u128;
+            let width = high - low + 1;
+            let mask = u128::MAX >> (u128::BITS - width);
+            i128::try_from((bits >> low) & mask).ok()
+        }
         ProcessValueKind::Binary {
             operation,
             left: left_id,
             right: right_id,
         } => {
-            let mut left = arena_constant_integer(*left_id, values)?;
-            let mut right = arena_constant_integer(*right_id, values)?;
+            let mut left = arena_constant_integer_with_layouts(*left_id, values, layouts)?;
+            let mut right = arena_constant_integer_with_layouts(*right_id, values, layouts)?;
             // A 64-bit operand of a signed operation is a kernel integer: its
             // top bit is the sign. Read unsigned, `0 - x::low` with
             // `x::low = -4` did not fold to 4, and `1 << (0 - x::low)` kept the
@@ -1362,12 +1516,13 @@ pub(crate) fn arena_constant_integer(id: ProcessValueId, values: &[ProcessValue]
             then_value,
             else_value,
         } => {
-            let selected = if arena_constant_integer(*condition, values)? != 0 {
+            let selected = if arena_constant_integer_with_layouts(*condition, values, layouts)? != 0
+            {
                 then_value
             } else {
                 else_value
             };
-            arena_constant_integer(*selected, values)
+            arena_constant_integer_with_layouts(*selected, values, layouts)
         }
         ProcessValueKind::Attribute { base, attribute } if attribute == "length" => {
             values.get(base.0 as usize)?.bit_width.map(i128::from)
@@ -1377,15 +1532,6 @@ pub(crate) fn arena_constant_integer(id: ProcessValueId, values: &[ProcessValue]
 }
 
 impl ProcessIr {
-    /// The shared-function call `value` also is, if lowering recorded one.
-    /// [`Self::calls`] is sorted by value once lowering completes.
-    pub fn call_of(&self, value: ProcessValueId) -> Option<&ProcessCall> {
-        self.calls
-            .binary_search_by_key(&value.0, |call| call.value.0)
-            .ok()
-            .map(|index| &self.calls[index])
-    }
-
     /// First-seen distinct signal reads of one canonical value graph. Walk
     /// arena identities once rather than recursively expanding a shared DAG.
     /// Malformed dependencies fail closed even before Design validation.
@@ -1419,6 +1565,28 @@ impl ProcessIr {
             }
         }
         Ok(reads)
+    }
+
+    /// The distinct storages the values of `roots` read, in the order found.
+    pub(crate) fn storage_reads(&self, roots: &[ProcessValueId]) -> Vec<ProcessStorageId> {
+        let mut pending = roots.to_vec();
+        let mut seen = HashSet::new();
+        let mut storages = Vec::new();
+        while let Some(id) = pending.pop() {
+            let Some(value) = self.values.get(id.0 as usize).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            // `s::event` and `s::old` change with `s`.
+            if let ProcessValueKind::Storage(storage)
+            | ProcessValueKind::StorageState { storage, .. } = value.kind
+            {
+                if !storages.contains(&storage) {
+                    storages.push(storage);
+                }
+            }
+            pending.extend(process_value_dependencies(&value.kind));
+        }
+        storages
     }
 
     /// Import handcrafted fragments for differential/representation tests.
@@ -1489,6 +1657,7 @@ impl ProcessIr {
                 left: *left,
                 right: *right,
                 span: *span,
+                value: false,
             },
             Expr::Select { cond, then, els } => ProcessValueKind::Select {
                 condition: self.import_test_fragment(cond, fallback_span),
@@ -2022,16 +2191,12 @@ impl ProcessIr {
                     if signals.is_empty() {
                         issues.push(format!("process value {:?} has no signal leaves", id));
                     }
-                    let mut seen = HashSet::new();
+                    // One may repeat: the clock port of every cell of an array
+                    // is the clock.
                     for signal in signals {
                         if signal.0 >= signal_count {
                             issues.push(format!(
                                 "process value {:?} references invalid signal {:?}",
-                                id, signal
-                            ));
-                        } else if !seen.insert(*signal) {
-                            issues.push(format!(
-                                "process value {:?} repeats signal {:?}",
                                 id, signal
                             ));
                         }
@@ -2085,9 +2250,19 @@ impl ProcessIr {
                         | ProcessHostValueOp::Uniform
                         | ProcessHostValueOp::FramePop => 0,
                         ProcessHostValueOp::RandomRange => 2,
+                        // The path, and where each bit of an array of
+                        // vectors or structs goes: (from, to, width).
+                        ProcessHostValueOp::ReadBinary => {
+                            1 + arguments.len().saturating_sub(1) / 3 * 3
+                        }
+                        // The path and an element's bytes; for an array of
+                        // vectors or structs, its words and where each bit
+                        // goes.
+                        ProcessHostValueOp::ReadArray if arguments.len() > 2 => {
+                            3 + (arguments.len() - 3) / 3 * 3
+                        }
                         ProcessHostValueOp::ReadUtf8
                         | ProcessHostValueOp::ReadUtf8Fixed
-                        | ProcessHostValueOp::ReadBinary
                         | ProcessHostValueOp::FileExists
                         | ProcessHostValueOp::StringLength
                         | ProcessHostValueOp::FramePush
@@ -2097,9 +2272,18 @@ impl ProcessIr {
                         | ProcessHostValueOp::StringEqualsUtf8
                         | ProcessHostValueOp::StringEquals
                         | ProcessHostValueOp::ReadArray
-                        | ProcessHostValueOp::ReadSymbols
                         | ProcessHostValueOp::ArrayPush
                         | ProcessHostValueOp::ArrayCopy => 2,
+                        // The path, the symbols, and a code for each.
+                        ProcessHostValueOp::ReadSymbols => {
+                            2 + arguments
+                                .get(1)
+                                .and_then(|symbols| self.values.get(symbols.0 as usize))
+                                .map_or(0, |symbols| match &symbols.kind {
+                                    ProcessValueKind::String(text) => text.chars().count(),
+                                    _ => 0,
+                                })
+                        }
                         ProcessHostValueOp::ArrayStore
                         | ProcessHostValueOp::ArrayFrom
                         | ProcessHostValueOp::ArraySlice => 3,
@@ -2123,29 +2307,28 @@ impl ProcessIr {
                 .get(value.0 as usize)
                 .and_then(|value| value.bit_width)
         };
-        for call in &self.calls {
+        let made =
+            (self.values.iter().enumerate()).filter_map(|(index, value)| match &value.kind {
+                ProcessValueKind::SharedCall {
+                    function,
+                    arguments,
+                } => Some((ProcessValueId(index as u32), *function, arguments)),
+                _ => None,
+            });
+        let possible = (self.calls.iter()).map(|call| (call.value, call.function, &call.arguments));
+        for (value, function, arguments) in possible.chain(made) {
             // Arguments are passed at their parameter's width, never narrower.
-            let consistent = self
-                .functions
-                .get(call.function.0 as usize)
-                .is_some_and(|callee| {
-                    call.value.0 < value_count
-                        && call
-                            .arguments
-                            .iter()
-                            .all(|argument| argument.0 < call.value.0)
-                        && callee.parameters.len() == call.arguments.len()
-                        && callee
-                            .parameters
-                            .iter()
-                            .zip(&call.arguments)
-                            .all(|(parameter, argument)| width(parameter) >= width(argument))
-                        && width(&callee.result) == width(&call.value)
-                });
+            let consistent = (self.functions.get(function.0 as usize)).is_some_and(|callee| {
+                value.0 < value_count
+                    && arguments.iter().all(|argument| argument.0 < value.0)
+                    && callee.parameters.len() == arguments.len()
+                    && (callee.parameters.iter().zip(arguments))
+                        .all(|(parameter, argument)| width(parameter) >= width(argument))
+                    && width(&callee.result) == width(&value)
+            });
             if !consistent {
                 issues.push(format!(
-                    "process value {:?} records an inconsistent call of {:?}",
-                    call.value, call.function
+                    "process value {value:?} records an inconsistent call of {function:?}"
                 ));
             }
         }
@@ -2212,6 +2395,31 @@ impl ProcessIr {
             }
         }
         issues
+    }
+
+    /// The values in use: those a process's instructions and terminators
+    /// reach, and those a shared function's body or a call reaches. What is
+    /// not among them was built and left unused, and no backend emits it.
+    pub fn reachable_values(&self) -> std::collections::HashSet<ProcessValueId> {
+        let mut pending: Vec<ProcessValueId> = (self.processes.iter())
+            .flat_map(|process| &process.blocks)
+            .flat_map(|block| {
+                (block.instructions.iter())
+                    .flat_map(process_instruction_values)
+                    .chain(process_terminator_values(&block.terminator))
+            })
+            .chain(self.functions.iter().map(|function| function.result))
+            .chain(self.calls.iter().map(|call| call.value))
+            .collect();
+        let mut reached = std::collections::HashSet::new();
+        while let Some(value) = pending.pop() {
+            if reached.insert(value) {
+                pending.extend(process_value_dependencies(
+                    &self.values[value.0 as usize].kind,
+                ));
+            }
+        }
+        reached
     }
 
     /// Render the process IR as text, for `--emit ir` and for debugging a
@@ -2506,7 +2714,8 @@ fn try_for_each_process_value_dependency(
             arguments.iter().try_for_each(|id| visit(*id))
         }
         ProcessValueKind::ForeignCall { arguments, .. }
-        | ProcessValueKind::HostCall { arguments, .. } => {
+        | ProcessValueKind::HostCall { arguments, .. }
+        | ProcessValueKind::SharedCall { arguments, .. } => {
             arguments.iter().try_for_each(|id| visit(*id))
         }
         ProcessValueKind::Format { parts } => parts.iter().try_for_each(|part| match part {
@@ -2534,6 +2743,7 @@ fn try_for_each_process_value_dependency(
         | ProcessValueKind::Signal { .. }
         | ProcessValueKind::Definition(_)
         | ProcessValueKind::Intrinsic(_)
+        | ProcessValueKind::Associated { .. }
         | ProcessValueKind::Default
         | ProcessValueKind::Parameter { .. }
         | ProcessValueKind::Invalid => Continue(()),
@@ -2597,7 +2807,8 @@ pub(crate) fn remap_process_value_dependencies(
             arguments.iter_mut().for_each(remap);
         }
         ProcessValueKind::ForeignCall { arguments, .. }
-        | ProcessValueKind::HostCall { arguments, .. } => arguments.iter_mut().for_each(remap),
+        | ProcessValueKind::HostCall { arguments, .. }
+        | ProcessValueKind::SharedCall { arguments, .. } => arguments.iter_mut().for_each(remap),
         ProcessValueKind::Format { parts } => {
             for part in parts {
                 if let ProcessFormatPart::Value { value, .. } = part {
@@ -2626,6 +2837,7 @@ pub(crate) fn remap_process_value_dependencies(
         | ProcessValueKind::Signal { .. }
         | ProcessValueKind::Definition(_)
         | ProcessValueKind::Intrinsic(_)
+        | ProcessValueKind::Associated { .. }
         | ProcessValueKind::Default
         | ProcessValueKind::Parameter { .. }
         | ProcessValueKind::Invalid => {}
@@ -2652,6 +2864,111 @@ pub(crate) fn remap_process_value_bindings(
                 *value = value.and_then(&mut map);
             }
         }
+    }
+}
+
+/// Read `map(v)` in place of each value `v` that a process's instructions
+/// and terminators name.
+pub(crate) fn remap_process_values(
+    process: &mut ProcessCfg,
+    mut map: impl FnMut(ProcessValueId) -> ProcessValueId,
+) {
+    let mut remap = |value: &mut ProcessValueId| *value = map(*value);
+    for block in &mut process.blocks {
+        for instruction in &mut block.instructions {
+            match instruction {
+                ProcessInstruction::Declare { initializer, .. } => {
+                    initializer.iter_mut().for_each(&mut remap);
+                }
+                ProcessInstruction::Assign { target, value, .. } => {
+                    remap(target);
+                    remap(value);
+                }
+                ProcessInstruction::Schedule {
+                    target,
+                    value,
+                    delay,
+                    ..
+                } => [target, value, delay].into_iter().for_each(&mut remap),
+                ProcessInstruction::Runtime {
+                    arguments, format, ..
+                } => {
+                    arguments.iter_mut().for_each(&mut remap);
+                    for part in format.iter_mut().flatten() {
+                        if let ProcessFormatPart::Value { value, .. } = part {
+                            remap(value);
+                        }
+                    }
+                }
+            }
+        }
+        match &mut block.terminator {
+            ProcessTerminator::Return { value, .. } => value.iter_mut().for_each(&mut remap),
+            ProcessTerminator::Branch { condition, .. } => remap(condition),
+            ProcessTerminator::Match { scrutinee, .. } => remap(scrutinee),
+            ProcessTerminator::For { iterable, .. } => remap(iterable),
+            ProcessTerminator::Suspend { arguments, .. } => {
+                arguments.iter_mut().for_each(&mut remap)
+            }
+            ProcessTerminator::Goto(_)
+            | ProcessTerminator::Stop { .. }
+            | ProcessTerminator::Finish { .. } => {}
+        }
+    }
+}
+
+impl ProcessIr {
+    /// Take in `other`'s values, functions, calls and processes after this
+    /// arena's own, renumbered to follow them. Gives how far its value ids,
+    /// function ids and process ids moved. Neither may hold a test or a
+    /// storage yet: those are numbered when the testbench is lowered.
+    pub(crate) fn append(&mut self, other: ProcessIr) -> (u32, u32, u32) {
+        debug_assert!(other.tests.is_empty() && other.storages.is_empty());
+        let values = self.values.len() as u32;
+        let functions = self.functions.len() as u32;
+        let processes = self.processes.len() as u32;
+        let moved = |value: ProcessValueId| ProcessValueId(value.0 + values);
+        self.value_layouts.resize(values as usize, None);
+        self.value_layouts.extend(other.value_layouts);
+        for mut value in other.values {
+            remap_process_value_dependencies(&mut value.kind, moved);
+            remap_process_value_bindings(&mut value.kind, |value| Some(moved(value)));
+            match &mut value.kind {
+                ProcessValueKind::Local { process, .. } => process.0 += processes,
+                ProcessValueKind::Parameter { function, .. } => function.0 += functions,
+                _ => {}
+            }
+            self.values.push(value);
+        }
+        for mut function in other.functions {
+            function.id.0 += functions;
+            function
+                .parameters
+                .iter_mut()
+                .for_each(|value| *value = moved(*value));
+            function.result = moved(function.result);
+            self.functions.push(function);
+        }
+        for mut call in other.calls {
+            call.value = moved(call.value);
+            call.function.0 += functions;
+            call.arguments
+                .iter_mut()
+                .for_each(|value| *value = moved(*value));
+            self.calls.push(call);
+        }
+        for mut process in other.processes {
+            process.id.0 += processes;
+            remap_process_values(&mut process, moved);
+            for call in &mut process.inline_calls {
+                call.result = call.result.map(moved);
+                for parameter in &mut call.parameters {
+                    parameter.value = moved(parameter.value);
+                }
+            }
+            self.processes.push(process);
+        }
+        (values, functions, processes)
     }
 }
 

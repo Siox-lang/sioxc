@@ -3,6 +3,26 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    /// Explicit unconditionally applicable method contracts. The resolved
+    /// trait identity comes from the original impl, never its displayed name.
+    pub(super) fn method_trait_ids(
+        &self,
+        owner: MethodOwner,
+        member: &str,
+    ) -> impl Iterator<Item = DefId> + '_ {
+        self.method_overloads
+            .get(&(Some(owner), member.to_owned()))
+            .into_iter()
+            .flatten()
+            .filter(|method| {
+                !method.has_receiver() || !method.implementation.has_specialized_receiver()
+            })
+            .filter_map(|method| {
+                self.resolved
+                    .resolved(method.implementation.trait_.as_ref()?.span)
+            })
+    }
+
     /// `p.nosuch` on a struct/entity: the field access lowered to `Unknown`, so
     /// the driver silently carried no value. Struct receivers are checked, as
     /// are entity ports and bus ports through their view's backing struct; the
@@ -15,6 +35,13 @@ impl<'a> Checker<'a> {
         sym: &HashMap<String, Ty>,
     ) {
         let base_ty = self.type_of(base, sym);
+        if self.is_view_method_receiver(base, &base_ty)
+            && self
+                .receiver_method_head(base, &base_ty)
+                .is_some_and(|head| self.has_method(head, &field.text))
+        {
+            return;
+        }
         if let Ty::Tuple(elems) = &base_ty {
             if !field
                 .text
@@ -40,11 +67,9 @@ impl<'a> Checker<'a> {
         // A scalar, an enum value or an array has no fields: `x.foo` on an
         // `integer` passed and did not lower (#259).
         let fieldless = match &base_ty {
-            Ty::Integer | Ty::Real | Ty::Char => true,
+            Ty::Integer | Ty::Natural | Ty::Real | Ty::Char => true,
             Ty::Array { family: None, .. } => true,
-            Ty::Named(id, ..) => self
-                .definition_key(*id)
-                .is_some_and(|key| self.enum_variants.contains_key(&key)),
+            Ty::Named(_, _) => self.is_enum_ty(&base_ty),
             _ => false,
         };
         if fieldless {
@@ -62,18 +87,14 @@ impl<'a> Checker<'a> {
         let Some(head) = self.ty_head(&base_ty) else {
             return;
         };
+        let owner = self.checked_nominal_owner(&base_ty).map(|id| (id, None));
         // A view's method reaches here through a bus. Read bare (`d.tag`), a
         // struct's method is no value, and failed in lowering (#574); a call
         // (`d.tag()`) is checked as one and does not come here.
-        if self
-            .methods
-            .contains_key(&(head.clone(), field.text.clone()))
-        {
-            let has_field = self
-                .structs
-                .get(&head)
-                .is_some_and(|(_, fields)| fields.contains(&field.text));
-            if !has_field && self.structs.contains_key(&head) {
+        if owner.is_some_and(|owner| self.has_method(owner, &field.text)) {
+            let has_field = matches!(&base_ty, Ty::Named(owner, _)
+                if self.field_declaration(*owner, &field.text).is_some());
+            if !has_field && self.is_struct_ty(&base_ty) {
                 self.error_with_help(
                     codes::TYPE_MISMATCH,
                     field.span,
@@ -91,13 +112,17 @@ impl<'a> Checker<'a> {
         // implementation. Previously every non-port field returned silently
         // here because entities are not structs, so `instance.hidden` could
         // survive semantic checking even though lowering had no such member.
-        if let Some(ports) = self.entities.get(&head) {
-            if ports.iter().any(|port| port.name == field.text) {
+        if let Some(entity) = self.entity_id(&base_ty) {
+            if self
+                .entities
+                .get(&entity)
+                .is_some_and(|ports| ports.iter().any(|port| port.name == field.text))
+            {
                 return;
             }
             if let Some(declaration) = self
                 .private_entity_members
-                .get(&(head.clone(), field.text.clone()))
+                .get(&(entity, field.text.clone()))
                 .copied()
             {
                 self.sink.emit(
@@ -127,59 +152,58 @@ impl<'a> Checker<'a> {
         // A bus port (`bus: Stream Source`) types as the *view*, which owns no
         // fields, so the walk below found no struct and returned silently —
         // leaving every field access through a bus unchecked.
-        let through_view = self.view_backing(&head);
+        let through_view = self.view_backing(&base_ty);
+        let borrowed_owner = if through_view.is_some() {
+            self.view_backing_type(&base_ty)
+                .and_then(|target| self.struct_type_id(target))
+        } else {
+            match &base_ty {
+                Ty::Named(owner, _) if self.declarations.structure(*owner).is_some() => {
+                    Some(*owner)
+                }
+                _ => None,
+            }
+        };
+        let owner = match self.view_backing_type(&base_ty) {
+            Some(target) => self.type_owner(target),
+            None => owner,
+        };
         let head = through_view.clone().unwrap_or(head);
         // The backing struct's own methods are callable through the bus, and
         // reach here as field nodes just as the view's own methods do.
-        if self
-            .methods
-            .contains_key(&(head.clone(), field.text.clone()))
-        {
+        if owner.is_some_and(|owner| self.has_method(owner, &field.text)) {
             return;
         }
-        // Walk `struct B : A` so an inherited field counts as present.
-        let mut seen = HashSet::new();
-        let mut cur = Some(head.clone());
-        while let Some(name) = cur {
-            if !seen.insert(name.clone()) {
-                return; // cyclic derivation: already diagnosed elsewhere
+        let fields = if let Some(owner) = borrowed_owner {
+            if field.text.parse::<usize>().is_ok()
+                && self.applied_field_type(&base_ty, &field.text).is_some()
+            {
+                return;
             }
-            let Some((base_ty, fields)) = self.structs.get(&name) else {
-                // A newtype over a scalar (`struct Number(integer)`) ends
-                // the walk with no such field: `n.xyz` passed (#221). Only
-                // an unknown starting type is someone else's to report.
-                if name == head {
-                    return;
-                }
-                break;
-            };
-            // A newtype over a tuple (`struct Pair((A, B))`) has its base's
-            // positions as fields, as a struct base gives its fields (#383).
-            if let Some(Type::Tuple { elems, .. }) = base_ty {
-                if field
-                    .text
-                    .parse::<usize>()
-                    .is_ok_and(|position| position < elems.len())
-                {
-                    return;
-                }
-            }
-            if fields.contains(&field.text) {
-                // Applying a view is the explicit structural interface for
-                // its backing storage. It exposes the fields it names without
-                // making raw `Struct.field` access public everywhere.
+            if self.field_declaration(owner, &field.text).is_some() {
                 if through_view.is_none() {
-                    self.check_field_visibility(&name, field);
+                    self.check_field_visibility(owner, field);
                 }
                 return;
             }
-            cur = base_ty.as_ref().and_then(|ty| self.type_key(ty));
-        }
-        let fields = self
-            .structs
-            .get(&head)
-            .map(|(_, f)| f.clone())
-            .unwrap_or_default();
+            // Resolution already reports cyclic derivation; its interface is unknown.
+            if self.struct_field_count(owner).is_none() {
+                return;
+            }
+            self.base_struct_fields_of(owner)
+        } else if through_view.is_none()
+            && matches!(
+                &base_ty,
+                Ty::Array {
+                    family: Some(_),
+                    ..
+                }
+            )
+        {
+            Vec::new()
+        } else {
+            return;
+        };
         let mut d = Diagnostic::error(format!(
             "`{}` has no field `{}`",
             self.key_leaf(&head),
@@ -195,12 +219,8 @@ impl<'a> Checker<'a> {
 
     /// Reject access to a private field from outside the owning type's module
     /// (E-P024).
-    pub(super) fn check_field_visibility(&mut self, owner: &str, field: &Ident) {
-        let Some(visibility) = self
-            .field_visibility
-            .get(&(owner.to_string(), field.text.clone()))
-            .cloned()
-        else {
+    pub(super) fn check_field_visibility(&mut self, owner: DefId, field: &Ident) {
+        let Some(visibility) = self.field_visibility_for(owner, &field.text) else {
             return;
         };
         if visibility.is_pub || self.member_access_allowed(&visibility, field.span) {
@@ -209,16 +229,64 @@ impl<'a> Checker<'a> {
         self.sink.emit(
             Diagnostic::error(format!(
                 "field `{}.{}` is private to its owning type",
-                owner, field.text
+                self.method_owner_name(visibility.owner),
+                field.text
             ))
             .with_code(codes::PRIVATE_MEMBER)
             .at(field.span)
             .label(visibility.span, "declared private here")
             .help(format!(
                 "mark the field `pub`, or expose the operation through a `pub fn` in `impl {}`",
-                visibility.owner
+                self.method_owner_name(visibility.owner)
             )),
         );
+    }
+
+    /// A specialization is valid only when its original receiver pattern,
+    /// including literal template values, matches the checked application.
+    pub(super) fn specialized_receiver_method(
+        &self,
+        receiver: &Ty,
+        name: &str,
+    ) -> Option<MethodContract<'a>> {
+        self.specialized_member(receiver, name, true)
+    }
+
+    /// A specialized impl's static member (`Tag<integer, 3>::id`), selected
+    /// by the application as a method is by its receiver: all of them share
+    /// one name of one owner, where the last declared answered every call.
+    pub(super) fn specialized_static(
+        &self,
+        applied: &Ty,
+        name: &str,
+    ) -> Option<MethodContract<'a>> {
+        self.specialized_member(applied, name, false)
+    }
+
+    fn specialized_member(
+        &self,
+        receiver: &Ty,
+        name: &str,
+        has_receiver: bool,
+    ) -> Option<MethodContract<'a>> {
+        let Ty::Named(owner, Some(_)) = receiver else {
+            return None;
+        };
+        let key = (Some((*owner, None)), name.to_owned());
+        let mut matches = self
+            .method_overloads
+            .get(&key)?
+            .iter()
+            .copied()
+            .filter(|method| {
+                method.has_receiver() == has_receiver
+                    && method.implementation.has_specialized_receiver()
+                    && self
+                        .with_impl_scope(receiver, method.implementation, || ())
+                        .is_some()
+            });
+        let method = matches.next()?;
+        matches.next().is_none().then_some(method)
     }
 
     /// A method call whose name no impl provides for the receiver's type.
@@ -240,10 +308,55 @@ impl<'a> Checker<'a> {
         };
         // A `Vec<T>` takes `Vec`'s methods and a runtime array's `push`.
         let declared = self.type_of(base, sym);
-        let recv = runtime_view(&declared);
-        // A specialized impl's own method (`cross` of `Vector<_, 3>`): the
-        // call takes the name the method does after checking.
-        self.record_specialized_call(&recv, &field.text, (expr_span(base), field.span));
+        let recv = runtime_view(&declared, self.resolved.lang("vec"));
+        if let Some(method) = self.specialized_receiver_method(&recv, &field.text) {
+            let Some(owner_id) = self.checked_nominal_owner(&recv) else {
+                return;
+            };
+            let owner_id = Some((owner_id, None));
+            let owner = self.method_owner_name(owner_id);
+            if !self.enforce_method_visibility(
+                &(owner_id, field.text.clone()),
+                self.method_visibility(owner_id, method),
+                field.span,
+            ) {
+                return;
+            }
+            if let Some(id) = self.resolved.declared(method.function.name.span) {
+                self.specialized_calls.insert(*span, id);
+            }
+            let expected = method.parameters().count();
+            if args.len() != expected {
+                self.error(
+                    codes::TYPE_MISMATCH,
+                    *span,
+                    format!(
+                        "`{owner}::{}` takes {expected} argument(s) but {} were given",
+                        field.text,
+                        args.len()
+                    ),
+                );
+                return;
+            }
+            self.check_generic_params(method.function, *span, args, sym);
+            for (argument, parameter) in args.iter().zip(method.parameters()) {
+                if let Some(ty) = &parameter.ty {
+                    let wanted = self.ast_ty_for_method(ty, &recv, method);
+                    if !self.site_assignable(&wanted, argument, sym) {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            expr_span(argument),
+                            format!(
+                                "`{owner}::{}` needs an argument of type {}",
+                                field.text,
+                                self.ty_display(&wanted)
+                            ),
+                        );
+                    }
+                }
+            }
+            return;
+        }
         // Growth belongs to `Vec<T>`; a `[T]` takes its length from its
         // value (vec phase 5).
         if field.text == "push" {
@@ -268,17 +381,19 @@ impl<'a> Checker<'a> {
         }
         // A blanket impl's method (`impl<T> ToString for T`) is every
         // type's, unless the type declares its own.
-        let blanket = ("*".to_string(), field.text.clone());
-        if self.methods.contains_key(&blanket) {
+        if self.blanket_method(&field.text).is_some() {
             let own = self
-                .method_head(&recv)
-                .is_some_and(|head| self.methods.contains_key(&(head, field.text.clone())))
+                .receiver_method_head(base, &recv)
+                .is_some_and(|head| self.has_method(head, &field.text))
+                || self
+                    .receiver_method_backing(base, &recv)
+                    .is_some_and(|(_, head)| self.has_method(head, &field.text))
                 || matches!(recv, Ty::Array { family: None, .. })
                     && (self.array_methods.contains(&field.text)
                         || matches!(recv, Ty::Array { len: 0, .. })
-                            && self.vec_key().is_some_and(|key| {
-                                self.methods.contains_key(&(key, field.text.clone()))
-                            }));
+                            && self
+                                .vec_owner()
+                                .is_some_and(|owner| self.has_method(owner, &field.text)));
             if !own {
                 return;
             }
@@ -293,8 +408,8 @@ impl<'a> Checker<'a> {
                 ..
             }
         ) && self
-            .vec_key()
-            .is_some_and(|key| self.methods.contains_key(&(key, field.text.clone())));
+            .vec_owner()
+            .is_some_and(|owner| self.has_method(owner, &field.text));
         if vec_method
             && Self::char_store(&recv)
             && matches!(field.text.as_str(), "insert" | "remove")
@@ -365,10 +480,11 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        let Some(head) = self.method_head(&recv) else {
+        let Some(owner) = self.receiver_method_head(base, &recv) else {
             return;
         };
-        let key = (head.clone(), field.text.clone());
+        let head = self.method_owner_name(Some(owner));
+        let key = (Some(owner), field.text.clone());
         // `names.sort()` of a `Vec<String>`: `sort` is in `impl<T: Ord<T>>
         // Vec<T>`, so only a `Vec` whose elements order has it, as Rust's.
         if let Some((parameter, given, bound)) = self.unmet_method_bound(&declared, &field.text) {
@@ -384,7 +500,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if self.methods.contains_key(&key) {
-            if self.entity_names.contains(&head) && !is_self_value(base) {
+            if self.entity_id(&recv).is_some() && !is_self_value(base) {
                 self.error_with_help(
                     codes::PRIVATE_MEMBER,
                     *span,
@@ -400,7 +516,11 @@ impl<'a> Checker<'a> {
             if !self.check_method_visibility(&key, field.span) {
                 return;
             }
-            if !self.method_has_self.get(&key).copied().unwrap_or(false) {
+            if !self
+                .methods
+                .get(&key)
+                .is_some_and(|method| method.has_receiver())
+            {
                 self.error_with_help(
                     codes::INVALID_METHOD_CALL,
                     *span,
@@ -412,21 +532,24 @@ impl<'a> Checker<'a> {
                 );
                 return;
             }
-            self.check_collected_method_args(&head, &field.text, *span, args, sym);
+            if self.is_view_method_receiver(base, &recv) {
+                self.record_view_method_call(&key, *span);
+            }
+            self.check_collected_method_args(owner, &recv, &field.text, *span, args, sym);
             return;
         }
         // A view receiver may use inherent methods of its backing struct.
-        if let Some(backing) = self.view_backing(&head) {
-            let backing_key = (backing.clone(), field.text.clone());
+        if let Some((target, backing_owner)) = self.receiver_method_backing(base, &recv) {
+            let backing = self.method_owner_name(Some(backing_owner));
+            let backing_key = (Some(backing_owner), field.text.clone());
             if self.methods.contains_key(&backing_key) {
                 if !self.check_method_visibility(&backing_key, field.span) {
                     return;
                 }
                 if !self
-                    .method_has_self
+                    .methods
                     .get(&backing_key)
-                    .copied()
-                    .unwrap_or(false)
+                    .is_some_and(|method| method.has_receiver())
                 {
                     self.error_with_help(
                         codes::INVALID_METHOD_CALL,
@@ -439,24 +562,32 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
-                self.check_collected_method_args(&backing, &field.text, *span, args, sym);
+                self.record_view_method_call(&backing_key, *span);
+                self.check_collected_method_args(
+                    backing_owner,
+                    &target,
+                    &field.text,
+                    *span,
+                    args,
+                    sym,
+                );
                 return;
             }
         }
         // Only complain about a type we know all the methods of: one with
         // methods, or a declared struct or enum, which has none without an
         // impl (`p.foo()` on a bare struct passed and did not lower, #222).
-        if !self.methods.keys().any(|(h, _)| *h == head)
-            && !self.structs.contains_key(&head)
-            && !self.enum_variants.contains_key(&head)
-            && !matches!(head.as_str(), "integer" | "natural" | "real" | "Char")
+        if !self.owns_methods(owner)
+            && !self.is_struct_ty(&recv)
+            && !self.is_enum_ty(&recv)
+            && !matches!(recv, Ty::Integer | Ty::Natural | Ty::Real | Ty::Char)
         {
             return;
         }
         let mut known: Vec<&str> = self
             .methods
             .keys()
-            .filter(|(h, _)| *h == head)
+            .filter(|(h, _)| *h == Some(owner))
             .map(|(_, m)| m.as_str())
             .collect();
         known.sort();
@@ -488,26 +619,16 @@ impl<'a> Checker<'a> {
         if path.segments.len() < 2 {
             return;
         }
-        let owner_name = &path.segments[path.segments.len() - 2];
-        let mut owner = self
-            .resolved
-            .resolved(owner_name.span)
-            .and_then(|id| self.definition_key(id))
-            .unwrap_or_else(|| owner_name.text.clone());
-        // `Pt::double` with `type Pt = Point;` names `Point`'s method (#490).
-        for _ in 0..8 {
-            match self.aliases.get(&owner) {
-                Some(Type::Path(target)) => match self.path_key(target) {
-                    Some(key) => owner = key,
-                    None => break,
-                },
-                _ => break,
-            }
-        }
+        let mut owner_id = self.associated_owner_key(path);
         let name = &path.segments[path.segments.len() - 1].text;
         // A type's own `fn default(..)` replaces the derived `T::default()`.
-        let declared = self.methods.contains_key(&(owner.clone(), name.clone()));
-        if name == "default" && !declared && self.is_conversion_name(&owner) {
+        let declared = owner_id.is_some_and(|owner| self.has_method(owner, name));
+        // An unresolved qualifier is named as written.
+        let owner = owner_id.map_or_else(
+            || path.segments[path.segments.len() - 2].text.clone(),
+            |owner| self.method_owner_name(Some(owner)),
+        );
+        if name == "default" && !declared && self.associated_conversion_ty(path).is_some() {
             if !args.is_empty() {
                 self.error(
                     codes::TYPE_MISMATCH,
@@ -520,46 +641,77 @@ impl<'a> Checker<'a> {
             }
             return;
         }
-        // `T::new()` was the default's old name; `new` is now an ordinary
-        // constructor name a type declares itself.
-        if name == "new" && !declared && self.is_conversion_name(&owner) {
-            if args.is_empty() {
-                self.warn(
-                    codes::RENAMED_DEFAULT,
-                    expr_span(callee),
-                    format!("`{0}::new()` is now `{0}::default()`", owner_name.text),
-                    "the default constructor was renamed after Rust's `Default`; `T()` \
-                     still builds it, and `new` is free for a constructor a type declares",
-                );
-            } else {
-                self.error_with_help(
-                    codes::UNKNOWN_NAME,
-                    expr_span(callee),
-                    format!("`{owner}` has no function `new`"),
-                    format!(
-                        "the default constructor is `{0}::default()`, or `{0}()`",
-                        owner_name.text
-                    ),
-                );
-            }
+        // `T::new()` was the default's old name (W-P020, retired); `new` is
+        // an ordinary constructor name a type declares itself.
+        if name == "new" && !declared && self.associated_conversion_ty(path).is_some() {
+            let owner_name = &path.segments[path.segments.len() - 2];
+            self.error_with_help(
+                codes::UNKNOWN_NAME,
+                expr_span(callee),
+                format!("`{owner}` has no function `new`"),
+                format!(
+                    "the default constructor is `{0}::default()`, or `{0}()`",
+                    owner_name.text
+                ),
+            );
             return;
         }
         // `Vector<integer, 3>::cross`: a specialized impl's methods are kept
         // under its own key (#886).
         if let Some(head) = qualifier
             .and_then(|qualifier| self.method_head(&self.ast_ty(qualifier)))
-            .filter(|head| self.methods.contains_key(&(head.clone(), name.clone())))
+            .filter(|head| self.has_method(*head, name))
         {
-            owner = head;
+            owner_id = Some(head);
         }
-        let key = (owner.clone(), name.clone());
-        if !self.methods.contains_key(&key) {
+        let owner = owner_id.map_or(owner, |owner| self.method_owner_name(Some(owner)));
+        // A specialized impl's receiver member is kept only as an overload,
+        // matched against the qualifier's application.
+        let specialized = qualifier.is_some_and(|qualifier| {
+            self.specialized_receiver_method(&self.ast_ty(qualifier), name)
+                .is_some()
+        });
+        let applied = qualifier
+            .map(|qualifier| self.ast_ty(qualifier))
+            .or_else(|| self.associated_owner_ty(path))
+            .unwrap_or(Ty::Error);
+        let key = owner_id.map(|owner| (Some(owner), name.clone()));
+        let selected = self.specialized_static(&applied, name);
+        let method =
+            selected.or_else(|| key.as_ref().and_then(|key| self.methods.get(key).copied()));
+        if !specialized {
+            let (Some(key), Some(method)) = (&key, method) else {
+                return;
+            };
+            let visibility = self.method_visibility(key.0, method);
+            if !self.enforce_method_visibility(key, visibility, expr_span(callee)) {
+                return;
+            }
+        }
+        // Only other applications have it: `Tag<integer, 5>::id` beside impls
+        // for 3 and 7 answered as the last of them.
+        let known = matches!(&applied, Ty::Named(_, Some(arguments))
+            if arguments.iter().all(|(_, argument)| !matches!(argument, TypeArgument::Value(None))));
+        if known
+            && selected.is_none()
+            && method.is_some_and(|method| {
+                !method.has_receiver() && method.implementation.has_specialized_receiver()
+            })
+        {
+            self.error_with_help(
+                codes::UNKNOWN_NAME,
+                expr_span(callee),
+                format!("`{}` has no function `{name}`", self.ty_display(&applied)),
+                format!("`{owner}` declares `{name}` only for other arguments"),
+            );
             return;
         }
-        if !self.check_method_visibility(&key, expr_span(callee)) {
-            return;
+        if let Some(id) =
+            selected.and_then(|method| self.resolved.declared(method.function.name.span))
+        {
+            self.specialized_calls.insert(expr_span(callee), id);
         }
-        if self.method_has_self.get(&key).copied().unwrap_or(false) {
+        if specialized || method.is_some_and(|method| method.has_receiver()) {
             self.error_with_help(
                 codes::INVALID_METHOD_CALL,
                 expr_span(callee),
@@ -571,19 +723,67 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        self.check_collected_method_args(&owner, name, expr_span(callee), args, sym);
+        let Some(owner_id) = owner_id else {
+            return;
+        };
+        self.check_member_args(
+            owner_id,
+            &applied,
+            name,
+            method,
+            expr_span(callee),
+            args,
+            sym,
+        );
+    }
+
+    fn collected_method_visibility(&self, key: &MethodKey) -> Option<MemberVisibility> {
+        let method = *self.methods.get(key)?;
+        Some(self.method_visibility(key.0, method))
+    }
+
+    fn method_visibility(
+        &self,
+        owner: Option<MethodOwner>,
+        method: MethodContract<'a>,
+    ) -> MemberVisibility {
+        let implementation = method.implementation;
+        let function = method.function;
+        let contract = implementation
+            .trait_
+            .as_ref()
+            .and_then(|path| self.resolved.resolved(path.span))
+            .and_then(|id| self.declarations.trait_decl(id));
+        MemberVisibility {
+            is_pub: contract
+                .map(|contract| contract.is_pub)
+                .unwrap_or(function.is_pub || implementation.trait_.is_some()),
+            type_private: implementation.trait_.is_none(),
+            owner,
+            module: contract
+                .map(|contract| self.module_of(contract.span))
+                .unwrap_or_else(|| self.module_of(implementation.span)),
+            span: contract
+                .map(|contract| contract.name.span)
+                .unwrap_or(function.name.span),
+        }
     }
 
     /// Reject a call to a private method from outside its module. Returns
     /// whether the call is allowed.
-    pub(super) fn check_method_visibility(
-        &mut self,
-        key: &(String, String),
-        use_span: Span,
-    ) -> bool {
-        let Some(visibility) = self.method_visibility.get(key).cloned() else {
+    pub(super) fn check_method_visibility(&mut self, key: &MethodKey, use_span: Span) -> bool {
+        let Some(visibility) = self.collected_method_visibility(key) else {
             return true;
         };
+        self.enforce_method_visibility(key, visibility, use_span)
+    }
+
+    fn enforce_method_visibility(
+        &mut self,
+        key: &MethodKey,
+        visibility: MemberVisibility,
+        use_span: Span,
+    ) -> bool {
         if visibility.is_pub || self.member_access_allowed(&visibility, use_span) {
             return true;
         }
@@ -595,12 +795,17 @@ impl<'a> Checker<'a> {
         self.sink.emit(
             Diagnostic::error(format!(
                 "method `{}::{}` is private to {boundary}",
-                key.0, key.1,
+                self.method_owner_name(key.0),
+                key.1,
             ))
             .with_code(codes::PRIVATE_MEMBER)
             .at(use_span)
             .label(visibility.span, "declared private here")
-            .help("mark the inherent method `pub` to include it in the type's API"),
+            .help(if visibility.type_private {
+                "mark the inherent method `pub` to include it in the type's API"
+            } else {
+                "mark the trait `pub` to expose its methods outside its module"
+            }),
         );
         false
     }
@@ -628,62 +833,98 @@ impl<'a> Checker<'a> {
             .current_self_ty
             .borrow()
             .as_ref()
-            .and_then(|ty| self.ty_head(ty));
-        self_owner.as_deref() == Some(visibility.owner.as_str())
-            || self.current_impl_owner.borrow().as_deref() == Some(visibility.owner.as_str())
+            .and_then(|ty| self.checked_nominal_owner(ty))
+            .map(|id| (id, None));
+        visibility.owner.is_some()
+            && (self_owner == visibility.owner
+                || *self.current_impl_owner.borrow() == visibility.owner)
+    }
+
+    /// Hand off the exact applied-view or backing method to Process lowering.
+    fn record_view_method_call(&mut self, key: &MethodKey, site: Span) {
+        if let Some(id) = self
+            .methods
+            .get(key)
+            .and_then(|method| self.resolved.declared(method.function.name.span))
+            .filter(|id| self.declarations.impl_method(*id).is_some())
+        {
+            self.specialized_calls.insert(site, id);
+        }
     }
 
     /// Check a method call's arguments against the declared signature.
     pub(super) fn check_collected_method_args(
         &mut self,
-        owner: &str,
+        owner_id: MethodOwner,
+        owner_ty: &Ty,
         name: &str,
         span: Span,
         args: &[Expr],
         sym: &HashMap<String, Ty>,
     ) {
-        let key = (owner.to_string(), name.to_string());
-        if let Some((generics, declared)) = self.generic_methods.get(&key).cloned() {
-            if declared.len() == args.len() {
-                self.check_generic_params(&generics, &declared, span, args, sym);
-            }
-        }
-        let Some(params) = self.method_param_types.get(&key).cloned() else {
+        let method = self.method(owner_id, name);
+        self.check_member_args(owner_id, owner_ty, name, method, span, args, sym);
+    }
+
+    /// `check_collected_method_args` of the member already selected.
+    #[allow(clippy::too_many_arguments)]
+    fn check_member_args(
+        &mut self,
+        owner_id: MethodOwner,
+        owner_ty: &Ty,
+        name: &str,
+        method: Option<MethodContract<'a>>,
+        span: Span,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) {
+        let key = (Some(owner_id), name.to_string());
+        let Some(method) = method else {
             return;
         };
-        if args.len() != params.len() {
+        let owner = self.method_owner_name(Some(owner_id));
+        let params = method.parameters();
+        let count = params.clone().count();
+        if args.len() != count {
             self.error(
                 codes::TYPE_MISMATCH,
                 span,
                 format!(
                     "`{owner}::{name}` takes {} argument(s) but {} were given",
-                    params.len(),
+                    count,
                     args.len()
                 ),
             );
             return;
         }
-        let owner_ty = self.ty_from_head(owner);
+        self.check_generic_params(method.function, span, args, sym);
         // Another overload of this name that takes these arguments
         // (`regs.index(2)` beside `Index<Range, _>`'s `index`).
-        let overloads = self.method_overloads.get(&key).cloned().unwrap_or_default();
-        if overloads.len() > 1
-            && overloads.iter().any(|overload| {
-                overload.len() == args.len()
-                    && args.iter().zip(overload).all(|(argument, declared)| {
-                        declared.as_ref().is_none_or(|declared| {
-                            let expected = self.ast_ty_for_owner(declared, &owner_ty);
-                            matches!(expected, Ty::Error)
-                                || self.assignable(&expected, argument, sym)
-                        })
-                    })
-            })
-        {
+        if self.method_overloads.get(&key).is_some_and(|overloads| {
+            overloads.len() > 1
+                && overloads.iter().any(|overload| {
+                    !overload.implementation.has_specialized_receiver()
+                        && overload.parameters().count() == args.len()
+                        && args
+                            .iter()
+                            .zip(overload.parameters())
+                            .all(|(argument, parameter)| {
+                                parameter.ty.as_ref().is_none_or(|declared| {
+                                    let expected =
+                                        self.ast_ty_for_method(declared, owner_ty, *overload);
+                                    matches!(expected, Ty::Error)
+                                        || self.assignable(&expected, argument, sym)
+                                })
+                            })
+                })
+        }) {
             return;
         }
-        for (argument, declared) in args.iter().zip(params.iter()) {
-            let Some(declared) = declared else { continue };
-            let expected = self.ast_ty_for_owner(declared, &owner_ty);
+        for (argument, parameter) in args.iter().zip(params) {
+            let Some(declared) = &parameter.ty else {
+                continue;
+            };
+            let expected = self.ast_ty_for_method(declared, owner_ty, method);
             if self.check_struct_literal_for_ty(&expected, argument, sym)
                 || matches!(expected, Ty::Error)
                 || self.assignable(&expected, argument, sym)
@@ -720,12 +961,12 @@ impl Checker<'_> {
         recv: &Ty,
         method: &str,
     ) -> Option<(String, String, String)> {
-        let Ty::Named(_, arguments) = recv else {
+        let Ty::Named(owner, Some(arguments)) = recv else {
             return None;
         };
         let head = self.method_head(recv)?;
-        for im in &self.generic_impls {
-            if im.trait_.is_some() || self.type_key(&im.target).as_deref() != Some(head.as_str()) {
+        for im in self.declarations.implementations_for(*owner) {
+            if im.trait_.is_some() || self.type_owner(&im.target) != Some(head) {
                 continue;
             }
             let declares = im
@@ -735,31 +976,45 @@ impl Checker<'_> {
             if !declares {
                 continue;
             }
-            let Type::Generic { args: written, .. } = &im.target else {
+            let Some(target) = self.declarations.normalize_type(&im.target) else {
                 continue;
             };
-            for (written, given) in written.iter().zip(arguments) {
-                let Some(Type::Path(path)) = written.as_type() else {
+            let Type::Generic { args: written, .. } = target.as_ref() else {
+                continue;
+            };
+            let Some(parameters) = self.declarations.layout_params(*owner) else {
+                continue;
+            };
+            let Ok(written) = self.declarations.arguments(parameters, written) else {
+                continue;
+            };
+            for (parameter, given) in arguments.iter() {
+                let TypeArgument::Type(given) = given else {
                     continue;
                 };
-                let [name] = path.segments.as_slice() else {
+                let Some(Type::Path(path)) = written.type_argument(*parameter) else {
                     continue;
                 };
-                let Some(bound) = im
+                let Some(parameter) = self.resolved.resolved(path.span) else {
+                    continue;
+                };
+                let Some(parameter) = im
                     .params
                     .params
                     .iter()
-                    .find(|param| param.name.text == name.text)
-                    .and_then(|param| param.bound.as_ref())
+                    .find(|param| self.resolved.declared(param.name.span) == Some(parameter))
                 else {
                     continue;
                 };
-                let Some(key) = self.trait_type_key(bound) else {
+                let Some(bound) = &parameter.bound else {
                     continue;
                 };
-                if !matches!(given, Ty::Error) && !self.satisfies(given, &key) {
+                let Some(trait_id) = self.trait_type_id(bound) else {
+                    continue;
+                };
+                if !given.contains_error() && !self.satisfies(given, trait_id) {
                     return Some((
-                        name.text.clone(),
+                        parameter.name.text.clone(),
                         self.ty_display(given),
                         crate::syntax::pretty::type_str(bound),
                     ));

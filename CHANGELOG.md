@@ -16,9 +16,19 @@ assertions, and VCD export — predates this changelog. See
   `-C codegen-units`: after the design module is optimized whole, its
   functions are divided into partitions that LLVM compiles to objects on
   separate threads. `--codegen-units N` sets the count (default: the host's
-  threads, at most 16; `1` is serial); small modules, `-g` builds and single
-  objects stay one unit. Output is unchanged; the corpus compiles about 13%
-  faster overall and 21% faster across programs over half a second.
+  threads, at most 4; `1` is serial); small modules, `-g` builds and single
+  objects stay one unit. Output is unchanged. Designs of 50 to 400 distinct
+  entities compile 17 to 26% faster; the corpus's programs are too small to
+  divide and take the same time.
+- **Connected ports share their signal.** A port connected to a whole signal
+  of its type is that signal, as in VHDL, instead of a copy one delta cycle
+  later, so a clock reaches every level of the hierarchy in the same delta.
+  A waveform gives all names of one signal one identifier, and now shows the
+  value of `inout` ports.
+- **Delta cycle limit.** A test whose design still changes after 10000 delta
+  cycles at one simulation time fails and names the changing signals; it used
+  to hang. The test executable's `--stop-delta=N` changes the limit, and 0
+  removes it.
 - **Testbench recursion** (#85, #89, #90, #92–#94). A function whose body is
   one value calls a shared native copy; any other recursive function keeps a
   frame per call on a per-process runtime stack, so loops, locals with X/Z

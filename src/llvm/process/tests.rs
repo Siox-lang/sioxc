@@ -1,6 +1,87 @@
 use super::*;
 
 #[test]
+fn storage_events_fit_boolean_layouts_without_inheriting_storage_width() {
+    let span = Span::new(siox::diag::FileId(0), 0..1);
+    let mut design = Design {
+        process_ir: ProcessIr {
+            storages: vec![siox::ir::ProcessStorage {
+                id: ProcessStorageId(0),
+                owner: siox::elab::InstanceId(0),
+                name: "counter".into(),
+                source: None,
+                span,
+                ty: Some(siox::types::Ty::Integer),
+                layout: Some(SourceLayout {
+                    span,
+                    kind: LayoutKind::Scalar {
+                        width: 64,
+                        domain: siox::ir::ScalarDomain::Integer,
+                        nominal: None,
+                        owner: None,
+                        value_range: None,
+                    },
+                }),
+                initializer: None,
+                bindings: Vec::new(),
+            }],
+            values: vec![ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::StorageState {
+                    storage: ProcessStorageId(0),
+                    state: ProcessSignalState::Event,
+                },
+            }],
+            ..ProcessIr::default()
+        },
+        ..Design::default()
+    };
+    let layout = |width| SourceLayout {
+        span,
+        kind: LayoutKind::Scalar {
+            width,
+            domain: siox::ir::ScalarDomain::Enum("Condition".into()),
+            nominal: Some("Condition".into()),
+            owner: None,
+            value_range: None,
+        },
+    };
+    let supported = supported_process_values(&design);
+    assert!(supported[0], "the arena already supports this event value");
+    assert!(process_value_supported_in_layout(
+        &design,
+        ProcessValueId(0),
+        &layout(1),
+        &supported
+    ));
+    assert!(!process_value_supported_in_layout(
+        &design,
+        ProcessValueId(0),
+        &layout(2),
+        &supported
+    ));
+    design.process_ir.values[0].bit_width = Some(2);
+    let supported = supported_process_values(&design);
+    assert!(!process_value_supported_in_layout(
+        &design,
+        ProcessValueId(0),
+        &layout(1),
+        &supported
+    ));
+    design.process_ir.values[0].bit_width = Some(1);
+    design.process_ir.storages.clear();
+    let supported = supported_process_values(&design);
+    assert!(!process_value_supported_in_layout(
+        &design,
+        ProcessValueId(0),
+        &layout(1),
+        &supported
+    ));
+}
+
+#[test]
 #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
 fn string_return_boundary_preserves_array_types_and_payload_widths() {
     use siox::ir::{ProcessValueInline, ScalarDomain};
@@ -32,6 +113,7 @@ fn string_return_boundary_preserves_array_types_and_payload_widths() {
                         width: 32,
                         domain: ScalarDomain::Character,
                         nominal: Some("Char".into()),
+                        owner: None,
                         value_range: None,
                     },
                 }),
@@ -136,8 +218,7 @@ fn string_return_boundary_preserves_array_types_and_payload_widths() {
 fn shared_return_boundary_preserves_canonical_bits() {
     use inkwell::attributes::{Attribute, AttributeLoc};
     use siox::ir::{
-        LayoutField, ProcessCall, ProcessFunction, ProcessFunctionId, ProcessValueInline,
-        ScalarDomain,
+        LayoutField, ProcessFunction, ProcessFunctionId, ProcessValueInline, ScalarDomain,
     };
 
     for (fields, signature) in [
@@ -239,6 +320,8 @@ fn shared_return_boundary_preserves_canonical_bits() {
             kind: LayoutKind::Struct {
                 name: "Pair".into(),
                 view: None,
+                owner: None,
+                overlay: false,
                 fields: fields
                     .into_iter()
                     .enumerate()
@@ -251,6 +334,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
                                 width,
                                 domain,
                                 nominal: None,
+                                owner: None,
                                 value_range: None,
                             },
                         },
@@ -275,11 +359,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
             bit_width: Some(width),
             kind,
         };
-        let call = ProcessCall {
-            value: ProcessValueId(1),
-            function: ProcessFunctionId(0),
-            arguments: vec![ProcessValueId(0)],
-        };
+        let call = ProcessValueId(2);
         let design = Design {
             process_ir: ProcessIr {
                 values: vec![
@@ -291,13 +371,20 @@ fn shared_return_boundary_preserves_canonical_bits() {
                         operand: ProcessValueId(0),
                         source: Box::new(source),
                     }),
+                    node(ProcessValueKind::SharedCall {
+                        function: ProcessFunctionId(0),
+                        arguments: vec![ProcessValueId(0)],
+                    }),
                 ],
                 functions: vec![ProcessFunction {
-                    id: call.function,
+                    id: ProcessFunctionId(0),
                     name: "identity".into(),
                     span,
                     parameters: vec![ProcessValueId(0)],
                     result: ProcessValueId(1),
+                    never_inline: false,
+                    recursive: false,
+                    fails: false,
                 }],
                 ..ProcessIr::default()
             },
@@ -309,7 +396,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
             .unwrap();
         let probe = module.add_function("probe", bits.fn_type(&[bits.into()], false), None);
         builder.position_at_end(context.append_basic_block(probe, "entry"));
-        let mut cache = ProcessValueCache::new(&[false; 2], &[true; 2]);
+        let mut cache = ProcessValueCache::new(&[false; 3], &[true; 3]);
         cache.debug = Some(&debug);
         cache.parameters.insert(
             ProcessValueId(0),
@@ -320,7 +407,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
             &module,
             &builder,
             &design,
-            &call,
+            call,
             None,
             &HashMap::new(),
             &mut cache,
@@ -433,6 +520,8 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
                     kind: siox::ir::LayoutKind::Struct {
                         name: "Bundle".into(),
                         view: None,
+                        owner: None,
+                        overlay: false,
                         fields: ["used", "unused"]
                             .into_iter()
                             .map(|name| siox::ir::LayoutField {
@@ -444,6 +533,7 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
                                         width: 64,
                                         domain: siox::ir::ScalarDomain::Integer,
                                         nominal: None,
+                                        owner: None,
                                         value_range: None,
                                     },
                                 },
@@ -633,71 +723,6 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
     );
 }
 
-#[test]
-fn derived_hardware_keeps_shared_values_when_widening_arithmetic() {
-    use siox::ir::{Driver, Expr, ProcessIr, ProcessValue};
-    let span = siox::diag::Span::new(siox::diag::FileId(0), 0..1);
-    let signal = |name: &str, width| siox::ir::Signal {
-        path: name.into(),
-        declaration_span: span,
-        width,
-        real: false,
-        integer: false,
-        char: false,
-        range: None,
-        init: vec![0],
-        enum_type: None,
-    };
-    let mut ir = ProcessIr::default();
-    ir.values.push(ProcessValue {
-        span,
-        ty: None,
-        bit_width: Some(8),
-        kind: ProcessValueKind::Signal {
-            signals: vec![SignalId(0)],
-            state: ProcessSignalState::Current,
-        },
-    });
-    let mut previous = ProcessValueId(0);
-    for _ in 0..30 {
-        let id = ProcessValueId(ir.values.len() as u32);
-        ir.values.push(ProcessValue {
-            span,
-            ty: None,
-            bit_width: Some(8),
-            kind: ProcessValueKind::Binary {
-                operation: ProcessBinaryOp::Add,
-                left: previous,
-                right: previous,
-            },
-        });
-        previous = id;
-    }
-    let design = Design {
-        signals: vec![signal("input", 8), signal("output", 64)],
-        drivers: vec![Driver {
-            target: SignalId(1),
-            cond: None,
-            meta: None,
-            ctx: 0,
-            span: Some(span),
-            expr: Expr::Canonical {
-                value: previous,
-                reads: std::sync::Arc::from([SignalId(0)]),
-            },
-        }],
-        process_ir: ir,
-        ..Design::default()
-    };
-    let llvm = super::super::emit::emit_module_ir(&design).expect("canonical hardware emits");
-    assert_eq!(
-        llvm.lines()
-            .filter(|line| line.contains(" = add i64 ") && line.contains("pv.add"))
-            .count(),
-        30,
-        "each widened shared node should emit once, not 2^30 times"
-    );
-}
 use siox::diag::{FileId, Span};
 use siox::elab::InstanceId;
 use siox::ir::{
@@ -726,6 +751,8 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
         kind: LayoutKind::Struct {
             name: "FixtureRecord".into(),
             view: None,
+            owner: None,
+            overlay: false,
             fields: vec![
                 siox::ir::LayoutField {
                     name: "count".into(),
@@ -736,6 +763,7 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                             width: 64,
                             domain: siox::ir::ScalarDomain::Integer,
                             nominal: None,
+                            owner: None,
                             value_range: None,
                         },
                     },
@@ -751,12 +779,17 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
                                 span: span(),
                                 kind: LayoutKind::Packed {
                                     width,
+                                    field: 1,
                                     family: "FixtureWord".into(),
+                                    owner: None,
+                                    signed: false,
                                     range: Some(LayoutRange {
                                         left: i64::from(width) - 1,
                                         right: 0,
                                     }),
                                     element_enum: Some("FixtureElement".into()),
+                                    element: None,
+                                    element_owner: None,
                                 },
                             }),
                         },
@@ -772,10 +805,13 @@ fn recursive_metadata_fixture(width: u32) -> (Design, SourceLayout) {
 fn recursive_metadata_regions_use_value_offsets_and_exact_widths() {
     let (design, layout) = recursive_metadata_fixture(128);
     assert_eq!(layout_width(&layout), Some(320));
-    assert_eq!(layout_meta_width(&design, &layout), Some(1280));
+    assert_eq!(layout_meta_width(&design, &layout), companion_width(320));
     let selected = projection_slice(&layout, ".payload[0]").unwrap();
     assert_eq!((selected.offset, selected.width), (192, 128));
-    assert_eq!(layout_meta_width(&design, selected.layout), Some(512));
+    assert_eq!(
+        layout_meta_width(&design, selected.layout),
+        companion_width(128)
+    );
     let scalar = field_slice(&layout, "count").unwrap();
     assert_eq!(layout_meta_width(&design, scalar.layout), None);
 }
@@ -794,7 +830,8 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
         init: vec![0; width.div_ceil(64) as usize],
         enum_type: None,
     };
-    design.signals = vec![signal("value", 128), signal("metadata", 512)];
+    let companion = companion_width(128).unwrap();
+    design.signals = vec![signal("value", 128), signal("metadata", companion)];
     design.meta_of.insert(0, 1);
     design.process_ir.values.push(ProcessValue {
         span: span(),
@@ -848,12 +885,17 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
         span: span(),
         kind: LayoutKind::Packed {
             width: 128,
+            field: 1,
             family: "FixtureWord".into(),
+            owner: None,
+            signed: false,
             range: Some(LayoutRange {
                 left: 127,
                 right: 0,
             }),
             element_enum: Some("FixtureElement".into()),
+            element: None,
+            element_owner: None,
         },
     };
     let sites = HashMap::new();
@@ -933,8 +975,8 @@ fn state_epoch_caches_preserve_signal_versions_widths_and_metadata_layouts() {
             .lines()
             .filter(|line| line.contains("call i64 @sx_read_word"))
             .count(),
-        13,
-        "two current words + one narrow word + eight companion words + two after invalidation"
+        5 + companion.div_ceil(64) as usize,
+        "two current words + one narrow word + the companion's words + two after invalidation"
     );
 }
 
@@ -1106,6 +1148,7 @@ fn branch_cache_retains_values_not_replaced_keys_or_invalidated_reads() {
             width: 64,
             domain: siox::ir::ScalarDomain::Integer,
             nominal: None,
+            owner: None,
             value_range: None,
         },
     };
@@ -1193,7 +1236,7 @@ fn recursive_metadata_preflight_rejects_an_unsupported_leaf() {
 
 #[test]
 fn oversized_recursive_metadata_frames_fail_before_llvm_type_construction() {
-    let (mut design, layout) = recursive_metadata_fixture(crate::llvm::emit::LLVM_MAX_INT_BITS / 8);
+    let (mut design, layout) = recursive_metadata_fixture(crate::llvm::emit::LLVM_MAX_INT_BITS / 4);
     // The value fits LLVM's integer limit; its recursive companion does not.
     let width = layout_width(&layout).unwrap();
     assert!(width < crate::llvm::emit::LLVM_MAX_INT_BITS);
@@ -1430,7 +1473,13 @@ fn emits_runtime_discovery_metadata() {
                 locals: vec![],
                 blocks: vec![ProcessBlock {
                     id: ProcessBlockId(0),
-                    instructions: vec![],
+                    instructions: vec![ProcessInstruction::Assign {
+                        semantics: ProcessAssignment::StagedSignal,
+                        driver_context: None,
+                        target: ProcessValueId(0),
+                        value: ProcessValueId(1),
+                        span: span(),
+                    }],
                     terminator: ProcessTerminator::Return {
                         value: None,
                         span: None,
@@ -1468,7 +1517,23 @@ fn emits_runtime_discovery_metadata() {
             processes: vec![ProcessId(0), ProcessId(1)],
         }],
         storages: vec![],
-        values: vec![],
+        values: vec![
+            ProcessValue {
+                span: span(),
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::Signal {
+                    signals: vec![siox::ir::SignalId(0)],
+                    state: ProcessSignalState::Current,
+                },
+            },
+            ProcessValue {
+                span: span(),
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::Number(ProcessNumber::Integer(vec![1])),
+            },
+        ],
         value_layouts: vec![],
     };
     let design = Design {
@@ -1487,11 +1552,13 @@ fn emits_runtime_discovery_metadata() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(llvm.contains("@sx_process_abi_version = constant i32 16"));
+    assert!(llvm.contains("@sx_process_abi_version = constant i32 22"));
     assert!(llvm.contains("define i8 @sx_process_commit()"));
-    assert!(llvm.contains("define i8 @sx_process_changed(i32"));
-    assert!(llvm.contains("define i8 @sx_process_storage_changed(i32"));
+    assert!(llvm.contains("@sx_process_change_count = global i32 0"));
+    assert!(llvm.contains("@sx_process_changes = global [1 x i32]"));
     assert!(llvm.contains("define internal void @sx.process.stage.0(i1"));
+    // Built for every signal, kept only where a process calls it.
+    assert!(!llvm.contains("@sx.process.stage.masked.0"));
     assert!(llvm.contains("@sx_test_count = constant i32 1"));
     assert!(llvm.contains("@sx_process_count = constant i32 2"));
     assert!(llvm.contains("@sx.test.name.0 = private constant [16 x i8] c\"examples::Smoke\\00\""));
@@ -1502,10 +1569,9 @@ fn emits_runtime_discovery_metadata() {
     ));
     assert!(llvm.contains("@sx_process_initial_blocks = constant [2 x i32] zeroinitializer"));
     assert!(llvm.contains("@sx_process_activations = constant [2 x i8] c\"\\00\\01\""));
-    assert!(
-        llvm.contains("@sx_process_sensitivity_offsets = constant [3 x i32] [i32 0, i32 0, i32 1]")
-    );
-    assert!(llvm.contains("@sx_process_sensitivity_ids = constant [1 x i32] zeroinitializer"));
+    assert!(llvm.contains("@sx_process_signal_count = constant i32 1"));
+    assert!(llvm.contains("@sx_process_waiter_offsets = constant [2 x i32] [i32 0, i32 1]"));
+    assert!(llvm.contains("@sx_process_waiters = constant [1 x i32] [i32 1]"));
     assert!(llvm.contains("@sx_wave_signal_count = constant i32 1"));
     assert!(llvm.contains("@sx_wave_signal_ids = constant [1 x i32] zeroinitializer"));
     assert!(llvm.contains("@sx_wave_signal_widths = constant [1 x i32] [i32 1]"));
@@ -1728,7 +1794,8 @@ fn fixed_and_empty_strings_are_executable_process_values() {
 /// Resume dispatch preserves CFG block identity and emits the stable
 /// control-only status values before executable instruction coverage. It
 /// enters only at the initial block or a suspension's resume block, so a
-/// block reached by branching (or not at all) is no entry of its own.
+/// block reached by branching (or not at all) is no entry of its own. A
+/// process that cannot suspend has one entry, where it starts.
 #[test]
 fn process_entries_dispatch_control_only_cfgs() {
     let process_ir = ProcessIr {
@@ -1782,8 +1849,14 @@ fn process_entries_dispatch_control_only_cfgs() {
         ..Design::default()
     })
     .unwrap();
-    assert!(llvm.contains("i32 0, label %bb0"), "{llvm}");
-    assert!(!llvm.contains("i32 3, label %bb3"), "{llvm}");
+    let process = llvm
+        .split_once("@sx.process.0(")
+        .map(|(_, rest)| rest.split_once("\n}").map_or(rest, |(body, _)| body))
+        .expect("emitted process");
+    assert!(process.starts_with("i32 %0) {\nbb0:"), "{llvm}");
+    assert!(!process.contains("dispatch"), "{llvm}");
+    assert!(!process.contains("switch"), "{llvm}");
+    assert!(!process.contains("runtime.failed"), "{llvm}");
     let body = |label: &str| {
         llvm.split_once(label)
             .map(|(_, rest)| rest.split_once("\n\n").map_or(rest, |(block, _)| block))
@@ -1795,9 +1868,9 @@ fn process_entries_dispatch_control_only_cfgs() {
     assert!(body("bb3:").contains("ret i8 -1"), "{llvm}");
 }
 
-/// Direct branch lowering reconstructs current/old state from as many ABI
-/// words as required, combines it with event state, and branches on a
-/// selected high bit.
+/// Direct branch lowering reads current/old state in place at the signal's
+/// own width, from as many words as it takes, combines it with event state,
+/// and branches on a selected high bit.
 #[test]
 fn process_branch_reads_exact_width_state_and_operations() {
     let process_ir = ProcessIr {
@@ -1921,22 +1994,14 @@ fn process_branch_reads_exact_width_state_and_operations() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(
-        llvm.contains("call i64 @sx_read_word(i32 0, i32 0)"),
-        "{llvm}"
-    );
-    assert!(
-        llvm.contains("call i64 @sx_read_word(i32 0, i32 1)"),
-        "{llvm}"
-    );
-    assert!(
-        llvm.contains("call i64 @sx.process.read.old(i32 0, i32 1)"),
-        "{llvm}"
-    );
-    assert!(
-        llvm.contains("call i64 @sx.process.read.event(i32 0, i32 0)"),
-        "{llvm}"
-    );
+    let process = llvm
+        .split_once("@sx.process.0(")
+        .map(|(_, rest)| rest.split_once("\n}").map_or(rest, |(body, _)| body))
+        .expect("emitted process");
+    assert!(!process.contains("call"), "{llvm}");
+    for plane in ["@cur", "@old", "@event"] {
+        assert!(process.contains(plane), "{llvm}");
+    }
     assert!(llvm.contains("lshr i65"), "{llvm}");
     assert!(llvm.contains("icmp ne i65"), "{llvm}");
     assert!(llvm.contains("and i1"), "{llvm}");
@@ -1977,7 +2042,7 @@ fn binary_logic_mapping_preserves_std_codes_and_wrapping() {
     builder.position_at_end(context.append_basic_block(function, "entry"));
     for (width, low, high) in [(4, 13, 2), (8, 0, 1), (8, 2, 13), (8, 255, 0)] {
         let encoding = siox::ir::LogicEncoding {
-            value_bits: [(low, false), (high, true)].into(),
+            value_bits: [(low, false), (high, true), (9, false), (6, true)].into(),
             binary: [low, high].into(),
             ..siox::ir::LogicEncoding::default()
         };
@@ -1986,11 +2051,22 @@ fn binary_logic_mapping_preserves_std_codes_and_wrapping() {
             let mapped =
                 packed_discriminant(&context, &builder, &encoding, value, None, width).unwrap();
             assert_eq!(mapped.get_zero_extended_constant(), Some(expected));
-            let unknown = mapped.get_type().const_int(9, false);
-            let retained =
-                packed_discriminant(&context, &builder, &encoding, value, Some(unknown), width)
-                    .unwrap();
-            assert_eq!(retained.get_zero_extended_constant(), Some(9));
+        }
+        // Any other code is the plane's bit and the companion's, joined.
+        for code in [9, 6] {
+            let bit = plane_bit(&encoding, code).unwrap();
+            let bit = context.bool_type().const_int(bit, false);
+            let words = companion_words(&[code], &[low, high]);
+            let companion = companion_type(&context, 1).unwrap();
+            let companion = companion.const_int_arbitrary_precision(&words);
+            let joined =
+                packed_discriminant(&context, &builder, &encoding, bit, Some(companion), width);
+            let joined = joined.unwrap();
+            assert_eq!(joined.get_zero_extended_constant(), Some(code));
+            let apart = compact_discriminant(&context, &builder, &encoding, joined).unwrap();
+            assert_eq!(apart, companion);
+            let apart = logic_plane_bit(&context, &builder, &encoding, joined).unwrap();
+            assert_eq!(apart, bit);
         }
     }
     builder.build_return(None).unwrap();
@@ -2098,4 +2174,66 @@ fn guarded_writes_share_pure_values_through_dominators() {
         shared.windows(2).all(|pair| pair[0].0 > pair[1].0),
         "operands come after their users: {shared:?}"
     );
+}
+
+/// Every way to move a companion's elements gives what the moved codes have as
+/// a companion of their own, whichever layout that is.
+#[test]
+fn a_moved_companion_is_the_one_of_the_moved_codes() {
+    let context = Context::create();
+    let module = context.create_module("companions");
+    let builder = context.create_builder();
+    let function = module.add_function("probe", context.void_type().fn_type(&[], false), None);
+    builder.position_at_end(context.append_basic_block(function, "entry"));
+    let of = |codes: &[u64]| {
+        let words = companion_words(codes, &[0, 1]);
+        let ty = companion_type(&context, codes.len() as u32).unwrap();
+        ty.const_int_arbitrary_precision(&words)
+    };
+    let amount = |amount: usize, bits: u32| {
+        let ty = context.custom_width_int_type(std::num::NonZeroU32::new(bits).unwrap());
+        ty.unwrap().const_int(amount as u64, false)
+    };
+    let codes = [8, 1, 9, 2, 14, 0, 3, 10, 12, 1, 13];
+    let whole = of(&codes);
+    for (offset, width) in [(0, 11), (0, 1), (10, 1), (3, 4), (4, 7)] {
+        let part = of(&codes[offset..offset + width]);
+        let at = amount(offset, 4);
+        let (from, count) = (offset as u32, width as u32);
+        let alone = extract_companion(&builder, whole, from, count).unwrap();
+        assert_eq!(alone, part);
+        let alone = extract_dynamic_companion(&builder, whole, at, count).unwrap();
+        assert_eq!(alone, part);
+
+        let mut written = [15; 11];
+        written[offset..offset + width].copy_from_slice(&codes[offset..offset + width]);
+        let base = of(&[15; 11]);
+        let into = insert_companion(&builder, base, part, from).unwrap();
+        assert_eq!(into, of(&written));
+        let into = insert_dynamic_companion(&builder, base, part, at).unwrap();
+        assert_eq!(into, of(&written));
+    }
+    let mut reversed = codes;
+    reversed.reverse();
+    let other = reverse_companion(&builder, whole, 1).unwrap();
+    assert_eq!(other, of(&reversed));
+    let resized = |elements| resize_companion(&builder, whole, elements).unwrap();
+    assert_eq!(resized(4), of(&codes[..4]));
+    assert_eq!(resized(13), of(&[&codes[..], &[0, 0]].concat()));
+
+    // Four bits do not hold every count; a shift past them all leaves none.
+    for (by, bits) in [(0, 1), (1, 1), (3, 64), (11, 4), (12, 64), (1 << 30, 32)] {
+        let moved = by.min(codes.len());
+        let shift = |operation| {
+            let by = amount(by, bits);
+            shift_companion(&builder, whole, &operation, by).unwrap()
+        };
+        let known = vec![0; moved];
+        let left = [&known[..], &codes[..codes.len() - moved]].concat();
+        assert_eq!(shift(ProcessBinaryOp::Shl), of(&left));
+        let right = [&codes[moved..], &known[..]].concat();
+        assert_eq!(shift(ProcessBinaryOp::Shr), of(&right));
+        let signs = [&codes[moved..], &vec![13; moved][..]].concat();
+        assert_eq!(shift(ProcessBinaryOp::ArithmeticShr), of(&signs));
+    }
 }

@@ -3,37 +3,55 @@
 use super::*;
 
 impl<'a> Lowering<'a> {
+    /// A constant bound to a vector parameter of `width` bits. It keeps that
+    /// width: as a bare number the body's `not x` complemented only the bits
+    /// the number needs.
+    fn constant_argument(
+        &self,
+        value: i64,
+        width: u32,
+        layout: Option<&SourceLayout>,
+        span: crate::diag::Span,
+    ) -> Val {
+        let value = const_of_width(value, width);
+        match layout.filter(|layout| layout.packed_width() == Some(width)) {
+            Some(layout) => self.bind_value_layout(Val::Scalar(value), layout.clone(), span),
+            None => {
+                let mut arena = self.source_values.borrow_mut();
+                Val::Scalar(arena.at_width(&value, width, span))
+            }
+        }
+    }
+
     /// The `impl From<source> for target` body: the impl's declared source,
     /// else its parameter's written type (`[Logic]` kept whole for an
     /// anonymous array's key); a type-parameter source (`impl<T> From<T>`,
     /// keyed `*`) after every exact one (#608). The one rule six copies
     /// spelled out.
-    pub(super) fn conversion_impl(&self, target: &str, source: &str) -> Option<&'a ast::FnDecl> {
-        let candidates = self.op_impls.get("From", target)?;
-        let declared = |function: &ast::FnDecl, argument: &Option<String>| {
-            argument.clone().or_else(|| {
-                let ty = function
-                    .params
-                    .iter()
-                    .find(|parameter| !parameter.is_self)?
-                    .ty
-                    .as_ref()?;
-                if source.ends_with("[]") {
-                    self.free_fns.trait_arg_key(ty)
-                } else {
-                    self.free_fns.type_head_key(ty)
-                }
-            })
-        };
+    pub(super) fn conversion_impl(
+        &self,
+        owner: ImplOwner,
+        source: &OperatorInput,
+    ) -> Option<&'a ast::FnDecl> {
+        let candidates = self.op_impls.get("From", owner)?;
         candidates
             .iter()
-            .find(|(function, argument)| declared(function, argument).as_deref() == Some(source))
+            .find(|(function, argument, _)| {
+                self.free_fns
+                    .declared_input(function, argument, owner)
+                    .is_some_and(|declared| declared.is(source))
+            })
             .or_else(|| {
                 candidates
                     .iter()
-                    .find(|(_, argument)| argument.as_deref() == Some("*"))
+                    .find(|(_, argument, _)| argument == &Some(OperatorInput::Any))
             })
-            .map(|(function, _)| *function)
+            .map(|(function, _, _)| *function)
+    }
+
+    /// The operator input an operand type is (an applied view is its view).
+    pub(super) fn operand_input(&self, (head, _): ImplOwner) -> OperatorInput {
+        self.free_fns.type_input(head)
     }
 
     /// `T(x)` on a named type: dispatch to `impl From<Source> for T`,
@@ -46,27 +64,26 @@ impl<'a> Lowering<'a> {
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
         let target = match callee {
-            ast::Expr::Path(p) => self
-                .free_fns
-                .enum_path_key(p)
-                .or_else(|| (p.segments.len() == 1).then(|| p.segments[0].text.clone()))?,
+            // The declaration the path resolves to (`F(n)` with `use F =
+            // a::Foo`, a kernel `integer(x)`), never its spelling.
+            ast::Expr::Path(p) => self.constructor_owner(p)?,
             _ => return None,
         };
         let arg = args.first()?;
-        if let Some(value) = self.lower_from_elements(&target, callee, args, env) {
+        if let Some(value) = self.lower_from_elements(target, callee, args, env) {
             return Some(value);
         }
-        let src = self.operand_type_name(arg);
-        let found = self.lower_from_inner(&target, arg, src.as_deref(), env);
+        let src = self.operand_type(arg);
+        let found = self.lower_from_inner(target, arg, src, env);
         // This is the last conversion strategy tried, so a `None` here is an
         // `Unknown` in the driver. Record it while the target, the source and
         // a span are all still in hand.
-        if found.is_none()
-            && (self.structs.contains_key(&target) || self.enum_variants.contains_key(&target))
-        {
-            self.bad_conversions
-                .borrow_mut()
-                .push((target, src.clone(), ast::expr_span(callee)));
+        if found.is_none() && (self.structure_of(target).is_some() || self.is_enum(target)) {
+            self.bad_conversions.borrow_mut().push((
+                self.type_key(target),
+                src.map(|src| self.type_key(src)),
+                ast::expr_span(callee),
+            ));
         }
         found
     }
@@ -75,7 +92,7 @@ impl<'a> Lowering<'a> {
     /// [Logic; 4]`): `impl From<[Logic]> for T`, as an ordinary call.
     pub(super) fn lower_from_elements(
         &self,
-        target: &str,
+        target: ImplOwner,
         callee: &ast::Expr,
         args: &[ast::Expr],
         env: &HashMap<String, Val>,
@@ -85,33 +102,37 @@ impl<'a> Lowering<'a> {
         };
         // The checker types an unsized conversion's argument as the target;
         // its layout still says it is an array of enum elements.
-        let key = self.anonymous_array_key(arg).or_else(|| {
-            match self.source_operand_layout(arg, env)?.kind {
+        let input = self.anonymous_array_input(arg).or_else(|| {
+            let layout = self.source_operand_layout(arg, env)?;
+            match &layout.kind {
                 LayoutKind::Array { element, .. } => match element.kind {
                     LayoutKind::Scalar {
-                        domain: crate::ir::ScalarDomain::Enum(name),
+                        domain: crate::ir::ScalarDomain::Enum(_),
+                        owner: Some(owner),
                         ..
-                    } => Some(format!("{}[]", self.free_fns.canonical_type_key(&name))),
+                    } => Some(OperatorInput::Array(owner)),
                     _ => None,
                 },
+                LayoutKind::Packed { family, .. } if family.is_empty() => {
+                    self.element_owner(&layout).map(OperatorInput::Array)
+                }
                 _ => None,
             }
         })?;
-        let f = self.conversion_impl(target, &key)?;
+        let f = self.conversion_impl(target, &input)?;
         self.inline_function(f, "from".to_string(), callee, args, env)
     }
 
-    /// An anonymous array argument's conversion key, its element's with `[]`,
-    /// as `From<[Logic]>` registers it.
-    pub(super) fn anonymous_array_key(&self, arg: &ast::Expr) -> Option<String> {
+    /// An anonymous array argument's conversion input, an array of its
+    /// element's type, as `From<[Logic]>` registers it.
+    pub(super) fn anonymous_array_input(&self, arg: &ast::Expr) -> Option<OperatorInput> {
         match self.expr_types.get(&ast::expr_span(arg)) {
             Some(crate::types::Ty::Array {
                 family: None, elem, ..
             }) => match elem.as_ref() {
-                crate::types::Ty::Named(definition, ..) => self
-                    .free_fns
-                    .nominal_type_key(*definition)
-                    .map(|key| format!("{key}[]")),
+                crate::types::Ty::Named(definition, ..) => Some(OperatorInput::Array(
+                    self.free_fns.impl_owner_of(*definition).0,
+                )),
                 _ => None,
             },
             _ => None,
@@ -119,7 +140,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// `float<32, 23>(1.5)`: a family's `From<Source>` impl, inlined with
-    /// `Self::left`/`'right`/`'high`/`'low`/`'length` describing the format being
+    /// `Self'left`/`'right`/`'high`/`'low`/`'length` describing the format being
     /// built. `None` when the family has no impl for the argument's type, and
     /// the conversion is the kernel's raw resize.
     pub(super) fn lower_family_from(
@@ -137,27 +158,33 @@ impl<'a> Lowering<'a> {
         let [arg] = args else {
             return None;
         };
-        let target = self
-            .free_fns
-            .struct_path_key(path)
-            .or_else(|| expr_path(base))?;
-        self.op_impls.get("From", &target)?;
+        let target = self.type_path_owner(path)?;
+        self.operator_impls("From", target)?;
         // The operand's own family first (`sfixed<16, 8>` resizing): the
         // checker records this conversion form's argument as a kernel integer.
-        let source = match self.anonymous_array_key(arg).or_else(|| {
-            self.operand_type_name(arg)
-                .filter(|family| family != "integer")
+        let source = match self.anonymous_array_input(arg).or_else(|| {
+            self.operand_type(arg)
+                .filter(|family| !self.is_kernel(Some(*family), "integer"))
+                .map(|family| self.operand_input(family))
         }) {
             Some(family) => family,
-            None => match self.expr_types.get(&ast::expr_span(arg)) {
-                Some(crate::types::Ty::Real) => "real".to_string(),
-                _ if self.is_real_expr(&self.lower_scalar_env(arg, env)) => "real".to_string(),
-                _ => "integer".to_string(),
-            },
+            None => {
+                let kernel = match self.expr_types.get(&ast::expr_span(arg)) {
+                    Some(crate::types::Ty::Real) => "real",
+                    _ if self.is_real_expr(&self.lower_scalar_env(arg, env)) => "real",
+                    _ => "integer",
+                };
+                self.free_fns.kernel_input(kernel)?
+            }
         };
-        if let (Some(_target_std), Some(source_std)) = (
-            super::source_processes::std_integer_vector_family(&target),
-            super::source_processes::std_integer_vector_family(&source),
+        let signedness =
+            |id: DefId| super::source_processes::integer_word_signedness(id, &self.free_fns);
+        if let (Some(_), Some(source_signed)) = (
+            signedness(target.0),
+            match source {
+                OperatorInput::Type(id) => signedness(id),
+                _ => None,
+            },
         ) {
             let (left, right) = match index.as_ref() {
                 ast::Expr::Range { lo, hi, .. } => (
@@ -174,30 +201,38 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 })
                 .unwrap_or_else(|| self.ast_width(arg));
-            if target_width > 64 && source_width > 0 {
+            // A signed widening is std's `From<signed> for signed`, whose
+            // element writes carry each element's metavalue into the fill.
+            let sign_fill = source_signed && target_width > source_width;
+            if target_width > 64 && source_width > 0 && !sign_fill {
                 return self.lower_wide_packed_resize(
                     arg,
                     env,
-                    source_std == "signed",
-                    source_width,
                     target_width,
-                    &target,
+                    target,
                     left,
                     right,
                     ast::expr_span(callee),
                 );
             }
         }
-        let f = self.conversion_impl(&target, &source)?;
+        let f = self.conversion_impl(target, &source)?;
         // A vector built from an anonymous array's elements is an ordinary
         // call: the format inliner binds only packed arguments.
-        if source.ends_with("[]") {
+        if matches!(source, OperatorInput::Array(_)) {
             return match self.inline_function(f, "from".to_string(), callee, args, env)? {
                 Val::Scalar(value) => Some(value),
                 _ => None,
             };
         }
-        self.inline_in_format(f, index, callee, args, env)
+        self.inline_in_format(
+            f,
+            self.free_fns.type_path_id(path),
+            index,
+            callee,
+            args,
+            env,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -205,10 +240,8 @@ impl<'a> Lowering<'a> {
         &self,
         arg: &ast::Expr,
         env: &HashMap<String, Val>,
-        source_signed: bool,
-        source_width: u32,
         target_width: u32,
-        target: &str,
+        target: ImplOwner,
         left: i64,
         right: i64,
         span: crate::diag::Span,
@@ -222,9 +255,10 @@ impl<'a> Lowering<'a> {
                 _ => None,
             })
             .unwrap_or(crate::types::Ty::Error);
+        let family = self.family_of(target);
         let target_type = Some(crate::types::Ty::Array {
             elem: Box::new(elem),
-            family: Some(target.to_string()),
+            family,
             len: target_width,
             low: left.min(right),
         });
@@ -232,55 +266,19 @@ impl<'a> Lowering<'a> {
             span,
             kind: LayoutKind::Packed {
                 width: target_width,
-                family: target.to_string(),
+                field: 1,
+                family: self.type_key(target),
+                owner: family,
+                signed: family.is_some_and(|family| self.family_signed(family)),
                 range: Some(LayoutRange { left, right }),
-                element_enum: self.array_element_enum(target),
+                element: None,
+                element_enum: family.and_then(|family| self.family_element_enum(family)),
+                element_owner: family.and_then(|family| self.free_fns.family_element_enum(family)),
             },
         });
         let mut source_values = self.source_values.borrow_mut();
         let operand = source_values.append(&v, span, None);
-        let final_kind = if source_signed && target_width > source_width {
-            let resized = source_values.push_node(
-                ProcessValue {
-                    span,
-                    ty: None,
-                    bit_width: Some(target_width),
-                    kind: ProcessValueKind::RawResize { operand },
-                },
-                None,
-            );
-            let sign = source_values.push_node(
-                ProcessValue {
-                    span,
-                    ty: None,
-                    bit_width: Some(target_width),
-                    kind: ProcessValueKind::Number(ProcessNumber::Integer(
-                        super::source_processes::single_bit_words(source_width - 1),
-                    )),
-                },
-                None,
-            );
-            let flipped = source_values.push_node(
-                ProcessValue {
-                    span,
-                    ty: None,
-                    bit_width: Some(target_width),
-                    kind: ProcessValueKind::Binary {
-                        operation: ProcessBinaryOp::Xor,
-                        left: resized,
-                        right: sign,
-                    },
-                },
-                None,
-            );
-            ProcessValueKind::Binary {
-                operation: ProcessBinaryOp::Sub,
-                left: flipped,
-                right: sign,
-            }
-        } else {
-            ProcessValueKind::RawResize { operand }
-        };
+        let final_kind = ProcessValueKind::RawResize { operand };
         let final_id = source_values.push_node(
             ProcessValue {
                 span,
@@ -293,14 +291,15 @@ impl<'a> Lowering<'a> {
         Some(source_values.reference(final_id))
     }
 
-    /// Inline `f` with `Self::left`/`'right`/`'high`/`'low`/`'length`
+    /// Inline `f` with `Self'left`/`'right`/`'high`/`'low`/`'length`
     /// describing the format `index` gives, each parameter bound to its
-    /// argument with that argument's own format (`value::low`): a `From`
+    /// argument with that argument's own format (`value'low`): a `From`
     /// conversion to the format, or an associated call on it
     /// (`ufixed<6, 2>::resize(x, ..)`).
     pub(super) fn inline_in_format(
         &self,
         f: &ast::FnDecl,
+        family: Option<DefId>,
         index: &ast::Expr,
         callee: &ast::Expr,
         args: &[ast::Expr],
@@ -318,7 +317,7 @@ impl<'a> Lowering<'a> {
         // Each bound as the source `0 - 4` would lower: a negative one is a
         // signed subtraction, which every width rule downstream reads as a
         // small kernel integer. Its 64-bit pattern instead read as a huge
-        // unsigned number, and `1 << (0 - Self::low)` lost its bits.
+        // unsigned number, and `1 << (0 - Self'low)` lost its bits.
         let bound = |value: i64| {
             if value < 0 {
                 self.source_binary(
@@ -352,27 +351,12 @@ impl<'a> Lowering<'a> {
         if params.len() != args.len() {
             return None;
         }
-        let family = match callee {
-            ast::Expr::Index { base, .. } => match base.as_ref() {
-                ast::Expr::Path(path) => self
-                    .free_fns
-                    .struct_path_key(path)
-                    .or_else(|| expr_path(base)),
-                _ => expr_path(base),
-            },
-            ast::Expr::Path(path) => path
-                .segments
-                .len()
-                .checked_sub(2)
-                .map(|owner| path.segments[owner].text.clone()),
-            _ => None,
+        // A result of the format's own type: of `family` when it is known,
+        // else a written `Self`.
+        let in_format = match family {
+            Some(family) => self.free_fns.returns_owner(f, family),
+            None => self.free_fns.returns_self(f),
         };
-        let in_format = f.ret.as_ref().and_then(type_head_name).is_some_and(|head| {
-            head == "Self"
-                || family
-                    .as_deref()
-                    .is_some_and(|family| family.rsplit("::").next() == Some(head))
-        });
         let inspection = super::source_bindings::SourceCallInspection {
             parameters: params
                 .iter()
@@ -382,14 +366,22 @@ impl<'a> Lowering<'a> {
                         .map(|layout| (param.text.clone(), layout))
                 })
                 .collect(),
-            result: family.as_ref().filter(|_| in_format).and_then(|target| {
+            result: family.filter(|_| in_format).and_then(|family| {
                 Some(SourceLayout {
                     span: ast::expr_span(callee),
                     kind: LayoutKind::Packed {
                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
-                        family: target.clone(),
+                        field: 1,
+                        family: self.free_fns.nominal_type_key(family)?,
+                        owner: Some(family),
+                        signed: super::source_processes::integer_word_signedness(
+                            family,
+                            &self.free_fns,
+                        ) == Some(true),
                         range: Some(LayoutRange { left, right }),
-                        element_enum: self.array_element_enum(target),
+                        element: None,
+                        element_enum: self.family_element_enum(family),
+                        element_owner: self.free_fns.family_element_enum(family),
                     },
                 })
             }),
@@ -400,13 +392,13 @@ impl<'a> Lowering<'a> {
                 param.text.clone(),
                 self.bind_source_value(self.lower_val_env(arg, env), ast::expr_span(arg), None),
             );
-            // A resize reads the source format too: `value::low`, and its
+            // A resize reads the source format too: `value'low`, and its
             // width travels to the calls in the body (`word(value)`).
             self.bind_range_attrs(&mut fenv, &param.text, arg, env);
             let width = self.ast_width(arg);
             fenv.insert(
                 format!("{}::length", param.text),
-                Val::Scalar(Expr::Const(width as u64)),
+                Val::Scalar(Expr::Const(self.argument_length(arg, env, width))),
             );
             saved_widths.push((
                 param.text.clone(),
@@ -416,7 +408,7 @@ impl<'a> Lowering<'a> {
             ));
         }
         let shapes = self.source_shape_scope(
-            HashMap::new(),
+            inspection.parameters.clone(),
             f.ret
                 .as_ref()
                 .map(|ty| self.source_layout(ty, &self.cur_env)),
@@ -441,10 +433,9 @@ impl<'a> Lowering<'a> {
         }
         let length = u32::try_from(left.abs_diff(right) + 1).ok()?;
         match out? {
-            Val::Scalar(value) if length < 64 => {
+            Val::Scalar(value) => {
                 Some(self.source_slice(&value, length - 1, 0, ast::expr_span(callee)))
             }
-            Val::Scalar(value) => Some(value),
             _ => None,
         }
     }
@@ -468,7 +459,8 @@ impl<'a> Lowering<'a> {
             return None;
         };
         let f = self.free_fns.get(callee)?;
-        self.inline_in_format(f, index, callee, args, env)
+        let family = self.free_fns.type_head_id(qualifier);
+        self.inline_in_format(f, family, index, callee, args, env)
     }
 
     /// A call qualified by an applied generic type (`Config<100>::f()`).
@@ -576,23 +568,22 @@ impl<'a> Lowering<'a> {
     /// Inline a `From` conversion's body for the target type.
     pub(super) fn lower_from_inner(
         &self,
-        target: &str,
+        target: ImplOwner,
         arg: &ast::Expr,
-        src: Option<&str>,
+        src: Option<ImplOwner>,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
-        let src = src.map(str::to_string);
         // No explicit `impl From<src> for target`: try a derivation-total
         // conversion (spec: T(x) is auto for total derivations).
-        let Some(fns) = self.op_impls.get("From", target) else {
-            return self.derived_conversion(target, src.as_deref(), arg, env);
+        let Some(fns) = self.operator_impls("From", target) else {
+            return self.derived_conversion(target, src, arg, env);
         };
-        let chosen = match &src {
-            Some(sty) => self.conversion_impl(target, sty),
+        let chosen = match src {
+            Some(sty) => self.conversion_impl(target, &self.operand_input(sty)),
             None => (fns.len() == 1).then(|| fns[0].0),
         };
         let Some(f) = chosen else {
-            return self.derived_conversion(target, src.as_deref(), arg, env);
+            return self.derived_conversion(target, src, arg, env);
         };
         f.body.as_ref()?;
         let mut inspection = super::source_bindings::SourceCallInspection {
@@ -612,7 +603,11 @@ impl<'a> Lowering<'a> {
                 );
                 fenv.insert(
                     format!("{}::length", n.text),
-                    Val::Scalar(Expr::Const(self.ast_width(arg) as u64)),
+                    Val::Scalar(Expr::Const(self.argument_length(
+                        arg,
+                        env,
+                        self.ast_width(arg),
+                    ))),
                 );
             }
         }
@@ -629,14 +624,14 @@ impl<'a> Lowering<'a> {
     /// default of a named type, the explicit spelling of the value an
     /// uninitialized signal already powers on to (§3.29), and the zero-argument
     /// member of the same `T(...)` family whose one-argument form `T(x)` is the
-    /// conversion of §3.28. An enum yields its `impl Default` value or its
-    /// first variant (`T'LEFT`), as a signal of it starts (#703); a numeric /
-    /// vector / `Char` / `real` / kernel `integer` yields `0`; a struct
-    /// yields its fields defaulted the same way.
+    /// conversion of §3.28. An enum uses its declared default or first variant; a
+    /// numeric / vector / `Char` / `real` / kernel `integer` yields `0`; a
+    /// struct yields its fields defaulted the same way. A declared constructor
+    /// goes through source function dispatch instead of this derived default.
     /// (An array `[T; N]()` of a composite defaults through its per-element signal
     /// inits, not an expression value.)
     pub(super) fn lower_new(&self, callee: &ast::Expr, args: &[ast::Expr]) -> Option<Val> {
-        if !args.is_empty() {
+        if !args.is_empty() || self.free_fns.get(callee).is_some() {
             return None;
         }
         // A `new`/`default` the type declares is that function (#361).
@@ -645,25 +640,34 @@ impl<'a> Lowering<'a> {
         }
         // The head type name — a bare `T` or the family of a sized `[T; N]` (the
         // width is irrelevant to a zero default).
-        let name = match callee {
-            ast::Expr::Path(p) => self
-                .free_fns
-                .type_owner_key(p)
-                .or_else(|| (p.segments.len() == 1).then(|| p.segments[0].text.clone()))?,
+        let owner = match callee {
+            ast::Expr::Path(p) => self.constructor_owner(p)?,
             ast::Expr::Index { base, .. } => match base.as_ref() {
-                ast::Expr::Path(p) if p.segments.len() == 1 => p.segments[0].text.clone(),
+                ast::Expr::Path(p) => self.type_path_owner(p)?,
                 _ => return None,
             },
             _ => return None,
         };
-        if let Some(&d) = self.new_defaults.get(&name) {
-            return Some(Val::Scalar(Expr::Const(d)));
+        let enum_owner = self
+            .free_fns
+            .constant_source()
+            .default_target(callee, &[])
+            .and_then(|ty| self.free_fns.declarations().scalar_type_id(&ty))
+            .or_else(|| match callee {
+                // Retain the legacy enum::new constructor's original owner.
+                ast::Expr::Path(path) => self.free_fns.enum_owner_id(path),
+                _ => None,
+            });
+        if let Some(value) = enum_owner.and_then(|owner| self.source_type_default(owner)) {
+            return Some(Val::Scalar(Expr::Const(value)));
         }
-        if let Some(fields) = self.struct_default_leaves(&name, "") {
+        if let Some(fields) = self.struct_default_leaves(owner.0, "") {
             return Some(Val::Fields(fields));
         }
-        (self.array_families.contains(&name)
-            || matches!(name.as_str(), "integer" | "Char" | "real"))
+        (self.is_family(owner)
+            || ["integer", "Char", "real"]
+                .iter()
+                .any(|kernel| self.is_kernel(Some(owner), kernel)))
         .then_some(Val::Scalar(Expr::Const(0)))
     }
 
@@ -673,10 +677,10 @@ impl<'a> Lowering<'a> {
     /// scalar newtype like `struct unsigned : [Logic]`, which has no fields).
     pub(super) fn struct_default_leaves(
         &self,
-        sname: &str,
+        owner: DefId,
         prefix: &str,
     ) -> Option<Vec<(String, Expr)>> {
-        let fields = self.raw_struct_fields(sname).filter(|f| !f.is_empty())?;
+        let fields = self.raw_struct_fields_of(owner).filter(|f| !f.is_empty())?;
         let mut out = Vec::new();
         for (fname, fty) in fields {
             let path = if prefix.is_empty() {
@@ -684,21 +688,16 @@ impl<'a> Lowering<'a> {
             } else {
                 format!("{prefix}.{fname}")
             };
-            if let ast::Type::Path(enum_path) = &fty {
-                if let Some(enum_key) = self.free_fns.enum_path_key(enum_path) {
-                    if let Some(&d) = self.new_defaults.get(&enum_key) {
-                        out.push((path, Expr::Const(d)));
-                        continue;
-                    }
-                }
+            if let Some(value) = self
+                .source_default_owner(&fty)
+                .and_then(|owner| self.source_type_default(owner))
+            {
+                out.push((path, Expr::Const(value)));
+                continue;
             }
-            if let Some(h) = self.free_fns.type_head_key(&fty) {
-                if let Some(nested) = self.struct_default_leaves(&h, &path) {
+            if let Some(h) = self.free_fns.type_head_id(&fty) {
+                if let Some(nested) = self.struct_default_leaves(h, &path) {
                     out.extend(nested);
-                    continue;
-                }
-                if let Some(&d) = self.new_defaults.get(&h) {
-                    out.push((path, Expr::Const(d)));
                     continue;
                 }
             }
@@ -740,11 +739,11 @@ impl<'a> Lowering<'a> {
         arg: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Expr> {
-        let family = self.operand_type_name(arg)?;
-        let function = self.conversion_impl(target, &family)?;
+        let family = self.operand_type(arg)?;
+        let function = self.conversion_impl(self.kernel(target)?, &self.operand_input(family))?;
         match self.inline_function(
             function,
-            format!("{target}({family})"),
+            format!("{target}({})", self.type_key(family)),
             site,
             std::slice::from_ref(arg),
             env,
@@ -843,7 +842,7 @@ impl<'a> Lowering<'a> {
             let integer_ret = is_type(&f.ret, "integer");
             let c_scalar = |t: &Option<ast::Type>| {
                 crate::ir::CScalar::of(t.as_ref()?, self.resolved, |path| {
-                    self.aliases.get(&self.free_fns.type_alias_path_key(path)?)
+                    self.alias_target(path).map(|(_, target)| target)
                 })
             };
             let c_arguments = f
@@ -886,21 +885,9 @@ impl<'a> Lowering<'a> {
             );
             return Some(Val::Scalar(arena.reference(value)));
         }
-        // Constant arguments: run the body statically.
-        let consts: Option<Vec<i64>> = args
-            .iter()
-            .map(|a| eval_const_fns(a, &self.cur_env, &self.free_fns, 0))
-            .collect();
-        if let Some(cs) = consts {
-            let mut fenv = self.cur_env.clone();
-            for (p, v) in f.params.iter().filter(|p| !p.is_self).zip(cs) {
-                if let Some(n) = &p.name {
-                    fenv.insert(n.text.clone(), v);
-                }
-            }
-            if let Some(v) = eval_const_stmts(&f.body.as_ref()?.stmts, &fenv, &self.free_fns, 0) {
-                return Some(Val::Scalar(Expr::Const(v as u64)));
-            }
+        // Keep typed arguments and resolved call frames until the result's ABI projection.
+        if let Some(v) = eval_call_fns(callee, args, &self.cur_env, &self.free_fns, 0) {
+            return Some(Val::Scalar(Expr::Const(v as u64)));
         }
         // `fn widen<W: integer>(x: unsigned<W>) -> unsigned<W + 4>`: a generic
         // integer is the length of the argument whose type it sizes. The body
@@ -925,7 +912,7 @@ impl<'a> Lowering<'a> {
         let mut fenv: HashMap<String, Val> = HashMap::new();
         let mut shapes = HashMap::new();
         // Saved param-family bindings to restore after this inline (nesting).
-        let mut saved: Vec<(String, Option<String>)> = Vec::new();
+        let mut saved: Vec<(String, Option<ImplOwner>)> = Vec::new();
         let mut saved_widths: Vec<(String, Option<u32>)> = Vec::new();
         // Names this inline added to `param_integers`, removed on the way out
         // so a nested or later inline does not inherit them.
@@ -945,37 +932,49 @@ impl<'a> Lowering<'a> {
                 if let Some(layout) = layout {
                     shapes.insert(n.text.clone(), layout);
                 }
+                // A literal argument (`f(165)`, `f(0 - 3)`) is as wide as the
+                // parameter it fills, not its minimal width (`7` alone is
+                // three bits).
+                let literal = self
+                    .eval_const(a, &self.cur_env)
+                    .filter(|_| self.is_kernel(self.operand_type(a), "integer"));
+                let layout = literal
+                    .and(p.ty.as_ref())
+                    .map(|ty| self.source_layout(ty, &self.cur_env));
+                let literal_width = layout
+                    .as_ref()
+                    .and_then(|layout| u32::try_from(layout.bit_width()?).ok())
+                    .filter(|width| *width > 0);
+                // An integer is the word of a vector of whole bits; one with
+                // a binary point is built as its value (3 is 3.0).
+                let literal_vector = literal.zip(literal_width).filter(|_| {
+                    layout.as_ref().is_some_and(|layout| {
+                        matches!(layout.kind, LayoutKind::Packed { .. })
+                            && layout
+                                .index_range()
+                                .is_none_or(|range| range.left.min(range.right) == 0)
+                    })
+                });
+                let literal = literal.is_some();
                 let value = match argument {
-                    Val::Scalar(v) => Val::Scalar(
-                        self.resolve_char_literal(p.ty.as_ref().and_then(type_head_name), v),
-                    ),
+                    // ...and its value is cut to it: `not x` of a `0 - 3` held
+                    // in three bits complemented three.
+                    Val::Scalar(_) if literal_vector.is_some() => {
+                        let (value, width) = literal_vector.expect("checked by the guard");
+                        self.constant_argument(value, width, layout.as_ref(), ast::expr_span(a))
+                    }
+                    Val::Scalar(v) => Val::Scalar(self.resolve_char_literal(
+                        p.ty.as_ref().and_then(|ty| self.written_type(ty, None)),
+                        v,
+                    )),
                     other => other,
                 };
                 fenv.insert(
                     n.text.clone(),
                     self.bind_source_value(value, ast::expr_span(a), None),
                 );
-                // A literal argument (`f(165)`, `f(0 - 3)`) is as wide as the
-                // parameter it fills, not its minimal width (`7` alone is
-                // three bits).
-                let literal = self.operand_type_name(a).as_deref() == Some("integer")
-                    && self.eval_const(a, &self.cur_env).is_some();
-                let literal_width = literal
-                    .then(|| {
-                        p.ty.as_ref()
-                            .and_then(|ty| self.source_layout(ty, &self.cur_env).bit_width())
-                            .and_then(|width| u32::try_from(width).ok())
-                    })
-                    .flatten()
-                    .filter(|width| *width > 0);
-                // An array's length is its element count; `ast_width` is
-                // one element's width (`v::length` sized a local `1`).
-                let length = match self.source_operand_layout(a, env).map(|layout| layout.kind) {
-                    Some(LayoutKind::Array {
-                        range: Some(range), ..
-                    }) => range.len().unwrap_or(0),
-                    _ => u64::from(literal_width.unwrap_or_else(|| self.ast_width(a))),
-                };
+                let width = literal_width.unwrap_or_else(|| self.ast_width(a));
+                let length = self.argument_length(a, env, width);
                 fenv.insert(
                     format!("{}::length", n.text),
                     Val::Scalar(Expr::Const(length)),
@@ -985,15 +984,24 @@ impl<'a> Lowering<'a> {
                 // operators on the caller's concrete type.
                 // A literal argument (`'1'`, `"01--"`) has no family of its
                 // own: the parameter's declared type names it.
+                // The function's own binder, by identity, not its spelling.
+                let generic_parameter =
+                    p.ty.as_ref()
+                        .and_then(|ty| type_def_id(ty, self.resolved))
+                        .is_some_and(|binder| {
+                            f.generics
+                                .params
+                                .iter()
+                                .any(|g| self.resolved.declared(g.name.span) == Some(binder))
+                        });
                 let declared =
                     p.ty.as_ref()
-                        .and_then(type_head_name)
-                        .filter(|head| !f.generics.params.iter().any(|g| g.name.text == *head))
-                        .map(str::to_owned);
+                        .filter(|_| !generic_parameter)
+                        .and_then(|ty| self.written_type(ty, None));
                 // ...and a bare integer for a vector parameter is that vector:
                 // read as `integer`, `b nand 7` in `f(165)` found no impl and
                 // the call lowered to nothing.
-                let family = match (self.operand_type_name(a), declared) {
+                let family = match (self.operand_type(a), declared) {
                     (Some(_), Some(declared)) if literal => Some(declared),
                     (argument, declared) => argument.or(declared),
                 };
@@ -1005,25 +1013,19 @@ impl<'a> Lowering<'a> {
                 // signed, which its recorded types cannot say — and so does a
                 // generic one bound to a kernel integer (`abs(n)` for
                 // `fn abs<T>(v: T)`).
-                let generic = p.ty.as_ref().and_then(type_head_name).is_some_and(|name| {
-                    f.generics
-                        .params
-                        .iter()
-                        .any(|param| param.name.text == name)
-                });
                 let integer_argument = self.declares_kernel_integer(a)
                     || matches!(
                         self.expr_types.get(&ast::expr_span(a)),
                         Some(crate::types::Ty::Integer)
                     );
-                if (p.ty.as_ref().and_then(type_head_name) == Some("integer")
-                    || (generic && integer_argument))
+                if (self.written_is_kernel(p.ty.as_ref(), "integer")
+                    || (generic_parameter && integer_argument))
                     && self.param_integers.borrow_mut().insert(n.text.clone())
                 {
                     added_integers.push(n.text.clone());
                 }
                 // The width travels with the family: a nested inline (e.g.
-                // `signed`'s Ord inside this body) reads `self::length` off the
+                // `signed`'s Ord inside this body) reads `self'length` off the
                 // parameter, and without this it saw none.
                 let w = literal_width.unwrap_or_else(|| self.ast_width(a));
                 if w > 0 {
@@ -1078,24 +1080,26 @@ impl<'a> Lowering<'a> {
         ret: &ast::Type,
         span: crate::diag::Span,
     ) -> Expr {
-        if type_head_name(ret).is_some_and(|h| matches!(h, "real" | "integer")) {
+        if self.type_resolves_to(ret, "real") || self.type_resolves_to(ret, "integer") {
             return v;
         }
-        let w = type_width(
-            ret,
-            &self.cur_env,
-            &self.free_fns,
-            &self.structs,
-            &self.const_ranges,
-        );
+        let w = self.declared_width(ret);
         if w == 0 || w == 64 {
             return v;
         }
-        if w < 64 {
-            self.source_binary(BinOp::And, &v, &Expr::Const((1u64 << w) - 1), span)
-        } else {
-            self.source_slice(&v, w - 1, 0, span)
-        }
+        // A slice, never `and` with a mask: that is a logic operation on
+        // every element, so `'Z'`, `'W'` and `'-'` came back `'X'`, `'H'` as
+        // `'1'` and `'L'` as `'0'`, and each return built a companion table.
+        self.source_slice(&v, w - 1, 0, span)
+    }
+
+    /// The implementations of operator or hook `name` for an owner.
+    pub(super) fn operator_impls(
+        &self,
+        name: &str,
+        owner: ImplOwner,
+    ) -> Option<&super::super::OperatorCandidates<'a>> {
+        self.op_impls.get(name, owner)
     }
 
     /// Find a method `name` on type `ty`: an inherent-impl method
@@ -1104,11 +1108,11 @@ impl<'a> Lowering<'a> {
     /// trait+type). Inherent impls win; first match otherwise.
     pub(super) fn find_method(
         &self,
-        ty: &str,
+        owner: ImplOwner,
         name: &str,
-        input: Option<&str>,
+        input: Option<ImplOwner>,
     ) -> Option<&'a ast::FnDecl> {
-        if let Some(impls) = self.inherent_impls.get(ty) {
+        if let Some(impls) = self.inherent_impls.get(&owner) {
             for im in impls {
                 for it in &im.items {
                     if let ast::ImplItem::Fn(f) = it {
@@ -1121,29 +1125,34 @@ impl<'a> Lowering<'a> {
         }
         // A port through a view (`rx: Stream Sink`) is typed `Sink@Stream`,
         // while `impl Sink` is keyed by the view alone (#897).
-        if let Some((view, _)) = ty.split_once('@') {
-            if let Some(f) = self.find_method(view, name, input) {
+        if let (view, Some(_)) = owner {
+            if let Some(f) = self.find_method((view, None), name, input) {
                 return Some(f);
             }
         }
+        let input = input.map(|input| self.operand_input(input));
+        let integer = self.free_fns.kernel_input("integer");
         if let Some(f) = self
             .op_impls
             .iter()
-            .filter(|(_, owner, _)| *owner == ty)
+            .filter(|(_, candidate, _)| *candidate == owner)
             .flat_map(|(_, _, fns)| fns.iter())
-            .find(|(f, rhs)| {
+            .find(|(f, rhs, _)| {
                 // An integer literal argument adopts the owner type, as an
                 // operator's right operand does (`x < 0` on `signed`).
-                // `*` is an impl's own type parameter (`impl<T> Eq<T> for
+                // `Any` is an impl's own type parameter (`impl<T> Eq<T> for
                 // Box<T>`), which takes any operand, as operators do (#777).
                 f.name.text == name
-                    && input.is_none_or(|input| {
-                        rhs.as_deref().is_none_or(|rhs| {
-                            rhs == input || rhs == "*" || (input == "integer" && rhs == ty)
+                    && input.as_ref().is_none_or(|input| {
+                        rhs.as_ref().is_none_or(|rhs| {
+                            rhs.is(input)
+                                || *rhs == OperatorInput::Any
+                                || (Some(input) == integer.as_ref()
+                                    && *rhs == OperatorInput::Type(owner.0))
                         })
                     })
             })
-            .map(|(f, _)| *f)
+            .map(|(f, _, _)| *f)
         {
             return Some(f);
         }
@@ -1151,11 +1160,33 @@ impl<'a> Lowering<'a> {
         // implements. The impl's own methods are found above, so an override
         // always wins; this only supplies what the impl omitted.
         self.implemented_traits
-            .get(ty)?
+            .get(&owner)?
             .iter()
-            .filter_map(|tr| self.trait_decls.get(tr.as_str()))
+            .filter_map(|tr| self.free_fns.declarations().trait_decl(*tr))
             .flat_map(|t| t.items.iter())
             .find(|f| f.name.text == name && f.body.is_some())
+    }
+
+    /// Whether trait method `f` takes an operand of its owner `ty`'s own type,
+    /// as `impl Eq<unsigned> for unsigned` does. A method the impl leaves to
+    /// the trait (`ne`) writes the trait's `Rhs`, which the impl's own methods
+    /// are recorded with.
+    fn operand_is_own_type(&self, f: &ast::FnDecl, ty: ImplOwner) -> bool {
+        let own = self.operand_input(ty);
+        let provides = |im: &ast::ImplDecl| {
+            (im.trait_.as_ref())
+                .and_then(|path| self.resolved.resolved(path.span))
+                .and_then(|id| self.free_fns.declarations().trait_decl(id))
+                .is_some_and(|tr| tr.items.iter().any(|item| std::ptr::eq(item, f)))
+        };
+        self.op_impls
+            .iter()
+            .filter(|(_, owner, _)| *owner == ty)
+            .flat_map(|(_, _, fns)| fns.iter())
+            .any(|(method, rhs, im)| {
+                rhs.as_ref().is_some_and(|rhs| rhs.is(&own))
+                    && (std::ptr::eq(*method, f) || provides(im))
+            })
     }
 
     /// The argument whose type a generic function's result takes: for
@@ -1213,20 +1244,23 @@ impl<'a> Lowering<'a> {
         let ast::Expr::Field { base, field, .. } = callee else {
             return None;
         };
-        let ty = self.operand_type_name(base)?;
+        let ty = self.operand_type(base)?;
         let input = args.first().and_then(|arg| match arg {
-            ast::Expr::Construct { ty: Some(ty), .. } if type_head_name(ty) == Some("Range") => {
-                Some("Range".to_string())
-            }
             // A literal takes its type from the parameter, as on assignment,
             // so it names no impl: `v.matches("01--")`, `l.matches('1')`.
             ast::Expr::StrLit { .. } | ast::Expr::BitStrLit { .. } | ast::Expr::CharLit { .. } => {
                 None
             }
-            _ => self.operand_type_name(arg),
+            _ => self.operand_type(arg),
         });
-        let f = self.find_method(&ty, &field.text, input.as_deref())?;
-        self.inline_method(f, &ty, &field.text, callee, base, args, env, result)
+        let selected = self
+            .specialized_calls
+            .and_then(|calls| calls.get(&ast::expr_span(callee)));
+        let f = match selected {
+            Some(id) => self.free_fns.impl_method(*id),
+            None => self.find_method(ty, &field.text, input),
+        }?;
+        self.inline_method(f, Some(ty), &field.text, callee, base, args, env, result)
     }
 
     /// Inline method `f` on the receiver `base`, called as `callee`: what
@@ -1236,7 +1270,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn inline_method(
         &self,
         f: &ast::FnDecl,
-        ty: &str,
+        owner: Option<ImplOwner>,
         method: &str,
         callee: &ast::Expr,
         base: &ast::Expr,
@@ -1244,30 +1278,36 @@ impl<'a> Lowering<'a> {
         env: &HashMap<String, Val>,
         result: Option<SourceLayout>,
     ) -> Option<Val> {
-        let ty = ty.to_string();
         f.body.as_ref()?;
         let is_op_method = self
             .op_impls
             .iter()
-            .filter(|(_, owner, _)| *owner == ty)
+            .filter(|(_, candidate, _)| Some(*candidate) == owner)
             .flat_map(|(_, _, fns)| fns.iter())
-            .any(|(op_fn, _)| std::ptr::eq(*op_fn, f));
-        // A generic impl's method with its parameters written in.
-        let instance = self.impl_instance(f, base, args);
+            .any(|(op_fn, _, _)| std::ptr::eq(*op_fn, f));
+        let takes_own = owner.is_some_and(|owner| self.operand_is_own_type(f, owner));
+        let instance = self.hardware_impl_instance(f, base, args);
+        let written = self.inline_written_parameters(f, instance.as_ref(), base, args);
         let f = instance.as_ref().unwrap_or(f);
         let max_depth = if is_op_method { 20 } else { 16 };
         if self.inline_depth.get() > max_depth {
             if self.depth_exceeded.borrow().is_empty() {
-                self.depth_exceeded
-                    .borrow_mut()
-                    .push((format!("{ty}.{method}"), ast::expr_span(callee)));
+                self.depth_exceeded.borrow_mut().push((
+                    format!(
+                        "{}.{method}",
+                        owner.map_or_else(|| "<array>".to_owned(), |ty| self.type_key(ty))
+                    ),
+                    ast::expr_span(callee),
+                ));
             }
             return None;
         }
         self.inline_depth.set(self.inline_depth.get() + 1);
-        // Bind `self` to the receiver's signal so a `self::event`/`self::old`
+        // Bind `self` to the receiver's signal so a `self'event`/`self'old`
         // sysattr in the body (the std `ClockLike` edge methods) resolves to it.
+        let part = self.packed_part(base);
         let saved_self = self.self_signal.replace(self.base_signal(base));
+        let saved_part = self.self_part.replace(part);
         let mut fenv: HashMap<String, Val> = HashMap::new();
         let mut shapes = HashMap::new();
         if let Some(layout) = self.source_operand_layout(base, env) {
@@ -1279,19 +1319,23 @@ impl<'a> Lowering<'a> {
         );
         fenv.insert(
             "self::length".to_string(),
-            Val::Scalar(Expr::Const(self.ast_width(base) as u64)),
+            Val::Scalar(Expr::Const(self.argument_length(
+                base,
+                env,
+                self.ast_width(base),
+            ))),
         );
         self.bind_range_attrs(&mut fenv, "self", base, env);
         // Family bindings to restore after the inline (nesting-safe).
-        let mut saved: Vec<(String, Option<String>)> = Vec::new();
+        let mut saved: Vec<(String, Option<ImplOwner>)> = Vec::new();
         let mut saved_widths: Vec<(String, Option<u32>)> = Vec::new();
         // Names this inline added to `param_integers`, removed on the way out
         // so a nested or later inline does not inherit them.
         let mut added_integers: Vec<String> = Vec::new();
-        let self_prev = self
-            .param_types
-            .borrow_mut()
-            .insert("self".to_string(), ty.clone());
+        let self_prev = match owner {
+            Some(ty) => self.param_types.borrow_mut().insert("self".to_string(), ty),
+            None => self.param_types.borrow_mut().remove("self"),
+        };
         saved.push(("self".to_string(), self_prev));
         let receiver_width = self.ast_width(base);
         for (p, a) in f.params.iter().filter(|p| !p.is_self).zip(args) {
@@ -1329,46 +1373,43 @@ impl<'a> Lowering<'a> {
                     // it: `(a + 0) == (0 - 5)` compared 0xFB with all of the
                     // kernel word's ones.
                     Val::Scalar(_)
-                        if p.ty.as_ref().and_then(type_head_name) != Some("integer")
+                        if !self.written_is_kernel(p.ty.as_ref(), "integer")
+                            // An enum's constant is its number, not its code.
+                            && !self.is_enum_constant(a)
                             // Only where the integer is the word: a fixed
                             // format's argument is already built as its value
                             // (`a < 3` on `ufixed` is 3.0).
                             && self.promotion_of(a).is_none_or(|ty| {
                                 matches!(ty, crate::types::Ty::Array { family: Some(family), .. }
-                                    if matches!(family.rsplit("::").next(), Some("signed" | "unsigned")))
+                                    if crate::types::is_integer_word(self.free_fns.resolved(), *family))
                             })
                             && self.eval_const(a, &self.cur_env).is_some()
                             && self.literal_aware_width(a, receiver_width) > 0 =>
                     {
-                        // A sized parameter (`s: unsigned<8>`) takes its own
-                        // width; the receiver's is only an unsized one's: a
-                        // struct receiver's cut `v.scale(2)`'s 2 to 0.
-                        let w = p
-                            .ty
-                            .as_ref()
+                        let w = p.ty.as_ref()
                             .filter(|_| !width_generic)
                             .and_then(|ty| self.source_layout(ty, &self.cur_env).bit_width())
-                            .and_then(|w| u32::try_from(w).ok())
-                            .filter(|w| *w > 0)
+                            .and_then(|width| u32::try_from(width).ok())
+                            .filter(|width| *width > 0)
                             .unwrap_or_else(|| self.literal_aware_width(a, receiver_width));
                         let v = self.eval_const(a, &self.cur_env).unwrap();
-                        Val::Scalar(if w < 64 {
-                            Expr::Const(v as u64 & ((1u64 << w) - 1))
-                        } else if w > 64 && v < 0 {
-                            // Sign-extended through every word, the top one
-                            // cut to the width.
-                            let mut words = vec![u64::MAX; w.div_ceil(64) as usize];
-                            words[0] = v as u64;
-                            if !w.is_multiple_of(64) {
-                                *words.last_mut().unwrap() &= (1u64 << (w % 64)) - 1;
-                            }
-                            Expr::WideConst(words)
-                        } else {
-                            Expr::Const(v as u64)
-                        })
+                        // An unsized operand of the receiver's own type has
+                        // the receiver's layout, as `find_method` gave it the
+                        // receiver's type.
+                        let sized = |layout: &&SourceLayout| layout.packed_width() == Some(w);
+                        let untyped = self.operand_type(a).is_none_or(|operand| {
+                            self.is_kernel(Some(operand), "integer") || Some(operand) == owner
+                        });
+                        let receiver = shapes.get("self").filter(|_| takes_own && untyped);
+                        let layout = shapes.get(&n.text).filter(sized);
+                        let layout = layout.or(receiver.filter(sized));
+                        self.constant_argument(v, w, layout, ast::expr_span(a))
                     }
                     Val::Scalar(v) => Val::Scalar(
-                        self.resolve_char_literal(p.ty.as_ref().and_then(type_head_name), v),
+                        self.resolve_char_literal(
+                            p.ty.as_ref().and_then(|ty| self.written_type(ty, None)),
+                            v,
+                        ),
                     ),
                     other => other,
                 };
@@ -1378,9 +1419,11 @@ impl<'a> Lowering<'a> {
                 );
                 fenv.insert(
                     format!("{}::length", n.text),
-                    Val::Scalar(Expr::Const(
-                        self.literal_aware_width(a, receiver_width) as u64
-                    )),
+                    Val::Scalar(Expr::Const(self.argument_length(
+                        a,
+                        env,
+                        self.literal_aware_width(a, receiver_width),
+                    ))),
                 );
                 self.bind_range_attrs(&mut fenv, &n.text, a, env);
                 // An integer literal for a parameter not declared `integer`
@@ -1389,30 +1432,26 @@ impl<'a> Lowering<'a> {
                 // `rhs.le(self)` with `rhs` a `signed`.
                 // A literal argument (`'1'`) has no family of its own: the
                 // parameter's declared type names it, or `Self` the receiver's.
-                let declared = p.ty.as_ref().and_then(type_head_name).map(|head| {
-                    if head == "Self" {
-                        ty.clone()
-                    } else {
-                        head.to_owned()
-                    }
-                });
-                if let Some(mut fam) = self.operand_type_name(a).or(declared) {
-                    if fam == "integer" && p.ty.as_ref().and_then(type_head_name) != Some("integer")
-                    {
-                        fam = ty.clone();
+                let declared =
+                    p.ty.as_ref()
+                        .and_then(|declared| self.written_type(declared, owner));
+                let declared_integer = self.written_is_kernel(p.ty.as_ref(), "integer");
+                if let Some(mut fam) = self.operand_type(a).or(declared) {
+                    if self.is_kernel(Some(fam), "integer") && !declared_integer {
+                        if let Some(owner) = owner {
+                            fam = owner;
+                        }
                     }
                     let prev = self.param_types.borrow_mut().insert(n.text.clone(), fam);
                     saved.push((n.text.clone(), prev));
                 }
                 // A parameter declared `integer` makes the body's operations
                 // signed, which its recorded types cannot say.
-                if p.ty.as_ref().and_then(type_head_name) == Some("integer")
-                    && self.param_integers.borrow_mut().insert(n.text.clone())
-                {
+                if declared_integer && self.param_integers.borrow_mut().insert(n.text.clone()) {
                     added_integers.push(n.text.clone());
                 }
                 // The width travels with the family: a nested inline (e.g.
-                // `signed`'s Ord inside this body) reads `self::length` off the
+                // `signed`'s Ord inside this body) reads `self'length` off the
                 // parameter, and without this it saw none. A literal's is the
                 // receiver's, as its `'length` above: `c > 100` reaches
                 // `rhs.lt(self)` with `rhs` = 100, and at its own seven bits
@@ -1441,13 +1480,14 @@ impl<'a> Lowering<'a> {
         // not (`fn into(self) -> [Logic]` stored into a `[Logic; 8]`).
         let return_layout = result.or_else(|| self.source_function_return_layout(f, &shapes));
         let _shapes = self.source_shape_scope(shapes, return_layout);
+        self.bind_written_parameters(written);
         // Marked only now: the receiver and arguments above are the caller's
         // expressions, and a comparison inside them (`(if d > c { d } else
         // { c }) < c`) is not this body recursing. Marked before them, it
         // fell back to the built-in unsigned order.
         self.inlining_methods
             .borrow_mut()
-            .push((ty.clone(), method.to_string()));
+            .push((owner, method.to_string()));
         let out = self.inline_source_function(f, ast::expr_span(callee), &mut fenv, None);
         for (name, prev) in saved.into_iter().rev() {
             match prev {
@@ -1462,33 +1502,13 @@ impl<'a> Lowering<'a> {
             };
         }
         self.self_signal.set(saved_self);
+        self.self_part.set(saved_part);
         for name in added_integers {
             self.param_integers.borrow_mut().remove(&name);
         }
         self.inlining_methods.borrow_mut().pop();
         self.inline_depth.set(self.inline_depth.get() - 1);
         out
-    }
-
-    /// Borrow a procedure body and bind its receiver/arguments explicitly.
-    pub(super) fn lower_method_stmt(
-        &mut self,
-        recv: &ast::Expr,
-        method: &str,
-        args: &[ast::Expr],
-        cond: Option<Expr>,
-    ) -> bool {
-        self.lower_source_procedure(Some((recv, method)), recv, args, cond, None)
-    }
-
-    /// Borrow a free procedure body without caller-expression substitution.
-    pub(super) fn lower_free_stmt(
-        &mut self,
-        callee: &ast::Expr,
-        args: &[ast::Expr],
-        cond: Option<Expr>,
-    ) -> bool {
-        self.lower_source_procedure(None, callee, args, cond, None)
     }
 
     /// Lower a conversion expression (spec 3.17): `unsigned<16>(x)` resizes,
@@ -1508,22 +1528,22 @@ impl<'a> Lowering<'a> {
         if let Some(value) = self.lower_family_from(callee, args, env) {
             return Some(value);
         }
-        // A widening `resize(x, n)` is `[F; n](x)` for `x`'s family `F`:
+        // A widening `resize(x, n)` is `F<n>(x)` for `x`'s family `F`:
         // `From<signed> for signed` sign-extends, where the raw resize
         // zero-extended (-3 into 16 bits read 253). Narrowing keeps the low
-        // bits either way, and std's bodies use `resize(self, self::length)`.
+        // bits either way, and std's bodies use `resize(self, self'length)`.
         if let (ast::Expr::Path(p), [operand, width]) = (callee, args) {
             let widening = self
                 .eval_const(width, &self.cur_env)
                 .is_some_and(|width| width > i64::from(self.ast_width(operand)));
             if widening && p.segments.len() == 1 && p.segments[0].text == "resize" {
-                let family = self.operand_type_name(operand);
+                let family = self.operand_type(operand);
                 let function = family
-                    .as_ref()
-                    .and_then(|family| self.conversion_impl(family, family));
+                    .and_then(|family| self.conversion_impl(family, &self.operand_input(family)));
                 if let Some(value) = function.and_then(|function| {
                     self.inline_in_format(
                         function,
+                        None,
                         width,
                         callee,
                         std::slice::from_ref(operand),
@@ -1534,26 +1554,36 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        if let ast::Expr::Path(p) = callee {
-            if let Some(Val::Scalar(value)) = self
-                .free_fns
-                .struct_path_key(p)
-                .and_then(|target| self.lower_from_elements(&target, callee, args, env))
-            {
-                return Some(value);
-            }
+        // The kernel builtin the callee resolves to (`integer(x)`), if any.
+        let kernel = match callee {
+            ast::Expr::Path(p) => self
+                .type_path_owner(p)
+                .filter(|owner| self.is_any_kernel(Some(*owner)))
+                .and_then(|(id, _)| Some(self.resolved.def(id)?.name.as_str())),
+            _ => None,
+        };
+        let structure = match callee {
+            ast::Expr::Path(p) => self
+                .type_path_owner(p)
+                .filter(|owner| self.structure_of(*owner).is_some()),
+            _ => None,
+        };
+        if let Some(Val::Scalar(value)) =
+            structure.and_then(|target| self.lower_from_elements(target, callee, args, env))
+        {
+            return Some(value);
         }
         // A field-less struct derived from a scalar kernel type is a nominal
         // newtype with the same representation. Its constructor is therefore
         // value-transparent (`time(v)`, `frequency(v)`), just as derivation is;
         // the target signal supplies any required real coercion.
-        if let ast::Expr::Path(p) = callee {
-            if let Some(target) = self.free_fns.struct_path_key(p) {
-                let scalar_newtype = self.structs.get(&target).is_some_and(|s| {
+        {
+            if let Some(target) = structure {
+                let scalar_newtype = self.structure_of(target).is_some_and(|s| {
                     s.fields.is_empty()
-                        && ["integer", "real", "Char"].iter().any(|kernel| {
-                            struct_derives_kernel(&target, kernel, &self.structs, &self.free_fns)
-                        })
+                        && ["integer", "real", "Char"]
+                            .iter()
+                            .any(|kernel| struct_derives_kernel(target.0, kernel, &self.free_fns))
                 });
                 if scalar_newtype {
                     return Some(self.lower_scalar_env(args.first()?, env));
@@ -1564,19 +1594,12 @@ impl<'a> Lowering<'a> {
                 // this `Byte(200)` matched no conversion shape at all and
                 // lowered to `Unknown`.
                 if let Some(base) = self
-                    .structs
-                    .get(&target)
+                    .structure_of(target)
                     .filter(|s| s.fields.is_empty())
                     .and_then(|s| s.base.as_ref())
                 {
                     if matches!(base, ast::Type::Indexed { .. }) {
-                        let w = type_width(
-                            base,
-                            &self.cur_env,
-                            &self.free_fns,
-                            &self.structs,
-                            &self.const_ranges,
-                        );
+                        let w = self.declared_width(base);
                         let v = self.lower_scalar_env(args.first()?, env);
                         return Some(if w > 0 && w != 64 {
                             self.source_slice(&v, w - 1, 0, ast::expr_span(callee))
@@ -1588,23 +1611,14 @@ impl<'a> Lowering<'a> {
             }
         }
         // Target: (is_resize, family, width). Width None = kernel integer.
-        let head = |e: &ast::Expr| match e {
-            ast::Expr::Path(p) if p.segments.len() == 1 => Some(p.segments[0].text.clone()),
-            _ => None,
-        };
         let (target_w, resize) = match callee {
             // `real(n)` is converted by value below; without this arm it
             // never got there and lowered to `Unknown`.
-            ast::Expr::Path(p)
-                if p.segments.len() == 1
-                    && matches!(p.segments[0].text.as_str(), "integer" | "natural" | "real") =>
-            {
+            ast::Expr::Path(_) if matches!(kernel, Some("integer" | "natural" | "real")) => {
                 (None, false)
             }
             // `Char(n)`: a code point becomes a symbol (32-bit storage).
-            ast::Expr::Path(p) if p.segments.len() == 1 && p.segments[0].text == "Char" => {
-                (Some(32), false)
-            }
+            ast::Expr::Path(_) if kernel == Some("Char") => (Some(32), false),
             ast::Expr::Path(p) if p.segments.len() == 1 && p.segments[0].text == "resize" => {
                 let n = args.get(1)?;
                 let w = match self.lower_scalar_env(n, env) {
@@ -1614,15 +1628,14 @@ impl<'a> Lowering<'a> {
                 (Some(w), true)
             }
             ast::Expr::Index { base, index, .. }
-                if head(base)
-                    .as_deref()
-                    .is_some_and(|h| self.array_families.contains(h)) =>
+                if matches!(base.as_ref(), ast::Expr::Path(p)
+                    if self.type_path_owner(p).is_some_and(|h| self.is_family(h))) =>
             {
                 let w = match index.as_ref() {
                     ast::Expr::Range { lo, hi, .. } => {
-                        let lo = self.eval_const(lo, &self.cur_env)?;
-                        let hi = self.eval_const(hi, &self.cur_env)?;
-                        u32::try_from(lo.abs_diff(hi) + 1).ok()?
+                        let left = self.eval_const(lo, &self.cur_env)?;
+                        let right = self.eval_const(hi, &self.cur_env)?;
+                        u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?
                     }
                     _ => match self.lower_scalar_env(index, env) {
                         Expr::Const(c) => c as u32,
@@ -1639,39 +1652,29 @@ impl<'a> Lowering<'a> {
         // `impl From<S> for real` (`real(ufixed)`) or `for integer` is that
         // conversion, not the kernel reading of its word: an enum read its
         // discriminant and a struct had no form (#337).
-        if let ast::Expr::Path(path) = callee {
-            if let [kernel] = path.segments.as_slice() {
-                if matches!(kernel.text.as_str(), "integer" | "natural" | "real") {
-                    if let Some(value) = self.kernel_from(&kernel.text, callee, arg, env) {
-                        return Some(value);
-                    }
-                }
+        if let Some(kernel @ ("integer" | "natural" | "real")) = kernel {
+            if let Some(value) = self.kernel_from(kernel, callee, arg, env) {
+                return Some(value);
             }
         }
         // Conversions are a raw resize (zero-extend / truncate). Signed
         // widening is the library `std::bits::sext`, not the compiler's job.
-        let mut v = self.lower_scalar_env(arg, env);
+        let mut v = self.numeric_value(arg, self.lower_scalar_env(arg, env), env);
         // A bare character literal is a `Char` (the checker types it so), so
         // the kernel conversions read its code point: `integer('A')` is 65.
         // Left as the logic-literal placeholder it resolved against `Logic`,
         // and every character outside `Logic` read 0.
-        if matches!(callee, ast::Expr::Path(p) if p.segments.len() == 1
-            && matches!(p.segments[0].text.as_str(), "integer" | "Char"))
-        {
-            v = self.resolve_char_literal(Some("Char"), v);
+        if matches!(kernel, Some("integer" | "Char")) {
+            v = self.resolve_char_literal(self.kernel("Char"), v);
         }
         // ...except crossing out of `real`, which is a value conversion: the
         // operand carries f64 bits, and resizing them keeps a mantissa slice
         // rather than the number.
-        let to_real = matches!(callee, ast::Expr::Path(p) if p.segments.len() == 1
-            && p.segments[0].text == "real");
+        let to_real = kernel == Some("real");
         // `natural(x)` and `integer(n)` keep the word and check its range;
         // `real(n)` of a natural reads it unsigned.
-        let target = match callee {
-            ast::Expr::Path(p) if p.segments.len() == 1 => Some(p.segments[0].text.as_str()),
-            _ => None,
-        };
-        let from_natural = self.operand_type_name(arg).as_deref() == Some("natural");
+        let target = kernel;
+        let from_natural = self.is_kernel(self.operand_type(arg), "natural");
         let natural_conversion = match target {
             Some("natural") if self.is_real_expr(&v) => Some(ProcessUnaryOp::RealToNatural),
             Some("natural") if !from_natural => Some(ProcessUnaryOp::IntegerToNatural),
@@ -1707,71 +1710,100 @@ impl<'a> Lowering<'a> {
                 ast::expr_span(callee),
             );
         }
-        // `integer(x)` of a packed value is its raw word as a 64-bit kernel
-        // integer: the slice makes the backend evaluate it at that width, so
-        // the kernel arithmetic built on it does too. Left at the vector's
-        // width (16 bits for `sfixed<16, 8>`), a later signed step misread
-        // its top bit.
-        let packed_operand = target_w.is_none()
-            && self.operand_type_name(arg).is_some_and(|family| {
-                self.array_families.contains(&family) || self.enum_variants.contains_key(&family)
-            });
+        // Kernel integer arithmetic needs an integer-width boundary: a
+        // one-bit enum discriminant must not become signed -1 in its resolver.
+        let raw_operand = target_w.is_none()
+            && (self
+                .operand_type(arg)
+                .is_some_and(|ty| self.is_family(ty) || self.is_enum(ty))
+                || self
+                    .source_evaluated_width(&v)
+                    .is_some_and(|width| width < 64));
         Some(match target_w {
-            Some(w) if w > 0 && w != 64 => self.source_slice(&v, w - 1, 0, ast::expr_span(callee)),
-            None if packed_operand => self.source_slice(&v, 63, 0, ast::expr_span(callee)),
+            Some(w) if w > 0 => self.source_slice(&v, w - 1, 0, ast::expr_span(callee)),
+            None if raw_operand => self.source_slice(&v, 63, 0, ast::expr_span(callee)),
             _ => v,
         })
     }
 
-    /// The type name an operand contributes to operator-impl lookup: a local's
-    /// declared enum/struct, a suffix literal's target type, an enum variant's
-    /// enum, or `integer` for a bare numeric literal.
-    pub(super) fn operand_type_name(&self, e: &ast::Expr) -> Option<String> {
+    /// The vector family the checker gave `e`.
+    pub(super) fn checked_family(&self, e: &ast::Expr) -> Option<ImplOwner> {
+        match self.expr_types.get(&ast::expr_span(e))? {
+            crate::types::Ty::Array {
+                family: Some(family),
+                ..
+            } => Some((*family, None)),
+            _ => None,
+        }
+    }
+
+    /// The type an operand contributes to operator-impl lookup, by its
+    /// declaration (a kernel builtin included): a local's declared
+    /// enum/struct, a suffix literal's target type, an enum variant's enum,
+    /// or `integer` for a bare numeric literal.
+    pub(super) fn operand_type(&self, e: &ast::Expr) -> Option<ImplOwner> {
         if let Some(crate::types::Ty::Array {
             family: Some(family),
             ..
         }) = self.promotion_of(e)
         {
-            return Some(self.free_fns.canonical_type_key(family));
-        }
-        if let Some(family) = self.source_call_family(e) {
-            return Some(family);
+            return Some((*family, None));
         }
         if matches!(e, ast::Expr::Field { .. } | ast::Expr::Index { .. }) {
             if let Some(family) = self
                 .source_operand_layout(e, &HashMap::new())
                 .as_ref()
-                .and_then(Self::source_layout_family)
+                .and_then(|layout| self.source_layout_family(layout))
             {
                 return Some(family);
+            }
+        }
+        // A parameter bounded by an enum, which the checker has no type for.
+        if let ast::Expr::Path(path) = e {
+            if let [name] = path.segments.as_slice() {
+                if self.cur_env.contains_key(&name.text) && !self.locals.contains_key(&name.text) {
+                    if let Some(owner) = self.parameter_enum(&name.text) {
+                        return Some((owner, None));
+                    }
+                }
             }
         }
         // Resolver-owned source types outrank same-spelled caller signals.
         // A library's `let a: integer` must not inherit the float family of
         // the caller's port `a` and recursively dispatch float arithmetic.
         match self.expr_types.get(&ast::expr_span(e)) {
-            Some(crate::types::Ty::Integer) => return Some("integer".into()),
-            Some(crate::types::Ty::Real) => return Some("real".into()),
+            Some(crate::types::Ty::Integer) => return self.kernel("integer"),
+            Some(crate::types::Ty::Real) => return self.kernel("real"),
             _ => {}
         }
-        if let Some(ty) = self.block_local_type(e) {
-            return self.free_fns.type_head_key(&ty);
+        // A constant is its declared type, as a signal is: `A == B` on two
+        // `Odd<4>` constants calls `Odd`'s `Eq`, as elaboration and the
+        // testbench do, not the kernel's element-wise comparison.
+        if let Some(ty) = match e {
+            ast::Expr::Path(path) => self.free_fns.constant_owner(path),
+            _ => None,
+        }
+        .and_then(|owner| self.free_fns.declarations().constant(owner))
+        .and_then(|constant| self.free_fns.impl_owner(&constant.ty))
+        .filter(|ty| self.is_value_type(*ty))
+        {
+            return Some(ty);
         }
         match e {
             // A struct literal names its type: `Rect { .w = w }.width()` and
             // `Complex { .. } + Complex { .. }` found no impl (#253).
-            ast::Expr::Construct { ty: Some(ty), .. } => self.free_fns.type_head_key(ty),
+            ast::Expr::Construct { ty: Some(ty), .. } => self.free_fns.impl_owner(ty),
             // A branch-valued expression is whatever its branches are; the
             // checker has already made them agree. Without this an `if`/`match`
             // over `signed` values had no family and compared unsigned, while
             // a struct field or a conversion in the same position did not.
-            ast::Expr::IfExpr { then, els, .. } => self
-                .operand_type_name(then)
-                .or_else(|| self.operand_type_name(els)),
+            ast::Expr::IfExpr { then, els, .. } => {
+                self.operand_type(then).or_else(|| self.operand_type(els))
+            }
             ast::Expr::Match { arms, .. } => arms
                 .iter()
                 .filter_map(|a| a.value_expr())
-                .find_map(|v| self.operand_type_name(v)),
+                .find_map(|v| self.operand_type(v)),
             // An arithmetic or shift expression is whatever its operands are;
             // the checker has already required them to agree. Comparisons and
             // the logical operators yield `Bool` and so carry no numeric
@@ -1782,20 +1814,31 @@ impl<'a> Lowering<'a> {
             // (-3 came out as 253) while `let q: signed<8> = a / b;` — the
             // same value, merely bound first — printed correctly.
             // `not x` is whatever `x` is, in hardware as in the testbench.
-            ast::Expr::Unary { rhs, .. } => self.operand_type_name(rhs),
-            // `x::old` is an `x`: a method on it (`a::old.to_x01()`) found no
+            ast::Expr::Unary { rhs, .. } => self.operand_type(rhs),
+            // `x'old` is an `x`: a method on it (`a'old.to_x01()`) found no
             // impl, and the call lowered to nothing.
-            ast::Expr::SysAttr { base, attr, .. } if attr.text == "old" => {
-                self.operand_type_name(base)
-            }
+            ast::Expr::SysAttr { base, attr, .. } if attr.text == "old" => self.operand_type(base),
             ast::Expr::Binary { op, lhs, rhs, .. } if op.keeps_operand_family() => {
-                let l = self.operand_type_name(lhs);
-                let r = self.operand_type_name(rhs);
+                let l = self.operand_type(lhs);
+                // A struct's operator is its impl's result, which need not be
+                // the struct: `Pair * Pair` is the `T` of `Mul<Pair<T>, T>`,
+                // and read as a `Pair` it chose the wrong `Mul` in a
+                // `scale(a * b)` body.
+                if let Some(result) = l
+                    .filter(|l| !self.is_family(*l) && self.structure_of(*l).is_some())
+                    .and_then(|_| self.argument_written_type(e))
+                    .and_then(|ty| self.free_fns.impl_owner(&ty))
+                    .filter(|result| self.is_value_type(*result))
+                {
+                    return Some(result);
+                }
+                let r = self.operand_type(rhs);
                 // An integer literal takes the family of the other side, so
                 // `0 - q` reads as `q`'s family rather than plain `integer`.
+                let integer = self.kernel("integer");
                 match (l, r) {
-                    (Some(l), _) if l != "integer" => Some(l),
-                    (_, Some(r)) if r != "integer" => Some(r),
+                    (Some(l), _) if Some(l) != integer => Some(l),
+                    (_, Some(r)) if Some(r) != integer => Some(r),
                     (l, r) => l.or(r),
                 }
             }
@@ -1807,67 +1850,54 @@ impl<'a> Lowering<'a> {
                 op: ast::BinOp::Custom { .. },
                 span,
                 ..
-            } => match self.expr_types.get(span) {
+            }
+            | ast::Expr::SuffixLit { span, .. } => match self.expr_types.get(span) {
                 Some(crate::types::Ty::Array {
                     family: Some(family),
                     ..
-                }) => Some(self.free_fns.canonical_type_key(family)),
+                }) => Some((*family, None)),
                 Some(crate::types::Ty::Named(definition, ..)) => {
-                    self.free_fns.nominal_type_key(*definition)
+                    Some(self.free_fns.impl_owner_of(*definition))
                 }
                 _ => None,
             },
-            ast::Expr::Int { .. } => Some("integer".to_string()),
-            ast::Expr::SuffixLit { suffix, .. } => self
-                .suffix_impls
-                .get(&suffix.text)
-                .map(|(ty, _)| ty.clone()),
-            // A conversion expression `[F; N](x)` / `F(x)` reads as its target
+            ast::Expr::Int { .. } => self.kernel("integer"),
+            // A conversion expression `F<N>(x)` / `F(x)` reads as its target
             // family, so operators on it dispatch correctly (`signed<32>(a) < ..`
             // uses signed's signed Ord).
             ast::Expr::Call { callee, args, .. } => {
                 // A generic call is its argument's type: `rem(a, m)` on
                 // `signed` values is a `signed`.
                 if let Some(argument) = self.generic_return_argument(callee, args) {
-                    return self.operand_type_name(argument);
+                    return self.operand_type(argument);
                 }
                 // A method call is its declared return type, with `Self` (or
                 // the receiver's own family) read as the receiver's type:
                 // `x.rem(m) < 0` dispatches signed's Ord.
                 if let ast::Expr::Field { base, field, .. } = callee.as_ref() {
-                    let ty = self.operand_type_name(base)?;
-                    let ret = self
-                        .find_method(&ty, &field.text, None)?
-                        .ret
-                        .as_ref()
-                        .and_then(|ret| self.free_fns.type_head_key(ret))?;
-                    if ret == "Self" {
+                    let ty = self.operand_type(base)?;
+                    let method = self.find_method(ty, &field.text, None)?;
+                    if self.free_fns.returns_self(method) {
                         return Some(ty);
                     }
-                    return (self.array_families.contains(&ret)
-                        || self.enum_variants.contains_key(&ret)
-                        || self.structs.contains_key(&ret))
-                    .then_some(ret);
+                    let ret = self.free_fns.impl_owner(method.ret.as_ref()?)?;
+                    return self.is_value_type(ret).then_some(ret);
                 }
                 let head = match callee.as_ref() {
                     // `std::fixed::sfixed[7..-8](x)`: the family the path
                     // resolves to, however it is spelled.
                     ast::Expr::Index { base, .. } => match base.as_ref() {
-                        ast::Expr::Path(p) => {
-                            self.free_fns.type_owner_key(p).or_else(|| expr_path(base))
-                        }
-                        _ => expr_path(base),
+                        ast::Expr::Path(p) => self.type_path_owner(p),
+                        _ => None,
                     },
-                    ast::Expr::Path(p) => self
-                        .free_fns
-                        .type_owner_key(p)
-                        .or_else(|| (p.segments.len() == 1).then(|| p.segments[0].text.clone())),
+                    ast::Expr::Path(p) => self.constructor_owner(p),
                     _ => None,
-                }?;
+                };
                 // A conversion reads as its target: a nominal array family
                 // (`signed<32>(a)`) or an enum (`ULogic(b)` inside
                 // `Logic(ULogic(b))`).
-                if self.array_families.contains(&head) || self.enum_variants.contains_key(&head) {
+                if let Some(head) = head.filter(|head| self.is_family(*head) || self.is_enum(*head))
+                {
                     return Some(head);
                 }
                 // Otherwise it is an ordinary call, and its declared return
@@ -1878,19 +1908,17 @@ impl<'a> Lowering<'a> {
                     .free_fns
                     .get(callee)
                     .and_then(|f| f.ret.as_ref())
-                    .and_then(|ty| self.free_fns.type_head_key(ty))?;
+                    .and_then(|ty| self.free_fns.impl_owner(ty))?;
                 // A struct return counts too: `twice(v) + v` needs a type for
                 // its left operand before any operator impl can be found,
                 // and without one the whole expression produced nothing.
-                (self.array_families.contains(&ret)
-                    || self.enum_variants.contains_key(&ret)
-                    || self.structs.contains_key(&ret))
-                .then_some(ret)
+                self.is_value_type(ret).then_some(ret)
             }
             ast::Expr::Path(p) if p.segments.len() >= 2 => self
                 .free_fns
-                .enum_variant_key(p)
-                .map(|(enumeration, _)| enumeration),
+                .declarations()
+                .enum_variant(p)
+                .map(|(enumeration, _)| (enumeration, None)),
             // An *array* element is a signal in its own right and resolves by
             // its flattened name. A *bit* of a packed vector is not, so it
             // reads as the vector's element type — otherwise it had no type
@@ -1905,44 +1933,89 @@ impl<'a> Lowering<'a> {
                         .or_else(|| self.local_struct.get(&name))
                         .or_else(|| self.local_numeric.get(&name))
                     {
-                        return Some(found.clone());
+                        return Some(*found);
                     }
                 }
-                let family = self.operand_type_name(base)?;
+                let family = self.operand_type(base)?;
                 if matches!(
                     index.as_ref(),
                     ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                ) && self.array_families.contains(&family)
+                ) && self.is_family(family)
                 {
                     return Some(family);
                 }
-                self.array_element_enum(&family)
+                self.family_element(family)
             }
             _ => {
                 let p = expr_path(e)?;
                 // A generic-fn parameter reads as its caller's concrete family.
                 if let Some(fam) = self.param_types.borrow().get(&p) {
-                    return Some(fam.clone());
+                    return Some(*fam);
                 }
                 if self.local_char.contains(&p) {
-                    return Some("Char".to_string());
+                    return self.kernel("Char");
                 }
                 self.local_enum
                     .get(&p)
                     .or_else(|| self.local_struct.get(&p))
                     .or_else(|| self.local_numeric.get(&p))
-                    .cloned()
+                    .copied()
                     // Inside an inlined operator body `self.start` is no
                     // local: its checked type names it, so `self.start +
                     // rhs.start` finds `Point`'s impl (#631).
                     .or_else(|| match self.expr_types.get(&ast::expr_span(e)) {
                         Some(crate::types::Ty::Named(definition, ..)) => {
-                            self.free_fns.nominal_type_key(*definition)
+                            Some(self.free_fns.impl_owner_of(*definition))
                         }
                         _ => None,
                     })
             }
         }
+    }
+
+    /// The `::length` of an argument of `width` bits: how many elements an
+    /// array has, where a vector's are its bits.
+    pub(super) fn argument_length(
+        &self,
+        argument: &ast::Expr,
+        env: &HashMap<String, Val>,
+        width: u32,
+    ) -> u64 {
+        let layout = self.source_operand_layout(argument, env);
+        let array = layout.filter(|layout| {
+            layout.is_packed_array() || matches!(layout.kind, LayoutKind::Array { .. })
+        });
+        match array {
+            Some(layout) => layout.length().unwrap_or(u64::from(width)),
+            None => u64::from(width),
+        }
+    }
+
+    /// Whether a declared result type is one an operand can have: an array
+    /// family, an enum or a struct.
+    fn is_value_type(&self, ty: ImplOwner) -> bool {
+        self.is_family(ty) || self.is_enum(ty) || self.structure_of(ty).is_some()
+    }
+
+    /// The type a conversion or constructor path names (`F(n)` with `use F =
+    /// a::Foo`, `signed<8>(x)`, `integer(x)`), by its resolution.
+    pub(super) fn type_path_owner(&self, path: &ast::Path) -> Option<ImplOwner> {
+        Some((self.free_fns.type_path_id(path)?, None))
+    }
+
+    /// The type a constructor path names: [`Self::type_path_owner`], or the
+    /// owner of `T::new` / `T::default`.
+    pub(super) fn constructor_owner(&self, path: &ast::Path) -> Option<ImplOwner> {
+        self.type_path_owner(path).or_else(|| {
+            matches!(path.segments.last()?.text.as_str(), "default" | "new").then_some(())?;
+            let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
+            let id = self.resolved.resolved(owner.span)?;
+            matches!(
+                self.resolved.kind_of(id),
+                Some(crate::resolve::DefKind::Enum | crate::resolve::DefKind::Struct)
+            )
+            .then_some((id, None))
+        })
     }
 
     /// The structural default of a layout: an enum's default variant, zero
@@ -1975,21 +2048,27 @@ impl<'a> Lowering<'a> {
                 Val::Fields(out)
             }
             LayoutKind::Scalar {
-                domain: crate::ir::ScalarDomain::Enum(name),
+                domain: crate::ir::ScalarDomain::Enum(_),
+                owner,
                 ..
             } => {
-                let short = name.rsplit("::").next().unwrap_or(name);
-                let value = [name.as_str(), short]
-                    .iter()
-                    .find_map(|key| {
-                        self.new_defaults
-                            .get(*key)
-                            .or_else(|| self.enum_first_disc.get(*key))
-                    })
-                    .copied()
+                let value = owner
+                    .and_then(|owner| self.source_type_default(owner))
                     .unwrap_or(0);
                 Val::Scalar(Expr::Const(value))
             }
+            LayoutKind::Packed {
+                element_enum: Some(_),
+                ..
+            } => Val::Scalar(words_const(self.packed_default(layout))),
+            // A ranged number starts in its range.
+            LayoutKind::Scalar {
+                width,
+                value_range: Some(range),
+                ..
+            } => Val::Scalar(Expr::Const(
+                crate::ir::range_start(*range, *width).unwrap_or(0),
+            )),
             _ => Val::Scalar(Expr::Const(0)),
         }
     }
@@ -2004,12 +2083,103 @@ impl<'a> Lowering<'a> {
     /// replaces. Each shape was split at its first `.` as if that were the
     /// local's name, which none of these are (#456). `None` leaves the write
     /// to the other forms.
+    /// `pts[i].x = v` or `pts[i] = p` where `pts` is the function's own array
+    /// of structs, one value: that part of the element at `i` replaced.
+    fn composite_part_assign(
+        &self,
+        target: &ast::Expr,
+        value: &ast::Expr,
+        env: &mut HashMap<String, Val>,
+    ) -> Option<()> {
+        let mut fields = Vec::new();
+        let mut base = target;
+        while let ast::Expr::Field {
+            base: inner, field, ..
+        } = base
+        {
+            fields.push(AccessStep::Field(&field.text));
+            base = inner;
+        }
+        fields.reverse();
+        let ast::Expr::Index { base, index, span } = base else {
+            return None;
+        };
+        let ast::Expr::Path(path) = base.as_ref() else {
+            return None;
+        };
+        let [name] = path.segments.as_slice() else {
+            return None;
+        };
+        let Some(Val::Scalar(old)) = env.get(&name.text) else {
+            return None;
+        };
+        let layout = self.source_bound_layout(&name.text)?;
+        // A whole vector is written as a value of the array's elements is.
+        let structs = layout
+            .composite_element()
+            .is_some_and(|element| matches!(element.kind, LayoutKind::Struct { .. }));
+        if fields.is_empty() && !structs {
+            return None;
+        }
+        let new = self.composite_replace_part(old, &layout, index, &fields, value, env, *span)?;
+        let new = self.bind_source_expression(new, *span);
+        env.insert(name.text.clone(), Val::Scalar(new));
+        Some(())
+    }
+
+    /// The path `target` names, its indices those `env` makes constant (a
+    /// loop's `r.0[i]`).
+    fn bound_path(&self, target: &ast::Expr, env: &HashMap<String, Val>) -> Option<String> {
+        use std::fmt::Write as _;
+        if let Some(path) = expr_path(target) {
+            return Some(path);
+        }
+        let (mut path, steps) = access_steps(target)?;
+        for step in steps {
+            match step {
+                AccessStep::Field(field) => write!(path, ".{field}").ok()?,
+                AccessStep::Index(ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }) => {
+                    return None;
+                }
+                AccessStep::Index(index) => {
+                    let label = self.constant_expr(&self.lower_scalar_env(index, env))?;
+                    write!(path, "[{label}]").ok()?;
+                }
+            }
+        }
+        Some(path)
+    }
+
+    /// What an `integer` local holds, as the number it is where that is known:
+    /// `k = 2 * k` in an unrolled loop is a constant, not a chain of products.
+    /// One computed from a parameter stays: a debugger shows that parameter
+    /// where the code reads it.
+    fn constant_integer_local(&self, value: Val, layout: Option<&SourceLayout>) -> Val {
+        let integer = layout.is_some_and(|layout| {
+            self.is_kernel(self.source_layout_family(layout), "integer")
+                && layout.packed_width() == Some(64)
+        });
+        let constant = match &value {
+            Val::Scalar(value @ Expr::Canonical { .. })
+                if integer && !self.reads_source_parameter(value) =>
+            {
+                self.constant_expr(value)
+            }
+            _ => None,
+        };
+        match constant.and_then(|constant| u64::try_from(constant).ok()) {
+            Some(constant) => Val::Scalar(Expr::Const(constant)),
+            None => value,
+        }
+    }
+
     fn nested_leaf_assign(
         &self,
         target: &ast::Expr,
         value: &ast::Expr,
         env: &mut HashMap<String, Val>,
     ) -> Option<()> {
+        let target_path = self.bound_path(target, env);
         // `arr[idx] = v` at a run-time index of an array of scalars: each
         // element keeps its value unless `idx` names it (#456).
         if let ast::Expr::Index { base, index, span } = target {
@@ -2017,7 +2187,8 @@ impl<'a> Lowering<'a> {
                 index.as_ref(),
                 ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
             );
-            if let (ast::Expr::Path(root), None, false) = (base.as_ref(), expr_path(target), slice)
+            if let (ast::Expr::Path(root), None, false) =
+                (base.as_ref(), target_path.as_ref(), slice)
             {
                 let [name] = root.segments.as_slice() else {
                     return None;
@@ -2061,7 +2232,7 @@ impl<'a> Lowering<'a> {
                 return Some(());
             }
         }
-        let path = expr_path(target)?;
+        let path = target_path?;
         let split = path.find(['.', '['])?;
         let (root, rest) = path.split_at(split);
         let suffix = rest.strip_prefix('.').unwrap_or(rest);
@@ -2090,7 +2261,17 @@ impl<'a> Lowering<'a> {
             ) {
                 return None;
             }
-            let lowered = self.lower_scalar_env(value, env);
+            // An array in one value takes a value of its shape (`r.0[0] = [x, y]`).
+            let array = self
+                .source_operand_layout(target, env)
+                .filter(|layout| layout.composite_element().is_some() || layout.is_packed_array());
+            let lowered = match array {
+                Some(layout) => match self.lower_shaped_source(value, env, &layout) {
+                    Val::Scalar(value) => value,
+                    Val::Fields(_) => return None,
+                },
+                None => self.lower_scalar_env(value, env),
+            };
             let slot = fields.iter_mut().find(|(key, _)| key == suffix)?;
             slot.1 = lowered;
         } else {
@@ -2121,6 +2302,9 @@ impl<'a> Lowering<'a> {
                 ..
             } = stmt
             {
+                if self.composite_part_assign(target, value, env).is_some() {
+                    continue;
+                }
                 if self.nested_leaf_assign(target, value, env).is_some() {
                     continue;
                 }
@@ -2160,17 +2344,22 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
                         _ => self.lower_val_env(value, env),
                     };
+                    let value_ir = self.constant_integer_local(value_ir, layout.as_ref());
                     let mut lowered = self.bind_source_value(
                         value_ir,
                         l.span,
                         self.expr_types.get(&ast::expr_span(value)).cloned(),
                     );
+                    if let Some(layout) = &layout {
+                        lowered = self.bind_value_layout(lowered, layout.clone(), l.span);
+                    }
                     self.source_inline_local(&l.name.text, l.span, layout.clone(), &mut lowered);
                     if let Some(layout) = layout {
                         self.bind_source_shape(l.name.text.clone(), layout);
@@ -2200,17 +2389,22 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
                         _ => self.lower_val_env(value, env),
                     };
+                    let value_ir = self.constant_integer_local(value_ir, layout.as_ref());
                     let mut lowered = self.bind_source_value(
                         value_ir,
                         *span,
                         self.expr_types.get(&ast::expr_span(value)).cloned(),
                     );
+                    if let Some(layout) = &layout {
+                        lowered = self.bind_value_layout(lowered, layout.clone(), *span);
+                    }
                     self.source_inline_local(name, *span, layout, &mut lowered);
                     env.insert(name.clone(), lowered);
                 }
@@ -2221,7 +2415,7 @@ impl<'a> Lowering<'a> {
                     span,
                     ..
                 } => {
-                    let path = expr_path(target)?;
+                    let path = self.bound_path(target, env)?;
                     let (root, suffix) = path.split_once('.')?;
                     let Some(Val::Fields(mut fields)) = env.get(root).cloned() else {
                         return None;
@@ -2236,7 +2430,8 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
@@ -2286,7 +2481,7 @@ impl<'a> Lowering<'a> {
                     span,
                     ..
                 } => {
-                    let base_path = expr_path(base)?;
+                    let base_path = self.bound_path(base, env)?;
                     let (name, suffix) = match base_path.split_once('.') {
                         Some((root, suffix)) => (root, Some(suffix)),
                         None => (base_path.as_str(), None),
@@ -2336,14 +2531,40 @@ impl<'a> Lowering<'a> {
                         }
                         Some(())
                     };
-                    if let Some((left, right)) =
-                        self.source_packed_slice_bounds(&layout, index, env)
-                    {
-                        let replacement = self.lower_scalar_env(value, env);
-                        let merged = self.merge_slice(
+                    let slice = matches!(
+                        index.as_ref(),
+                        ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+                    );
+                    // An element that is a vector or a struct, stored as one.
+                    if layout.composite_element().is_some() && !slice {
+                        let merged = self.composite_replace_part(
+                            &current,
+                            &layout,
+                            index,
+                            &[],
+                            value,
+                            env,
+                            *span,
+                        )?;
+                        let merged = self.bind_source_expression(merged, *span);
+                        store_packed(env, merged)?;
+                        continue;
+                    }
+                    let whole_codes = layout.is_packed_array() && layout.field() > 1;
+                    let slice = self.source_packed_slice_bounds(&layout, index, env);
+                    let part = match slice {
+                        Some(part) => part,
+                        None => self.constant_packed_index(&layout, index, env)?,
+                    };
+                    if slice.is_some() || whole_codes {
+                        let replacement = if whole_codes {
+                            self.lower_part_value(value, &layout, index, env)
+                        } else {
+                            self.lower_scalar_env(value, env)
+                        };
+                        let merged = self.merge_elements(
                             current,
-                            left.max(right),
-                            left.min(right),
+                            part,
                             replacement,
                             layout.packed_width()?,
                             *span,
@@ -2352,17 +2573,23 @@ impl<'a> Lowering<'a> {
                         store_packed(env, merged)?;
                         continue;
                     }
-                    let bit = self.constant_packed_index(&layout, index, env)?;
+                    let bit = part.left;
                     // The element holds whatever value is written, `'X'` as
                     // much as `'1'`: the value plane takes its bit, and the
-                    // companion its discriminant (`merge_meta`).
+                    // companion the rest of its code (`merge_meta`).
+                    let element_enum = self
+                        .element_owner(&layout)
+                        .filter(|owner| self.encoded_enum_owners.contains(owner))
+                        .or_else(|| self.default_logic());
                     let literal = match value {
                         ast::Expr::CharLit { ch, .. } => {
-                            Some(self.char_disc(*ch, DEFAULT_LOGIC_TYPE)?)
+                            Some(self.char_disc_of(*ch, (element_enum?, None))?)
                         }
                         _ => None,
                     };
-                    let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE);
+                    let encoding = element_enum
+                        .and_then(|element| self.free_fns.enum_id_key(element))
+                        .and_then(|key| self.logic_encoding(&key));
                     let element = match (literal, encoding) {
                         (Some(discriminant), Some(encoding)) => Expr::Const(u64::from(
                             encoding
@@ -2376,14 +2603,17 @@ impl<'a> Lowering<'a> {
                     let metavalue = literal.is_some_and(|discriminant| {
                         encoding.is_some_and(|encoding| !encoding.binary.contains(&discriminant))
                     });
-                    // A logic enum read is its discriminant; its low bit is the
-                    // value plane's for '0'/'1', and the nibble decides the rest.
-                    let discriminant = literal.is_none() && self.is_logic_scalar(value);
+                    // A logic enum read is its code; its low bit is the value
+                    // plane's, and the companion has the bits above it.
+                    let scalar = match literal {
+                        None => self.logic_scalar(value),
+                        Some(_) => None,
+                    };
+                    let discriminant = scalar.is_some();
                     let raw = element.clone();
-                    let element = if discriminant {
-                        self.logic_value_bit(&element, *span)
-                    } else {
-                        element
+                    let element = match scalar {
+                        Some(scalar) => self.logic_value_bit(scalar, &element, *span),
+                        None => element,
                     };
                     let merged = self.merge_slice(
                         current.clone(),
@@ -2414,7 +2644,7 @@ impl<'a> Lowering<'a> {
                     // function `bump(x);` (#387).
                     let mut fenv: HashMap<String, Val> = HashMap::new();
                     let mut shapes = HashMap::new();
-                    let mut saved: Vec<(String, Option<String>)> = Vec::new();
+                    let mut saved: Vec<(String, Option<ImplOwner>)> = Vec::new();
                     let mut saved_widths: Vec<(String, Option<u32>)> = Vec::new();
                     let mut added_integers: Vec<String> = Vec::new();
                     let (f, receiver, ty, receiver_width) = match callee.as_ref() {
@@ -2428,21 +2658,18 @@ impl<'a> Lowering<'a> {
                             let recv_name = &segment.text;
                             let recv_val = env.get(recv_name)?.clone();
                             let recv_layout = self.source_operand_layout(base, env);
-                            let ty = self.operand_type_name(base).or_else(|| {
-                                recv_layout.as_ref().and_then(Self::source_layout_family)
+                            let ty = self.operand_type(base).or_else(|| {
+                                recv_layout
+                                    .as_ref()
+                                    .and_then(|layout| self.source_layout_family(layout))
                             })?;
                             let input = args.first().and_then(|arg| match arg {
-                                ast::Expr::Construct { ty: Some(ty), .. }
-                                    if type_head_name(ty) == Some("Range") =>
-                                {
-                                    Some("Range".to_string())
-                                }
                                 ast::Expr::StrLit { .. }
                                 | ast::Expr::BitStrLit { .. }
                                 | ast::Expr::CharLit { .. } => None,
-                                _ => self.operand_type_name(arg),
+                                _ => self.operand_type(arg),
                             });
-                            let f = self.find_method(&ty, &field.text, input.as_deref())?;
+                            let f = self.find_method(ty, &field.text, input)?;
                             if let Some(layout) = recv_layout {
                                 shapes.insert("self".to_owned(), layout);
                             }
@@ -2452,13 +2679,15 @@ impl<'a> Lowering<'a> {
                             );
                             fenv.insert(
                                 "self::length".to_string(),
-                                Val::Scalar(Expr::Const(self.ast_width(base) as u64)),
+                                Val::Scalar(Expr::Const(self.argument_length(
+                                    base,
+                                    env,
+                                    self.ast_width(base),
+                                ))),
                             );
                             self.bind_range_attrs(&mut fenv, "self", base, env);
-                            let self_prev = self
-                                .param_types
-                                .borrow_mut()
-                                .insert("self".to_string(), ty.clone());
+                            let self_prev =
+                                self.param_types.borrow_mut().insert("self".to_string(), ty);
                             saved.push(("self".to_string(), self_prev));
                             (f, Some(recv_name.clone()), Some(ty), self.ast_width(base))
                         }
@@ -2487,28 +2716,24 @@ impl<'a> Lowering<'a> {
                             let w = self.literal_aware_width(a, receiver_width);
                             fenv.insert(
                                 format!("{}::length", n.text),
-                                Val::Scalar(Expr::Const(w as u64)),
+                                Val::Scalar(Expr::Const(self.argument_length(a, env, w))),
                             );
                             self.bind_range_attrs(&mut fenv, &n.text, a, env);
                             let declared =
-                                p.ty.as_ref().and_then(type_head_name).map(|head| {
-                                    match (&ty, head) {
-                                        (Some(ty), "Self") => ty.clone(),
-                                        _ => head.to_owned(),
-                                    }
-                                });
-                            if let Some(mut fam) = self.operand_type_name(a).or(declared) {
-                                if let Some(ty) = ty.as_ref().filter(|_| {
-                                    fam == "integer"
-                                        && p.ty.as_ref().and_then(type_head_name) != Some("integer")
+                                p.ty.as_ref()
+                                    .and_then(|declared| self.written_type(declared, ty));
+                            let declared_integer = self.written_is_kernel(p.ty.as_ref(), "integer");
+                            if let Some(mut fam) = self.operand_type(a).or(declared) {
+                                if let Some(ty) = ty.filter(|_| {
+                                    self.is_kernel(Some(fam), "integer") && !declared_integer
                                 }) {
-                                    fam = ty.clone();
+                                    fam = ty;
                                 }
                                 let prev =
                                     self.param_types.borrow_mut().insert(n.text.clone(), fam);
                                 saved.push((n.text.clone(), prev));
                             }
-                            if p.ty.as_ref().and_then(type_head_name) == Some("integer")
+                            if declared_integer
                                 && self.param_integers.borrow_mut().insert(n.text.clone())
                             {
                                 added_integers.push(n.text.clone());
@@ -2592,17 +2817,10 @@ impl<'a> Lowering<'a> {
                     body,
                     ..
                 } => {
-                    let bound = |e: &ast::Expr| {
-                        let value = self.constant_expr(&self.lower_scalar_env(e, env));
-                        if value.is_none() {
-                            self.procedural_loop.set(Some(ast::expr_span(e)));
-                        }
-                        value
-                    };
+                    let bound = |e: &ast::Expr| self.constant_expr(&self.lower_scalar_env(e, env));
                     let first = bound(lo)?;
                     let last = bound(hi)?;
                     if first.abs_diff(last) >= MAX_ITERATIONS {
-                        self.procedural_loop.set(Some(ast::expr_span(hi)));
                         return None;
                     }
                     let step = if first <= last { 1 } else { -1 };
@@ -2610,26 +2828,7 @@ impl<'a> Lowering<'a> {
                     let mut index = first;
                     loop {
                         env.insert(var.text.clone(), Val::Scalar(Expr::Const(index as u64)));
-                        // The index written into the body, so a store at it
-                        // (`r.e[i] = ..`) has a constant path, as reads of it
-                        // already fold through `env`.
-                        let unrolled;
-                        let stmts = if index >= 0 {
-                            let literal = ast::Expr::Int {
-                                text: index.to_string(),
-                                span: var.span,
-                            };
-                            let map = HashMap::from([(var.text.clone(), literal)]);
-                            unrolled = body
-                                .stmts
-                                .iter()
-                                .map(|s| subst_stmt_paths(s, &map))
-                                .collect::<Vec<_>>();
-                            &unrolled[..]
-                        } else {
-                            &body.stmts[..]
-                        };
-                        self.inline_scoped(stmts, env)?;
+                        self.inline_scoped(&body.stmts, env)?;
                         if index == last {
                             break;
                         }
@@ -2775,13 +2974,47 @@ impl<'a> Lowering<'a> {
         Some(())
     }
 
+    /// The value of a lowered condition known at compile time.
+    pub(super) fn constant_condition(&self, cond: &Expr) -> Option<bool> {
+        match cond {
+            Expr::Const(c) => Some(*c != 0),
+            Expr::Canonical { value, .. } => {
+                // Typed storage boundaries (`let f: integer = 0 - Self::low`)
+                // fold through their layouts.
+                let arena = self.source_values.borrow();
+                crate::ir::arena_constant_integer_with_layouts(
+                    *value,
+                    &arena.ir.values,
+                    &arena.ir.value_layouts,
+                )
+                .map(|c| c != 0)
+            }
+            _ => None,
+        }
+    }
+
     /// An `if` without a `return`: each binding a branch changed becomes one
-    /// select on the condition.
+    /// select on the condition; a constant one builds only its branch.
     fn inline_merged_if(&self, iff: &ast::IfStmt, env: &mut HashMap<String, Val>) -> Option<()> {
         let cond = self.bind_source_expression(
             self.lower_scalar_env(&iff.cond, env),
             ast::expr_span(&iff.cond),
         );
+        // A condition on formats (`self::length > 8` in `signed`'s `>>`) is
+        // constant: only the branch it takes is built. Merging both arms put
+        // every doubling of that shift in each test build, 4103-element
+        // vectors unrolled per element, whatever the operand's width.
+        match (self.constant_condition(&cond), iff.else_.as_deref()) {
+            (Some(true), _) => return self.inline_scoped(&iff.then.stmts, env),
+            (Some(false), Some(ast::ElseBranch::Block(block))) => {
+                return self.inline_scoped(&block.stmts, env);
+            }
+            (Some(false), Some(ast::ElseBranch::If(inner))) => {
+                return self.inline_merged_if(inner, env);
+            }
+            (Some(false), None) => return Some(()),
+            (None, _) => {}
+        }
         let mut then_env = env.clone();
         self.inline_scoped(&iff.then.stmts, &mut then_env)?;
         let mut else_env = env.clone();
@@ -2875,135 +3108,6 @@ impl<'a> Lowering<'a> {
             .map(|(_, ty)| ty)
     }
 
-    /// Method `f` of a generic impl with the impl's parameters written in,
-    /// read off the written types of the receiver and arguments, as rustc
-    /// monomorphizes: `apply` of `impl<T, R: integer, C: integer> Matrix<T,
-    /// R, C>` on a `Matrix<unsigned<8>, 2, 2>` has `T` as `unsigned<8>` and
-    /// `R`, `C` as 2. Read as names, its locals and loops had no size.
-    /// `None` when the impl has no parameters or none could be bound.
-    pub(super) fn impl_instance(
-        &self,
-        f: &ast::FnDecl,
-        base: &ast::Expr,
-        args: &[ast::Expr],
-    ) -> Option<ast::FnDecl> {
-        let owner = self.free_fns.owner(f)?;
-        let params = &owner.params.params;
-        if params.is_empty() {
-            return None;
-        }
-        let mut values: HashMap<String, i64> = HashMap::new();
-        let mut types: HashMap<String, ast::Type> = HashMap::new();
-        let mut bind = |pattern: &ast::Type, actual: Option<ast::Type>| {
-            if let Some(actual) = actual {
-                self.match_written_type(pattern, &actual, params, &mut values, &mut types);
-            }
-        };
-        bind(&owner.target, self.argument_written_type(base));
-        for (parameter, argument) in f.params.iter().filter(|p| !p.is_self).zip(args) {
-            if let Some(written) = parameter.ty.as_ref() {
-                bind(written, self.argument_written_type(argument));
-            }
-        }
-        if values.is_empty() && types.is_empty() {
-            return None;
-        }
-        let mut instance = f.clone();
-        let retype = |ty: &ast::Type| {
-            let ty = subst_type_params(ty, &types);
-            values
-                .iter()
-                .fold(ty, |ty, (name, value)| subst_type(&ty, name, *value))
-        };
-        for parameter in &mut instance.params {
-            parameter.ty = parameter.ty.as_ref().map(retype);
-        }
-        instance.ret = instance.ret.as_ref().map(retype);
-        if let Some(body) = instance.body.as_mut() {
-            body.stmts = body
-                .stmts
-                .iter()
-                .map(|statement| {
-                    let statement = subst_stmt_type_params(statement, &types);
-                    values.iter().fold(statement, |statement, (name, value)| {
-                        subst_stmt(&statement, name, *value)
-                    })
-                })
-                .collect();
-        }
-        Some(instance)
-    }
-
-    /// Bind the parameters among `params` that `pattern` names where `actual`
-    /// writes them: `Matrix<T, R, C>` against `Matrix<unsigned<8>, 2, 2>`.
-    /// An alias (`type S = G<unsigned<8>, 2>`) is read through.
-    fn match_written_type(
-        &self,
-        pattern: &ast::Type,
-        actual: &ast::Type,
-        params: &[ast::Param],
-        values: &mut HashMap<String, i64>,
-        types: &mut HashMap<String, ast::Type>,
-    ) {
-        let actual = match actual {
-            ast::Type::Path(path) => self
-                .free_fns
-                .type_alias_path_key(path)
-                .and_then(|key| self.aliases.get(&key))
-                .unwrap_or(actual),
-            other => other,
-        };
-        let parameter = |name: &str| params.iter().find(|p| p.name.text == name);
-        match (pattern, actual) {
-            (ast::Type::Path(path), _) if path.segments.len() == 1 => {
-                if parameter(&path.segments[0].text).is_some_and(|p| !p.is_value()) {
-                    types.insert(path.segments[0].text.clone(), actual.clone());
-                }
-            }
-            (ast::Type::Generic { args: written, .. }, ast::Type::Generic { args: given, .. }) => {
-                for (written, given) in written.iter().zip(given) {
-                    let name = match written {
-                        ast::GenericArg::Positional(ast::Expr::Path(p))
-                        | ast::GenericArg::PositionalType(ast::Type::Path(p))
-                            if p.segments.len() == 1 =>
-                        {
-                            &p.segments[0].text
-                        }
-                        ast::GenericArg::PositionalType(inner) => {
-                            if let ast::GenericArg::PositionalType(given) = given {
-                                self.match_written_type(inner, given, params, values, types);
-                            }
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    let Some(param) = parameter(name) else {
-                        continue;
-                    };
-                    match (param.is_value(), given) {
-                        (true, ast::GenericArg::Positional(expression)) => {
-                            if let Some(value) =
-                                eval_const_fns(expression, &self.cur_env, &self.free_fns, 0)
-                            {
-                                values.insert(name.clone(), value);
-                            }
-                        }
-                        (false, ast::GenericArg::PositionalType(ty)) => {
-                            types.insert(name.clone(), ty.clone());
-                        }
-                        (false, ast::GenericArg::Positional(expression)) => {
-                            if let Some(ty) = expr_to_type(expression) {
-                                types.insert(name.clone(), ty);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn integer_instance(
         &self,
         f: &ast::FnDecl,
@@ -3065,7 +3169,7 @@ impl<'a> Lowering<'a> {
 
     /// `cur_env` with the constant attributes an inlined body has bound
     /// (`value::length`), so a type can size itself by an argument:
-    /// `let r: unsigned<value::length>`.
+    /// `let r: unsigned<value'length>`.
     pub(super) fn attribute_env(&self, env: &HashMap<String, Val>) -> HashMap<String, i64> {
         let mut out = self.cur_env.clone();
         for (name, value) in env {
@@ -3082,9 +3186,15 @@ impl<'a> Lowering<'a> {
         match expression {
             Expr::Const(value) => Some(*value as i64),
             Expr::Canonical { value, .. } => self.constant_expr(&self.source_node(*value)),
-            // A negative bound (`format::low` of `float<32, 23>`) is bound as
+            // A negative bound (`format'low` of `float<32, 23>`) is bound as
             // its negation.
             Expr::Unary { op: UnOp::Neg, rhs } => self.constant_expr(rhs)?.checked_neg(),
+            // An integer fitted to its 64 bits (`let k: integer = v::length - 1`).
+            Expr::Slice {
+                base,
+                hi: 63,
+                lo: 0,
+            } => self.constant_expr(base),
             Expr::Binary { op, lhs, rhs } => {
                 let (left, right) = (self.constant_expr(lhs)?, self.constant_expr(rhs)?);
                 match op {
@@ -3101,17 +3211,48 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The type a written parameter or local type names, by its resolution:
+    /// a renamed import (`B` for `b::Word`) or a qualified path (`b::Word`)
+    /// names that declaration, never the spelled head another module's
+    /// namesake may share. A written `Self` is `receiver`.
+    pub(super) fn written_type(
+        &self,
+        ty: &ast::Type,
+        receiver: Option<ImplOwner>,
+    ) -> Option<ImplOwner> {
+        match ty {
+            ast::Type::Path(path) if matches!(path.segments.as_slice(), [only] if only.text == "Self") => {
+                receiver
+            }
+            ast::Type::Generic { base, .. } | ast::Type::Indexed { base, .. } => {
+                self.written_type(base, receiver)
+            }
+            _ => self.free_fns.impl_owner(ty),
+        }
+    }
+
+    /// Whether a written type is the kernel builtin `name`, by the
+    /// declaration its head resolves to (through a transparent alias): a
+    /// user type spelled like the kernel is not it.
+    pub(super) fn written_is_kernel(&self, ty: Option<&ast::Type>, name: &str) -> bool {
+        ty.is_some_and(|ty| self.type_resolves_to(ty, name))
+    }
+
     /// Type a function's `let` like a parameter: its family and width for
     /// operator dispatch, and whether it is a kernel integer (signed ops).
     fn register_local_type(&self, l: &ast::LetDecl, value: &ast::Expr) {
         let name = l.name.text.clone();
-        let head = l.ty.as_ref().and_then(type_head_name);
-        let family = self.operand_type_name(value).or_else(|| {
-            head.filter(|head| !matches!(*head, "integer" | "real" | "Char"))
-                .map(str::to_owned)
+        let family = self.operand_type(value).or_else(|| {
+            l.ty.as_ref()
+                .and_then(|ty| self.written_type(ty, None))
+                .filter(|head| {
+                    !["integer", "real", "Char"]
+                        .iter()
+                        .any(|kernel| self.is_kernel(Some(*head), kernel))
+                })
         });
         let width = Some(self.ast_width(value)).filter(|width| *width > 0);
-        let integer = head == Some("integer")
+        let integer = self.written_is_kernel(l.ty.as_ref(), "integer")
             || self.declares_kernel_integer(value)
             || matches!(
                 self.expr_types.get(&ast::expr_span(value)),
@@ -3177,7 +3318,10 @@ impl<'a> Lowering<'a> {
         let extent = stmts.first().zip(stmts.last()).map(|(first, last)| {
             let first = ast::stmt_span(first);
             let last = ast::stmt_span(last);
-            crate::diag::Span::new(first.file, first.start..last.end)
+            crate::diag::Span {
+                end: last.end,
+                ..first
+            }
         });
         let _scope = self.source_lexical_scope(extent);
         // A long straight-line let chain is not recursion. Clone the lexical
@@ -3222,28 +3366,34 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             layout.kind,
                             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                            || layout.composite_element().is_some() =>
                     {
                         self.lower_shaped_source(value, scoped.as_ref(), layout)
                     }
                     _ => self.lower_val_env(value, scoped.as_ref()),
                 };
+                let value_ir = self.constant_integer_local(value_ir, layout.as_ref());
                 let mut lowered = self.bind_source_value(
                     value_ir,
                     l.span,
                     self.expr_types.get(&ast::expr_span(value)).cloned(),
                 );
+                if let Some(layout) = &layout {
+                    lowered = self.bind_value_layout(lowered, layout.clone(), l.span);
+                }
                 self.source_inline_local(&l.name.text, l.span, layout.clone(), &mut lowered);
                 let mut attrs = HashMap::new();
                 self.bind_range_attrs(&mut attrs, &l.name.text, value, scoped.as_ref());
                 if let Some(layout) = layout {
                     self.bind_source_shape(l.name.text.clone(), layout);
                 }
+                let length = self.argument_length(value, scoped.as_ref(), self.ast_width(value));
                 let scoped = scoped.to_mut();
                 scoped.insert(l.name.text.clone(), lowered);
                 scoped.insert(
                     format!("{}::length", l.name.text),
-                    Val::Scalar(Expr::Const(self.ast_width(value) as u64)),
+                    Val::Scalar(Expr::Const(length)),
                 );
                 scoped.extend(attrs);
                 stmts = rest;
@@ -3251,6 +3401,8 @@ impl<'a> Lowering<'a> {
             // Assignments, constant-bound loops and return-free `if`s update the
             // bindings, as a VHDL function's variables do.
             match stmts {
+                // Imports are already resolved; they have no runtime effect.
+                [ast::Stmt::Use(_), rest @ ..] => stmts = rest,
                 // A loop that returns (`for k in 0..7 { if v[k] == '1' {
                 // return k; } }`) unrolls in place, followed by what comes
                 // after it, so each `return` is one the walk below handles.
@@ -3323,7 +3475,8 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             layout.kind,
                             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                            || layout.composite_element().is_some() =>
                     {
                         self.lower_shaped_source(v, env, &layout)
                     }
@@ -3359,18 +3512,9 @@ impl<'a> Lowering<'a> {
                     },
                     None => self.inline_block(rest, env),
                 };
-                // A condition on formats (`Self::low <= value::low`) is
+                // A condition on formats (`Self'low <= value'low`) is
                 // constant: only the branch it takes is built.
-                let constant = match &cond {
-                    Expr::Const(c) => Some(*c != 0),
-                    Expr::Canonical { value, .. } => crate::ir::arena_constant_integer(
-                        *value,
-                        &self.source_values.borrow().ir.values,
-                    )
-                    .map(|c| c != 0),
-                    _ => None,
-                };
-                match constant {
+                match self.constant_condition(&cond) {
                     Some(true) => return continued(&iff.then.stmts),
                     Some(false) => return els(),
                     None => {}
@@ -3468,17 +3612,6 @@ fn if_always_returns(statement: &ast::IfStmt) -> bool {
         }
 }
 
-/// Whether a `return` sits anywhere inside this `if`.
-fn if_returns(statement: &ast::IfStmt) -> bool {
-    let any = statements_return;
-    any(&statement.then.stmts)
-        || match statement.else_.as_deref() {
-            Some(ast::ElseBranch::Block(block)) => any(&block.stmts),
-            Some(ast::ElseBranch::If(inner)) => if_returns(inner),
-            None => false,
-        }
-}
-
 /// A branch that can fall through, followed by the statements after its
 /// `if` or `match`. The branch's own `let`s are renamed, so one shadowing an
 /// outer name ends with the branch instead of replacing the outer binding in
@@ -3507,6 +3640,17 @@ fn branch_then_rest(branch: &[ast::Stmt], rest: &[ast::Stmt]) -> Vec<ast::Stmt> 
     all
 }
 
+/// Whether a `return` sits anywhere inside this `if`.
+fn if_returns(statement: &ast::IfStmt) -> bool {
+    let any = statements_return;
+    any(&statement.then.stmts)
+        || match statement.else_.as_deref() {
+            Some(ast::ElseBranch::Block(block)) => any(&block.stmts),
+            Some(ast::ElseBranch::If(inner)) => if_returns(inner),
+            None => false,
+        }
+}
+
 /// `fn slice_lo<W: integer>(v: unsigned<64>) -> unsigned<W>`: a generic
 /// integer only the result is sized by takes the call's checked length,
 /// `let lo: unsigned<16> = slice_lo(v)` binding `W = 16`. Bound from the
@@ -3531,5 +3675,111 @@ pub(super) fn return_length(
     match call? {
         crate::types::Ty::Array { len, .. } if *len > 0 => Some(i64::from(*len)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enum_default_queries_borrow_original_owners_before_export_and_preserve_order() {
+        let sources = [
+            "module left;
+             pub enum Code { First = 19, Last = 7 }
+             pub enum Derived(Code);
+             pub type Alias = Code;
+             pub struct Record { pub value: Alias }
+             const DIRECT: Code = Code();
+             const ALIASED: Alias = Alias();
+             const INHERITED: Derived = Derived();
+             const LEGACY: Code = Code::new();",
+            "module right;
+             pub enum Code { First = 31, Last = 11 }
+             pub enum Derived(Code);
+             pub type Alias = Code;
+             pub struct Record { pub value: Alias }
+             const DIRECT: Code = Code();
+             const ALIASED: Alias = Alias();
+             const INHERITED: Derived = Derived();
+             const LEGACY: Code = Code::new();",
+        ];
+        for reversed in [false, true] {
+            let mut sink = DiagnosticSink::new();
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(
+                        crate::diag::FileId(index as u32),
+                        source,
+                        &mut sink,
+                    )
+                })
+                .collect();
+            if reversed {
+                modules.reverse();
+            }
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let declarations =
+                crate::resolve::declarations::DeclarationIndex::collect(&resolved, &modules);
+            let values = std::sync::Arc::new(crate::types::enum_values::EnumValues::collect(
+                &declarations,
+            ));
+            let mut lowering = Lowering::new(&mut sink, &resolved);
+            lowering
+                .free_fns
+                .set_enum_values(std::sync::Arc::clone(&values));
+            let constants = lowering.collect(&modules);
+            assert!(lowering.explicit_defaults.is_empty());
+            let expected_for = |declaration: &ast::ConstDecl| {
+                let owner = resolved.declared(declaration.name.span).unwrap();
+                let name = resolved.qualified_name(owner).unwrap();
+                if name.starts_with("left::") {
+                    19
+                } else {
+                    31
+                }
+            };
+
+            for (key, declaration) in &constants {
+                let expected = expected_for(declaration);
+                let ast::Expr::Call { callee, .. } = &declaration.value else {
+                    panic!("source constructor");
+                };
+                assert!(
+                    matches!(lowering.lower_new(callee, &[]), Some(Val::Scalar(Expr::Const(value))) if value == expected),
+                    "{key:?} must use its own declaration's first member, not zero or the minimum"
+                );
+            }
+            for module in &modules {
+                for item in &module.items {
+                    let ast::Item::Struct(record) = item else {
+                        continue;
+                    };
+                    let key = lowering.free_fns.struct_decl_key(&record.name);
+                    let expected = if key.starts_with("left::") { 19 } else { 31 };
+                    let owner = resolved.declared(record.name.span).unwrap();
+                    let fields = lowering.struct_default_leaves(owner, "").unwrap();
+                    assert_eq!(fields.len(), 1);
+                    assert_eq!(fields[0].0, "value");
+                    assert!(matches!(fields[0].1, Expr::Const(value) if value == expected));
+                }
+            }
+            assert!(
+                lowering.explicit_defaults.is_empty(),
+                "queries add no cache"
+            );
+
+            for (key, declaration) in &constants {
+                let expected = expected_for(declaration);
+                let layout = lowering.source_layout(&declaration.ty, &HashMap::new());
+                assert!(
+                    matches!(lowering.layout_default(&layout), Val::Scalar(Expr::Const(value)) if value == expected),
+                    "{key:?}'s compatibility layout must keep the same first value"
+                );
+            }
+        }
     }
 }

@@ -46,7 +46,7 @@ fn overlapping_top_level_element_writes_still_conflict() {
     let (ok, text) = run("overlap", OVERLAP);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("`Tb.dut.b` is driven by 2 conflicting sources"),
+        text.contains("`Tb.dut.b[0]` is driven by 2 conflicting sources"),
         "{text}"
     );
 }
@@ -80,8 +80,8 @@ fn an_unpackable_enum_family_is_reported() {
 
 const DISJOINT: &str = r#"module i775b;
 enum State { Idle, Run, Done }
-struct States([State; 2]);
-struct Bits([Bit; 3]);
+#[vector] struct States([State; 2]);
+#[vector] struct Bits([Bit; 3]);
 entity Top { o: State out, p: State out, b0: Bit out, n: unsigned<4> out }
 impl Top {
     let s: States;
@@ -109,7 +109,7 @@ impl Tb {
 "#;
 
 const OVERLAP: &str = r#"module i775d;
-struct Bits([Bit; 3]);
+#[vector] struct Bits([Bit; 3]);
 entity Top { b0: Bit out }
 impl Top {
     let b: Bits;
@@ -124,7 +124,7 @@ impl Tb { let b0: Bit; let dut: Top = { .b0 = b0 }; process { await 1ns; } }
 
 const SIXTEEN: &str = r#"module i775e;
 enum Op16 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15 }
-struct Ops16([Op16; 2]);
+#[vector] struct Ops16([Op16; 2]);
 entity Hw { o_op: Op16 out, p_op: Op16 out }
 impl Hw {
     let ops: Ops16;
@@ -142,9 +142,9 @@ impl Tb {
 
 const SEVENTEEN: &str = r#"module i775a;
 enum Op17 { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16 }
-struct Ops17([Op17; 2]);
+#[vector] struct Ops17([Op17; 2]);
 enum Unit { Only }
-struct Units([Unit; 2]);
+#[vector] struct Units([Unit; 2]);
 entity Hw { o_op: Op17 out, u: Unit out }
 impl Hw {
     let ops: Ops17;
@@ -163,7 +163,7 @@ impl Tb {
 
 const ONE: &str = r#"module i775f;
 enum Unit { Only }
-struct Units([Unit; 2]);
+#[vector] struct Units([Unit; 2]);
 entity Hw { u: Unit out }
 impl Hw {
     let us: Units;

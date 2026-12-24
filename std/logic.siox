@@ -100,10 +100,11 @@ impl Boolean for Bit {
 //
 // The full set is spelled out rather than derived from `Bit`: derivation makes
 // a newtype, not a subtype (§3.28), so an enum cannot add variants to its base.
-// Declaration order follows IEEE std_logic_1164. Explicit discriminants are
-// the stable packed-simulation ABI; source order is deliberately free to differ
-// from it. Compiler backends learn the semantic classes from `LogicEncoding`
-// below and must never infer them from these numbers.
+// Declaration order follows IEEE std_logic_1164. The explicit discriminants are
+// what `integer(l)` gives and what C code exchanges; source order is free to
+// differ from them. They are not how a value is stored: the compiler picks the
+// stored codes from `LogicEncoding` below and the operators' own results, and
+// must never infer a meaning from these numbers.
 pub enum ULogic {
     'U' = 4,
     'X' = 3,
@@ -115,6 +116,9 @@ pub enum ULogic {
     'H' = 7,
     '-' = 8
 }
+// The type a bare logic literal (`'Z'`, `"01XZ"`) takes where no typed
+// context gives it one: its variants and encoding are the literal's values.
+attr lang for ULogic = "default_logic";
 
 // `Bit` is a subset of `ULogic`'s value domain, so widening is total — but the
 // two are now unrelated nominal types, so the conversion is written out and

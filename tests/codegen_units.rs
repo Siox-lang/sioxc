@@ -66,7 +66,7 @@ fn parallel_codegen_splits_and_matches_serial() {
     let dir = std::env::temp_dir().join(format!("siox_codegen_units_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let source = design(6);
+    let source = design(40);
 
     let (compilation, serial) = build(&dir, &source, 1);
     // The design is large enough to divide: four units give several objects.

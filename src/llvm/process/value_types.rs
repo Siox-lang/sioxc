@@ -2,6 +2,11 @@
 //! Process values.
 
 use super::*;
+use siox::ir::logic_planes::Elementwise;
+
+/// How many bits wider a cached contextual value may be and still be
+/// truncated for a narrower read rather than built again.
+const WIDER_CONTEXT_SEARCH: u32 = 64;
 
 /// Per-function value cache. Pure subgraphs use one entry regardless of the
 /// enclosing branch predicate; checked accesses and host/foreign effects
@@ -25,12 +30,17 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// Distinct arena leaves can refer to the same physical state. Reuse its
     /// assembled ABI words until an immediate write or foreign call occurs.
     pub(super) signals: HashMap<(SignalId, ProcessSignalState, u32), IntValue<'ctx>>,
+    /// The stored element an index of an array of vectors or structs reads,
+    /// read once for its values and its codes.
+    pub(super) composite_elements:
+        HashMap<(ProcessValueId, Option<IntValue<'ctx>>), IntValue<'ctx>>,
+    /// What a value gives per element, the same wherever it is emitted.
+    pub(super) elementwise: HashMap<(ProcessValueId, SourceLayout), Elementwise<ElementInput>>,
     pub(super) activity_sensitive: &'checks [bool],
     pub(super) meta_free: &'checks [bool],
-    /// Compatibility helpers exchange captured effects through object state,
-    /// not SSA values belonging to a different LLVM function.
-    pub(super) hardware_calls: bool,
-    pub(super) evaluating_hardware_call: Option<ProcessValueId>,
+    /// The value is one the IR wrote plane by plane, as for a signal: an
+    /// operation on a vector is that operation on its bits.
+    pub(super) plain_planes: bool,
     pub(super) debug: Option<&'checks DebugInfo<'ctx, 'checks>>,
     /// Runtime-owned inspection views belong to the current test root.
     pub(super) debug_root: Option<u32>,
@@ -42,14 +52,84 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     pub(super) debug_arguments: Option<debug::ValueArguments<'ctx>>,
     /// Selected source-call results and their SSA availability predicates.
     pub(super) source_results: debug::ValueResults<'ctx>,
+    /// What dominating blocks of the process computed.
+    pub(super) inherited: Option<Inherited<'ctx>>,
+    /// Memoized [`exact_width`](Self::exact_width) of arena values.
+    exact_widths: HashMap<ProcessValueId, Option<u32>>,
+    /// Where set, a value holding checks and no effect is built once, and its
+    /// checks latch when the statement ends ([`super::checks`]).
+    pub(super) deferred: Option<Deferred<'ctx, 'checks>>,
+    /// Where set, signals are read in place in the state planes.
+    pub(super) planes: Option<&'checks StatePlanes>,
 }
 
-/// Cached values that read no mutable place, carried into dominated blocks.
-pub(super) struct PlaceFreeValues<'ctx> {
-    emitted: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, Option<u32>), IntValue<'ctx>>,
-    contextual: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, u32, bool), IntValue<'ctx>>,
-    metadata: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout), IntValue<'ctx>>,
+/// Values by key, each with the block that computed it.
+type ByBlock<K, V> = HashMap<K, Vec<(usize, V)>>;
+
+/// The values of a process that read no mutable place, for the blocks that the
+/// block computing them dominates. Each is held once: a copy per block took
+/// blocks times values of memory.
+pub(super) struct DominatedValues<'ctx> {
+    /// Where the walk of the dominator tree enters and leaves each block.
+    walk: Vec<(usize, usize)>,
+    emitted: ByBlock<(ProcessValueId, Option<IntValue<'ctx>>, Option<u32>), IntValue<'ctx>>,
+    contextual: ByBlock<(ProcessValueId, Option<IntValue<'ctx>>, u32, bool), IntValue<'ctx>>,
+    metadata: ByBlock<(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout), IntValue<'ctx>>,
 }
+
+impl<'ctx> DominatedValues<'ctx> {
+    /// `dominators` holds each block's immediate one.
+    pub(super) fn new(dominators: &[Option<usize>]) -> Self {
+        let mut children = vec![Vec::new(); dominators.len()];
+        for (block, dominator) in dominators.iter().enumerate() {
+            if let Some(dominator) = dominator.filter(|dominator| *dominator != block) {
+                children[dominator].push(block);
+            }
+        }
+        // A block the entry cannot reach is a root of its own.
+        let mut pending: Vec<(usize, bool)> = (0..dominators.len())
+            .filter(|&block| dominators[block].is_none_or(|dominator| dominator == block))
+            .map(|block| (block, false))
+            .collect();
+        let mut walk = vec![(0, 0); dominators.len()];
+        let mut step = 0;
+        while let Some((block, left)) = pending.pop() {
+            if left {
+                walk[block].1 = step;
+            } else {
+                walk[block].0 = step;
+                pending.push((block, true));
+                pending.extend(children[block].iter().map(|&child| (child, false)));
+            }
+            step += 1;
+        }
+        Self {
+            walk,
+            emitted: HashMap::new(),
+            contextual: HashMap::new(),
+            metadata: HashMap::new(),
+        }
+    }
+
+    /// The value of `key` from `block` or one that dominates it.
+    fn get<K: Eq + std::hash::Hash>(
+        &self,
+        values: &ByBlock<K, IntValue<'ctx>>,
+        key: &K,
+        block: usize,
+    ) -> Option<IntValue<'ctx>> {
+        let (enter, leave) = self.walk[block];
+        (values.get(key)?.iter())
+            .find(|(from, _)| self.walk[*from].0 <= enter && leave <= self.walk[*from].1)
+            .map(|(_, value)| *value)
+    }
+}
+
+/// [`DominatedValues`] as one block reads them.
+pub(super) type Inherited<'ctx> = (
+    std::rc::Rc<std::cell::RefCell<DominatedValues<'ctx>>>,
+    usize,
+);
 
 impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
     pub(super) fn new(activity_sensitive: &'checks [bool], meta_free: &'checks [bool]) -> Self {
@@ -59,10 +139,11 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             contextual: HashMap::new(),
             metadata: HashMap::new(),
             signals: HashMap::new(),
+            composite_elements: HashMap::new(),
+            elementwise: HashMap::new(),
             activity_sensitive,
             meta_free,
-            hardware_calls: false,
-            evaluating_hardware_call: None,
+            plain_planes: false,
             debug: None,
             debug_root: None,
             value_frames: Vec::new(),
@@ -70,7 +151,134 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             parameters: HashMap::new(),
             debug_arguments: None,
             source_results: HashMap::new(),
+            inherited: None,
+            exact_widths: HashMap::new(),
+            deferred: None,
+            planes: None,
         }
+    }
+
+    /// A signed width that holds `id`'s exact value however wide it is built,
+    /// from its operands' widths: every node beneath it then holds its own
+    /// exact value too, so building it wider only sign-extends it. `None`
+    /// where the value depends on the width it is built at (a logical right
+    /// shift or unsigned division of a negative number, a shift by a run-time
+    /// amount, an inlined body), or is unknown.
+    pub(super) fn exact_width(&mut self, design: &Design, id: ProcessValueId) -> Option<u32> {
+        const LIMIT: u32 = 4096;
+        let values = &design.process_ir.values;
+        let mut pending = vec![(id, false)];
+        while let Some((id, ready)) = pending.pop() {
+            if self.exact_widths.contains_key(&id) {
+                continue;
+            }
+            let value = values.get(id.0 as usize)?;
+            let operands: &[ProcessValueId] = match &value.kind {
+                ProcessValueKind::Binary { left, right, .. } => &[*left, *right],
+                ProcessValueKind::Select {
+                    then_value,
+                    else_value,
+                    ..
+                } => &[*then_value, *else_value],
+                ProcessValueKind::Unary { operand, .. } => std::slice::from_ref(operand),
+                _ => &[],
+            };
+            if !ready {
+                pending.push((id, true));
+                pending.extend(
+                    operands
+                        .iter()
+                        .filter(|operand| !self.exact_widths.contains_key(operand))
+                        .map(|operand| (*operand, false)),
+                );
+                continue;
+            }
+            let width =
+                |operand: &ProcessValueId| self.exact_widths.get(operand).copied().flatten();
+            let leaf = value.bit_width.map(|width| width.saturating_add(1));
+            let exact = match &value.kind {
+                ProcessValueKind::Binary {
+                    operation,
+                    left,
+                    right,
+                } => {
+                    use ProcessBinaryOp as Op;
+                    let constant = || {
+                        crate::ir::arena_constant_integer(*right, values)
+                            .and_then(|amount| u32::try_from(amount).ok())
+                    };
+                    match operation {
+                        Op::Add | Op::Sub | Op::SignedAdd | Op::SignedSub => {
+                            Some(width(left)?.max(width(right)?).saturating_add(1))
+                        }
+                        Op::Mul | Op::SignedMul => Some(width(left)?.saturating_add(width(right)?)),
+                        Op::SignedDiv => Some(width(left)?.saturating_add(1)),
+                        Op::SignedRem | Op::And | Op::Or | Op::Xor => {
+                            Some(width(left)?.max(width(right)?))
+                        }
+                        // The operand is built one bit wider than the
+                        // result: a shift by one or more narrows it by one.
+                        Op::ArithmeticShr if constant().is_some_and(|amount| amount > 0) => {
+                            Some(width(left)?.saturating_sub(1).max(1))
+                        }
+                        Op::ArithmeticShr => width(left),
+                        Op::Shl => Some(width(left)?.saturating_add(constant()?)),
+                        Op::Eq
+                        | Op::Ne
+                        | Op::Lt
+                        | Op::Le
+                        | Op::Gt
+                        | Op::Ge
+                        | Op::SignedLt
+                        | Op::SignedLe
+                        | Op::SignedGt
+                        | Op::SignedGe => Some(2),
+                        _ => None,
+                    }
+                }
+                ProcessValueKind::Unary {
+                    operation: ProcessUnaryOp::Neg,
+                    operand,
+                } => width(operand).map(|width| width.saturating_add(1)),
+                ProcessValueKind::Unary {
+                    operation: ProcessUnaryOp::Not,
+                    operand,
+                } => width(operand),
+                ProcessValueKind::Select {
+                    then_value,
+                    else_value,
+                    ..
+                } => Some(width(then_value)?.max(width(else_value)?)),
+                // Read at their own width and extended: one bit more holds
+                // them. Not a parameter or a debug body's argument, which the
+                // caller may have built wider than its node's width, nor an
+                // inlined body, built at the reader's width.
+                ProcessValueKind::Number(_)
+                | ProcessValueKind::Unary { .. }
+                | ProcessValueKind::Local { .. }
+                | ProcessValueKind::Storage(_)
+                | ProcessValueKind::StorageState { .. }
+                | ProcessValueKind::Signal { .. }
+                | ProcessValueKind::Field { .. }
+                | ProcessValueKind::Index { .. }
+                | ProcessValueKind::BitSlice { .. }
+                | ProcessValueKind::PackedSlice { .. }
+                | ProcessValueKind::CheckedIndex { .. }
+                | ProcessValueKind::TableLookup { .. }
+                | ProcessValueKind::RawResize { .. }
+                | ProcessValueKind::MetaCompare { .. } => leaf,
+                _ => None,
+            };
+            let exact = exact.filter(|_| {
+                !self
+                    .debug_arguments
+                    .as_ref()
+                    .is_some_and(|arguments| arguments.contains(id))
+            });
+            self.exact_widths
+                .insert(id, exact.filter(|exact| *exact <= LIMIT));
+        }
+        self.exact_widths.get(&id).copied().flatten()
     }
 
     pub(super) fn requires_activity(&self, value: ProcessValueId) -> bool {
@@ -101,46 +309,124 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         self.contextual.clear();
         self.metadata.clear();
         self.signals.clear();
+        self.composite_elements.clear();
         self.source_results.clear();
+        self.inherited = None;
+        self.forget_checks();
     }
 
-    /// The entries whose values read no mutable place, for a block this one
+    /// Cache `value` as `key`'s, under the activity its entry is stored by.
+    pub(super) fn insert_emitted(
+        &mut self,
+        key: (ProcessValueId, Option<IntValue<'ctx>>, Option<u32>),
+        value: IntValue<'ctx>,
+    ) {
+        let key = (key.0, self.stored(key.0, key.1), key.2);
+        self.emitted.insert(key, value);
+    }
+
+    /// [`Self::insert_emitted`] for a value at a contextual width.
+    pub(super) fn insert_contextual(
+        &mut self,
+        key: (ProcessValueId, Option<IntValue<'ctx>>, u32, bool),
+        value: IntValue<'ctx>,
+    ) {
+        let key = (key.0, self.stored(key.0, key.1), key.2, key.3);
+        self.contextual.insert(key, value);
+    }
+
+    /// [`Self::insert_emitted`] for a companion.
+    pub(super) fn insert_metadata(
+        &mut self,
+        key: (ProcessValueId, Option<IntValue<'ctx>>, SourceLayout),
+        value: IntValue<'ctx>,
+    ) {
+        let key = (key.0, self.stored(key.0, key.1), key.2);
+        self.metadata.insert(key, value);
+    }
+
+    /// Hand the values that read no mutable place to the blocks `block`
     /// dominates. Within one activation without suspends, storage writes or
     /// runtime calls such a value is the same wherever it is read.
-    pub(super) fn place_free_entries(&self, place_free: &[bool]) -> PlaceFreeValues<'ctx> {
-        let free =
-            |value: ProcessValueId| place_free.get(value.0 as usize).copied().unwrap_or(false);
-        PlaceFreeValues {
-            emitted: (self.emitted.iter())
-                .filter(|(key, _)| free(key.0))
-                .map(|(key, value)| (*key, *value))
-                .collect(),
-            contextual: (self.contextual.iter())
-                .filter(|(key, _)| free(key.0))
-                .map(|(key, value)| (*key, *value))
-                .collect(),
-            metadata: (self.metadata.iter())
-                .filter(|(key, _)| free(key.0))
-                .map(|(key, value)| (key.clone(), *value))
-                .collect(),
+    pub(super) fn bequeath(
+        &mut self,
+        block: usize,
+        place_free: &[bool],
+        values: &mut DominatedValues<'ctx>,
+    ) {
+        fn hand<K: Eq + std::hash::Hash, V>(
+            from: &mut HashMap<K, V>,
+            to: &mut ByBlock<K, V>,
+            block: usize,
+            free: impl Fn(&K, &V) -> bool,
+        ) {
+            for (key, value) in from.extract_if(|key, value| free(key, value)) {
+                to.entry(key).or_default().push((block, value));
+            }
         }
+        let mut emitted = std::mem::take(&mut self.emitted);
+        let mut contextual = std::mem::take(&mut self.contextual);
+        let mut metadata = std::mem::take(&mut self.metadata);
+        // A value whose checks latched only where selected is not reused
+        // where it may be reached otherwise.
+        let free = |value: ProcessValueId, built: &IntValue<'ctx>| {
+            place_free.get(value.0 as usize).copied().unwrap_or(false)
+                && self.covered(value, *built)
+        };
+        hand(&mut emitted, &mut values.emitted, block, |key, value| {
+            free(key.0, value)
+        });
+        hand(
+            &mut contextual,
+            &mut values.contextual,
+            block,
+            |key, value| free(key.0, value),
+        );
+        hand(&mut metadata, &mut values.metadata, block, |key, value| {
+            free(key.0, value)
+        });
+        self.emitted = emitted;
+        self.contextual = contextual;
+        self.metadata = metadata;
     }
 
-    /// Start from the values a dominating block computed.
-    pub(super) fn inherit(&mut self, values: &PlaceFreeValues<'ctx>) {
-        self.emitted
-            .extend(values.emitted.iter().map(|(k, v)| (*k, *v)));
-        self.contextual
-            .extend(values.contextual.iter().map(|(k, v)| (*k, *v)));
-        self.metadata
-            .extend(values.metadata.iter().map(|(k, v)| (k.clone(), *v)));
+    /// The companion already built of `key`.
+    pub(super) fn metadata_value(
+        &self,
+        key: &(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout),
+    ) -> Option<IntValue<'ctx>> {
+        let active = key.1;
+        let stored = self.stored(key.0, key.1);
+        let normalized;
+        let key = if stored == active {
+            key
+        } else {
+            normalized = (key.0, stored, key.2.clone());
+            &normalized
+        };
+        if let Some(value) = self.metadata.get(key).copied() {
+            return self.reuse(key.0, active, value).then_some(value);
+        }
+        let (values, block) = self.inherited.as_ref()?;
+        let values = values.borrow();
+        values.get(&values.metadata, key, *block)
     }
 
     pub(super) fn emitted_value(
         &self,
         key: (ProcessValueId, Option<IntValue<'ctx>>, Option<u32>),
     ) -> Option<IntValue<'ctx>> {
-        self.emitted.get(&key).copied().or_else(|| {
+        let active = key.1;
+        let key = (key.0, self.stored(key.0, key.1), key.2);
+        if let Some(value) = self.emitted.get(&key).copied() {
+            return self.reuse(key.0, active, value).then_some(value);
+        }
+        let inherited = || {
+            let (values, block) = self.inherited.as_ref()?;
+            let values = values.borrow();
+            values.get(&values.emitted, &key, *block)
+        };
+        inherited().or_else(|| {
             // Debug predicates must not re-expand a source value that already
             // ran unconditionally. Cache pruning ensures that it dominates.
             (self.debug.is_some() && key.1.is_some())
@@ -153,11 +439,32 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         &self,
         key: (ProcessValueId, Option<IntValue<'ctx>>, u32, bool),
     ) -> Option<IntValue<'ctx>> {
-        self.contextual.get(&key).copied().or_else(|| {
+        let active = key.1;
+        let key = (key.0, self.stored(key.0, key.1), key.2, key.3);
+        if let Some(value) = self.contextual.get(&key).copied() {
+            return self.reuse(key.0, active, value).then_some(value);
+        }
+        let inherited = || {
+            let (values, block) = self.inherited.as_ref()?;
+            let values = values.borrow();
+            values.get(&values.contextual, &key, *block)
+        };
+        inherited().or_else(|| {
             (self.debug.is_some() && key.1.is_some())
                 .then(|| self.contextual.get(&(key.0, None, key.2, key.3)).copied())
                 .flatten()
         })
+    }
+
+    /// The value of `key` already emitted at a wider contextual width with the
+    /// same signedness, if one is cached. For a value whose exact width fits
+    /// the narrower one, its low bits are what building it there would give.
+    pub(super) fn wider_contextual_value(
+        &self,
+        key: (ProcessValueId, Option<IntValue<'ctx>>, u32, bool),
+    ) -> Option<IntValue<'ctx>> {
+        (key.2.saturating_add(1)..=key.2.saturating_add(WIDER_CONTEXT_SEARCH))
+            .find_map(|width| self.contextual_value((key.0, key.1, width, key.3)))
     }
 
     /// Values available before a branch dominate both its arm and its join.
@@ -169,6 +476,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             .chain(self.contextual.values())
             .chain(self.metadata.values())
             .chain(self.signals.values())
+            .chain(self.composite_elements.values())
             .chain(self.evaluated_calls.values())
             .copied()
             .chain(
@@ -185,6 +493,8 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         self.contextual.retain(|_, value| values.contains(value));
         self.metadata.retain(|_, value| values.contains(value));
         self.signals.retain(|_, value| values.contains(value));
+        self.composite_elements
+            .retain(|_, value| values.contains(value));
         self.evaluated_calls
             .retain(|_, value| values.contains(value));
         self.source_results
@@ -195,6 +505,37 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
 /// Emit an arena value and convert it to the operation's contextual width.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_value_at<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    width: u32,
+    signed: bool,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let request = cache.request(id, active);
+    let value = process_value_at_built(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        width,
+        signed,
+        active,
+        index_sites,
+        cache,
+    );
+    cache.finish(request, id, value);
+    value
+}
+
+/// [`process_value_at`] once its request is recorded.
+#[allow(clippy::too_many_arguments)]
+fn process_value_at_built<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
@@ -223,13 +564,11 @@ pub(super) fn process_value_at<'ctx>(
         return Some(parameter);
     }
     let natural_width = value.bit_width?;
-    // The source wrapper is transparent to shared-function lowering; debug
-    // metadata is attached directly to that same shared native body.
-    if let Some(call) = design.process_ir.call_of(id) {
+    if matches!(value.kind, ProcessValueKind::SharedCall { .. }) {
         let narrow_integer = width > natural_width
             && natural_width < 64
             && matches!(value.ty, Some(siox::types::Ty::Integer));
-        if !narrow_integer && shared_call_eligible(design, call, cache.meta_free) {
+        if !narrow_integer {
             let result = process_value(
                 context,
                 module,
@@ -281,7 +620,7 @@ pub(super) fn process_value_at<'ctx>(
                 )
             },
         )?;
-        cache.contextual.insert(key, emitted);
+        cache.insert_contextual(key, emitted);
         debug::capture_value(builder, design, cache, id, emitted);
         return Some(emitted);
     }
@@ -306,6 +645,30 @@ pub(super) fn process_value_at<'ctx>(
         if let Some(value) = cache.contextual_value(key) {
             debug::capture_value(builder, design, cache, id, value);
             return Some(value);
+        }
+        let exact = cache.exact_width(design, id);
+        if let Some(wider) = exact
+            .filter(|exact| *exact <= width)
+            .and_then(|_| cache.wider_contextual_value(key))
+        {
+            let value = fit(builder, wider, width)?;
+            cache.insert_contextual(key, value);
+            debug::capture_value(builder, design, cache, id, value);
+            return Some(value);
+        }
+        // A value built at a width holding its exact value sign-extends to
+        // any wider read: a loop's state, read one bit wider by each later
+        // step, is then built once rather than once per step.
+        if let Some(exact) = exact.filter(|exact| *exact < width) {
+            if let Some(narrower) = (exact..width)
+                .rev()
+                .find_map(|narrower| cache.contextual_value((key.0, key.1, narrower, signed)))
+            {
+                let value = fit_signed(builder, narrower, width)?;
+                cache.insert_contextual(key, value);
+                debug::capture_value(builder, design, cache, id, value);
+                return Some(value);
+            }
         }
         let contextual = match &value.kind {
             ProcessValueKind::Unary {
@@ -365,7 +728,7 @@ pub(super) fn process_value_at<'ctx>(
             _ => None,
         };
         if let Some(value) = contextual {
-            cache.contextual.insert(key, value);
+            cache.insert_contextual(key, value);
             debug::capture_value(builder, design, cache, id, value);
             return Some(value);
         }
@@ -446,23 +809,11 @@ pub(super) fn process_select<'ctx>(
     let (then_active, else_active) = if !checked_arms {
         (None, None)
     } else {
-        let then_active = match active {
-            Some(outer) => Some(
-                builder
-                    .build_and(outer, condition, "pv.select.then.active")
-                    .ok()?,
-            ),
-            None => Some(condition),
-        };
+        let then_active =
+            Some(cache.narrow(builder, active, condition, "pv.select.then.active")?);
         let not_selected = builder.build_not(condition, "pv.select.not").ok()?;
-        let else_active = match active {
-            Some(outer) => Some(
-                builder
-                    .build_and(outer, not_selected, "pv.select.else.active")
-                    .ok()?,
-            ),
-            None => Some(not_selected),
-        };
+        let else_active =
+            Some(cache.narrow(builder, active, not_selected, "pv.select.else.active")?);
         (then_active, else_active)
     };
     let then_value = process_value_at(
@@ -531,6 +882,23 @@ fn process_value_signed_here(
     let Some(value) = design.process_ir.values.get(id.0 as usize) else {
         return Ok(false);
     };
+    // A checked index is its index, passed on unchanged: an `integer<0..2>`
+    // holding 2 in two bits is no -2 because the check is typed `integer`.
+    // Read as one, `vs[i] = 6` wrote `vs[1]`.
+    if let ProcessValueKind::CheckedIndex { index, .. } = value.kind {
+        return Err(vec![index]);
+    }
+    // A literal past the kernel word is the non-negative number it spells,
+    // though the checker names it `integer`: sign-extended, `0x7FFF..F`
+    // (127 bits) read as -1 and `0x7FFF..F + 1` came out 0.
+    if matches!(
+        value.kind,
+        ProcessValueKind::Number(ProcessNumber::Integer(_))
+    ) && matches!(value.ty, None | Some(siox::types::Ty::Integer))
+        && value.bit_width.is_some_and(|width| width > 64)
+    {
+        return Ok(false);
+    }
     let event = matches!(
         value.kind,
         ProcessValueKind::Signal {
@@ -549,7 +917,11 @@ fn process_value_signed_here(
                 _ => {}
             }
         }
-        if value.ty.as_ref().is_some_and(process_type_is_signed) {
+        if value
+            .ty
+            .as_ref()
+            .is_some_and(|ty| process_type_is_signed(design, ty))
+        {
             return Ok(true);
         }
     }
@@ -642,15 +1014,49 @@ pub(super) fn process_value_is_real(design: &Design, id: ProcessValueId) -> bool
     }
 }
 
-pub(super) fn process_type_is_signed(ty: &siox::types::Ty) -> bool {
+pub(super) fn process_type_is_signed(design: &Design, ty: &siox::types::Ty) -> bool {
     matches!(ty, siox::types::Ty::Integer)
         || matches!(
             ty,
             siox::types::Ty::Array {
                 family: Some(family),
                 ..
-            } if family.rsplit("::").next() == Some("signed")
+            } if design.signed_families.contains(family)
         )
+}
+
+/// Whether `id` is an `integer` declared with a negative bound
+/// (`integer<-8..7>`): kept in its range's bits, in two's complement. A
+/// narrow `integer` without one (an enum's code) is unsigned.
+pub(super) fn declared_negative_integer(design: &Design, id: ProcessValueId) -> bool {
+    if let Some(LayoutKind::Scalar {
+        domain: siox::ir::ScalarDomain::Integer,
+        value_range: Some((left, _)),
+        ..
+    }) = process_value_layout(design, id).map(|layout| &layout.kind)
+    {
+        return *left < 0;
+    }
+    match &design
+        .process_ir
+        .values
+        .get(id.0 as usize)
+        .map(|value| &value.kind)
+    {
+        Some(ProcessValueKind::InlineCall { operand, .. }) => {
+            declared_negative_integer(design, *operand)
+        }
+        Some(ProcessValueKind::Signal { signals, state }) => {
+            !matches!(state, ProcessSignalState::Event)
+                && matches!(signals.as_slice(), [signal] if design
+                .signals
+                .get(signal.0 as usize)
+                .is_some_and(|signal| {
+                    signal.integer && signal.range.is_some_and(|(left, _)| left < 0)
+                }))
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn process_layout_is_signed(layout: &SourceLayout) -> bool {
@@ -660,7 +1066,7 @@ pub(super) fn process_layout_is_signed(layout: &SourceLayout) -> bool {
             value_range,
             ..
         } => value_range.is_none_or(|(left, _)| left < 0),
-        LayoutKind::Packed { family, .. } => family.rsplit("::").next() == Some("signed"),
+        LayoutKind::Packed { signed, .. } => *signed,
         _ => false,
     }
 }
@@ -685,8 +1091,11 @@ pub(super) fn layout_for_type<'a>(
                 .filter_map(|local| local.layout.as_ref()),
         );
     let first = candidates.next()?;
+    // Same shape, declared in different places (`v: unsigned<8>` and a
+    // function's `-> unsigned<8>`), is one layout: spans only anchor
+    // diagnostics (#483).
     candidates
-        .all(|candidate| candidate == first)
+        .all(|candidate| candidate.kind == first.kind)
         .then_some(first)
 }
 
@@ -924,9 +1333,8 @@ pub(super) fn process_layout_attribute(
             LayoutKind::Array {
                 range: Some(range), ..
             } => range.len(),
-            LayoutKind::Packed { width, .. } | LayoutKind::Scalar { width, .. } => {
-                Some(u64::from(*width))
-            }
+            LayoutKind::Packed { width, field, .. } => Some(u64::from(*width / *field)),
+            LayoutKind::Scalar { width, .. } => Some(u64::from(*width)),
             LayoutKind::Opaque { width, .. } => width.map(u64::from),
             LayoutKind::Struct { .. } | LayoutKind::Array { range: None, .. } => None,
         };
@@ -943,16 +1351,9 @@ pub(super) fn process_layout_attribute(
     Some(u64::from_ne_bytes(signed.to_ne_bytes()))
 }
 
-/// Resolve a Boolean through the elaborated std enum table. The compiler may
-/// name `Bool`, but its source declaration owns both discriminants.
+/// A Boolean's discriminant, from the `bool` lang item lowering recorded.
 pub(super) fn process_bool_discriminant(design: &Design, value: bool) -> Option<u64> {
-    let symbol = if value { "true" } else { "false" };
-    design
-        .enum_syms
-        .get("core::primitive::Bool")
-        .or_else(|| design.enum_syms.get("Bool"))?
-        .iter()
-        .find_map(|(discriminant, candidate)| (candidate == symbol).then_some(*discriminant))
+    Some(design.bool_discriminants?[usize::from(value)])
 }
 
 pub(super) fn process_constant_i64(design: &Design, id: ProcessValueId) -> Option<i64> {
@@ -999,12 +1400,14 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 domain: left_domain,
                 nominal: left_nominal,
                 value_range: left_range,
+                ..
             },
             LayoutKind::Scalar {
                 width: right_width,
                 domain: right_domain,
                 nominal: right_nominal,
                 value_range: right_range,
+                ..
             },
         ) => {
             left_width == right_width
@@ -1015,21 +1418,32 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
         (
             LayoutKind::Packed {
                 width: left_width,
+                field: left_field,
                 family: left_family,
                 range: left_range,
                 element_enum: left_element,
+                element: left_composite,
+                ..
             },
             LayoutKind::Packed {
                 width: right_width,
+                field: right_field,
                 family: right_family,
                 range: right_range,
                 element_enum: right_element,
+                element: right_composite,
+                ..
             },
         ) => {
             left_width == right_width
+                && left_field == right_field
                 && left_family == right_family
                 && left_range == right_range
                 && left_element == right_element
+                && match (left_composite, right_composite) {
+                    (Some(left), Some(right)) => source_layout_same_shape(left, right),
+                    (left, right) => left.is_none() && right.is_none(),
+                }
         }
         (
             LayoutKind::Array {
@@ -1046,11 +1460,13 @@ pub(super) fn source_layout_same_shape(left: &SourceLayout, right: &SourceLayout
                 name: left_name,
                 view: left_view,
                 fields: left_fields,
+                ..
             },
             LayoutKind::Struct {
                 name: right_name,
                 view: right_view,
                 fields: right_fields,
+                ..
             },
         ) => {
             left_name == right_name

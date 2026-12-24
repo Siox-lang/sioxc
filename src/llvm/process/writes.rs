@@ -2,6 +2,50 @@
 
 use super::*;
 
+/// Before the first write of a delta to `storage`, keep `current`, its value
+/// then, as the snapshot the commit compares with: the dirty flag's pointer
+/// and whether it was already set. A storage nothing observes keeps none.
+#[allow(clippy::too_many_arguments)]
+fn keep_storage_snapshot<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: ProcessStorageId,
+    current: IntValue<'ctx>,
+    width: u32,
+) -> Option<Option<(PointerValue<'ctx>, IntValue<'ctx>)>> {
+    if !storage_snapshot(module, storage) {
+        return Some(None);
+    }
+    let dirty_pointer = storage_dirty_ptr(
+        context,
+        module,
+        builder,
+        u32::try_from(design.process_ir.storages.len()).ok()?,
+        storage.0,
+    );
+    let dirty = builder
+        .build_load(context.i8_type(), dirty_pointer, "process.storage.dirty")
+        .ok()?
+        .into_int_value();
+    let already_dirty = builder
+        .build_int_compare(
+            IntPredicate::NE,
+            dirty,
+            context.i8_type().const_zero(),
+            "process.storage.already.dirty",
+        )
+        .ok()?;
+    let old = state_value(context, module, builder, &storage_old_name(storage), width)?;
+    let snapshot = builder
+        .build_select(already_dirty, old, current, "process.storage.snapshot")
+        .ok()?
+        .into_int_value();
+    store_state(module, builder, &storage_old_name(storage), width, snapshot)?;
+    Some(Some((dirty_pointer, already_dirty)))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_static_place<'ctx>(
     context: &'ctx Context,
@@ -15,10 +59,9 @@ pub(super) fn write_static_place<'ctx>(
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
     let value = fit(builder, value, place.width)?;
-    let value = if place.reverse {
-        reverse_bits(builder, value)?
-    } else {
-        value
+    let value = match place.reverse {
+        Some(field) => reverse_elements(builder, value, field)?,
+        None => value,
     };
     match place.root {
         StaticPlaceRoot::Local(process, local) => {
@@ -38,112 +81,73 @@ pub(super) fn write_static_place<'ctx>(
             if let Some(meta_width) = local_meta_width(design, process, local) {
                 let name = local_meta_name(process, local);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let region_width = place.width.checked_mul(4)?;
-                let metadata = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated local metadata region")
-                            .const_zero()
-                    });
-                let metadata = if place.reverse {
-                    reverse_meta_elements(builder, metadata)?
-                } else {
-                    metadata
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let region = match place.reverse {
+                    Some(field) => reverse_companion(builder, region, field)?,
+                    None => region,
                 };
-                let updated = insert_region(
-                    builder,
-                    current,
-                    metadata,
-                    place.offset.checked_mul(4)?,
-                    region_width,
-                )?;
+                let updated = insert_companion(builder, current, region, place.offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
             }
             Some(())
         }
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
-            let current = state_value(context, module, builder, &name, place.root_width)?;
-            let dirty_pointer = storage_dirty_ptr(
-                context,
-                module,
-                builder,
-                u32::try_from(design.process_ir.storages.len()).ok()?,
-                storage.0,
-            );
-            let dirty = builder
-                .build_load(context.i8_type(), dirty_pointer, "process.storage.dirty")
-                .ok()?
-                .into_int_value();
-            let already_dirty = builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    dirty,
-                    context.i8_type().const_zero(),
-                    "process.storage.already.dirty",
-                )
-                .ok()?;
-            let old = state_value(
-                context,
-                module,
-                builder,
-                &storage_old_name(storage),
-                place.root_width,
-            )?;
-            let snapshot = builder
-                .build_select(already_dirty, old, current, "process.storage.snapshot")
-                .ok()?
-                .into_int_value();
-            store_state(
-                module,
-                builder,
-                &storage_old_name(storage),
-                place.root_width,
-                snapshot,
-            )?;
+            // A whole write of a storage nothing observes reads nothing.
+            let whole = place.offset == 0 && place.width == place.root_width;
+            let current = if whole && !storage_snapshot(module, storage) {
+                None
+            } else {
+                Some(state_value(
+                    context,
+                    module,
+                    builder,
+                    &name,
+                    place.root_width,
+                )?)
+            };
+            let dirty = match current {
+                Some(current) => keep_storage_snapshot(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    storage,
+                    current,
+                    place.root_width,
+                )?,
+                None => None,
+            };
             let metadata = storage_meta_width(design, storage).and_then(|meta_width| {
                 let name = storage_meta_name(storage);
                 let old_name = storage_meta_old_name(storage);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let old = state_value(context, module, builder, &old_name, meta_width)?;
-                let snapshot = builder
-                    .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
-                    .ok()?
-                    .into_int_value();
-                store_state(module, builder, &old_name, meta_width, snapshot)?;
-                let region_width = place.width.checked_mul(4)?;
-                let region = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated storage metadata region")
-                            .const_zero()
-                    });
-                let region = if place.reverse {
-                    reverse_meta_elements(builder, region)?
-                } else {
-                    region
+                if let Some((_, already_dirty)) = dirty {
+                    let old = state_value(context, module, builder, &old_name, meta_width)?;
+                    let snapshot = builder
+                        .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
+                        .ok()?
+                        .into_int_value();
+                    store_state(module, builder, &old_name, meta_width, snapshot)?;
+                }
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let region = match place.reverse {
+                    Some(field) => reverse_companion(builder, region, field)?,
+                    None => region,
                 };
-                let updated = insert_region(
-                    builder,
-                    current,
-                    region,
-                    place.offset.checked_mul(4)?,
-                    region_width,
-                )?;
+                let updated = insert_companion(builder, current, region, place.offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
                 Some(updated)
             });
-            builder
-                .build_store(dirty_pointer, context.i8_type().const_int(1, false))
-                .ok()?;
-            let value = if place.offset == 0 && place.width == place.root_width {
+            if let Some((dirty_pointer, _)) = dirty {
+                builder
+                    .build_store(dirty_pointer, context.i8_type().const_int(1, false))
+                    .ok()?;
+            }
+            let value = if whole {
                 value
             } else {
-                insert_region(builder, current, value, place.offset, place.width)?
+                insert_region(builder, current?, value, place.offset, place.width)?
             };
             store_state(module, builder, &name, place.root_width, value)?;
             stage_storage_value(
@@ -162,32 +166,35 @@ pub(super) fn write_static_place<'ctx>(
             Some(())
         }
         StaticPlaceRoot::Signal(signal) => {
-            let value = if place.offset == 0 && place.width == place.root_width {
+            let whole = place.offset == 0 && place.width == place.root_width;
+            let word = super::super::ABI_WORD_BITS;
+            if !whole
+                && place.reverse.is_none()
+                && place.offset % word + place.width <= word
+                && stage_words(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    signal,
+                    value,
+                    metadata,
+                    root_offset(context, place.root_width, place.offset)?,
+                    place.width,
+                )
+                .is_some()
+            {
+                return Some(());
+            }
+            let value = if whole {
                 value
             } else {
-                insert_region(
-                    builder,
-                    signal_value(
-                        context,
-                        module,
-                        builder,
-                        design,
-                        &[signal],
-                        ProcessSignalState::Current,
-                        place.root_width,
-                    )?,
-                    value,
-                    place.offset,
-                    place.width,
-                )?
+                let offset = root_offset(context, place.root_width, place.offset)?;
+                stage_signal_part(context, module, builder, signal, value, offset, place.width)?
             };
             if design.signals.get(signal.0 as usize)?.range.is_some() {
-                let checked_width = place.root_width.max(64);
-                let checked = if design.signals.get(signal.0 as usize)?.integer {
-                    fit_signed(builder, value, checked_width)?
-                } else {
-                    fit(builder, value, checked_width)?
-                };
+                let checked =
+                    range_candidate(builder, design.signals.get(signal.0 as usize)?, value)?;
                 latch_range_failure(
                     context,
                     module,
@@ -199,9 +206,265 @@ pub(super) fn write_static_place<'ctx>(
                     range_sites,
                 )?;
             }
-            stage_signal(module, builder, signal, value)
+            if whole {
+                stage_signal_value(module, builder, signal, value)?;
+            }
+            // Its companion takes the codes of what is written, where they
+            // are known: a clean write's are zero.
+            if let (Some(&companion), Some(metadata)) = (design.meta_of.get(&signal.0), metadata) {
+                let region = place_companion(context, builder, Some(metadata), place.width)?;
+                let region = match place.reverse {
+                    Some(field) => reverse_companion(builder, region, field)?,
+                    None => region,
+                };
+                let root = companion_type(context, place.root_width)?.const_zero();
+                let companion = SignalId(companion);
+                if whole {
+                    stage_signal_value(module, builder, companion, region)?;
+                } else {
+                    let ones = companion_type(context, place.width)?.const_all_ones();
+                    let value = insert_companion(builder, root, region, place.offset)?;
+                    let mask = insert_companion(builder, root, ones, place.offset)?;
+                    stage_signal_masked(module, builder, companion, value, mask)?;
+                }
+            }
+            Some(())
         }
     }
+}
+
+/// Stage the codes of `assigned`, written whole to `signal` with `target`,
+/// into its companion, where it has one and they can be worked out.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_signal_codes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    owner: ProcessId,
+    signal: SignalId,
+    target: ProcessValueId,
+    assigned: ProcessValueId,
+    width: u32,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let Some(&companion) = design.meta_of.get(&signal.0) else {
+        return Some(());
+    };
+    let Some(Some(metadata)) = assignment_metadata(
+        context,
+        module,
+        builder,
+        design,
+        Some(owner),
+        StaticPlaceRoot::Signal(signal),
+        target,
+        assigned,
+        width,
+        index_sites,
+        cache,
+    ) else {
+        return Some(());
+    };
+    let codes = resize_companion(builder, metadata, width)?;
+    stage_signal_value(module, builder, SignalId(companion), codes)
+}
+
+/// Stage the codes of `assigned`, written whole to the aggregate `signals`
+/// with `target` by the procedural process `owner`, into each leaf's
+/// companion: the leaf's elements of the codes of the whole, which are where
+/// its bits are in the value.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_group_codes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    owner: ProcessId,
+    signals: &[SignalId],
+    target: ProcessValueId,
+    assigned: ProcessValueId,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let procedural = (design.process_ir.processes.get(owner.0 as usize))
+        .is_some_and(|process| matches!(process.region, siox::ir::ProcessRegion::Procedural));
+    if !procedural
+        || !signals
+            .iter()
+            .any(|signal| design.meta_of.contains_key(&signal.0))
+    {
+        return Some(());
+    }
+    let Some(layout) = process_value_layout(design, target) else {
+        return Some(());
+    };
+    let Some(codes) = process_value_meta_in_layout(
+        context,
+        module,
+        builder,
+        design,
+        assigned,
+        layout,
+        None,
+        index_sites,
+        cache,
+    ) else {
+        return Some(());
+    };
+    let offsets = signal_group_offsets(design, signals, Some(layout))?;
+    for (signal, offset) in signals.iter().zip(offsets) {
+        let width = design.signal_width(*signal)?;
+        if let Some(&companion) = design.meta_of.get(&signal.0) {
+            let part = extract_companion(builder, codes, offset, width)?;
+            stage_signal_value(module, builder, SignalId(companion), part)?;
+        }
+    }
+    Some(())
+}
+
+/// The companion that a write of `width` elements stores: without one they are
+/// all known.
+fn place_companion<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    metadata: Option<IntValue<'ctx>>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    match metadata {
+        Some(metadata) => resize_companion(builder, metadata, width),
+        None => Some(companion_type(context, width)?.const_zero()),
+    }
+}
+
+/// The stage of one word of `signal`, where it is held as words.
+fn word_stage<'ctx>(
+    module: &Module<'ctx>,
+    signal: SignalId,
+) -> Option<inkwell::values::FunctionValue<'ctx>> {
+    // The words are lanes as memory holds them, the low one first only on a
+    // little-endian target.
+    module
+        .get_function(&format!("sx.process.stage.word.masked.{}", signal.0))
+        .filter(|_| cfg!(target_endian = "little"))
+}
+
+/// Stage `width` bits of a wide, unranged `signal` at `offset`, which lie in
+/// one word, and their codes in each group of its companion: the words that
+/// change, where a masked whole value and mask moved all of it. `None`, with
+/// nothing built, where it is not held as words.
+#[allow(clippy::too_many_arguments)]
+fn stage_words<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    signal: SignalId,
+    value: IntValue<'ctx>,
+    metadata: Option<IntValue<'ctx>>,
+    offset: IntValue<'ctx>,
+    width: u32,
+) -> Option<()> {
+    let total = design.signal_width(signal)?;
+    let stage = word_stage(module, signal)?;
+    if design.signals.get(signal.0 as usize)?.range.is_some() {
+        return None;
+    }
+    // A group of the companion starts a word when the signal fills words.
+    let companion = match (design.meta_of.get(&signal.0), metadata) {
+        (Some(&companion), Some(metadata)) => {
+            let companion = SignalId(companion);
+            Some((word_stage(module, companion)?, metadata))
+        }
+        _ => None,
+    };
+    let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
+    stage_word(context, builder, stage, value, offset, width)?;
+    if let Some((stage, metadata)) = companion {
+        let region = place_companion(context, builder, Some(metadata), width)?;
+        for part in companion_parts(total, 0, width) {
+            let bits = extract_region(builder, region, part.alone, part.width)?;
+            let at = match part.whole {
+                0 => offset,
+                whole => builder
+                    .build_int_add(
+                        offset,
+                        offset.get_type().const_int(u64::from(whole), false),
+                        "process.word.group",
+                    )
+                    .ok()?,
+            };
+            stage_word(context, builder, stage, bits, at, part.width)?;
+        }
+    }
+    Some(())
+}
+
+/// Stage `width` bits of `value` at bit `offset` (an `i64`) of the word they
+/// lie in.
+fn stage_word<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    stage: inkwell::values::FunctionValue<'ctx>,
+    value: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    width: u32,
+) -> Option<()> {
+    let word = context.i64_type();
+    let lane = builder
+        .build_right_shift(offset, word.const_int(6, false), false, "process.word.lane")
+        .ok()?;
+    let lane = builder
+        .build_int_truncate(lane, context.i32_type(), "process.word.lane")
+        .ok()?;
+    let bit = builder
+        .build_and(offset, word.const_int(63, false), "process.word.bit")
+        .ok()?;
+    let low = u64::MAX >> (super::super::ABI_WORD_BITS - width);
+    let value = fit(builder, value, width)?;
+    let value = fit(builder, value, super::super::ABI_WORD_BITS)?;
+    let placed = builder
+        .build_left_shift(value, bit, "process.word.value")
+        .ok()?;
+    let mask = builder
+        .build_left_shift(word.const_int(low, false), bit, "process.word.mask")
+        .ok()?;
+    builder
+        .build_call(stage, &[lane.into(), placed.into(), mask.into()], "")
+        .ok()?;
+    Some(())
+}
+
+/// An offset into a value of `width` bits.
+fn root_offset(context: &Context, width: u32, offset: u32) -> Option<IntValue<'_>> {
+    let ty = context
+        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
+        .ok()?;
+    Some(ty.const_int(u64::from(offset), false))
+}
+
+/// Stage a write of `width` bits of a signal and return all it will hold. The
+/// other bits keep what this delta already staged for them: built on the
+/// committed value, a loop over the elements kept only its last write.
+fn stage_signal_part<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    signal: SignalId,
+    value: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let part = context
+        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
+        .ok()?;
+    let function = module.get_function(&format!("sx.process.stage.masked.{}", signal.0))?;
+    let root = function.get_nth_param(0)?.into_int_value().get_type();
+    let zero = root.const_zero();
+    let value = insert_dynamic_region(builder, zero, value, offset, width)?;
+    let mask = insert_dynamic_region(builder, zero, part.const_all_ones(), offset, width)?;
+    stage_signal_masked(module, builder, signal, value, mask)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -220,9 +483,9 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
 ) -> Option<()> {
     let mut value = fit(builder, value, place.width)?;
     let mut mask = fit(builder, mask, place.width)?;
-    if place.reverse {
-        value = reverse_bits(builder, value)?;
-        mask = reverse_bits(builder, mask)?;
+    if let Some(field) = place.reverse {
+        value = reverse_elements(builder, value, field)?;
+        mask = reverse_elements(builder, mask, field)?;
     }
     let root_type = context
         .custom_width_int_type(std::num::NonZeroU32::new(place.root_width)?)
@@ -237,12 +500,8 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
         StaticPlaceRoot::Signal(signal) => {
             let merged = stage_signal_masked(module, builder, signal, root_value, root_mask)?;
             if design.signals.get(signal.0 as usize)?.range.is_some() {
-                let checked_width = place.root_width.max(64);
-                let checked = if design.signals.get(signal.0 as usize)?.integer {
-                    fit_signed(builder, merged, checked_width)?
-                } else {
-                    fit(builder, merged, checked_width)?
-                };
+                let checked =
+                    range_candidate(builder, design.signals.get(signal.0 as usize)?, merged)?;
                 latch_range_failure(
                     context,
                     module,
@@ -259,18 +518,10 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
         StaticPlaceRoot::Storage(storage) => {
             let metadata = if let Some((mut meta_value, mut meta_mask)) = metadata {
                 let meta_width = storage_meta_width(design, storage)?;
-                if place.reverse {
-                    meta_value = reverse_meta_elements(builder, meta_value)?;
-                    meta_mask = reverse_meta_elements(builder, meta_mask)?;
+                if let Some(field) = place.reverse {
+                    meta_value = reverse_companion(builder, meta_value, field)?;
+                    meta_mask = reverse_companion(builder, meta_mask, field)?;
                 }
-                let meta_offset = fit(builder, offset, meta_width)?;
-                let meta_offset = builder
-                    .build_int_mul(
-                        meta_offset,
-                        meta_offset.get_type().const_int(4, false),
-                        "process.schedule.meta.offset",
-                    )
-                    .ok()?;
                 let current = state_value(
                     context,
                     module,
@@ -278,20 +529,9 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
                     &storage_meta_name(storage),
                     meta_width,
                 )?;
-                let root_value = insert_dynamic_region(
-                    builder,
-                    current.get_type().const_zero(),
-                    meta_value,
-                    meta_offset,
-                    place.width.checked_mul(4)?,
-                )?;
-                let root_mask = insert_dynamic_region(
-                    builder,
-                    current.get_type().const_zero(),
-                    meta_mask,
-                    meta_offset,
-                    place.width.checked_mul(4)?,
-                )?;
+                let zero = current.get_type().const_zero();
+                let root_value = insert_dynamic_companion(builder, zero, meta_value, offset)?;
+                let root_mask = insert_dynamic_companion(builder, zero, meta_mask, offset)?;
                 let kept = builder
                     .build_and(
                         current,
@@ -310,7 +550,18 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
                         .ok()?,
                 )
             } else {
-                None
+                // A write without codes (into the field of an element of an
+                // array, which holds its own) keeps the companion's.
+                match storage_meta_width(design, storage) {
+                    Some(meta_width) => Some(state_value(
+                        context,
+                        module,
+                        builder,
+                        &storage_meta_name(storage),
+                        meta_width,
+                    )?),
+                    None => None,
+                }
             };
             let current = state_value(
                 context,
@@ -342,7 +593,7 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
                     root_width: place.root_width,
                     offset: 0,
                     width: place.root_width,
-                    reverse: false,
+                    reverse: None,
                 },
                 merged,
                 metadata,
@@ -377,11 +628,11 @@ pub(super) fn dynamic_place_offset<'ctx>(
             projection.value,
             projection.range,
             projection.source_order,
-            place.root_width,
             None,
             index_sites,
             cache,
         )?;
+        let position = fit(builder, position, place.root_width)?;
         let contribution = if projection.stride == 1 {
             position
         } else {
@@ -393,9 +644,13 @@ pub(super) fn dynamic_place_offset<'ctx>(
                 )
                 .ok()?
         };
-        offset = builder
-            .build_int_add(offset, contribution, "process.place.offset")
-            .ok()?;
+        offset = if offset.is_null() {
+            contribution
+        } else {
+            builder
+                .build_int_add(offset, contribution, "process.place.offset")
+                .ok()?
+        };
     }
     Some(offset)
 }
@@ -428,27 +683,8 @@ pub(super) fn write_dynamic_place<'ctx>(
             if let Some(meta_width) = local_meta_width(design, process, local) {
                 let name = local_meta_name(process, local);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let region_width = place.width.checked_mul(4)?;
-                let region = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated local metadata region")
-                            .const_zero()
-                    });
-                // Widened before scaling, or a narrow offset wraps (`1 * 4`
-                // in one bit is 0).
-                let offset = fit(builder, offset, meta_width)?;
-                let meta_offset = builder
-                    .build_int_mul(
-                        offset,
-                        offset.get_type().const_int(4, false),
-                        "process.place.meta.offset",
-                    )
-                    .ok()?;
-                let updated =
-                    insert_dynamic_region(builder, current, region, meta_offset, region_width)?;
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let updated = insert_dynamic_companion(builder, current, region, offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
             }
             Some(())
@@ -456,80 +692,37 @@ pub(super) fn write_dynamic_place<'ctx>(
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
             let current = state_value(context, module, builder, &name, place.root_width)?;
-            let dirty_pointer = storage_dirty_ptr(
+            let dirty = keep_storage_snapshot(
                 context,
                 module,
                 builder,
-                u32::try_from(design.process_ir.storages.len()).ok()?,
-                storage.0,
-            );
-            let dirty = builder
-                .build_load(context.i8_type(), dirty_pointer, "process.storage.dirty")
-                .ok()?
-                .into_int_value();
-            let already_dirty = builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    dirty,
-                    context.i8_type().const_zero(),
-                    "process.storage.already.dirty",
-                )
-                .ok()?;
-            let old = state_value(
-                context,
-                module,
-                builder,
-                &storage_old_name(storage),
+                design,
+                storage,
+                current,
                 place.root_width,
-            )?;
-            let snapshot = builder
-                .build_select(already_dirty, old, current, "process.storage.snapshot")
-                .ok()?
-                .into_int_value();
-            store_state(
-                module,
-                builder,
-                &storage_old_name(storage),
-                place.root_width,
-                snapshot,
             )?;
             let metadata = storage_meta_width(design, storage).and_then(|meta_width| {
                 let name = storage_meta_name(storage);
                 let old_name = storage_meta_old_name(storage);
                 let current = state_value(context, module, builder, &name, meta_width)?;
-                let old = state_value(context, module, builder, &old_name, meta_width)?;
-                let snapshot = builder
-                    .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
-                    .ok()?
-                    .into_int_value();
-                store_state(module, builder, &old_name, meta_width, snapshot)?;
-                let region_width = place.width.checked_mul(4)?;
-                let region = metadata
-                    .and_then(|metadata| fit(builder, metadata, region_width))
-                    .unwrap_or_else(|| {
-                        context
-                            .custom_width_int_type(std::num::NonZeroU32::new(region_width).unwrap())
-                            .expect("validated storage metadata region")
-                            .const_zero()
-                    });
-                // Widened before scaling, or a narrow offset wraps (`1 * 4`
-                // in one bit is 0).
-                let offset = fit(builder, offset, meta_width)?;
-                let meta_offset = builder
-                    .build_int_mul(
-                        offset,
-                        offset.get_type().const_int(4, false),
-                        "process.place.meta.offset",
-                    )
-                    .ok()?;
-                let updated =
-                    insert_dynamic_region(builder, current, region, meta_offset, region_width)?;
+                if let Some((_, already_dirty)) = dirty {
+                    let old = state_value(context, module, builder, &old_name, meta_width)?;
+                    let snapshot = builder
+                        .build_select(already_dirty, old, current, "process.storage.meta.snapshot")
+                        .ok()?
+                        .into_int_value();
+                    store_state(module, builder, &old_name, meta_width, snapshot)?;
+                }
+                let region = place_companion(context, builder, metadata, place.width)?;
+                let updated = insert_dynamic_companion(builder, current, region, offset)?;
                 store_state(module, builder, &name, meta_width, updated)?;
                 Some(updated)
             });
-            builder
-                .build_store(dirty_pointer, context.i8_type().const_int(1, false))
-                .ok()?;
+            if let Some((dirty_pointer, _)) = dirty {
+                builder
+                    .build_store(dirty_pointer, context.i8_type().const_int(1, false))
+                    .ok()?;
+            }
             let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
             store_state(module, builder, &name, place.root_width, value)?;
             stage_storage_value(
@@ -548,23 +741,43 @@ pub(super) fn write_dynamic_place<'ctx>(
             Some(())
         }
         StaticPlaceRoot::Signal(signal) => {
-            let current = signal_value(
-                context,
-                module,
-                builder,
-                design,
-                &[signal],
-                ProcessSignalState::Current,
-                place.root_width,
-            )?;
-            let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
+            // Each write lies in a word: the constant part of its offset and
+            // every stride are whole elements, and a word holds whole ones.
+            let within = place.width <= super::super::ABI_WORD_BITS
+                && super::super::ABI_WORD_BITS.is_multiple_of(place.width)
+                && place.constant_offset.is_multiple_of(place.width)
+                && (place.indices.iter()).all(|index| index.stride.is_multiple_of(place.width));
+            if within
+                && stage_words(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    signal,
+                    value,
+                    metadata,
+                    offset,
+                    place.width,
+                )
+                .is_some()
+            {
+                return Some(());
+            }
+            let value =
+                stage_signal_part(context, module, builder, signal, value, offset, place.width)?;
+            // Its companion takes the codes of what is written there, as at
+            // a constant place.
+            if let (Some(&companion), Some(metadata)) = (design.meta_of.get(&signal.0), metadata) {
+                let region = place_companion(context, builder, Some(metadata), place.width)?;
+                let root = companion_type(context, place.root_width)?.const_zero();
+                let ones = companion_type(context, place.width)?.const_all_ones();
+                let value = insert_dynamic_companion(builder, root, region, offset)?;
+                let mask = insert_dynamic_companion(builder, root, ones, offset)?;
+                stage_signal_masked(module, builder, SignalId(companion), value, mask)?;
+            }
             if design.signals.get(signal.0 as usize)?.range.is_some() {
-                let checked_width = place.root_width.max(64);
-                let checked = if design.signals.get(signal.0 as usize)?.integer {
-                    fit_signed(builder, value, checked_width)?
-                } else {
-                    fit(builder, value, checked_width)?
-                };
+                let checked =
+                    range_candidate(builder, design.signals.get(signal.0 as usize)?, value)?;
                 latch_range_failure(
                     context,
                     module,
@@ -576,7 +789,7 @@ pub(super) fn write_dynamic_place<'ctx>(
                     range_sites,
                 )?;
             }
-            stage_signal(module, builder, signal, value)
+            Some(())
         }
     }
 }
@@ -596,6 +809,20 @@ pub(super) fn emit_place_assignment<'ctx>(
     range_sites: &HashMap<siox::diag::Span, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<()> {
+    if let Some(written) = composite_part_assignment(
+        context,
+        module,
+        builder,
+        design,
+        (owner, semantics),
+        (target, assigned),
+        span,
+        index_sites,
+        range_sites,
+        cache,
+    ) {
+        return written;
+    }
     if let Some(place) =
         static_place(design, target).filter(|place| place_has_semantics(*place, owner, semantics))
     {
@@ -690,6 +917,7 @@ pub(super) fn emit_place_assignment<'ctx>(
             module,
             builder,
             design,
+            Some(owner),
             place.root,
             target,
             assigned,
@@ -755,6 +983,7 @@ pub(super) fn emit_place_assignment<'ctx>(
         module,
         builder,
         design,
+        Some(owner),
         place.root,
         target,
         assigned,
@@ -795,7 +1024,9 @@ pub(super) fn emit_schedule_call<'ctx>(
     if place != site.place || place.width != site.width || site.lanes.is_empty() {
         return None;
     }
-    let offset = if let Some(dynamic) = dynamic_place(design, target) {
+    let offset = if composite_write(design, target).is_some() {
+        composite_event_offset(context, module, builder, design, target, index_sites, cache)?
+    } else if let Some(dynamic) = dynamic_place(design, target) {
         let offset = dynamic_place_offset(
             context,
             module,
@@ -809,29 +1040,43 @@ pub(super) fn emit_schedule_call<'ctx>(
     } else {
         context.i32_type().const_int(u64::from(place.offset), false)
     };
-    let captured = assignment_value(
-        context,
-        module,
-        builder,
-        design,
-        target,
-        value,
-        place.width,
-        index_sites,
-        cache,
-    )?;
-    let metadata = assignment_metadata(
-        context,
-        module,
-        builder,
-        design,
-        place.root,
-        target,
-        value,
-        place.width,
-        index_sites,
-        cache,
-    )?;
+    let (captured, metadata) = match composite_write(design, target) {
+        Some(_) => composite_event_value(
+            context,
+            module,
+            builder,
+            design,
+            (target, value),
+            index_sites,
+            cache,
+        )?,
+        None => (
+            assignment_value(
+                context,
+                module,
+                builder,
+                design,
+                target,
+                value,
+                place.width,
+                index_sites,
+                cache,
+            )?,
+            assignment_metadata(
+                context,
+                module,
+                builder,
+                design,
+                None,
+                place.root,
+                target,
+                value,
+                place.width,
+                index_sites,
+                cache,
+            )?,
+        ),
+    };
     if metadata.is_some() != site.metadata_width.is_some() {
         return None;
     }
@@ -945,7 +1190,7 @@ pub(super) fn emit_schedule_call<'ctx>(
                 i32.const_int(u64::from(place.width), false).into(),
                 context
                     .i8_type()
-                    .const_int(u64::from(place.reverse), false)
+                    .const_int(u64::from(place.reverse.is_some()), false)
                     .into(),
                 offsets.into(),
                 widths.into(),
@@ -959,8 +1204,10 @@ pub(super) fn emit_schedule_call<'ctx>(
 
 /// Latch the first range failure of a write to a ranged testbench storage or
 /// process local, as a ranged signal's commit does: its id after the
-/// signals', the value and the site.
-fn latch_place_range_failure<'ctx>(
+/// signals', the value and the site. The write takes effect at once, so the
+/// process stops after it, as after a failed index: a read of the place gets
+/// a value in its range.
+pub(super) fn latch_place_range_failure<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
@@ -974,6 +1221,7 @@ fn latch_place_range_failure<'ctx>(
         return Some(());
     };
     let (_, left, right) = ranged[position];
+    latch_emitted();
     let i32 = context.i32_type();
     let i64 = context.i64_type();
     let value = fit_signed(builder, value, 64)?;
@@ -1007,6 +1255,27 @@ fn latch_place_range_failure<'ctx>(
             "pv.range.first",
         )
         .ok()?;
+    // Whatever range failure was latched first, this write stops its
+    // process.
+    let stop = match module.get_global(RANGE_STOP) {
+        Some(stop) => stop,
+        None => {
+            let stop = module.add_global(i32, None, RANGE_STOP);
+            stop.set_initializer(&i32.const_zero());
+            stop.set_linkage(inkwell::module::Linkage::Internal);
+            stop
+        }
+    }
+    .as_pointer_value();
+    let stopped = builder
+        .build_load(i32, stop, "pv.range.stopped")
+        .ok()?
+        .into_int_value();
+    let stopped = builder
+        .build_select(outside, i32.const_int(1, false), stopped, "pv.range.stop")
+        .ok()?
+        .into_int_value();
+    builder.build_store(stop, stopped).ok()?;
     let fire = builder.build_and(outside, first, "pv.range.fire").ok()?;
     let id = u64::try_from(design.signals.len() + position + 1).ok()?;
     for (name, ty, fired) in [

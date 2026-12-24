@@ -1,6 +1,7 @@
 module std::bits;
 
 use std::logic::Logic;
+use std::numeric::clog2;
 
 // `unsigned` and `signed` are ordinary library types, not compiler-magic
 // names. Deriving from `Logic[]` supplies their array representation. The
@@ -8,13 +9,21 @@ use std::logic::Logic;
 // ieee.numeric_std, where they are likewise arrays of std_logic declared in
 // library code.
 //
-// The names are the only thing that says "signed": nothing in the compiler
-// tracks signedness. It is defined entirely by the operator impls below —
-// `signed`'s `Ord` is a signed compare, its `>>` an arithmetic shift, its `/`
-// a signed divide — and the compiler just dispatches to whichever impls a
-// type declares. A type named neither would behave the same as its impls say.
+// The names say nothing to the compiler: arithmetic signedness is defined
+// by the operator impls below — `signed`'s `Ord` is a signed compare, its
+// `>>` an arithmetic shift, its `/` a signed divide — and the compiler just
+// dispatches to whichever impls a type declares. Only the lang roles below
+// tell it how to resize, promote and export the words; a user type named
+// `signed` gets none of that.
+#[vector]
 pub struct unsigned([Logic]);
+#[vector]
 pub struct signed([Logic]);
+// Select the default packed storage; the operator implementations still define its behavior.
+// The two roles also place the words on the numeric promotion ladder, and
+// mark `signed`'s top bit as a sign where a value is resized or crosses to C.
+attr lang for unsigned = "packed_word";
+attr lang for signed = "signed_word";
 
 //   unsigned<N>  N bits, wrapping on overflow           (VHDL `unsigned`)
 //   signed<N>    N bits, two's complement               (VHDL `signed`)
@@ -349,17 +358,34 @@ impl From<signed> for real {
 
 // `signed<16>(s)` sign-extends, as VHDL's `resize`; narrowing keeps the low
 // bits. `signed<9>(u)` zero-extends: every `unsigned<8>` value fits.
+impl From<integer> for signed {
+    static fn from(value: integer) -> signed {
+        let converted: signed<Self::length> = value;
+        if value < 0 {
+            let magnitude: signed<Self::length> = 0 - value;
+            let zero: signed<Self::length> = 0;
+            return zero - magnitude;
+        }
+        return converted;
+    }
+}
+
 impl From<signed> for signed {
     static fn from(value: signed) -> signed {
-        let w: integer = integer(value) - ((integer(value) >> value::length) << value::length);
-        if (w >> (value::length - 1)) == 1 { return w - (1 << value::length); }
-        return w;
+        let result: signed<Self::length> = { value };
+        if Self::length > value::length {
+            for bit in value::length..Self::length - 1 {
+                result[bit] = value[value::high];
+            }
+        }
+        return result;
     }
 }
 
 impl From<unsigned> for signed {
     static fn from(value: unsigned) -> signed {
-        return integer(value) - ((integer(value) >> value::length) << value::length);
+        let result: signed<Self::length> = { value };
+        return result;
     }
 }
 
@@ -369,13 +395,99 @@ impl From<unsigned> for signed {
 // runs (VHDL; #853): `left..right` walks from the MSB down. Metavalues count
 // as neither `'0'` nor `'1'`: `count_ones` skips an `'X'`, and
 // `leading_zeros` stops at one.
+//
+// Each count is of the elements that are `'1'` (`ones_of`), a vector of
+// `'0'`s and `'1'`s, in steps that each double what one step covers: as
+// many steps as the length has bits, not one per element. A loop over the
+// steps runs `clog2` of the length and once more, each step guarded, so a
+// testbench runs a handful of them and hardware unrolls as many.
+
+// A `'1'` where an element of `v` is `'1'`, else `'0'`, the left element the
+// most significant. Comparing elements is the one test that tells `'1'` from
+// `'H'` and `'U'`; the compiler makes the loop a few operations on words.
+fn ones_of<T>(v: T) -> unsigned {
+    let m: unsigned<v::length> = 0;
+    let k: integer = v::length - 1;
+    for i in v::left..v::right {
+        if v[i] == '1' { m[k] = '1'; }
+        k = k - 1;
+    }
+    return m;
+}
+
+// `k` `'1'`s and `k` `'0'`s over and over, from the LSB up.
+fn alternating(x: unsigned, k: integer) -> unsigned {
+    let m: unsigned<x::length> = 1;
+    m = (m << k) - 1;
+    let span: integer = 2 * k;
+    for step in 0..clog2(x::length) {
+        if span < x::length {
+            m = m or (m << span);
+            span = 2 * span;
+        }
+    }
+    return m;
+}
+
+// The number of `'1'`s in `x`, which holds only `'0'`s and `'1'`s. Fields of
+// 2, 4, 8, ... bits each come to hold the count of their own bits, two
+// fields' counts added at a time; once a field can hold the whole count, the
+// sums are left in place and the lowest field gets them all.
+fn ones_in(x: unsigned) -> integer {
+    let s: unsigned<x::length> = x;
+    let k: integer = 1;
+    for step in 0..clog2(x::length) {
+        if k < x::length and (1 << k) <= x::length {
+            let m: unsigned<x::length> = alternating(x, k);
+            if k == 1 {
+                // Of the two bits `2a + b` of a field, `a + b`.
+                s = s - ((s >> 1) and m);
+            } else if k == 2 {
+                s = (s and m) + ((s >> 2) and m);
+            } else {
+                // Two counts of up to `k` fit in `k` bits.
+                s = (s + (s >> k)) and m;
+            }
+            k = 2 * k;
+        }
+    }
+    let field: unsigned<x::length> = 1;
+    field = (field << k) - 1;
+    for step in 0..clog2(x::length) {
+        if k < x::length {
+            s = s + (s >> k);
+            k = 2 * k;
+        }
+    }
+    return integer(s and field);
+}
+
+// `x` with every bit below its highest `'1'` set too.
+fn filled_down(x: unsigned) -> unsigned {
+    let s: unsigned<x::length> = x;
+    let k: integer = 1;
+    for step in 0..clog2(x::length) {
+        if k < x::length {
+            s = s or (s >> k);
+            k = 2 * k;
+        }
+    }
+    return s;
+}
+
+// The bits of `x` below its lowest `'1'`, as `'1'`s: all of them when there
+// is none. Subtracting one turns those `'0'`s to `'1'`s and that `'1'` to
+// `'0'`, and leaves the bits above it as they were.
+fn below_lowest_one(x: unsigned) -> unsigned {
+    let below: unsigned<x::length> = x;
+    below = (below - 1) and not x;
+    return below;
+}
 
 impl unsigned {
     // The number of `'1'` bits (population count).
     pub fn count_ones() -> integer {
-        let n: integer = 0;
-        for i in self::low..self::high { if self[i] == '1' { n = n + 1; } }
-        return n;
+        return ones_in(ones_of(self));
     }
 
     // The number of `'0'` bits.
@@ -385,42 +497,26 @@ impl unsigned {
 
     // `'0'` bits above the highest `'1'`: the length when there is none.
     pub fn leading_zeros() -> integer {
-        let n: integer = 0;
-        let done: Bool = false;
-        for i in self::left..self::right {
-            if self[i] == '1' { done = true; } else if not done { n = n + 1; }
-        }
-        return n;
+        return self::length - ones_in(filled_down(ones_of(self)));
     }
 
     // `'0'` bits below the lowest `'1'`: the length when there is none.
     pub fn trailing_zeros() -> integer {
-        let n: integer = 0;
-        let done: Bool = false;
-        for i in self::right..self::left {
-            if self[i] == '1' { done = true; } else if not done { n = n + 1; }
-        }
-        return n;
+        return ones_in(below_lowest_one(ones_of(self)));
     }
 
     // `'1'` bits from the MSB down to the first `'0'`.
     pub fn leading_ones() -> integer {
-        let n: integer = 0;
-        let done: Bool = false;
-        for i in self::left..self::right {
-            if self[i] != '1' { done = true; } else if not done { n = n + 1; }
-        }
-        return n;
+        let o: unsigned<self::length> = ones_of(self);
+        o = not o;
+        return self::length - ones_in(filled_down(o));
     }
 
     // `'1'` bits from the LSB up to the first `'0'`.
     pub fn trailing_ones() -> integer {
-        let n: integer = 0;
-        let done: Bool = false;
-        for i in self::right..self::left {
-            if self[i] != '1' { done = true; } else if not done { n = n + 1; }
-        }
-        return n;
+        let o: unsigned<self::length> = ones_of(self);
+        o = not o;
+        return ones_in(below_lowest_one(o));
     }
 
     // The bits in the opposite order: the MSB becomes the LSB. A slice's
@@ -560,9 +656,7 @@ impl signed {
 
     // The number of `'1'` bits (population count).
     pub fn count_ones() -> integer {
-        let n: integer = 0;
-        for i in self::low..self::high { if self[i] == '1' { n = n + 1; } }
-        return n;
+        return ones_in(ones_of(self));
     }
 
     // The number of `'0'` bits.
@@ -572,42 +666,26 @@ impl signed {
 
     // `'0'` bits above the highest `'1'`: the length when there is none.
     pub fn leading_zeros() -> integer {
-        let n: integer = 0;
-        let done: Bool = false;
-        for i in self::left..self::right {
-            if self[i] == '1' { done = true; } else if not done { n = n + 1; }
-        }
-        return n;
+        return self::length - ones_in(filled_down(ones_of(self)));
     }
 
     // `'0'` bits below the lowest `'1'`: the length when there is none.
     pub fn trailing_zeros() -> integer {
-        let n: integer = 0;
-        let done: Bool = false;
-        for i in self::right..self::left {
-            if self[i] == '1' { done = true; } else if not done { n = n + 1; }
-        }
-        return n;
+        return ones_in(below_lowest_one(ones_of(self)));
     }
 
     // `'1'` bits from the MSB down to the first `'0'`.
     pub fn leading_ones() -> integer {
-        let n: integer = 0;
-        let done: Bool = false;
-        for i in self::left..self::right {
-            if self[i] != '1' { done = true; } else if not done { n = n + 1; }
-        }
-        return n;
+        let o: unsigned<self::length> = ones_of(self);
+        o = not o;
+        return self::length - ones_in(filled_down(o));
     }
 
     // `'1'` bits from the LSB up to the first `'0'`.
     pub fn trailing_ones() -> integer {
-        let n: integer = 0;
-        let done: Bool = false;
-        for i in self::right..self::left {
-            if self[i] != '1' { done = true; } else if not done { n = n + 1; }
-        }
-        return n;
+        let o: unsigned<self::length> = ones_of(self);
+        o = not o;
+        return ones_in(below_lowest_one(o));
     }
 
     // The bits in the opposite order: the MSB becomes the LSB. A slice's
@@ -710,8 +788,9 @@ impl Into<[Logic]> for signed {
 // A vector's elements as a `Logic[]`, the most significant first.
 fn elements<T>(value: T) -> [Logic] {
     let r: [Logic; value::length];
+    // By label from the highest: a slice keeps its own (`u[7..4]` is 7..4).
     for k in 0..value::length - 1 {
-        r[k] = value[value::length - 1 - k];
+        r[k] = value[value::high - k];
     }
     return r;
 }

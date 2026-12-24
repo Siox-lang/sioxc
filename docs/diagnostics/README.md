@@ -59,6 +59,7 @@ new active diagnostics. E-P028 no longer rejects multiple test processes.
 | [E-P040](E-P040.md) | Unsupported derived implementation |
 | [E-P041](E-P041.md) | Retired apostrophe attribute accessor |
 | [E-P042](E-P042.md) | Retired postfix array type |
+| [E-P043](E-P043.md) | Vector family not declared with `#[vector]` |
 | [W-P002](W-P002.md) | Possible combinational latch |
 | [W-P003](W-P003.md) | Unused internal signal |
 | [W-P004](W-P004.md) | Unused generic parameter |
@@ -76,6 +77,6 @@ new active diagnostics. E-P028 no longer rejects multiple test processes.
 | [W-P017](W-P017.md) | Unknown lint name |
 | [W-P018](W-P018.md) | Match ranges share an endpoint |
 | [W-P019](W-P019.md) | Runtime hardware-loop bound |
-| [W-P020](W-P020.md) | Default constructor was renamed |
+| [W-P020](W-P020.md) | Retired renamed default constructor |
 | [W-P021](W-P021.md) | Instance-array slot is unwired |
 | [W-P022](W-P022.md) | Retired spelling (no longer emitted; see E-P042) |

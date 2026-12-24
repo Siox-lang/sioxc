@@ -213,18 +213,15 @@ impl<'a> Checker<'a> {
         }
         match self.type_of(scrutinee, names) {
             Ty::Tuple(elems) => self.tuple_arms_missing(&elems, arms).is_none(),
-            Ty::Named(id, ..) => {
-                let Some(enum_name) = self.definition_key(id) else {
-                    return false;
-                };
-                let Some(variants) = self.enum_variants.get(&enum_name) else {
+            Ty::Named(id, _) => {
+                let Some(mut variants) = self.enum_member_names(id) else {
                     return false;
                 };
                 let covered: HashSet<String> = arms
                     .iter()
                     .flat_map(|arm| pattern_covers(&arm.pattern).0)
                     .collect();
-                variants.iter().all(|variant| covered.contains(variant))
+                variants.all(|variant| covered.contains(variant))
             }
             ty => self.numeric_match_is_exhaustive(&ty, arms),
         }
@@ -418,7 +415,6 @@ impl<'a> Checker<'a> {
                 // A local's type has the same layout rules as a port's: a
                 // negative or zero width reached code generation (#157).
                 if let Some(ty) = &l.ty {
-                    self.check_type_layout(ty);
                     self.record_type_attr_reads_in(ty, sym);
                     if !self.in_fn_body.get() {
                         self.check_storable(ty);
@@ -456,10 +452,9 @@ impl<'a> Checker<'a> {
                     self.check_init(l.ty.as_ref(), v, sym);
                     // `let s: String = match k { 1 => "one", _ => "two!" }`:
                     // each arm is a `String`, whatever its length (#900).
-                    let growable = l.ty.as_ref().is_some_and(|ty| {
-                        self.growable_in(ty, &mut std::collections::HashSet::new())
-                            .is_some()
-                    });
+                    let growable =
+                        l.ty.as_ref()
+                            .is_some_and(|ty| self.growable_in(ty).is_some());
                     let arms: Vec<&Expr> = match v {
                         Expr::IfExpr { then, els, .. } if growable => vec![then, els],
                         Expr::Match { arms, .. } if growable => {
@@ -482,6 +477,7 @@ impl<'a> Checker<'a> {
                 target: target @ Expr::Tuple { .. },
                 value,
                 after,
+                span,
                 ..
             } => {
                 for leaf in tuple_target_leaves(target) {
@@ -493,18 +489,24 @@ impl<'a> Checker<'a> {
                 self.check_expr(value, sym);
                 if let Some(delay) = after {
                     self.check_expr(delay, sym);
+                    self.check_delay_context(*span);
                 }
             }
             Stmt::Assign {
                 target,
                 value,
                 after,
+                span,
                 ..
             } => {
                 self.check_write_target(target, dirs);
                 self.check_instance_output_write(target, sym);
                 self.check_assign_range(target, value, ranged);
                 self.check_compound_target(target, value);
+                if matches!(value, Expr::Construct { .. }) {
+                    let entity = self.entity_id(&self.type_of(target, sym));
+                    self.check_instance_connections(entity, value, sym);
+                }
                 let custom_index = self.check_index_assign(target, value, sym);
                 if !custom_index {
                     self.check_assignment(target, value, sym);
@@ -526,6 +528,7 @@ impl<'a> Checker<'a> {
                 if let Some(delay) = after {
                     self.check_expr(delay, sym);
                     self.check_delayed_target(target);
+                    self.check_delay_context(*span);
                 }
             }
             Stmt::If(i) => self.check_if(i, dirs, sym, ranged, expected_return),
@@ -550,6 +553,23 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 self.check_expr(range, sym);
+                // `for v in ARR` in an entity's body: a hardware loop is
+                // generated over a constant range (#207).
+                if !matches!(range, Expr::Range { .. } | Expr::PartialRange { .. })
+                    && !self.in_testbench.get()
+                    && !self.in_fn_body.get()
+                {
+                    self.error_with_help(
+                        codes::UNSUPPORTED_EXPR,
+                        expr_span(range),
+                        format!(
+                            "a hardware `for` runs over a constant range, not `{}`",
+                            crate::syntax::pretty::expr_string(range)
+                        ),
+                        "loop over its indices and index it: `for k in 0..N - 1 { .. ARR[k] .. }`"
+                            .to_string(),
+                    );
+                }
                 let loop_ty = match range {
                     Expr::Range { lo, hi, .. } => {
                         self.check_index_value(lo, sym, "range bound");
@@ -559,7 +579,7 @@ impl<'a> Checker<'a> {
                     // `check_expr` already reports that a partial range needs
                     // an indexed receiver; do not add a second iterable error.
                     Expr::PartialRange { .. } => Ty::Error,
-                    _ => match runtime_view(&self.type_of(range, sym)) {
+                    _ => match runtime_view(&self.type_of(range, sym), self.resolved.lang("vec")) {
                         Ty::Array { elem, .. } => *elem,
                         // `for c in s`: a `String`'s characters.
                         string if self.is_string(&string) => Ty::Char,
@@ -761,7 +781,7 @@ impl<'a> Checker<'a> {
     /// register before resolution (`syntax::macros::hardware_statics`).
     pub(super) fn check_static_let(&mut self, l: &LetDecl) {
         if self.in_fn_body.get() {
-            if !self.type_params.borrow().is_empty() {
+            if self.in_generic_scope.get() {
                 self.reject_generic_static(l);
             }
             // Until hardware lowering builds its register, a hardware call
@@ -895,6 +915,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `after` schedules stimulus: hardware has no delayed assignment, so
+    /// only a testbench, or a function it calls, writes one.
+    fn check_delay_context(&mut self, span: Span) {
+        if self.in_testbench.get() {
+            return;
+        }
+        if self.in_fn_body.get() {
+            if let Some(current) = self.current_fn.get() {
+                self.testbench_only_fns
+                    .borrow_mut()
+                    .insert(current, "after".to_string());
+            }
+            return;
+        }
+        self.error(
+            codes::TYPE_MISMATCH,
+            span,
+            "`after` delays are only allowed in #[test] testbenches (Phase 1)".to_string(),
+        );
+    }
+
     pub(super) fn check_stimulus_context(&mut self, e: &Expr) {
         if self.in_testbench.get() {
             return;
@@ -973,7 +1014,7 @@ impl<'a> Checker<'a> {
         let Some(name) = self.type_kind_name(&ty) else {
             return;
         };
-        if !self.implements_boolean(&name) {
+        if !self.implements_role(&ty, "boolean") {
             self.error(
                 codes::TYPE_MISMATCH,
                 expr_span(cond),
@@ -1014,6 +1055,15 @@ impl Checker<'_> {
         if !matches!(written, crate::syntax::ast::Type::Path(_)) {
             return;
         }
+        // An alias of a sized application (`type T8 = Tagged<8>;`) has its
+        // width written there.
+        if self
+            .declarations
+            .normalize_type(written)
+            .is_some_and(|aliased| !matches!(aliased.as_ref(), crate::syntax::ast::Type::Path(_)))
+        {
+            return;
+        }
         // A family itself (`unsigned`, over `[Logic]`), or an alias of one,
         // has no width; a newtype of a sized one (`struct Outer(Inner)`)
         // has its base's, which its checked type carries (#604, #711).
@@ -1037,9 +1087,9 @@ impl Checker<'_> {
                     }
                 ),
                 format!(
-                    "give it a width, e.g. `{}: {}[8]`{}",
+                    "give it a width, e.g. `{}: {}<8>`{}",
                     name.text,
-                    ty_name(ty),
+                    self.ty_name(ty),
                     if signal { "" } else { ", or an initializer" }
                 ),
             );
@@ -1055,17 +1105,19 @@ impl Checker<'_> {
         let crate::syntax::ast::Type::Path(path) = written else {
             return;
         };
-        let Some(key) = self.type_key(written) else {
+        let Some(normalized) = self.declarations.normalize_type(written) else {
             return;
         };
-        let Some(count) = self
-            .struct_params
-            .get(&key)
-            .map(Vec::len)
-            .filter(|count| *count > 0)
-        else {
+        if !matches!(normalized.as_ref(), crate::syntax::ast::Type::Path(_)) {
+            return;
+        }
+        let Some((_, structure)) = self.declarations.structure_for_type(normalized.as_ref()) else {
             return;
         };
+        let count = structure.params.params.len();
+        if count == 0 {
+            return;
+        }
         let name = path.segments.last().map_or("", |s| s.text.as_str());
         self.error(
             codes::TYPE_MISMATCH,
@@ -1225,26 +1277,14 @@ impl Checker<'_> {
         if !matches!(ty, Ty::Named(..)) {
             return None;
         }
-        let implements = |ty: &Ty, lang: &str| {
-            let key = self
-                .resolved
-                .lang(lang)
-                .and_then(|id| self.trait_definition_key(id));
-            match (key, self.method_head(ty)) {
-                (Some(key), Some(head)) => self.has_impl(&key, &head),
-                _ => false,
-            }
-        };
         let returns = |ty: &Ty, method: &str| {
             let head = self.method_head(ty)?;
-            self.methods
-                .get(&(head, method.to_string()))?
-                .as_ref()
-                .map(|ret| self.ast_ty_for_owner(ret, ty))
+            let contract = self.method(head, method)?;
+            Some(self.ast_ty_for_method(contract.function.ret.as_ref()?, ty, contract))
         };
-        let iterator = if implements(ty, "iterator") {
+        let iterator = if self.implements_role(ty, "iterator") {
             ty.clone()
-        } else if implements(ty, "into_iterator") {
+        } else if self.implements_role(ty, "into_iterator") {
             returns(ty, "into_iter")?
         } else {
             return None;

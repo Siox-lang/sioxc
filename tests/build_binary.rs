@@ -212,7 +212,7 @@ fn direct_process_runtime_links_without_generated_design_c() {
                let wide_literal: unsigned<128> =
                    340282366920938463463374607431768211455;
                let reset_state: ResetState = ResetState();
-               let reset_pair: ResetPair = ResetPair::new();
+               let reset_pair: ResetPair = ResetPair::default();
                let reset_bits: unsigned<4> = unsigned<4>();
                let wrapped: Byte = Byte(201);
                let widen: Widen = {
@@ -1491,14 +1491,14 @@ fn native_equal_enum_leaves_keep_values_and_symbols_module_specific() {
     std::fs::write(
         directory.join("a/state.siox"),
         "module a::state; pub const load_a: integer = 1; \
-         pub enum Base { Idle = 3, Run = 7 } pub enum State(Base); \
+         pub enum Base { Idle = 3, Run = 7, Common = 11 } pub enum State(Base); \
          pub const CURRENT: State = State::Run;",
     )
     .unwrap();
     std::fs::write(
         directory.join("b/state.siox"),
         "module b::state; pub const load_b: integer = 2; \
-         pub enum Base { Low = 1, High = 9 } pub enum State(Base); \
+         pub enum Base { Low = 1, High = 9, Common = 13 } pub enum State(Base); \
          pub const CURRENT: State = State::High;",
     )
     .unwrap();
@@ -1509,6 +1509,10 @@ fn native_equal_enum_leaves_keep_values_and_symbols_module_specific() {
         r#"module identity;
            use a::state::load_a;
            use b::state::load_b;
+           use Left = a::state::State;
+           use Right = b::state::State;
+           macro common_left() { Left::Common }
+           macro common_right() { Right::Common }
            enum Bool { Off = 4, On = 5 }
            struct LeftBox { pub state: a::state::State }
            struct RightBox { pub state: b::state::State }
@@ -1521,6 +1525,16 @@ fn native_equal_enum_leaves_keep_values_and_symbols_module_specific() {
                let left_box: LeftBox;
                let right_box: RightBox;
                let local_bool: Bool;
+               let common_left: Left = common_left!();
+               let common_right: Right = common_right!();
+               assert!(integer(common_left) == 11 and integer(common_right) == 13,
+                       "renamed inherited variants keep their source discriminants");
+               process {
+                   let left: Left = common_left!();
+                   let right: Right = common_right!();
+                   assert!(integer(left) == 11 and integer(right) == 13,
+                           "process enum values keep the selected module owner");
+               }
                assert!(left == a::state::State::Run and
                        right == b::state::State::High and
                        default_left == a::state::State::Idle and
@@ -1580,6 +1594,8 @@ fn native_equal_struct_leaves_keep_fields_methods_and_defaults_module_specific()
         directory.join("a/record.siox"),
         "module a::record; pub const load_a: integer = 1; \
          pub struct Pair { pub left: unsigned<8> } \
+         pub trait Meter { fn measure() -> integer { return 31; } } \
+         impl Meter for Pair {} \
          impl Pair { \
              pub fn score() -> integer { return integer(self.left) + 10; } \
              pub static fn tag() -> integer { return 11; } \
@@ -1591,6 +1607,8 @@ fn native_equal_struct_leaves_keep_fields_methods_and_defaults_module_specific()
         directory.join("b/record.siox"),
         "module b::record; pub const load_b: integer = 2; \
          pub struct Pair { pub right: unsigned<16> } \
+         pub trait Meter { fn measure() -> real { return 2.5; } } \
+         impl Meter for Pair {} \
          impl Pair { \
              pub fn score() -> integer { return integer(self.right) + 20; } \
              pub static fn tag() -> integer { return 22; } \
@@ -1606,15 +1624,31 @@ fn native_equal_struct_leaves_keep_fields_methods_and_defaults_module_specific()
            use a::record::load_a;
            use b::record::load_b;
            struct unsigned { pub marker: integer }
+           entity Measures {
+               left: a::record::Pair in, right: b::record::Pair in,
+               left_score: integer out, right_score: real out
+           }
+           impl Measures {
+               left_score = left.measure();
+               right_score = right.measure();
+           }
            #[test] entity StructIdentity {}
            impl StructIdentity {
                let left: a::record::Pair = { .left = 3 };
                let right: b::record::Pair = { .right = 7 };
                let default_left: a::record::Pair;
                let default_right: b::record::Pair;
-               let constructed_left: a::record::Pair = a::record::Pair::new();
-               let constructed_right: b::record::Pair = b::record::Pair::new();
+               let constructed_left: a::record::Pair = a::record::Pair::default();
+               let constructed_right: b::record::Pair = b::record::Pair::default();
                let named_like_std: unsigned = { .marker = 9 };
+               let measures: Measures = { .left = left, .right = right };
+               process {
+                   assert!(left.measure() == 31 and right.measure() == 2.5,
+                           "public trait defaults keep module-specific signatures");
+                   await 1ns;
+                   assert!(measures.left_score == 31 and measures.right_score == 2.5,
+                           "hardware trait defaults keep module-specific signatures");
+               }
                assert!(left.left == 3 and right.right == 7 and
                        left.score() == 13 and right.score() == 27 and
                        a::record::Pair::tag() == 11 and

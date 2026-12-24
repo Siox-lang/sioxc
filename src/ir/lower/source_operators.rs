@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) struct OperatorOperand {
     pub(super) value: Val,
-    pub(super) family: Option<String>,
+    pub(super) family: Option<ImplOwner>,
     pub(super) width: u32,
     pub(super) range: Option<(i64, i64)>,
     pub(super) layout: Option<SourceLayout>,
@@ -18,7 +18,7 @@ impl Lowering<'_> {
         width: u32,
     ) -> OperatorOperand {
         OperatorOperand {
-            family: self.operand_type_name(expression),
+            family: self.operand_type(expression),
             range: self.operand_range(expression, env),
             layout: self.source_operand_layout(expression, env),
             width,
@@ -35,72 +35,42 @@ impl Lowering<'_> {
     pub(super) fn source_binary_operator(
         &self,
         op: &str,
-        lhs: &str,
-        rhs: Option<&str>,
+        owner: ImplOwner,
+        rhs: Option<ImplOwner>,
         span: crate::diag::Span,
     ) -> Option<&ast::FnDecl> {
-        let functions = self.op_impls.get(op, lhs)?;
-        let declared = |function: &ast::FnDecl, argument: &Option<String>| {
-            let family = argument.clone().or_else(|| {
-                function
-                    .params
-                    .iter()
-                    .find(|parameter| !parameter.is_self)
-                    .and_then(|parameter| parameter.ty.as_ref())
-                    .and_then(|ty| self.free_fns.type_head_key(ty))
-            })?;
-            Some(if family == "Self" {
-                lhs.to_owned()
-            } else {
-                family
-            })
-        };
-        let chosen = match rhs {
-            Some(rhs) => functions
-                .iter()
-                .find(|(function, argument)| declared(function, argument).as_deref() == Some(rhs))
-                .or_else(|| {
-                    functions
-                        .iter()
-                        .find(|(_, argument)| argument.as_deref() == Some("*"))
-                })
-                .or_else(|| {
-                    (rhs == "integer")
-                        .then(|| {
-                            functions.iter().find(|(function, argument)| {
-                                declared(function, argument).as_deref() == Some(lhs)
-                            })
-                        })
-                        .flatten()
-                }),
-            // A kernel left operand (`2 * x`) with an unknown right one is
-            // the built-in operator: `impl Mul<Complex, Complex> for integer`
-            // took over every `integer * x` (#530).
-            None => (functions.len() == 1 && !matches!(lhs, "integer" | "natural" | "real"))
-                .then(|| &functions[0]),
-        };
+        let functions = self.op_impls.get(op, owner)?;
+        // A kernel left operand (`2 * x`) with an unknown right one is the
+        // built-in operator: `impl Mul<Complex, Complex> for integer` took
+        // over every `integer * x` (#530).
+        let rhs_input = rhs.map(|rhs| self.operand_input(rhs));
+        let chosen = self
+            .free_fns
+            .select_operator_input(functions, owner, rhs_input.as_ref());
         if chosen.is_none()
             && self
-                .structs
-                .get(lhs)
+                .structure_of(owner)
                 .is_some_and(|st| !st.fields.is_empty())
         {
             self.bad_operators.borrow_mut().push((
                 op.to_owned(),
-                lhs.to_owned(),
-                rhs.map(str::to_owned),
+                self.type_key(owner),
+                rhs.map(|rhs| self.type_key(rhs)),
                 span,
             ));
         }
-        chosen.map(|(function, _)| *function)
+        chosen.map(|(function, _, _)| *function)
     }
 
-    pub(super) fn source_unary_operator(&self, op: &str, family: &str) -> Option<&ast::FnDecl> {
-        self.op_impls
-            .get(op, family)?
+    pub(super) fn source_unary_operator(
+        &self,
+        op: &str,
+        family: ImplOwner,
+    ) -> Option<&ast::FnDecl> {
+        self.operator_impls(op, family)?
             .iter()
-            .find(|(function, _)| function.params.iter().all(|parameter| parameter.is_self))
-            .map(|(function, _)| *function)
+            .find(|(function, _, _)| function.params.iter().all(|parameter| parameter.is_self))
+            .map(|(function, _, _)| *function)
     }
 
     /// Borrow the implementation body; bind values, not synthetic caller paths.
@@ -112,13 +82,14 @@ impl Lowering<'_> {
         call: crate::diag::Span,
         lhs: OperatorOperand,
         rhs: Option<OperatorOperand>,
+        written: HashMap<DefId, ast::Type>,
     ) -> Option<Val> {
         function.body.as_ref()?;
         let mut env = HashMap::new();
         let mut shapes = HashMap::new();
         let mut return_shapes = HashMap::new();
         let mut hidden = Vec::new();
-        let receiver_family = lhs.family.clone();
+        let receiver_family = lhs.family;
         let mut bind = |name: &str, operand: OperatorOperand, declared: Option<&ast::Type>| {
             if let Some(layout) = operand.layout.as_ref() {
                 if matches!(layout.kind, LayoutKind::Struct { .. }) {
@@ -129,27 +100,14 @@ impl Lowering<'_> {
             // not a literal's minimum storage width. This map describes
             // inspection, not the operator body's kernel-word environment.
             let family = declared
-                .and_then(|ty| self.free_fns.type_head_key(ty))
-                .and_then(|family| {
-                    if family == "Self" {
-                        receiver_family.clone()
-                    } else {
-                        Some(family)
-                    }
-                })
-                .filter(|family| self.array_families.contains(family))
-                .or_else(|| {
-                    operand
-                        .family
-                        .as_ref()
-                        .filter(|family| self.array_families.contains(*family))
-                        .cloned()
-                });
+                .and_then(|ty| self.written_type(ty, receiver_family))
+                .and_then(|family| self.family_of(family))
+                .or_else(|| operand.family.and_then(|family| self.family_of(family)));
             let layout = family
                 .filter(|_| operand.width != 0)
                 .map(|family| {
                     if let Some(layout) = operand.layout.as_ref().filter(|layout| {
-                        matches!(&layout.kind, LayoutKind::Packed { family: actual, .. } if actual == &family)
+                        matches!(&layout.kind, LayoutKind::Packed { owner: Some(actual), .. } if *actual == family)
                     }) {
                         return layout.clone();
                     }
@@ -157,9 +115,14 @@ impl Lowering<'_> {
                         span: operand.layout.as_ref().map_or(function.span, |layout| layout.span),
                         kind: LayoutKind::Packed {
                             width: operand.width,
+                            field: 1,
                             range: operand.range.map(|(left, right)| LayoutRange { left, right }),
-                            element_enum: self.array_element_enum(&family),
-                            family,
+                            element: None,
+                            element_enum: self.family_element_enum(family),
+                            element_owner: self.free_fns.family_element_enum(family),
+                            signed: self.family_signed(family),
+                            owner: Some(family),
+                            family: self.type_key((family, None)),
                         },
                     }
                 })
@@ -208,6 +171,7 @@ impl Lowering<'_> {
             shapes,
             self.source_function_return_layout(function, &return_shapes),
         );
+        self.bind_written_parameters(written);
         let inspection = super::source_bindings::SourceCallInspection {
             parameters: return_shapes,
             result: None,
@@ -223,48 +187,5 @@ impl Lowering<'_> {
             };
         }
         result
-    }
-
-    pub(super) fn native_bound_vector_logical(
-        &self,
-        op: &str,
-        lhs: &OperatorOperand,
-        rhs: &OperatorOperand,
-        span: crate::diag::Span,
-    ) -> Option<Expr> {
-        if !matches!(op, "xor" | "nand" | "nor" | "xnor")
-            || ![lhs, rhs].iter().all(|operand| {
-                operand
-                    .family
-                    .as_ref()
-                    .is_some_and(|family| self.out.array_element_of_family.contains_key(family))
-            })
-        {
-            return None;
-        }
-        let (Val::Scalar(a), Val::Scalar(b)) = (&lhs.value, &rhs.value) else {
-            return None;
-        };
-        let operation = match op {
-            "xor" | "xnor" => BinOp::Xor,
-            "nand" => BinOp::And,
-            _ => BinOp::Or,
-        };
-        let inner = self
-            .source_values
-            .borrow_mut()
-            .binary(operation, a, b, span);
-        if op == "xor" {
-            return Some(inner);
-        }
-        let mut ones = vec![0u64; (lhs.width as usize).max(1).div_ceil(64)];
-        for bit in 0..lhs.width {
-            ones[bit as usize / 64] |= 1u64 << (bit % 64);
-        }
-        Some(
-            self.source_values
-                .borrow_mut()
-                .binary(BinOp::Xor, &inner, &words_const(ones), span),
-        )
     }
 }

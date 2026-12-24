@@ -3,11 +3,58 @@
 
 use super::*;
 
+/// Whether an assignment can write `target`: a name, a field, an element or
+/// a slice of one, or a tuple or concatenation of those.
+fn is_place(target: &Expr) -> bool {
+    match target {
+        Expr::Path(_) => true,
+        Expr::Field { base, .. } | Expr::Index { base, .. } => is_place(base),
+        Expr::Tuple { elems, .. } => elems.iter().all(is_place),
+        Expr::Concat { parts, .. } => parts.iter().all(is_place),
+        _ => false,
+    }
+}
+
+/// Metadata integers use the kernel integer domain, not wider analysis results.
+struct MetadataIntegers<'a, 's>(consteval::Source<'a, 's>);
+
+impl consteval::Environment for MetadataIntegers<'_, '_> {
+    fn domain(&self) -> consteval::IntegerDomain {
+        consteval::IntegerDomain::NativeWord
+    }
+
+    fn source(&self) -> Option<consteval::Source<'_, '_>> {
+        Some(self.0)
+    }
+}
+
 impl<'a> Checker<'a> {
+    pub(super) fn attr_identity(&self, attr: &Attr) -> Option<DefId> {
+        self.resolved
+            .resolved(attr.name.span)
+            .or_else(|| self.resolved.declared(attr.name.span))
+    }
+
     /// Spec 3.18: flag a write to an `in` port. Three shapes are illegal: the
     /// bare port (`a = ..`), an `in` bus-mode leaf (`bus.ready = ..`), and any
     /// field/index of a plain (non-bus) `in` port (`a[3] = ..`, `p.f = ..`).
     pub(super) fn check_write_target(&mut self, target: &Expr, dirs: &PortDirs) {
+        // `f(a) = ..`: a value is nowhere to write. Lowering wrote through
+        // the call to its argument, or failed in the backend.
+        if !is_place(target) {
+            self.error_with_help(
+                codes::INVALID_ASSIGN_TARGET,
+                expr_span(target),
+                format!(
+                    "`{}` cannot be assigned to",
+                    crate::syntax::pretty::expr_string(target)
+                ),
+                "an assignment target is a signal, a field, an index, a slice, \
+                 or a concatenation of those"
+                    .to_string(),
+            );
+            return;
+        }
         // The exact name for the bare / bus-leaf case.
         let exact = match target {
             Expr::Path(p) if p.segments.len() == 1 => Some(p.segments[0].text.clone()),
@@ -107,7 +154,7 @@ impl<'a> Checker<'a> {
         let Expr::Index { base, index, span } = target else {
             return false;
         };
-        let base_ty = runtime_view(&self.type_of(base, sym));
+        let base_ty = runtime_view(&self.type_of(base, sym), self.resolved.lang("vec"));
         // std's own `insert`/`remove` write elements of every `Vec<T>` they
         // are checked for; calling them on a `Vec<Char>` is reported instead.
         let library = self
@@ -134,36 +181,16 @@ impl<'a> Checker<'a> {
             );
             return true;
         }
-        let input = if matches!(
-            index.as_ref(),
-            Expr::Range { .. } | Expr::PartialRange { .. }
-        ) {
-            self.type_kind_name(&self.ty_from_head("Range"))
-        } else {
-            self.type_kind_name(&self.type_of(index, sym))
-        };
+        let input = self.type_kind_name(&self.type_of(index, sym));
         let value_ty = self.type_kind_name(&self.type_of(value, sym));
-        // An integer literal reads through a vector contract (`g[1] = 50`
-        // into `IndexAssign<integer, unsigned<8>>`), as into a vector.
-        let literal = matches!(value, Expr::Int { text, .. } if !text.contains('.'));
         let found = self
-            .index_sigs
-            .get(&("IndexAssign".to_string(), owner.clone()))
-            .is_some_and(|sigs| {
-                sigs.iter().any(|(i, v, written)| {
-                    self.index_type_matches(i, input.as_deref(), &owner, &base_ty)
-                        && (self.index_type_matches(v, value_ty.as_deref(), &owner, &base_ty)
-                            || (literal && v.as_deref().is_some_and(|k| self.is_array_family(k))))
-                        // A sized, element-array or tuple value type is held
-                        // to its width and shape, as a `let` of it is: the
-                        // key alone took any `unsigned`, or any value (#630,
-                        // #637, #640).
-                        && written
-                            .as_ref()
-                            .map(|written| self.ast_ty(written))
-                            .filter(|declared| matches!(declared, Ty::Array { .. } | Ty::Tuple(_)))
-                            .is_none_or(|declared| self.assignable(&declared, value, sym))
-                })
+            .index_contracts(&base_ty, "index_assign")
+            .iter()
+            .any(|implementation| {
+                let expected_index = self.index_contract_type(implementation, &base_ty, 0);
+                let expected_value = self.index_contract_type(implementation, &base_ty, 1);
+                self.assignable(&expected_index, index, sym)
+                    && self.assignable(&expected_value, value, sym)
             });
         if !found {
             self.error(
@@ -177,18 +204,6 @@ impl<'a> Checker<'a> {
             );
         }
         true
-    }
-
-    /// Whether an index contract's declared element type matches the actual one,
-    /// treating an absent declaration as a match.
-    pub(super) fn index_contract_type_matches(
-        declared: &Option<String>,
-        actual: Option<&str>,
-        owner: &str,
-    ) -> bool {
-        declared.is_none()
-            || declared.as_deref() == actual
-            || (declared.as_deref() == Some("Self") && actual == Some(owner))
     }
 
     /// An attribute declaration's own checks: its name may not shadow a
@@ -234,7 +249,11 @@ impl<'a> Checker<'a> {
             // synthesis or constraint backend reading it found an attribute with
             // no number in it. `Bool` is exempt: a bare flag reads as `true`, the
             // way Bool flag attributes such as `#[test]` do.
-            match self.attr_value_kinds.get(name).copied() {
+            match self
+                .attr_identity(a)
+                .and_then(|id| self.attr_value_kinds.get(&id))
+                .copied()
+            {
                 Some(AttrValueTy::Integer) => self.error_with_help(
                     codes::INVALID_ATTR_VALUE_TYPE,
                     a.name.span,
@@ -257,13 +276,42 @@ impl<'a> Checker<'a> {
             }
             return;
         };
-        let expected = self.attr_value_kinds.get(name).copied();
+        if matches!(value, Expr::Path(path)
+            if path.is_boolean_literal() && self.resolved.resolved(path.span).is_none())
+        {
+            return; // Keep the resolver's provider error as the primary diagnostic.
+        }
+        let id = self.attr_identity(a);
+        let expected = id.and_then(|id| self.attr_value_kinds.get(&id)).copied();
         let ok = match expected {
             Some(AttrValueTy::Bool) => {
-                matches!(value, Expr::Path(p) if p.segments.len() == 2 && p.segments[0].text == "Bool")
+                matches!(value, Expr::Path(path)
+                    if self.declarations.enum_owner(path).is_some_and(|owner|
+                        self.resolved.lang_of(owner) == Some("bool")))
             }
             Some(AttrValueTy::Str) => matches!(value, Expr::StrLit { .. }),
-            Some(AttrValueTy::Integer) => matches!(value, Expr::Int { .. }),
+            // Precedence is consumed before parsing/resolution. Never accept a
+            // value here that the bootstrap operator discovery cannot apply.
+            Some(AttrValueTy::Integer)
+                if id.and_then(|id| self.resolved.lang_of(id)) == Some("metadata_precedence") =>
+            {
+                matches!(value, Expr::Int { .. })
+            }
+            Some(AttrValueTy::Integer) => {
+                let source =
+                    consteval::Source::new(&self.declarations).with_enums(&self.enum_values);
+                match consteval::evaluate(value, &MetadataIntegers(source), 0) {
+                    Ok(integer) => {
+                        self.metadata_constants.insert(
+                            expr_span(value),
+                            i64::try_from(integer)
+                                .expect("metadata uses the native integer domain"),
+                        );
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
             // Unknown attribute (reported by resolve) or an `Other`-typed one.
             _ => true,
         };
@@ -323,18 +371,13 @@ impl<'a> Checker<'a> {
     /// An entity is a hardware instance, not a compile-time value, so it may be
     /// declared with `let` but never `const` (`const dut: Counter = ..`).
     pub(super) fn check_const_not_entity(&mut self, c: &ConstDecl) {
-        let Some(head) = self.type_key(&c.ty) else {
+        let Some(id) = self.declarations.entity_type_id(&c.ty) else {
             return;
         };
         // Use the resolved definition so a generic parameter that shadows an
         // entity name isn't misjudged.
-        let is_entity = type_head_span(&c.ty)
-            .and_then(|s| self.resolved.resolved(s))
-            .and_then(|id| self.resolved.def(id))
-            .map(|d| d.kind == DefKind::Entity)
-            .unwrap_or_else(|| self.entities.contains_key(&head));
-        if is_entity {
-            let shown = self.key_leaf(&head);
+        if let Some(entity) = self.declarations.entity(id) {
+            let shown = &entity.name.text;
             self.error(
                 codes::CONST_ENTITY_INSTANCE,
                 c.span,
@@ -373,18 +416,17 @@ impl<'a> Checker<'a> {
         let Expr::Path(called) = callee.as_ref() else {
             return;
         };
-        let same_family = matches!(
-            (family.segments.last(), called.segments.as_slice()),
-            (Some(declared), [name]) if declared.text == name.text
-        );
+        // The call names the declared family itself, whatever either spelling.
+        let declared = self.resolved.resolved(family.span);
+        let same_family = called.segments.len() == 1
+            && declared.is_some()
+            && self.resolved.resolved(called.span) == declared;
         // Only a target written with a range, as a format (`ufixed<8, 4>` is
         // `ufixed[3..-4]` by here): std reads a value's raw bits as
         // `let bits: unsigned<N> = unsigned(value);`, an unsized constructor
         // into a width that must stay a reinterpretation.
         let ranged = matches!(index.as_ref(), Expr::Range { .. });
-        let family_key = self
-            .type_key(base)
-            .is_some_and(|key| self.is_array_family(&key));
+        let family_key = declared.is_some_and(|owner| self.is_array_family(owner));
         if same_family && type_args.is_empty() && arguments.len() == 1 && ranged && family_key {
             self.constructor_formats
                 .insert(*span, index.as_ref().clone());
@@ -453,7 +495,7 @@ impl<'a> Checker<'a> {
         // not a data assignment: a positional/empty block lexes as a concat,
         // and a dotted one as a name-less construct. Either way it is checked
         // structurally by elaboration, not by initializer compatibility.
-        if matches!(lhs, Ty::Named(..))
+        if matches!(lhs, Ty::Named(_, _))
             && matches!(value, Expr::Construct { .. } | Expr::Concat { .. })
         {
             return;
@@ -492,6 +534,19 @@ impl<'a> Checker<'a> {
     /// A constant that a sized vector cannot hold is an error in an
     /// initializer or assignment, as it already is in a conversion or a
     /// comparison: `let k: unsigned<8> = 300;` stored 44 in silence.
+    /// A packed value already has a width: `A + B` of two `unsigned<8>`
+    /// wraps at 8 bits, and a call returning one is that word. It is no
+    /// integer to fit, and its division by zero is 0 (language.md 3.25).
+    pub(super) fn packed_value(&self, value: &Expr) -> bool {
+        matches!(
+            self.expr_types.borrow().get(&expr_span(value)),
+            Some(Ty::Array {
+                family: Some(_),
+                ..
+            })
+        ) && Self::fit_literal(value).is_none()
+    }
+
     pub(super) fn check_literal_fit(&mut self, lhs: &Ty, value: &Expr) {
         match (lhs, value) {
             (
@@ -502,6 +557,9 @@ impl<'a> Checker<'a> {
                 },
                 _,
             ) => {
+                if self.packed_value(value) {
+                    return;
+                }
                 if let Some(constant) = self
                     .constant_value(value)
                     .map(i128::from)
@@ -553,11 +611,8 @@ impl<'a> Checker<'a> {
             // Suggest `T(...)` only where that conversion is defined: a named
             // type without a route from the value's type would reject it.
             let route = match (self.type_kind_name(&lhs), self.type_kind_name(&rhs)) {
-                (Some(target), Some(source))
-                    if self.structs.contains_key(&target)
-                        || self.enum_variants.contains_key(&target) =>
-                {
-                    self.conversion_exists(&target, &source)
+                (Some(_), Some(_)) if self.is_struct_ty(&lhs) || self.is_enum_ty(&lhs) => {
+                    self.conversion_exists(&lhs, &rhs)
                 }
                 _ => true,
             };
@@ -602,25 +657,19 @@ impl<'a> Checker<'a> {
     /// Whether `id` is an enum declaring the character variant `ch`.
     /// An enum whose every variant is a character literal (`Bit`, `Logic`).
     pub(super) fn is_char_enum(&self, id: crate::resolve::DefId) -> bool {
-        let Some(key) = self.definition_key(id) else {
-            return false;
-        };
-        self.enum_variants.get(&key).is_some_and(|vars| {
-            !vars.is_empty()
-                && vars
-                    .iter()
-                    // Three characters, not bytes: `'←'` is five (#647).
+        self.enum_member_names(id).is_some_and(|mut variants| {
+            variants.next().is_some_and(|first| {
+                std::iter::once(first)
+                    .chain(variants)
                     .all(|v| v.chars().count() == 3 && v.starts_with('\'') && v.ends_with('\''))
+            })
         })
     }
 
     pub(super) fn enum_has_char_variant(&self, id: crate::resolve::DefId, ch: char) -> bool {
-        let Some(key) = self.definition_key(id) else {
-            return false;
-        };
-        self.enum_variants
-            .get(&key)
-            .is_some_and(|vars| vars.iter().any(|v| v.trim_matches('\'') == ch.to_string()))
+        let name = format!("'{ch}'");
+        self.enum_member_names(id)
+            .is_some_and(|mut variants| variants.any(|variant| variant == name))
     }
 
     /// Enforce a generic fn's type contracts at the call site (spec: generic
@@ -641,124 +690,106 @@ impl<'a> Checker<'a> {
         };
         if self
             .associated_owner_key(p)
-            .is_some_and(|owner| self.methods.contains_key(&(owner, name.text.clone())))
+            .is_some_and(|owner| self.has_method(owner, &name.text))
         {
             return;
         }
         let Some(function) = self.function_id(p) else {
             return;
         };
-        let Some((generics, params)) = self.generic_fns.get(&function).cloned() else {
+        let Some(declaration) = self
+            .declarations
+            .module_function(function)
+            .filter(|declaration| !declaration.generics.params.is_empty())
+        else {
             return;
         };
-        self.check_generic_params(&generics, &params, expr_span(callee), args, sym);
-        self.check_instantiation(function, &generics, &params, args, sym);
+        self.check_generic_params(declaration, expr_span(callee), args, sym);
+        self.check_instantiation(function, args, sym);
     }
 
-    /// Infer each generic parameter of a call from its arguments, check that
-    /// repeated uses agree, and check its bound. Shared by generic functions
-    /// and generic methods, whose bounds went unchecked (#477).
+    /// Check free and method generics using their original declaration identities.
     pub(super) fn check_generic_params(
         &mut self,
-        generics: &[Param],
-        params: &[Option<Type>],
+        declaration: &FnDecl,
         call_span: Span,
         args: &[Expr],
         sym: &HashMap<String, Ty>,
     ) {
-        for gp in generics {
-            let occurrences: Vec<&Expr> = params
+        for gp in &declaration.generics.params {
+            let Some(parameter) = self.resolved.declared(gp.name.span) else {
+                continue;
+            };
+            let occurrences: Vec<&Expr> = declaration
+                .params
                 .iter()
+                .filter(|parameter| !parameter.is_self)
                 .zip(args)
                 .filter_map(|(declared, argument)| {
                     declared
+                        .ty
                         .as_ref()
-                        .filter(|ty| Self::is_direct_type_param(ty, &gp.name.text))
+                        .filter(|ty| self.is_direct_type_param(ty, parameter))
                         .map(|_| argument)
                 })
                 .collect();
 
-            // Infer from the first non-literal value. Integer/character/bit
-            // literals are contextual and may adopt that inferred type.
-            let inferred_expr = occurrences
-                .iter()
-                .copied()
-                .find(|argument| !Self::is_contextual_literal(argument))
-                .or_else(|| occurrences.first().copied());
-            let mut inferred = inferred_expr.map(|argument| self.type_of(argument, sym));
-            // `T` inside an argument (`p: (T, T)`, `xs: [T; 4]`): each position
-            // it takes, with its argument (#386).
-            let mut nested: Vec<(Ty, &Expr, Option<&Expr>)> = Vec::new();
-            for (declared, argument) in params.iter().zip(args) {
-                let Some(declared) = declared.as_ref() else {
-                    continue;
-                };
-                if Self::is_direct_type_param(declared, &gp.name.text) {
-                    continue;
-                }
-                let mut found = Vec::new();
-                Self::type_param_occurrences(
-                    declared,
-                    &self.type_of(argument, sym),
-                    Some(argument),
-                    &gp.name.text,
-                    &mut found,
-                );
-                nested.extend(
-                    found
-                        .into_iter()
-                        .map(|(ty, position)| (ty, argument, position)),
-                );
-            }
-            // A nested position spelled as a literal (`(42, true)`'s `42`)
-            // adopts `T`, as a direct literal argument does; any other
-            // position, `integer` included, is a typed `T` (#622).
-            let literal =
-                |position: &Option<&Expr>| position.is_some_and(Self::is_contextual_literal);
-            if inferred.is_none() {
-                inferred = nested
-                    .iter()
-                    .find(|(ty, _, position)| !matches!(ty, Ty::Error) && !literal(position))
-                    .or_else(|| nested.iter().find(|(ty, _, _)| !matches!(ty, Ty::Error)))
-                    .map(|(ty, _, _)| ty.clone());
-            }
-            if let Some(expected) = inferred.as_ref().filter(|ty| !matches!(ty, Ty::Error)) {
-                for (actual, argument, position) in &nested {
-                    let fits = match position {
-                        Some(position) if literal(&Some(*position)) => {
-                            self.assignable(expected, position, sym)
-                        }
-                        _ => matches!(actual, Ty::Error) || actual == expected,
-                    };
-                    if !fits {
-                        self.error_with_help(
-                            codes::TYPE_MISMATCH,
-                            expr_span(argument),
-                            format!(
-                                "generic parameter `{}` was inferred as {}, but this argument gives it {}",
-                                gp.name.text,
-                                self.ty_display(expected),
-                                self.ty_display(actual)
-                            ),
-                            format!(
-                                "pass one consistent type for every `{}`, or convert explicitly",
-                                gp.name.text
-                            ),
-                        );
-                    }
-                }
-            }
+            let inferred = self.infer_type_argument(declaration, parameter, args, sym);
 
             if let Some(expected) = inferred.as_ref().filter(|ty| !matches!(ty, Ty::Error)) {
+                for (declared, argument) in declaration
+                    .params
+                    .iter()
+                    .filter(|parameter| !parameter.is_self)
+                    .zip(args)
+                {
+                    let Some(declared) = declared.ty.as_ref() else {
+                        continue;
+                    };
+                    if self.is_direct_type_param(declared, parameter) {
+                        continue;
+                    }
+                    let mut nested = Vec::new();
+                    self.type_param_occurrences(
+                        declared,
+                        &self.type_of(argument, sym),
+                        Some(argument),
+                        parameter,
+                        &mut nested,
+                    );
+                    for (actual, position) in nested {
+                        let fits = match position {
+                            Some(position) if Self::is_contextual_literal(position) => {
+                                self.assignable(expected, position, sym)
+                            }
+                            _ => actual.same_known_type(expected),
+                        };
+                        if !fits {
+                            self.error_with_help(
+                                codes::TYPE_MISMATCH,
+                                expr_span(argument),
+                                format!(
+                                    "generic parameter `{}` was inferred as {}, but this argument gives it {}",
+                                    gp.name.text,
+                                    self.ty_display(expected),
+                                    self.ty_display(&actual)
+                                ),
+                                format!(
+                                    "pass one consistent type for every `{}`, or convert explicitly",
+                                    gp.name.text
+                                ),
+                            );
+                        }
+                    }
+                }
                 for argument in &occurrences {
                     let actual = self.type_of(argument, sym);
-                    if matches!(actual, Ty::Error)
-                        || if Self::is_contextual_literal(argument) {
-                            self.assignable(expected, argument, sym)
-                        } else {
-                            &actual == expected
-                        }
-                    {
+                    let matches = if Self::is_contextual_literal(argument) {
+                        self.assignable(expected, argument, sym)
+                    } else {
+                        actual.same_known_type(expected)
+                    };
+                    if matches {
                         continue;
                     }
                     self.error_with_help(
@@ -779,11 +810,16 @@ impl<'a> Checker<'a> {
             }
 
             let Some(bound) = &gp.bound else { continue };
-            let Some(trait_name) = self.trait_type_key(bound) else {
+            let Some(trait_id) = self.trait_type_id(bound) else {
                 continue;
             };
-            let Some(ty) = inferred else { continue };
-            if !self.satisfies(&ty, &trait_name) {
+            let Some(ty) = inferred.filter(|ty| !ty.contains_error()) else {
+                continue;
+            };
+            if !self.satisfies(&ty, trait_id) {
+                let Some(trait_name) = self.trait_definition_key(trait_id) else {
+                    continue;
+                };
                 let name = self.ty_display(&ty);
                 let shown_trait = self.key_leaf(&trait_name);
                 self.error(
@@ -798,20 +834,72 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Visit every occurrence by original parameter ID, retaining literal positions.
+    pub(super) fn type_param_occurrences<'e>(
+        &self,
+        ty: &Type,
+        argument: &Ty,
+        expression: Option<&'e Expr>,
+        parameter: DefId,
+        out: &mut Vec<(Ty, Option<&'e Expr>)>,
+    ) {
+        let Some(ty) = self.declarations.normalize_type(ty) else {
+            return;
+        };
+        match (ty.as_ref(), argument) {
+            (ty, _) if self.is_direct_type_param(ty, parameter) => {
+                out.push((argument.clone(), expression));
+            }
+            (Type::Indexed { base, .. }, Ty::Array { elem, .. }) => {
+                self.type_param_occurrences(base, elem, None, parameter, out);
+            }
+            (Type::Tuple { elems, .. }, Ty::Tuple(arguments)) => {
+                let parts = match expression {
+                    Some(Expr::Tuple { elems, .. }) => Some(elems),
+                    _ => None,
+                };
+                for (index, (elem, argument)) in elems.iter().zip(arguments).enumerate() {
+                    self.type_param_occurrences(
+                        elem,
+                        argument,
+                        parts.and_then(|parts| parts.get(index)),
+                        parameter,
+                        out,
+                    );
+                }
+            }
+            (Type::Generic { base, args, .. }, Ty::Named(owner, Some(actual)))
+                if self.declarations.scalar_type_id(base) == Some(*owner) =>
+            {
+                let Some(parameters) = self.declarations.layout_params(*owner) else {
+                    return;
+                };
+                let Ok(arguments) = self.declarations.arguments(parameters, args) else {
+                    return;
+                };
+                for (id, argument) in actual.iter() {
+                    if let (Some(declared), TypeArgument::Type(argument)) =
+                        (arguments.type_argument(*id), argument)
+                    {
+                        self.type_param_occurrences(declared, argument, None, parameter, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Check a generic function's body for this call's type arguments: the
     /// spec checks "each call", but no call did, so `x.no_such_method()` in a
     /// generic body failed only in lowering (#241). Each distinct set of
     /// arguments is checked once; the tables lowering reads are left as the
     /// abstract body had them.
-    fn check_instantiation(
-        &mut self,
-        function: DefId,
-        generics: &[Param],
-        params: &[Option<Type>],
-        args: &[Expr],
-        sym: &HashMap<String, Ty>,
-    ) {
-        let Some(declaration) = self.generic_bodies.get(&function).copied() else {
+    fn check_instantiation(&mut self, function: DefId, args: &[Expr], sym: &HashMap<String, Ty>) {
+        let Some(declaration) = self
+            .declarations
+            .module_function(function)
+            .filter(|declaration| !declaration.generics.params.is_empty())
+        else {
             return;
         };
         let Some(body) = declaration.body.as_ref() else {
@@ -820,42 +908,39 @@ impl<'a> Checker<'a> {
         if self.instantiating.borrow().contains(&function) {
             return;
         }
+        let generics = &declaration.generics.params;
         let mut bindings = HashMap::new();
+        let mut key = Some(Vec::new());
         for gp in generics {
-            let value_parameter = gp
-                .bound
-                .as_ref()
-                .and_then(type_head_name)
-                .is_some_and(|head| head == "integer");
+            let value_parameter = gp.bound.as_ref().is_some_and(|bound| {
+                self.declarations.scalar_type_id(bound) == self.resolved.builtin("integer")
+            });
             if value_parameter {
                 continue;
             }
-            let bound = params.iter().zip(args).find_map(|(declared, argument)| {
-                Self::bind_type_param(
-                    declared.as_ref()?,
-                    &self.type_of(argument, sym),
-                    &gp.name.text,
-                )
-            });
+            let Some(parameter) = self.resolved.declared(gp.name.span) else {
+                key = None;
+                continue;
+            };
+            let bound = self.infer_type_argument(declaration, parameter, args, sym);
             match bound {
                 Some(ty) if !matches!(ty, Ty::Error) => {
-                    bindings.insert(gp.name.text.clone(), ty);
+                    if ty.contains_error() {
+                        key = None;
+                    }
+                    if let Some(arguments) = &mut key {
+                        arguments.push((parameter, ty.clone()));
+                    }
+                    bindings.insert(parameter, ty);
                 }
-                _ => return,
+                _ => key = None,
             }
         }
-        if bindings.is_empty() {
+        if bindings.is_empty() && key.is_some() {
             return;
         }
-        let mut shown: Vec<String> = bindings
-            .iter()
-            .map(|(name, ty)| format!("{name}={}", self.ty_display(ty)))
-            .collect();
-        shown.sort();
-        if !self
-            .instantiated
-            .borrow_mut()
-            .insert(format!("{function:?}:{}", shown.join(",")))
+        if key
+            .is_some_and(|arguments| !self.instantiated.borrow_mut().insert((function, arguments)))
         {
             return;
         }
@@ -863,14 +948,17 @@ impl<'a> Checker<'a> {
         let promotions = self.promotions.clone();
         let type_attr_reads = self.type_attr_reads.clone();
         let covered = self.covered_tuple_matches.clone();
+        let calls = self.specialized_calls.clone();
         let saved = self.type_bindings.replace(bindings);
+        let literals = self.checked_struct_literals.replace(HashSet::new());
         self.instantiating.borrow_mut().push(function);
         self.check_function_block(declaration, body, None, false);
         self.instantiating.borrow_mut().pop();
         self.type_bindings.replace(saved);
+        self.checked_struct_literals.replace(literals);
         self.keep_instantiation_types(expr_types);
         self.promotions = promotions;
-        self.keep_instantiation_tables(type_attr_reads, covered);
+        self.keep_instantiation_tables(type_attr_reads, covered, calls);
     }
 
     /// After a generic body is checked for one instantiation, restore the
@@ -878,7 +966,8 @@ impl<'a> Checker<'a> {
     /// (`p::total_bits`) and exhaustive tuple matches. A type-generic body is
     /// checked only through its instantiations, and discarding these left
     /// such a read unexpanded and such a match unlowered (#386). A read two
-    /// instantiations expand differently is dropped instead.
+    /// instantiations expand differently is dropped instead, as is a method
+    /// two instantiations select differently (two views' same-named method).
     /// The expression types an instantiation recorded, kept as its tables
     /// are: a tuple match in a generic body is lowered from its scrutinee's
     /// type (#386). A type two instantiations disagree on is dropped.
@@ -906,7 +995,24 @@ impl<'a> Checker<'a> {
         &mut self,
         saved_reads: HashMap<Span, Expr>,
         saved_covered: HashSet<Span>,
+        saved_calls: HashMap<Span, DefId>,
     ) {
+        let recorded = std::mem::replace(&mut self.specialized_calls, saved_calls);
+        for (span, id) in recorded {
+            if self.conflicting_specialized_calls.contains(&span) {
+                continue;
+            }
+            match self.specialized_calls.get(&span) {
+                None => {
+                    self.specialized_calls.insert(span, id);
+                }
+                Some(existing) if *existing != id => {
+                    self.specialized_calls.remove(&span);
+                    self.conflicting_specialized_calls.insert(span);
+                }
+                Some(_) => {}
+            }
+        }
         let recorded = std::mem::replace(&mut self.type_attr_reads, saved_reads);
         for (span, read) in recorded {
             if self.conflicting_attr_reads.contains(&span) {
@@ -928,10 +1034,10 @@ impl<'a> Checker<'a> {
         self.covered_tuple_matches.extend(recorded);
     }
 
-    /// Whether a type is exactly the bare parameter `name`, rather than
+    /// Whether a type is exactly the resolved parameter, rather than
     /// something merely mentioning it.
-    pub(super) fn is_direct_type_param(ty: &Type, name: &str) -> bool {
-        matches!(ty, Type::Path(path) if path.segments.len() == 1 && path.segments[0].text == name)
+    pub(super) fn is_direct_type_param(&self, ty: &Type, parameter: DefId) -> bool {
+        matches!(ty, Type::Path(path) if self.resolved.resolved(path.span) == Some(parameter))
     }
 
     /// Whether an expression is a contextual literal, which takes its type from
@@ -940,9 +1046,7 @@ impl<'a> Checker<'a> {
     /// vector, a single-bit enum (`Bit`, `Logic`), or an array of those.
     pub(super) fn concatenable(&self, ty: &Ty) -> bool {
         let bit = |ty: &Ty| match ty {
-            Ty::Named(id, ..) => self
-                .definition_key(*id)
-                .is_some_and(|key| self.has_impl("LogicEncoding", &key)),
+            Ty::Named(..) => self.implements_role(ty, "logic_encoding"),
             _ => false,
         };
         match ty {
@@ -1003,56 +1107,22 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Whether `ty` satisfies trait bound `trait_name`. A named struct/enum
+    /// Whether `ty` satisfies a resolved trait bound. A named struct/enum
     /// must have an explicit `impl Tr for it`; kernel scalars and vectors are
     /// assumed to carry the built-in capabilities (arithmetic, comparison), so
     /// they are accepted leniently — this catches a custom type missing the
     /// impl without false-flagging unsigned/signed/etc.
-    pub(super) fn satisfies(&self, ty: &Ty, trait_name: &str) -> bool {
-        // A plain array or a tuple has no order (#772), only its elements do.
+    pub(super) fn satisfies(&self, ty: &Ty, trait_id: DefId) -> bool {
+        let builtin = is_compiler_trait(self.resolved, trait_id);
+        // Built-in ordering does not order a tuple or a plain array (#772).
         if matches!(ty, Ty::Array { family: None, .. } | Ty::Tuple(_))
-            && (trait_name == "Ord" || trait_name.ends_with("::Ord"))
+            && self.resolved.lang_of(trait_id) == Some("ord")
         {
             return false;
         }
-        match self.type_kind_name(ty) {
-            Some(kind) => {
-                if self.has_impl(trait_name, &kind)
-                    || self
-                        .trait_impls
-                        .get(trait_name)
-                        .is_some_and(|implementors| {
-                            implementors.contains(&kind)
-                            // Applied views are stored by their full nominal
-                            // identity (`Controller@Spi`), while expression
-                            // typing names the visible view (`Controller`).
-                            // Either matching applied identity satisfies a
-                            // capability bound on that view.
-                            || implementors
-                                .iter()
-                                .any(|name| name.starts_with(&format!("{kind}@")))
-                        })
-                {
-                    return true;
-                }
-                // A named (struct/enum) type without the impl fails; a kernel
-                // scalar / vector has the built-in capabilities of core and
-                // std traits, but not a user trait's (#231). A `String`
-                // compares by its text built in: it is `Eq`.
-                (!matches!(ty, Ty::Named(..)) && Self::builtin_trait(trait_name))
-                    || self.is_string(ty) && (trait_name == "Eq" || trait_name.ends_with("::Eq"))
-            }
-            None => Self::builtin_trait(trait_name),
-        }
-    }
-
-    /// A compiler, core or std trait, whose capabilities kernel types have
-    /// without a source impl. `run_double(10)` with `T: Doubler` passed and
-    /// called a method `integer` does not have (#231).
-    fn builtin_trait(trait_name: &str) -> bool {
-        !trait_name.contains("::")
-            || trait_name.starts_with("core::")
-            || trait_name.starts_with("std::")
+        self.implements_trait(ty, trait_id)
+            || (!matches!(ty, Ty::Named(..)) && builtin)
+            || self.is_string(ty) && self.resolved.lang_of(trait_id) == Some("eq")
     }
 }
 
@@ -1089,13 +1159,13 @@ impl Checker<'_> {
             match place {
                 Expr::Field { base, field, .. } => {
                     let base_ty = self.type_of(base, sym);
-                    let output = self.ty_head(&base_ty).filter(|head| {
+                    let output = self.entity_id(&base_ty).filter(|entity| {
                         self.entities
-                            .get(head)
+                            .get(entity)
                             .and_then(|ports| ports.iter().find(|port| port.name == field.text))
                             .is_some_and(|port| port.dir == Some(Direction::Out))
                     });
-                    if let Some(head) = output {
+                    if let Some(head) = output.and_then(|entity| self.definition_key(entity)) {
                         break (head, field);
                     }
                     place = base;

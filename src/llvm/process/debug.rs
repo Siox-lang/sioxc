@@ -13,16 +13,17 @@ use inkwell::module::FlagBehavior;
 use inkwell::targets::TargetData;
 use inkwell::values::{AsValueRef, BasicValue, GlobalValue};
 use siox::diag::{FileId, SourceMap, Span};
-use siox::ir::ScalarDomain;
+use siox::ir::{ElementSpan, ScalarDomain};
 
 mod inline_values;
 mod logic;
 mod parameters;
 mod strings;
 pub(super) use inline_values::{
-    active_value, argument_value, call_return, call_value, capture_metadata, capture_value,
-    inline_body, inline_value, literal_value, requires_source_selection, selected_value,
-    source_return_type, SourceReturn, ValueArguments, ValueFrame, ValueLocationGuard,
+    active_value, argument_value, call_return, call_value, capture_metadata, capture_plane,
+    capture_value, frames_numbers, inline_body, inline_value, literal_value,
+    requires_source_selection, selected_value, source_return_type, SourceReturn, ValueArguments,
+    ValueFrame, ValueLocationGuard,
 };
 use logic::{LogicMirror, LogicSource};
 use parameters::ParameterLocation;
@@ -61,6 +62,9 @@ struct AggregateReturn {
     fields: Vec<(String, Option<ProcessValueId>)>,
 }
 
+/// An inspected layout and its value and metadata widths.
+type LogicCopyKey = (SourceLayout, u32, Option<u32>);
+
 pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     context: &'ctx Context,
     builder: DebugInfoBuilder<'ctx>,
@@ -76,6 +80,8 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     target: TargetData,
     mirrors: RefCell<Vec<Mirror<'ctx>>>,
     logic_mirrors: RefCell<Vec<LogicMirror<'ctx>>>,
+    /// One element-copying function per inspected layout and widths.
+    logic_copiers: RefCell<HashMap<LogicCopyKey, FunctionValue<'ctx>>>,
     string_mirrors: RefCell<Vec<StringMirror<'ctx>>>,
     refresh: Cell<Option<FunctionValue<'ctx>>>,
     /// Calls in otherwise-pure selections still need taken-path source ranges.
@@ -89,13 +95,11 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     value_functions: RefCell<HashMap<ValueFunctionKey, ValueFunction<'ctx>>>,
     /// Reversible native register packing, never executable inspection storage.
     register_returns: RefCell<HashMap<FunctionValue<'ctx>, SourceLayout>>,
-    hardware_processes: HashMap<u32, siox::ir::ProcessId>,
-    hardware_frames: RefCell<HashMap<(usize, siox::ir::ProcessId), DISubprogram<'ctx>>>,
 }
 
 struct Mirror<'ctx> {
     source: GlobalValue<'ctx>,
-    source_byte: u64,
+    source_bit: u64,
     buffer: GlobalValue<'ctx>,
     layout: SourceLayout,
 }
@@ -151,7 +155,10 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         let mut value_effects = Vec::with_capacity(design.process_ir.values.len());
         let mut uses = vec![0u8; design.process_ir.values.len()];
         for value in &design.process_ir.values {
-            let mut activity = matches!(value.kind, ProcessValueKind::InlineCall { .. });
+            let mut activity = matches!(
+                value.kind,
+                ProcessValueKind::InlineCall { .. } | ProcessValueKind::SharedCall { .. }
+            );
             let mut effects = matches!(
                 value.kind,
                 ProcessValueKind::ForeignCall { .. } | ProcessValueKind::HostCall { .. }
@@ -178,7 +185,11 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             .iter()
             .enumerate()
             .filter(|(index, value)| {
-                uses[*index] > 1 && matches!(value.kind, ProcessValueKind::InlineCall { .. })
+                uses[*index] > 1
+                    && matches!(
+                        value.kind,
+                        ProcessValueKind::InlineCall { .. } | ProcessValueKind::SharedCall { .. }
+                    )
             })
             .map(|(index, _)| ProcessValueId(index as u32))
             .chain(aggregate_returns.keys().copied())
@@ -198,6 +209,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             parameter_parents: RefCell::new(HashMap::new()),
             mirrors: RefCell::new(Vec::new()),
             logic_mirrors: RefCell::new(Vec::new()),
+            logic_copiers: RefCell::default(),
             string_mirrors: RefCell::new(Vec::new()),
             refresh: Cell::new(None),
             value_activity,
@@ -207,34 +219,6 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             aggregate_members,
             value_functions: RefCell::new(HashMap::new()),
             register_returns: RefCell::new(HashMap::new()),
-            hardware_processes: design
-                .process_ir
-                .processes
-                .iter()
-                .filter(|process| process.region != siox::ir::ProcessRegion::Procedural)
-                .flat_map(|process| {
-                    let event = match process.region {
-                        siox::ir::ProcessRegion::Event { driver_context, .. } => {
-                            Some((driver_context, process.id))
-                        }
-                        _ => None,
-                    };
-                    event
-                        .into_iter()
-                        .chain(process.blocks.iter().flat_map(move |block| {
-                            block.instructions.iter().filter_map(move |instruction| {
-                                match instruction {
-                                    ProcessInstruction::Assign {
-                                        driver_context: Some(context),
-                                        ..
-                                    } => Some((*context, process.id)),
-                                    _ => None,
-                                }
-                            })
-                        }))
-                })
-                .collect(),
-            hardware_frames: RefCell::new(HashMap::new()),
         };
         debug.globals(module, design);
         Ok(debug)
@@ -303,61 +287,6 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             0,
             root.as_debug_info_scope(),
             None,
-        ))
-    }
-
-    /// Keep each process as its own logical frame, not the helper's first owner.
-    pub fn hardware_location(
-        &self,
-        builder: &Builder<'ctx>,
-        design: &Design,
-        context: u32,
-        span: Option<Span>,
-    ) -> Option<DILocation<'ctx>> {
-        let process = design
-            .process_ir
-            .processes
-            .get(self.hardware_processes.get(&context)?.0 as usize)?;
-        let caller = self.generated_location(builder, process.span)?;
-        let root = builder.get_insert_block()?.get_parent()?.get_subprogram()?;
-        let file = self.file(process.span.file);
-        let line = self
-            .sources
-            .line_col(process.span.file, process.span.start)
-            .0;
-        let key = (root.as_mut_ptr() as usize, process.id);
-        let scope = self.hardware_frames.borrow().get(&key).copied();
-        let scope = scope.unwrap_or_else(|| {
-            let label = process
-                .label
-                .clone()
-                .unwrap_or_else(|| format!("process {}", process.id.0));
-            let (owner, name) = label.rsplit_once("::").unwrap_or(("", &label));
-            let scope = self.builder.create_function(
-                self.namespace(owner),
-                name,
-                Some(""),
-                file,
-                line,
-                self.builder
-                    .create_subroutine_type(file, None, &[], DIFlags::ZERO),
-                true,
-                true,
-                line,
-                DIFlags::ZERO,
-                false,
-            );
-            self.hardware_frames.borrow_mut().insert(key, scope);
-            scope
-        });
-        let span = span.unwrap_or(process.span);
-        let (line, column) = self.sources.line_col(span.file, span.start);
-        Some(self.builder.create_debug_location(
-            self.context,
-            line,
-            column,
-            scope.as_debug_info_scope(),
-            Some(caller),
         ))
     }
 
@@ -463,6 +392,9 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
     }
 
     fn ty(&self, design: &Design, layout: &SourceLayout, normalized: bool) -> Option<DIType<'ctx>> {
+        if shared_elements(layout).is_some() {
+            return self.ty(design, &layout.spread(), normalized);
+        }
         let width = layout.packed_width()?;
         let file = self.file(layout.span.file);
         let line = self.sources.line_col(layout.span.file, layout.span.start).0;
@@ -513,9 +445,11 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 self.basic(nominal.as_deref().unwrap_or(fallback), width, encoding)
             }
             // `unsigned[8]`, not the source's `unsigned<8>`: GDB reads `<..>`
-            // in a name as a C++ template, and frames' names change.
+            // in a name as a C++ template, and frames' names change. The
+            // family by its own name, as a struct is: `Word[5]`, not
+            // `module::Word[5]`.
             LayoutKind::Packed { family, .. } => self.basic(
-                &format!("{family}[{width}]"),
+                &format!("{}[{width}]", family.rsplit("::").next().unwrap_or(family)),
                 width,
                 if process_layout_is_signed(layout) {
                     DW_ATE_SIGNED
@@ -664,7 +598,8 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         })
     }
 
-    fn signal_bits(&self, _design: &Design, signal: SignalId) -> u64 {
+    fn signal_bits(&self, design: &Design, signal: SignalId) -> u64 {
+        let signal = design.stored(signal);
         #[cfg(not(feature = "bitpack"))]
         {
             let state = self
@@ -678,7 +613,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         }
         #[cfg(feature = "bitpack")]
         {
-            let (slots, _) = crate::llvm::emit::pack_layout(_design);
+            let (slots, _) = crate::llvm::emit::pack_layout(design);
             let (word, bit) = slots[signal.0 as usize];
             u64::from(word) * 64 + u64::from(bit)
         }
@@ -691,6 +626,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 .values()
                 .any(|companion| *companion == id as u32)
                 || design.metavalue_temps.contains(&(id as u32))
+                || design.is_contribution(id as u32)
             {
                 continue;
             }
@@ -709,7 +645,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 LogicSource::Signal(id),
                 design
                     .meta_of
-                    .get(&id.0)
+                    .get(&design.stored(id).0)
                     .map(|id| LogicSource::Signal(SignalId(*id))),
             );
             let normalized = needs_mirror(layout);
@@ -724,7 +660,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                         "cur",
                         &format!("sx.signal.{}", id.0),
                         layout,
-                        offset / 8,
+                        offset,
                     ),
                     None,
                 )
@@ -833,7 +769,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         source: &str,
         name: &str,
         layout: &SourceLayout,
-        source_byte: u64,
+        source_bit: u64,
     ) -> String {
         let mirror_name = format!("{name}.debug");
         let bytes = u32::try_from(inspection_bits(layout).expect("concrete inspection layout") / 8)
@@ -841,7 +777,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         let buffer = self.inspection_buffer(module, &mirror_name, bytes);
         self.mirrors.borrow_mut().push(Mirror {
             source: module.get_global(source).expect("declared state"),
-            source_byte,
+            source_bit,
             buffer,
             layout: layout.clone(),
         });
@@ -884,6 +820,15 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         logical: &mut u32,
         byte: &mut u32,
     ) {
+        if let Some((elements, element)) = shared_elements(layout) {
+            for position in elements.positions() {
+                let (_, low) = ElementSpan::one(position, elements.field).bits();
+                let mut at = *logical + low;
+                self.copy_fields(builder, buffer, value, &element, &mut at, byte);
+            }
+            *logical += elements.width();
+            return;
+        }
         match &layout.kind {
             LayoutKind::Struct { fields, .. } => {
                 for field in fields {
@@ -1164,6 +1109,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                         width,
                         domain,
                         nominal: None,
+                        owner: None,
                         value_range: None,
                     },
                 };
@@ -1217,16 +1163,20 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             builder.position_at_end(self.context.append_basic_block(function, "refresh"));
             for mirror in self.mirrors.borrow().iter() {
                 let width = mirror.layout.packed_width().unwrap();
+                // A signal of a bitpacked design can start inside a byte, and
+                // share its last one.
+                let shift = (mirror.source_bit % 8) as u32;
+                let loaded = (width + shift).div_ceil(8) * 8;
                 let ty = self
                     .context
-                    .custom_width_int_type(std::num::NonZeroU32::new(width).unwrap())
+                    .custom_width_int_type(std::num::NonZeroU32::new(loaded).unwrap())
                     .unwrap();
                 let pointer = unsafe {
                     builder
                         .build_in_bounds_gep(
                             self.context.i8_type(),
                             mirror.source.as_pointer_value(),
-                            &[self.context.i64_type().const_int(mirror.source_byte, false)],
+                            &[(self.context.i64_type()).const_int(mirror.source_bit / 8, false)],
                             "debug.source",
                         )
                         .unwrap()
@@ -1236,7 +1186,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                     .unwrap()
                     .set_alignment(1)
                     .unwrap();
-                let value = load.into_int_value();
+                let value = extract_region(&builder, load.into_int_value(), shift, width).unwrap();
                 self.copy_fields(
                     &builder,
                     mirror.buffer.as_pointer_value(),
@@ -1274,7 +1224,39 @@ fn contains(extent: Span, span: Span) -> bool {
     extent.file == span.file && extent.start <= span.start && span.start < extent.end
 }
 
+/// The places, from the first to the last, and the layout of the elements of an
+/// array that keeps them in one register. The debugger shows each under its
+/// label, as it does the elements of any other array.
+fn shared_elements(layout: &SourceLayout) -> Option<(ElementSpan, SourceLayout)> {
+    match (&layout.kind, layout.spread().kind) {
+        (LayoutKind::Packed { width, field, .. }, LayoutKind::Array { element, .. }) => {
+            let elements = ElementSpan {
+                left: (width / field).checked_sub(1)?,
+                right: 0,
+                field: *field,
+            };
+            Some((elements, *element))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a register in `layout` holds elements the last one first, which no
+/// debug type of the register itself can say.
+fn has_shared_elements(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Struct { fields, .. } => {
+            (fields.iter()).any(|field| has_shared_elements(&field.layout))
+        }
+        LayoutKind::Array { element, .. } => has_shared_elements(element),
+        _ => shared_elements(layout).is_some_and(|(elements, _)| elements.count() > 1),
+    }
+}
+
 fn inspection_bits(layout: &SourceLayout) -> Option<u64> {
+    if let Some((elements, element)) = shared_elements(layout) {
+        return u64::from(elements.count()).checked_mul(inspection_bits(&element)?);
+    }
     match &layout.kind {
         LayoutKind::Struct { fields, .. } => fields.iter().try_fold(0u64, |total, field| {
             total.checked_add(inspection_bits(&field.layout)?)
@@ -1287,11 +1269,16 @@ fn inspection_bits(layout: &SourceLayout) -> Option<u64> {
     }
 }
 
-fn needs_mirror(layout: &SourceLayout) -> bool {
-    (matches!(
+fn is_aggregate(layout: &SourceLayout) -> bool {
+    matches!(
         layout.kind,
         LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-    ) && inspection_bits(layout) != layout.bit_width())
+    ) || shared_elements(layout).is_some()
+}
+
+fn needs_mirror(layout: &SourceLayout) -> bool {
+    (is_aggregate(layout) && inspection_bits(layout) != layout.bit_width())
+        || has_shared_elements(layout)
         // DWARF addresses expose whole bytes, but LLVM iN stores do not
         // specify the unused bits of the final byte. Normalize both signs.
         || layout

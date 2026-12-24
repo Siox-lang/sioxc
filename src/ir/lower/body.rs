@@ -6,7 +6,7 @@ impl<'a> Lowering<'a> {
     /// Fold constants owned by one entity implementation into the active
     /// instance environment. Callers snapshot the constant tables around this
     /// operation because equal leaf names in different impls are independent.
-    pub(super) fn fold_impl_constants(&mut self, entity_id: DefId, env: &mut HashMap<String, i64>) {
+    pub(super) fn fold_impl_constants(&mut self, entity_id: DefId, env: &HashMap<String, i64>) {
         let body_consts: Vec<&ast::ConstDecl> = self
             .impls
             .get(&entity_id)
@@ -21,84 +21,31 @@ impl<'a> Lowering<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        for constant in &body_consts {
-            let name = &constant.name.text;
-            self.consts.remove(name);
-            self.const_values.remove(name);
-            self.const_arrays.remove(name);
-            self.consts_real.remove(name);
-            self.const_ranges.remove(name);
-            let member = |key: &String| {
-                key.strip_prefix(name.as_str())
-                    .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
-            };
-            self.const_values.retain(|key, _| !member(key));
-            self.const_arrays.retain(|key, _| !member(key));
-            self.consts.retain(|key, _| !member(key));
+        let body_consts: Vec<(DefId, &ast::ConstDecl)> = body_consts
+            .into_iter()
+            .filter_map(|constant| Some((self.free_fns.constant_decl_owner(constant)?, constant)))
+            .collect();
+        for (owner, _) in &body_consts {
+            self.forget_constant(*owner);
         }
+        // Instance parameters are bound by name; the constants themselves are
+        // read by identity from the folded tables.
         for _ in 0..=body_consts.len() {
             let mut progressed = false;
-            for constant in &body_consts {
-                let mut scope = self.consts.clone();
-                scope.extend(env.iter().map(|(name, value)| (name.clone(), *value)));
-                if self.fold_const(&constant.name.text, constant, &scope) {
-                    progressed = true;
-                    if let Some(&value) = self.consts.get(&constant.name.text) {
-                        env.insert(constant.name.text.clone(), value);
-                    }
-                }
+            for (owner, constant) in &body_consts {
+                progressed |= self.fold_const(*owner, constant, env);
             }
             if !progressed {
                 break;
             }
         }
-        for constant in &body_consts {
-            self.report_unfolded_constant(&constant.name.text, constant);
+        for (owner, constant) in &body_consts {
+            self.report_unfolded_constant(*owner, constant, env);
         }
     }
 
     /// Lower an entity's impl body: declarations, processes and concurrent
     /// statements.
-    /// The bit range a top-level statement writes, when it is a constant
-    /// element or slice write to an unresolved vector (`s[1] = v;`): such a
-    /// write drives only those elements.
-    fn element_write(&self, statement: &ast::Stmt) -> Option<(u32, u32, u32)> {
-        let ast::Stmt::Assign {
-            target,
-            label: None,
-            after: None,
-            ..
-        } = statement
-        else {
-            return None;
-        };
-        let (signal, hi, lo) = self.slice_target(target)?;
-        (!self.resolves(signal.0)).then_some((signal.0, hi, lo))
-    }
-
-    /// The context an element write shares with earlier ones to the same
-    /// vector, when it overlaps none of them.
-    fn shared_element_context(&mut self, statement: &ast::Stmt) -> Option<u32> {
-        let (signal, hi, lo) = self.element_write(statement)?;
-        let (ctx, ranges) = self.element_writes.get_mut(&signal)?;
-        if ranges.iter().any(|&(h, l)| lo <= h && l <= hi) {
-            return None;
-        }
-        ranges.push((hi, lo));
-        Some(*ctx)
-    }
-
-    /// Remember the context an element write opened, for later disjoint ones.
-    fn record_element_context(&mut self, statement: &ast::Stmt) {
-        if let Some((signal, hi, lo)) = self.element_write(statement) {
-            self.element_writes
-                .entry(signal)
-                .or_insert((self.cur_ctx, Vec::new()))
-                .1
-                .push((hi, lo));
-        }
-    }
-
     pub(super) fn lower_body(
         &mut self,
         entity_id: DefId,
@@ -108,7 +55,7 @@ impl<'a> Lowering<'a> {
         aliases: &HashMap<String, SignalId>,
         is_root: bool,
     ) -> HashMap<String, (SignalId, Option<ast::Direction>)> {
-        let Some(edecl) = self.entities.get(&entity_id).copied() else {
+        let Some(edecl) = self.free_fns.entity(entity_id) else {
             return HashMap::new();
         };
 
@@ -166,12 +113,10 @@ impl<'a> Lowering<'a> {
         // constant tables: array sizes and slice bounds resolve through the
         // env, so a constant missing from it left `let regs: [unsigned<8>; K]`
         // with no elements at all.
-        let saved_consts = self.consts.clone();
+        let saved_consts = self.free_fns.constant_words.clone();
         let saved_const_values = self.const_values.clone();
         let saved_const_arrays = self.const_arrays.clone();
-        let saved_consts_real = self.consts_real.clone();
-        let saved_const_ranges = self.const_ranges.clone();
-        self.fold_impl_constants(entity_id, &mut renamed);
+        self.fold_impl_constants(entity_id, &renamed);
         let env = &renamed;
         let type_env = &renamed_types;
         let saved_env = std::mem::replace(&mut self.cur_env, env.clone());
@@ -192,7 +137,9 @@ impl<'a> Lowering<'a> {
         // port aliases each flattened leaf (`s.valid`, `s.data`).
         for (name, &net) in aliases {
             if self.locals.contains_key(name) {
-                self.locals.insert(name.clone(), net);
+                if let Some(own) = self.locals.insert(name.clone(), net) {
+                    (self.port_aliases.entry(path.to_string()).or_default()).push((own, net));
+                }
             }
         }
         // The port map. A scalar port is one entry (`s`); a struct/array port
@@ -214,12 +161,19 @@ impl<'a> Lowering<'a> {
             while let ast::Type::Indexed { base, .. } = element {
                 element = base;
             }
-            let view = self.view_of(element).and_then(|k| self.view_dirs.get(&k));
+            let view = self
+                .free_fns
+                .declarations()
+                .applied_view(element)
+                .map(|(_, view)| view);
             for (k, &id) in &self.locals {
                 if *k == p.name.text || k.starts_with(&dot) || k.starts_with(&idx) {
                     let dir = match view {
-                        Some(m) => view_leaf(&k[p.name.text.len()..])
-                            .and_then(|field| m.get(field).copied())
+                        Some(view) => view_leaf(&k[p.name.text.len()..])
+                            .and_then(|name| {
+                                view.fields.iter().find(|field| field.name.text == name)
+                            })
+                            .map(|field| field.dir)
                             .or(p.dir),
                         None => p.dir,
                     };
@@ -249,8 +203,6 @@ impl<'a> Lowering<'a> {
                         s,
                         env,
                         &crate::elab::GenPath::default(),
-                        &self.entities,
-                        self.resolved,
                         &self.free_fns,
                         &mut subinsts,
                     );
@@ -262,6 +214,8 @@ impl<'a> Lowering<'a> {
         if let Some(built) = self.built_children.get(path) {
             subinsts.retain(|(name, _, _)| built.contains(name));
         }
+        // What each `let` starts as, for a struct update of it.
+        let mut initial: HashMap<String, ast::Expr> = HashMap::new();
         for im in &impls {
             for item in &im.items {
                 if let ast::ImplItem::Let(l) = item {
@@ -271,8 +225,7 @@ impl<'a> Lowering<'a> {
                     // e.g. `unsigned<8>`) is a signal even when some entity is also
                     // named `T` — let it fall through to the signal path, where
                     // `add_typed_signal` substitutes `T` via `cur_type_env`.
-                    if let Some((cty, args)) = instance_let_parts(l, &self.entities, self.resolved)
-                    {
+                    if let Some((cty, args)) = instance_let_parts(l, &self.free_fns) {
                         let is_type_param =
                             type_head_name(&cty).is_some_and(|h| self.cur_type_env.contains_key(h));
                         if !is_type_param {
@@ -284,17 +237,21 @@ impl<'a> Lowering<'a> {
                     // one built; `stage[i] = Cell { .. }` and later port
                     // writes wire them (#290).
                     // `[[Cell; R]; C]` nests (#300).
-                    let slots =
-                        l.ty.as_ref()
-                            .filter(|_| l.value.is_none())
-                            .and_then(|ty| crate::elab::instance_array_slots(ty, env));
+                    let slots = l.ty.as_ref().filter(|_| l.value.is_none()).and_then(|ty| {
+                        crate::elab::instance_array_slots(ty, env, self.free_fns.constant_source())
+                    });
                     if let Some((base, slots)) = slots {
-                        let entity = type_def_id(base, self.resolved)
-                            .is_some_and(|id| self.entities.contains_key(&id))
-                            && !type_head_name(base)
-                                .is_some_and(|head| self.cur_type_env.contains_key(head));
+                        let entity = self.free_fns.entity_type_id(base).is_some();
                         if entity {
                             self.instance_arrays.insert(l.name.text.clone());
+                            // Simulated as processes, a runtime index into
+                            // it (`cells[k].load(v)`) writes through its
+                            // labels, as a testbench's does (#309).
+                            if let Some(ty) = l.ty.as_ref() {
+                                let layout = self.source_layout(ty, env);
+                                (self.out.source_layouts)
+                                    .insert(format!("{path}.{}", l.name.text), layout);
+                            }
                             // Each level's labels, for bounds checks; no signals.
                             for slot in &slots {
                                 let mut prefix = l.name.text.clone();
@@ -382,129 +339,6 @@ impl<'a> Lowering<'a> {
                     } else {
                         self.add_signal(path, &l.name.text, 0, l.span);
                     }
-                    // A string initializer on a flattened array
-                    // (`let arr: [Color; 3] = "rgb"`) seeds each element: a
-                    // char-enum variant, or a `Char` code point.
-                    if let Some(ast::Expr::StrLit { text, .. }) = &l.value {
-                        if let Some(indices) = self.local_array.get(&l.name.text).cloned() {
-                            for (c, i) in text.chars().zip(&indices) {
-                                if let Some(&id) = self.locals.get(&format!("{}[{i}]", l.name.text))
-                                {
-                                    let en = self.out.signals[id.0 as usize].enum_type.clone();
-                                    let v = en
-                                        .and_then(|e| self.char_disc(c, &e))
-                                        .unwrap_or(c as u32 as u64);
-                                    self.out.signals[id.0 as usize].init = vec![v];
-                                }
-                            }
-                        }
-                    }
-                    // A struct-literal initializer (`let p: P = { .a = 1 }`)
-                    // seeds each field signal. The testbench interpreter has
-                    // always honoured this; hardware lowering did not, so an
-                    // entity-level struct local silently powered on at 0.
-                    if let Some(ast::Expr::Construct { args, spread, .. }) = &l.value {
-                        let head = l.ty.as_ref().and_then(type_head_name).map(str::to_string);
-                        self.seed_struct_literal(
-                            &l.name.text,
-                            head.as_deref(),
-                            args,
-                            spread.as_deref(),
-                            l.span,
-                        );
-                    } else if self.local_struct.contains_key(&l.name.text) {
-                        // A struct local initialized by anything else. The
-                        // scalar fold below never sees these: it is reached
-                        // through `locals[name]`, and a struct has signals only
-                        // under `name.field`. So `let p: Pair = make(6)` seeded
-                        // nothing and every field powered on at zero, silently.
-                        if let Some(value) = &l.value {
-                            let head = l.ty.as_ref().and_then(type_head_name).map(str::to_string);
-                            // A newtype over an array (`Matrix<T, R, C>([[T; C]; R])`)
-                            // of an array literal, written as one or by its
-                            // conversion: its position `.0` is that literal.
-                            let newtype = head
-                                .as_deref()
-                                .and_then(|h| self.newtype_array_args(h, value));
-                            match newtype
-                                .map(|args| (args, None))
-                                .or_else(|| self.struct_literal_from_call(value))
-                            {
-                                Some((fields, spread)) => self.seed_struct_literal(
-                                    &l.name.text,
-                                    head.as_deref(),
-                                    &fields,
-                                    spread.as_ref(),
-                                    l.span,
-                                ),
-                                // A default construction (`Pair::new()`,
-                                // `Pair()`) names no declared function, and its
-                                // structural zeros are the right answer — the
-                                // one shape here that must stay silent.
-                                None if Self::is_default_construction(value)
-                                    && !self.resolves_to_declared_fn(value) => {}
-                                // Everything else has no power-on value this
-                                // can fold: a body that is not one returned
-                                // literal, or a read of another signal. Say so
-                                // rather than powering on at zero — the help
-                                // names the spelling that works. This matches
-                                // the scalar rule exactly, where even a copy
-                                // from a constant-initialized local
-                                // (`let b: unsigned<8> = a`) is E-P021: an
-                                // initializer folds constants, and reading a
-                                // signal is not folding.
-                                // A whole struct constant (`let p: Pair = K`)
-                                // *is* a constant, and the scalar spelling of
-                                // it folds, so this seeds rather than reports.
-                                None if self.seed_from_struct_const(&l.name.text, value) => {}
-                                // A positional literal (`let p: Pair = { 6, 7 }`)
-                                // is the named form without the field names.
-                                None if head
-                                    .as_deref()
-                                    .and_then(|h| self.positional_struct_args(h, value))
-                                    .is_some() =>
-                                {
-                                    let args = head
-                                        .as_deref()
-                                        .and_then(|h| self.positional_struct_args(h, value))
-                                        .unwrap_or_default();
-                                    self.seed_struct_literal(
-                                        &l.name.text,
-                                        head.as_deref(),
-                                        &args,
-                                        None,
-                                        l.span,
-                                    );
-                                }
-                                None => {
-                                    self.report_non_constant_init(&l.name.text, l.span);
-                                }
-                            }
-                        }
-                    }
-                    // An array-literal initializer (`let rom: [unsigned<8>; 4] =
-                    // [1, 2, 3, 4]`) seeds each element, as the string and
-                    // struct-literal forms above do. Without it a lookup table
-                    // written this way powered on at 0 in every element and
-                    // read back as zeros with no diagnostic.
-                    // This used to walk the elements itself, with `enumerate`
-                    // for the index and no case for an element that is a
-                    // struct. `seed_elements` is the same walk done once: it
-                    // takes the indices from the declared range (so a
-                    // non-zero-based array seeds the right elements) and seeds
-                    // an aggregate element through the struct path.
-                    if let Some(ast::Expr::Array { elems, .. }) = &l.value {
-                        let name = l.name.text.clone();
-                        self.seed_elements(&name, elems.iter().collect(), l.span);
-                    } else if let Some(value) = l.value.as_ref().filter(|value| {
-                        self.local_array.contains_key(&l.name.text)
-                            && !self.local_struct.contains_key(&l.name.text)
-                            && !matches!(value, ast::Expr::StrLit { .. })
-                            && Self::fs_read_call(value).is_none()
-                    }) {
-                        let name = l.name.text.clone();
-                        self.seed_array_from(&name, value, l.span);
-                    }
                     // A value-less internal `let` in a component entity must be
                     // driven; record its leaves for the undriven check. Root
                     // Root entities are excluded: their wires are stimulus fed
@@ -512,8 +346,7 @@ impl<'a> Lowering<'a> {
                     // An instance array (`let stage: [Inc; N]`, Inc an entity) is
                     // built element-wise, not driven — never a signal to check.
                     let is_instance_array = l.ty.as_ref().is_some_and(|ty| {
-                        type_def_id(ty, self.resolved)
-                            .is_some_and(|id| self.entities.contains_key(&id))
+                        self.free_fns.entity_type_id(ty).is_some()
                             && !type_head_name(ty)
                                 .is_some_and(|head| self.cur_type_env.contains_key(head))
                     });
@@ -622,12 +455,24 @@ impl<'a> Lowering<'a> {
                             })
                             .or_else(|| self.locals.get(&l.name.text).copied().map(|id| vec![id]))
                             .unwrap_or_default();
+                        let packed = self
+                            .persisted_layout(&l.name.text)
+                            .is_some_and(SourceLayout::is_packed_array);
                         match std::fs::read(self.base_dir.join(fpath)) {
                             Ok(bytes) if !targets.is_empty() => {
-                                let element_width =
-                                    self.out.signals[targets[0].0 as usize].width.max(1);
+                                // A file holds each element in bytes of its own.
+                                let width = self.out.signals[targets[0].0 as usize].width.max(1);
+                                let vector = self.composite_vector_bits(targets[0]);
+                                let (count, element_width) = if let Some(bits) = vector {
+                                    ((width / self.signal_field(targets[0])) as usize, bits)
+                                } else if packed {
+                                    let field = self.signal_field(targets[0]);
+                                    ((width / field) as usize, field)
+                                } else {
+                                    (targets.len(), width)
+                                };
                                 let element_bytes = element_width.div_ceil(8) as usize;
-                                let capacity = element_bytes.saturating_mul(targets.len());
+                                let capacity = element_bytes.saturating_mul(count);
                                 if bytes.len() > capacity {
                                     self.sink.emit(
                                         crate::diag::Diagnostic::error(format!(
@@ -635,11 +480,38 @@ impl<'a> Lowering<'a> {
                                             crate::syntax::pretty::type_str(requested),
                                             bytes.len(),
                                             l.name.text,
-                                            targets.len()
+                                            count
                                         ))
                                         .with_code(crate::diag::codes::COMPILE_TIME_IO)
                                         .at(l.span),
                                     );
+                                }
+                                if let (Some(_), [id]) = (vector, targets.as_slice()) {
+                                    let planes: Vec<(u32, Vec<u64>)> = (0..count)
+                                        .map(|k| {
+                                            let position = (count - 1 - k) as u32;
+                                            let at = k.saturating_mul(element_bytes);
+                                            let plane = file_integer_words(
+                                                &bytes,
+                                                at,
+                                                element_bytes,
+                                                element_width,
+                                            );
+                                            (position, plane)
+                                        })
+                                        .collect();
+                                    self.seed_composite_planes(*id, &planes);
+                                    continue;
+                                }
+                                if let (true, [id]) = (packed, targets.as_slice()) {
+                                    let code = |bytes: &[u8]| {
+                                        let length = bytes.len();
+                                        file_integer_words(bytes, 0, length, element_width)[0]
+                                    };
+                                    let elements: Vec<u64> =
+                                        bytes.chunks(element_bytes).map(code).collect();
+                                    self.seed_element_words(*id, &elements);
+                                    continue;
                                 }
                                 for (position, id) in targets.into_iter().enumerate() {
                                     self.out.signals[id.0 as usize].init = file_integer_words(
@@ -662,15 +534,13 @@ impl<'a> Lowering<'a> {
                         }
                         continue;
                     }
-                    // A constant initializer is the signal's reset value.
-                    if let (Some(v), Some(&id)) = (&l.value, self.locals.get(&l.name.text)) {
-                        let seeded = match self.family_literal(v).map(<[ast::Expr]>::to_vec) {
-                            Some(elements) => self.seed_family_literal(id, &l.name.text, &elements),
-                            None => self.seed_constant_leaf(id, v),
-                        };
-                        if !seeded {
+                    // Its initializer is the value its signals start with.
+                    if let (Some(value), Some(ty)) = (&l.value, &l.ty) {
+                        let value = updated_literal(value, &initial);
+                        if !self.seed_initializer(&l.name.text, &value, ty) {
                             self.report_non_constant_init(&l.name.text, l.span);
                         }
+                        initial.insert(l.name.text.clone(), value);
                     }
                 }
             }
@@ -681,7 +551,7 @@ impl<'a> Lowering<'a> {
         // parent's. The recursion saves/restores this body's scope, so the
         // parent's names resolve again here.
         for (inst, cty, conns) in &subinsts {
-            let Some(sub_id) = type_def_id(cty, self.resolved) else {
+            let Some(sub_id) = self.free_fns.entity_type_id(cty) else {
                 continue;
             };
             // Cyclic instantiation (already diagnosed by the elaborator): don't
@@ -690,8 +560,7 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             let sub_path = format!("{path}.{inst}");
-            let mut sub_env = self.consts.clone();
-            sub_env.extend(self.construct_params(cty, sub_id, env));
+            let sub_env = self.construct_params(cty, sub_id, env);
             let sub_type_env = self.construct_type_params(cty, sub_id);
 
             // Resolve `inout` connections to the parent net they share *before*
@@ -702,7 +571,7 @@ impl<'a> Lowering<'a> {
             // order), used both for inout aliasing and the wiring below.
             let norm = self.norm_conns(conns, sub_id);
             let mut aliases: HashMap<String, SignalId> = HashMap::new();
-            if let Some(decl) = self.entities.get(&sub_id).copied() {
+            if let Some(decl) = self.free_fns.entity(sub_id) {
                 // `child.io = io;` after the instance drives the port one way:
                 // the child's own drivers never reached the parent net (#191).
                 // An inout shares its net only through the construction.
@@ -813,219 +682,64 @@ impl<'a> Lowering<'a> {
                 if leaves.is_empty() {
                     continue;
                 }
+                // A newtype port (`a.0[i]` leaves) wired to the value it wraps.
+                let wrapped = leaves.iter().all(|(k, _, _)| {
+                    k[field.len()..].starts_with(".0.") || k[field.len()..].starts_with(".0[")
+                });
+                let inner = wrapped.then(|| self.newtype_connection(value)).flatten();
+                let written = value;
+                let value = inner.unwrap_or(value);
 
-                // A scalar port (one leaf named exactly `field`): the connection
-                // value may be any expression (`.en = ea`, `.val = 5`).
-                if leaves.len() == 1 && leaves[0].0 == *field {
-                    let (_, child_id, dir) = leaves[0];
-                    // An aliased inout is already wired to the shared net.
-                    if dir == Some(ast::Direction::Inout) && aliases.contains_key(field) {
-                        continue;
-                    }
-                    if dir == Some(ast::Direction::Out) {
-                        if let Some(target) = self.target_signal(value) {
-                            let ctx = self.next_ctx_at(ast::expr_span(value));
-                            self.hardware.drivers.push(Driver {
-                                span: self.cur_span,
-                                target,
-                                cond: None,
-                                expr: Expr::Current(child_id),
-                                meta: None,
-                                ctx,
-                            });
-                        } else if let ast::Expr::Index { index, .. } = value {
-                            // `.y = y[3..0]`: the output drives that slice, in
-                            // its own context, as `y[3..0] = c.y;` would.
-                            // Without a signal to name, the connection was
-                            // dropped and `y` reported as never driven.
-                            if matches!(
-                                index.as_ref(),
-                                ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                            ) {
-                                let span = ast::expr_span(value);
-                                let name = format!("$port{}", child_id.0);
-                                self.locals.insert(name.clone(), child_id);
-                                let saved = self.cur_ctx;
-                                self.next_ctx();
-                                self.ctx_span.insert(self.cur_ctx, span);
-                                let statement = ast::Stmt::Assign {
-                                    label: None,
-                                    target: value.clone(),
-                                    value: ast::Expr::Path(ast::Path {
-                                        segments: vec![ast::Ident { text: name, span }],
-                                        span,
-                                    }),
-                                    after: None,
-                                    span,
-                                };
-                                self.lower_stmt(&statement, None);
-                                self.cur_ctx = saved;
-                            }
-                        }
-                    } else {
-                        let expr = self.lower_expr(value);
-                        let ctx = self.next_ctx_at(ast::expr_span(value));
-                        self.hardware.drivers.push(Driver {
-                            span: self.cur_span,
-                            target: child_id,
-                            cond: None,
-                            expr,
-                            meta: None,
-                            ctx,
-                        });
-                    }
-                    continue;
-                }
-
-                // A composite (struct/array) port connected to a *literal*
-                // has no parent signal to wire leaf-by-leaf, so drive each
-                // leaf from the matching field. Without this the whole
-                // connection was dropped in silence and the port kept its
-                // default — a scalar port has always accepted a value here.
-                if expr_path(value).is_none()
-                    && self.slice_connection(value, &leaves, field).is_none()
-                {
-                    // Read through the port's own layout, any nesting of
-                    // arrays and structs drives its leaves (#355).
-                    if let Some(values) = self.port_literal_leaves(value, &leaves, field) {
-                        for (k, child_id, dir) in &leaves {
-                            if *dir == Some(ast::Direction::Out) {
-                                continue;
-                            }
-                            let Some(expr) = values.get(&k[field.len()..]) else {
-                                continue;
-                            };
-                            let ctx = self.next_ctx_at(ast::expr_span(value));
-                            self.hardware.drivers.push(Driver {
-                                span: self.cur_span,
-                                target: *child_id,
-                                cond: None,
-                                expr: expr.clone(),
-                                meta: None,
-                                ctx,
-                            });
-                        }
-                        continue;
-                    }
-                    if let ast::Expr::Construct { args, .. } = value {
-                        let mut fields: HashMap<String, &ast::Expr> = HashMap::new();
-                        literal_leaves(args, "", &mut fields);
-                        for (k, child_id, dir) in &leaves {
-                            if *dir == Some(ast::Direction::Out) {
-                                continue;
-                            }
-                            let Some(field_value) = fields.get(&k[field.len()..]) else {
-                                continue;
-                            };
-                            let expr = self.lower_expr(field_value);
-                            let ctx = self.next_ctx_at(ast::expr_span(field_value));
-                            self.hardware.drivers.push(Driver {
-                                span: self.cur_span,
-                                target: *child_id,
-                                cond: None,
-                                expr,
-                                meta: None,
-                                ctx,
-                            });
-                        }
-                    }
-                    // An *array* literal on a composite port (`.v = [1, 9]`)
-                    // drives one leaf per element. Only the struct form was
-                    // handled, so this connection was dropped in silence and
-                    // the child read its default — a scalar port has always
-                    // accepted a literal here.
-                    if let ast::Expr::Array { elems, .. } = value {
-                        // Declared index order, numerically: `v[10]` must not
-                        // sort before `v[2]`.
-                        let mut elements: Vec<(i64, SignalId, Option<ast::Direction>)> = leaves
-                            .iter()
-                            .filter_map(|(k, id, dir)| {
-                                let rest = k.strip_prefix(&idx)?;
-                                let index = rest.strip_suffix(']')?.parse::<i64>().ok()?;
-                                Some((index, *id, *dir))
-                            })
-                            .collect();
-                        elements.sort_by_key(|(index, _, _)| *index);
-                        for ((_, child_id, dir), elem) in elements.iter().zip(elems) {
-                            if *dir == Some(ast::Direction::Out) {
-                                continue;
-                            }
-                            let expr = self.lower_expr(elem);
-                            let ctx = self.next_ctx_at(ast::expr_span(elem));
-                            self.hardware.drivers.push(Driver {
-                                span: self.cur_span,
-                                target: *child_id,
-                                cond: None,
-                                expr,
-                                meta: None,
-                                ctx,
-                            });
-                        }
-                    }
-                    continue;
-                }
-                // A composite (struct/array) port: wire each leaf to the matching
-                // leaf of the parent signal (`.s = link` -> `s.valid`<->`link.valid`).
-                // The parent side must be a signal path.
-                // `.inp = arr[1..2]`: a slice of an array signal, whose port
-                // position `p` is the array's `p`-th selected label. The
-                // connection was dropped in silence (#358).
-                let (base, relabel) = match expr_path(value) {
-                    Some(base) => (base, None),
-                    None => match self.slice_connection(value, &leaves, field) {
-                        Some((base, relabel)) => (base, Some(relabel)),
-                        None => continue,
-                    },
+                let is_output = |dir: &Option<_>| *dir == Some(ast::Direction::Out);
+                let output = leaves.iter().any(|(_, _, dir)| is_output(dir));
+                let parents = match self.conversions.contains_key(&ast::expr_span(written)) {
+                    // Converted on the way: no leaf is the parent's.
+                    true if inner.is_none() => None,
+                    _ => self.connected_leaves(value, field, &leaves, inner.is_some()),
                 };
-                leaves.sort_by(|a, b| a.0.cmp(&b.0));
-                for (k, child_id, dir) in leaves {
-                    let suffix = &k[field.len()..]; // ".valid", "[0]"
-                    let suffix = match &relabel {
-                        Some(relabel) => {
-                            let Some((label, rest)) = suffix
-                                .strip_prefix('[')
-                                .and_then(|inner| inner.split_once(']'))
-                            else {
-                                continue;
-                            };
-                            let Some(parent) =
-                                label.parse().ok().and_then(|l: i64| relabel.get(&l))
-                            else {
-                                continue;
-                            };
-                            format!("[{parent}]{rest}")
-                        }
-                        None => suffix.to_string(),
-                    };
-                    let Some(&parent_id) = self.locals.get(&format!("{base}{suffix}")) else {
-                        continue;
-                    };
-                    // An `inout` leaf is already aliased to this parent net (same
-                    // signal), so its drivers fold through `Resolve` directly —
-                    // wiring it again would make a self-driver.
-                    if parent_id == child_id {
+                let span = ast::expr_span(value);
+                let Some(parents) = parents else {
+                    // An aliased inout is already wired to the shared net.
+                    let port = leaves.first().map(|(_, _, dir)| *dir);
+                    if port == Some(Some(ast::Direction::Inout)) && aliases.contains_key(field) {
                         continue;
                     }
-                    let ctx = self.next_ctx_at(ast::expr_span(value));
-                    if dir == Some(ast::Direction::Out) {
-                        self.hardware.drivers.push(Driver {
-                            span: self.cur_span,
-                            target: parent_id,
-                            cond: None,
-                            expr: Expr::Current(child_id),
-                            meta: None,
-                            ctx,
-                        });
-                    } else {
-                        self.hardware.drivers.push(Driver {
-                            span: self.cur_span,
-                            target: child_id,
-                            cond: None,
-                            expr: Expr::Current(parent_id),
-                            meta: None,
-                            ctx,
-                        });
+                    // A view's leaves go both ways: each is its own.
+                    if output && !leaves.iter().all(|(_, _, dir)| is_output(dir)) {
+                        self.connect_view(inst, field, &leaves, value);
+                        continue;
                     }
+                    // Anything else is an assignment, simulated as every
+                    // other: `x.a = b + 1` to an input, `y[3..0] = x.y` from
+                    // an output.
+                    let port = port_place(inst, field, span);
+                    match output {
+                        false => self.connect(port, written.clone(), span),
+                        true if is_place(value) => self.connect(value.clone(), port, span),
+                        true => {}
+                    }
+                    continue;
+                };
+                // Each leaf of the port is wired to the matching leaf of the
+                // parent's signal (`.s = link`: `s.valid` to `link.valid`).
+                for ((_, child, dir), parent) in leaves.into_iter().zip(parents) {
+                    // An `inout` leaf is already aliased to this parent net.
+                    if parent == child {
+                        continue;
+                    }
+                    let (target, source) = match dir {
+                        Some(ast::Direction::Out) => (parent, child),
+                        _ => (child, parent),
+                    };
+                    let ctx = self.next_ctx_at(span);
+                    self.hardware.drivers.push(Driver {
+                        span: self.cur_span,
+                        target,
+                        cond: None,
+                        expr: Expr::Current(source),
+                        ctx,
+                        part: Vec::new(),
+                    });
                 }
             }
         }
@@ -1035,85 +749,35 @@ impl<'a> Lowering<'a> {
         // statements receive separate contexts (parallel-driver resolution).
         for im in &impls {
             for item in &im.items {
-                let drivers = self.hardware.drivers.len();
-                let event_blocks = self.hardware.event_blocks.len();
-                let unresolved = self.unresolved_names.borrow().len();
-                let depth_exceeded = self.depth_exceeded.borrow().len();
-                self.procedural_loop.set(None);
-                match item {
-                    ast::ImplItem::Process(process) => {
-                        self.lint_generated_dead_assignments(process.body.stmts.iter());
-                        self.next_ctx();
-                        // A conflicting-driver error points at the process.
-                        self.ctx_span.insert(self.cur_ctx, process.span);
-                        if let Some(label) = &process.label {
-                            self.out.process_labels.insert(
-                                self.cur_ctx,
-                                format!("{}::{}", self.cur_instance_path, label.text),
-                            );
+                // With hardware simulated as processes, a generate that
+                // builds no instance is elaborated here, as the evaluator
+                // unrolls it: each statement it builds, its loop values
+                // written in, is an item of its own (VHDL's `for … generate`).
+                let leaves = match item {
+                    ast::ImplItem::Stmt(statement) => self.generate_leaves(statement),
+                    _ => None,
+                };
+                match leaves {
+                    Some(leaves) => {
+                        for block in &leaves.untaken {
+                            self.mark_unbuilt(block);
                         }
-                        self.lower_combinational_block(&process.body, None);
-                    }
-                    ast::ImplItem::Stmt(statement) => {
-                        // A constant element write to an unresolved vector
-                        // joins the context of the earlier ones it does not
-                        // overlap: `s[0] = a; s[1] = b;` drives each element
-                        // once. Overlapping writes stay separate drivers.
-                        if let Some(ctx) = self.shared_element_context(statement) {
-                            let saved = self.cur_ctx;
-                            self.cur_ctx = ctx;
-                            self.lower_stmt(statement, None);
-                            self.cur_ctx = saved;
-                        } else {
-                            self.next_ctx();
-                            self.ctx_span
-                                .insert(self.cur_ctx, ast::stmt_span(statement));
-                            self.record_element_context(statement);
-                            // A labelled concurrent assignment is its own driver
-                            // context, so its label names that context as a
-                            // process label does.
-                            if let ast::Stmt::Assign {
-                                label: Some(label), ..
-                            } = statement
-                            {
-                                self.out.process_labels.insert(
-                                    self.cur_ctx,
-                                    format!("{}::{}", self.cur_instance_path, label.text),
-                                );
-                            }
-                            self.lower_stmt(statement, None);
+                        for placed in &leaves.placed {
+                            self.check_indices(placed);
+                        }
+                        for leaf in leaves.built {
+                            let item = match leaf.statement {
+                                ast::Stmt::Process(process) => ast::ImplItem::Process(process),
+                                statement => ast::ImplItem::Stmt(statement),
+                            };
+                            self.lower_impl_item(&item, leaf.bindings, leaf.instances);
                         }
                     }
-                    _ => {}
-                }
-                // A loop that does not unroll has no driver graph: the item
-                // is simulated as a procedural process instead (no RTL form).
-                if let Some(bound) = self.procedural_loop.take() {
-                    let written: Vec<u32> =
-                        self.hardware.drivers[drivers..]
-                            .iter()
-                            .map(|driver| driver.target.0)
-                            .chain(self.hardware.event_blocks[event_blocks..].iter().flat_map(
-                                |block| block.updates.iter().map(|update| update.target.0),
-                            ))
-                            .chain(match item {
-                                ast::ImplItem::Process(process) => {
-                                    self.block_covered_targets(&process.body)
-                                }
-                                _ => Default::default(),
-                            })
-                            .collect();
-                    self.procedural_driven.extend(written);
-                    self.hardware.drivers.truncate(drivers);
-                    self.hardware.event_blocks.truncate(event_blocks);
-                    // What failed to lower as a driver graph is the CFG's to
-                    // judge: it reports its own errors.
-                    self.unresolved_names.borrow_mut().truncate(unresolved);
-                    self.depth_exceeded.borrow_mut().truncate(depth_exceeded);
-                    // A bound on an unbound generic parameter is constant
-                    // once instantiated: nothing to simulate or warn about.
-                    if !self.has_unbound_parameters() {
-                        self.defer_procedural_item(item, bound);
+                    None => {
+                        if let ast::ImplItem::Stmt(statement) = item {
+                            self.reject_renamed_instance_reads(statement, false);
+                        }
+                        self.lower_impl_item(item, Vec::new(), Vec::new());
                     }
                 }
             }
@@ -1131,13 +795,446 @@ impl<'a> Lowering<'a> {
         self.instance_arrays = saved_instance_arrays;
         self.cur_env = saved_env;
         self.cur_type_env = saved_type_env;
-        self.consts = saved_consts;
+        self.free_fns.constant_words = saved_consts;
         self.const_values = saved_const_values;
         self.const_arrays = saved_const_arrays;
-        self.consts_real = saved_consts_real;
-        self.const_ranges = saved_const_ranges;
         self.cur_instance_path = saved_instance_path;
         ports
+    }
+
+    /// Connect each leaf of a port that is a view, whose fields go both ways,
+    /// to its part of `value`: a struct in one signal, or a literal, which
+    /// only has values for the inputs.
+    pub(super) fn connect_view(
+        &mut self,
+        inst: &str,
+        field: &str,
+        leaves: &[(String, SignalId, Option<ast::Direction>)],
+        value: &ast::Expr,
+    ) {
+        let mut fields = HashMap::new();
+        if let ast::Expr::Construct { args, .. } = value {
+            literal_leaves(args, "", &mut fields);
+        }
+        for (leaf, _, dir) in leaves {
+            let suffix = &leaf[field.len()..];
+            let output = *dir == Some(ast::Direction::Out);
+            let written = fields.get(suffix).filter(|_| !output);
+            let part = match written {
+                Some(written) => Some((*written).clone()),
+                None => self.composite_place(value, suffix),
+            };
+            let Some(part) = part else { continue };
+            let span = ast::expr_span(&part);
+            let port = port_place(inst, leaf, span);
+            match output {
+                true => self.connect(part, port, span),
+                false => self.connect(port, part, span),
+            }
+        }
+    }
+
+    /// The parent's signal for each of the `leaves` of the port `field`, or
+    /// `None` where `value` does not name one for every leaf: an expression,
+    /// a literal, a part of a signal. `wrapped` says `value` is what a
+    /// newtype port wraps, its field `0`.
+    fn connected_leaves(
+        &self,
+        value: &ast::Expr,
+        field: &str,
+        leaves: &[(String, SignalId, Option<ast::Direction>)],
+        wrapped: bool,
+    ) -> Option<Vec<SignalId>> {
+        if let [(leaf, _, _)] = leaves {
+            if leaf == field {
+                return self.target_signal(value).map(|signal| vec![signal]);
+            }
+        }
+        // `.inp = arr[1..2]`: a slice of an array signal, whose port position
+        // `p` is the array's `p`-th selected label (#358).
+        let (base, relabel) = match expr_path(value) {
+            Some(base) => (base, None),
+            None => {
+                let (base, relabel) = self.slice_connection(value, leaves, field)?;
+                (base, Some(relabel))
+            }
+        };
+        (leaves.iter())
+            .map(|(leaf, _, _)| {
+                let suffix = &leaf[field.len()..]; // ".valid", "[0]"
+                let suffix = if wrapped { &suffix[2..] } else { suffix };
+                let parent = match &relabel {
+                    None => format!("{base}{suffix}"),
+                    Some(relabel) => {
+                        let (label, rest) = suffix.strip_prefix('[')?.split_once(']')?;
+                        let label = relabel.get(&label.parse::<i64>().ok()?)?;
+                        format!("{base}[{label}]{rest}")
+                    }
+                };
+                self.locals.get(&parent).copied()
+            })
+            .collect()
+    }
+
+    /// Lower one item of an implementation, a generate's elaborated
+    /// statement among them (`bindings`, its loop values). A process or a
+    /// statement is handed to Process lowering, which simulates it; a
+    /// generate that builds instances is wiring, lowered here.
+    fn lower_impl_item(
+        &mut self,
+        item: &ast::ImplItem,
+        bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
+    ) {
+        match item {
+            ast::ImplItem::Process(process) => {
+                self.lint_generated_dead_assignments(process.body.stmts.iter());
+                self.next_ctx();
+                // A conflicting-driver error points at the process.
+                self.ctx_span.insert(self.cur_ctx, process.span);
+                if let Some(label) = &process.label {
+                    self.out.process_labels.insert(
+                        self.cur_ctx,
+                        format!("{}::{}", self.cur_instance_path, label.text),
+                    );
+                }
+            }
+            ast::ImplItem::Stmt(statement) => {
+                self.next_ctx();
+                self.ctx_span
+                    .insert(self.cur_ctx, ast::stmt_span(statement));
+                // A labelled concurrent assignment is its own driver
+                // context, so its label names that context as a
+                // process label does.
+                if let ast::Stmt::Assign {
+                    label: Some(label), ..
+                } = statement
+                {
+                    self.out.process_labels.insert(
+                        self.cur_ctx,
+                        format!("{}::{}", self.cur_instance_path, label.text),
+                    );
+                }
+                // An instance placed in its array, `stage[1] = Sub { .. };`,
+                // is structure that elaboration built.
+                if self.places_instance(statement) {
+                    self.check_indices(statement);
+                    return;
+                }
+            }
+            _ => return,
+        }
+        // A process or a statement is simulated as a process, and what it
+        // writes is found from that process (`read_item_facts`). One of an
+        // unbound generic parameter is analysed once it is instantiated.
+        if !self.has_unbound_parameters() {
+            self.defer_procedural_item(item, bindings, instances);
+        }
+    }
+
+    /// Report the indices of `statement` that are outside what they index,
+    /// constant as a generate's loop values have made them.
+    fn check_indices(&mut self, statement: &ast::Stmt) {
+        let mut outside = Vec::new();
+        self.collect_stmt_bad_indices(statement, &mut outside);
+        self.report_bad_indices(outside);
+    }
+
+    /// The statements a generate `statement` builds, elaborated: a `for`
+    /// over a constant range unrolled with its value written in, the taken
+    /// branch of an `if` on a constant, nested generates likewise, each
+    /// with the loop values it was built with. Its instances are structure
+    /// that elaboration built. `None` for a statement that is not such a
+    /// generate.
+    fn generate_leaves(&self, statement: &ast::Stmt) -> Option<GenerateLeaves> {
+        let mut leaves = GenerateLeaves::default();
+        let mut place = GeneratePlace {
+            env: self.cur_env.clone(),
+            bindings: Vec::new(),
+            instances: Vec::new(),
+        };
+        let at = crate::elab::GenPath::default();
+        self.elaborate_generate(statement, &mut place, &at, &mut leaves)
+            .then_some(leaves)
+    }
+
+    /// Report what in `statement`, a generate lowered as one item for the
+    /// block locals it writes, reads an instance it declares where
+    /// elaboration names that by its place: in a loop (`s_0`) or under a
+    /// label (`tap.t`), `renamed` saying a generate around it does. One item
+    /// has one name for it, and each iteration's instance has its own.
+    fn reject_renamed_instance_reads(&self, statement: &ast::Stmt, renamed: bool) {
+        let mut blocks = Vec::new();
+        match statement {
+            ast::Stmt::For { body, .. } => blocks.push((body, true)),
+            ast::Stmt::If(conditional) => {
+                let renamed = renamed || conditional.label.is_some();
+                blocks.push((&conditional.then, renamed));
+                let mut otherwise = conditional.else_.as_deref();
+                while let Some(branch) = otherwise {
+                    otherwise = match branch {
+                        ast::ElseBranch::Block(block) => {
+                            blocks.push((block, renamed));
+                            None
+                        }
+                        ast::ElseBranch::If(nested) => {
+                            blocks.push((&nested.then, renamed));
+                            nested.else_.as_deref()
+                        }
+                    };
+                }
+            }
+            _ => return,
+        }
+        fn head(place: &ast::Expr) -> Option<&ast::Ident> {
+            match place {
+                ast::Expr::Path(path) => path.segments.first(),
+                ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } => head(base),
+                _ => None,
+            }
+        }
+        for (block, renamed) in blocks {
+            for (at, nested) in block.stmts.iter().enumerate() {
+                let ast::Stmt::Let(declaration) = nested else {
+                    self.reject_renamed_instance_reads(nested, renamed);
+                    continue;
+                };
+                if !renamed || instance_let_parts(declaration, &self.free_fns).is_none() {
+                    continue;
+                }
+                for later in &block.stmts[at + 1..] {
+                    crate::syntax::walk::walk_stmt(&mut later.clone(), &mut |expression| {
+                        let reads =
+                            head(expression).is_some_and(|name| name.text == declaration.name.text);
+                        if reads {
+                            self.unsupported_exprs.borrow_mut().push((
+                                crate::syntax::pretty::expr_string(expression),
+                                ast::expr_span(expression),
+                            ));
+                        }
+                        !reads
+                    });
+                }
+            }
+        }
+    }
+
+    /// Whether `statement` places an instance in its array:
+    /// `stage[1] = Sub { .. };` with `Sub` an entity.
+    fn places_instance(&self, statement: &ast::Stmt) -> bool {
+        let ast::Stmt::Assign {
+            value: ast::Expr::Construct { ty: Some(ty), .. },
+            ..
+        } = statement
+        else {
+            return false;
+        };
+        self.free_fns.entity_type_id(ty).is_some()
+    }
+
+    /// Push what `statement` builds at `at` onto `leaves`, if it is a
+    /// generate: whether it was one.
+    fn elaborate_generate(
+        &self,
+        statement: &ast::Stmt,
+        place: &mut GeneratePlace,
+        at: &crate::elab::GenPath,
+        leaves: &mut GenerateLeaves,
+    ) -> bool {
+        // Block locals are immediate values: a block that writes its own
+        // runs in order, as one item, where its statements apart would each
+        // see the locals as declared.
+        if assigns_block_locals(statement, &mut Vec::new()) {
+            return false;
+        }
+        let build = |block: &ast::Block,
+                     place: &mut GeneratePlace,
+                     at: &crate::elab::GenPath,
+                     leaves: &mut GenerateLeaves| {
+            // The block's instances, by the names elaboration built them
+            // under: its statements read them by the names they declare.
+            let outer = place.instances.len();
+            for nested in &block.stmts {
+                let ast::Stmt::Let(declaration) = nested else {
+                    continue;
+                };
+                if instance_let_parts(declaration, &self.free_fns).is_some() {
+                    let name = &declaration.name.text;
+                    place.instances.push((name.clone(), at.name(name)));
+                }
+            }
+            for nested in &block.stmts {
+                // A local is read by the statements that name it.
+                if matches!(nested, ast::Stmt::Let(_)) {
+                    continue;
+                }
+                if self.places_instance(nested) {
+                    leaves.placed.push(nested.clone());
+                    continue;
+                }
+                if !self.elaborate_generate(nested, place, at, leaves) {
+                    self.reject_renamed_instance_reads(nested, !at.name("").is_empty());
+                    leaves.built.push(GenerateLeaf {
+                        statement: nested.clone(),
+                        bindings: place.bindings.clone(),
+                        instances: place.instances.clone(),
+                    });
+                }
+            }
+            place.instances.truncate(outer);
+        };
+        match statement {
+            ast::Stmt::For {
+                label,
+                var,
+                range: ast::Expr::Range { lo, hi, .. },
+                body,
+                ..
+            } => {
+                let (Some(left), Some(right)) = (
+                    self.eval_const(lo, &place.env),
+                    self.eval_const(hi, &place.env),
+                ) else {
+                    return false;
+                };
+                let saved = place.env.get(&var.text).copied();
+                for index in loop_range(left, right) {
+                    place.env.insert(var.text.clone(), index);
+                    place.bindings.push((var.text.clone(), index));
+                    let unrolled = ast::Block {
+                        stmts: (body.stmts.iter())
+                            .map(|nested| subst_stmt(nested, &var.text, index))
+                            .collect(),
+                        span: body.span,
+                    };
+                    let at = at.iteration(label.as_ref(), i128::from(index));
+                    build(&unrolled, place, &at, leaves);
+                    place.bindings.pop();
+                }
+                match saved {
+                    Some(value) => place.env.insert(var.text.clone(), value),
+                    None => place.env.remove(&var.text),
+                };
+                true
+            }
+            ast::Stmt::If(conditional) if !expr_is_event(&conditional.cond) => {
+                let Some(taken) = self.eval_condition(&conditional.cond, &place.env) else {
+                    return false;
+                };
+                // One label names the whole chain.
+                let at = &at.branch(conditional.label.as_ref());
+                // What an untaken branch declares is not built.
+                if taken {
+                    build(&conditional.then, place, at, leaves);
+                    let mut untaken = conditional.else_.as_deref();
+                    while let Some(branch) = untaken {
+                        untaken = match branch {
+                            ast::ElseBranch::Block(block) => {
+                                leaves.untaken.push(block.clone());
+                                None
+                            }
+                            ast::ElseBranch::If(nested) => {
+                                leaves.untaken.push(nested.then.clone());
+                                nested.else_.as_deref()
+                            }
+                        };
+                    }
+                } else {
+                    leaves.untaken.push(conditional.then.clone());
+                    match conditional.else_.as_deref() {
+                        Some(ast::ElseBranch::Block(block)) => build(block, place, at, leaves),
+                        Some(ast::ElseBranch::If(nested)) => {
+                            let nested = ast::Stmt::If(nested.clone());
+                            if !self.elaborate_generate(&nested, place, at, leaves) {
+                                self.reject_renamed_instance_reads(
+                                    &nested,
+                                    !at.name("").is_empty(),
+                                );
+                                leaves.built.push(GenerateLeaf {
+                                    statement: nested,
+                                    bindings: place.bindings.clone(),
+                                    instances: place.instances.clone(),
+                                });
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What a generate builds, elaborated.
+#[derive(Default)]
+struct GenerateLeaves {
+    /// Each statement it builds.
+    built: Vec<GenerateLeaf>,
+    /// The untaken branches, whose signals are unbuilt.
+    untaken: Vec<ast::Block>,
+    /// The instances it places in their arrays, its loop values written in.
+    placed: Vec<ast::Stmt>,
+}
+
+/// A statement a generate builds.
+struct GenerateLeaf {
+    statement: ast::Stmt,
+    /// The loop values it was built with, outermost first.
+    bindings: Vec<(String, i64)>,
+    /// The instances of the generates around it: the name each declares
+    /// and the one elaboration built it under, the innermost last.
+    instances: Vec<(String, String)>,
+}
+
+/// Where the elaboration of a generate stands.
+struct GeneratePlace {
+    env: HashMap<String, i64>,
+    bindings: Vec<(String, i64)>,
+    instances: Vec<(String, String)>,
+}
+
+/// Whether `statement` assigns a block local it or an enclosing block
+/// declared (`let pair: Pair = …; pair.first = …;`), `locals` being those in
+/// scope.
+fn assigns_block_locals(statement: &ast::Stmt, locals: &mut Vec<String>) -> bool {
+    let block = |block: &ast::Block, locals: &mut Vec<String>| {
+        let scope = locals.len();
+        let found = (block.stmts.iter()).any(|nested| assigns_block_locals(nested, locals));
+        locals.truncate(scope);
+        found
+    };
+    match statement {
+        ast::Stmt::Let(declaration) => {
+            locals.push(declaration.name.text.clone());
+            false
+        }
+        ast::Stmt::Assign { target, .. } => {
+            let mut root = target;
+            while let ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. } = root {
+                root = base;
+            }
+            matches!(root, ast::Expr::Path(path)
+                if matches!(path.segments.as_slice(), [name] if locals.contains(&name.text)))
+        }
+        ast::Stmt::If(conditional) => {
+            let mut link = Some(conditional);
+            while let Some(current) = link {
+                if block(&current.then, locals) {
+                    return true;
+                }
+                link = match current.else_.as_deref() {
+                    Some(ast::ElseBranch::Block(otherwise)) => return block(otherwise, locals),
+                    Some(ast::ElseBranch::If(nested)) => Some(nested),
+                    None => None,
+                };
+            }
+            false
+        }
+        ast::Stmt::For { body, .. } | ast::Stmt::While { body, .. } => block(body, locals),
+        ast::Stmt::Match(selection) => (selection.arms.iter()).any(|arm| block(&arm.body, locals)),
+        _ => false,
     }
 }
 
@@ -1152,4 +1249,47 @@ fn view_leaf(mut rest: &str) -> Option<&str> {
     }
     let field = rest.strip_prefix('.')?;
     Some(&field[..field.find(['.', '[']).unwrap_or(field.len())])
+}
+
+/// The port `field` of the instance `inst`, as an expression a connection
+/// written at `span` reads or writes. It has a span of no written expression,
+/// whose type would be taken for the port's.
+pub(super) fn port_place(inst: &str, field: &str, span: crate::diag::Span) -> ast::Expr {
+    let span = crate::diag::Span::new(span.file, span.start..span.start);
+    let name = |text: &str| ast::Ident {
+        text: text.to_string(),
+        span,
+    };
+    ast::Expr::Field {
+        base: Box::new(ast::Expr::Path(ast::Path {
+            segments: vec![name(inst)],
+            span,
+        })),
+        field: name(field),
+        span,
+    }
+}
+
+/// Whether `expression` names something an output can drive.
+fn is_place(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Path(_) | ast::Expr::Field { .. } | ast::Expr::Index { .. } => true,
+        ast::Expr::Concat { parts, .. } => parts.iter().all(is_place),
+        _ => false,
+    }
+}
+
+/// `value` with the base of a struct update that names another `let` (`{
+/// ..base, .x = 7 }`) replaced by what that starts as, one of `initial`.
+fn updated_literal(value: &ast::Expr, initial: &HashMap<String, ast::Expr>) -> ast::Expr {
+    let mut value = value.clone();
+    if let ast::Expr::Construct {
+        spread: Some(base), ..
+    } = &mut value
+    {
+        if let Some(known) = expr_path(base).and_then(|name| initial.get(&name)) {
+            **base = known.clone();
+        }
+    }
+    value
 }

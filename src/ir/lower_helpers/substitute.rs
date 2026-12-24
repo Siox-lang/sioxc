@@ -442,85 +442,6 @@ pub(in crate::ir) fn subst_stmt(s: &ast::Stmt, var: &str, val: i64) -> ast::Stmt
     }
 }
 
-/// Substitute type parameters (`T -> unsigned<8>`) in the types a statement
-/// declares (`let acc: T`, `let r: Vector<T, N>`), through nested blocks.
-// ponytail: types inside expressions (`T(x)`, `Vector<T, N> { .. }`) stay as
-// written; substitute them when a generic body needs one.
-pub(in crate::ir) fn subst_stmt_type_params(
-    s: &ast::Stmt,
-    subst: &HashMap<String, ast::Type>,
-) -> ast::Stmt {
-    let block = |b: &ast::Block| {
-        let mut b = b.clone();
-        b.stmts = b
-            .stmts
-            .iter()
-            .map(|st| subst_stmt_type_params(st, subst))
-            .collect();
-        b
-    };
-    match s {
-        ast::Stmt::Let(l) => {
-            let mut l = l.clone();
-            l.ty = l.ty.as_ref().map(|ty| subst_type_params(ty, subst));
-            ast::Stmt::Let(l)
-        }
-        ast::Stmt::For {
-            label,
-            var,
-            range,
-            body,
-            span,
-        } => ast::Stmt::For {
-            label: label.clone(),
-            var: var.clone(),
-            range: range.clone(),
-            body: block(body),
-            span: *span,
-        },
-        ast::Stmt::While { cond, body, span } => ast::Stmt::While {
-            cond: cond.clone(),
-            body: block(body),
-            span: *span,
-        },
-        ast::Stmt::If(iff) => {
-            fn walk(iff: &ast::IfStmt, subst: &HashMap<String, ast::Type>) -> ast::IfStmt {
-                let mut n = iff.clone();
-                n.then.stmts = iff
-                    .then
-                    .stmts
-                    .iter()
-                    .map(|st| subst_stmt_type_params(st, subst))
-                    .collect();
-                n.else_ = iff.else_.as_ref().map(|eb| {
-                    Box::new(match eb.as_ref() {
-                        ast::ElseBranch::Block(b) => {
-                            let mut b = b.clone();
-                            b.stmts = b
-                                .stmts
-                                .iter()
-                                .map(|st| subst_stmt_type_params(st, subst))
-                                .collect();
-                            ast::ElseBranch::Block(b)
-                        }
-                        ast::ElseBranch::If(inner) => ast::ElseBranch::If(walk(inner, subst)),
-                    })
-                });
-                n
-            }
-            ast::Stmt::If(walk(iff, subst))
-        }
-        ast::Stmt::Match(m) => {
-            let mut m = m.clone();
-            for arm in &mut m.arms {
-                arm.body = block(&arm.body);
-            }
-            ast::Stmt::Match(m)
-        }
-        other => other.clone(),
-    }
-}
-
 /// Substitute a loop variable's value throughout an `if` chain.
 pub(in crate::ir) fn subst_if(iff: &ast::IfStmt, var: &str, val: i64) -> ast::IfStmt {
     let mut n = iff.clone();
@@ -662,6 +583,23 @@ pub(in crate::ir) fn subst_expr(e: &ast::Expr, var: &str, val: i64) -> ast::Expr
             spread: spread.as_ref().map(|b| Box::new(subst_expr(b, var, val))),
             span: *span,
         },
+        Expr::Match {
+            scrutinee,
+            arms,
+            span,
+        } => Expr::Match {
+            scrutinee: sub(scrutinee),
+            arms: (arms.iter())
+                .map(|arm| {
+                    let mut arm = arm.clone();
+                    for statement in &mut arm.body.stmts {
+                        *statement = subst_stmt(statement, var, val);
+                    }
+                    arm
+                })
+                .collect(),
+            span: *span,
+        },
         other => other.clone(),
     }
 }
@@ -706,7 +644,7 @@ pub(in crate::ir) fn int_literal(val: i64, span: crate::diag::Span) -> ast::Expr
 /// Fold constant arithmetic in an expression, so unrolled generate bodies
 /// carry concrete indices.
 pub(in crate::ir) fn fold_const(e: ast::Expr, span: crate::diag::Span) -> ast::Expr {
-    match eval_const(&e, &HashMap::new()) {
+    match eval_integer_literal(&e) {
         Some(v) => int_literal(v, span),
         None => e,
     }
@@ -801,7 +739,10 @@ pub(in crate::ir) fn label_chain(
         }
     }
     let at = ast::expr_span(index);
-    let fresh = crate::diag::Span::new(at.file, at.start..at.start);
+    let fresh = crate::diag::Span {
+        end: at.start,
+        ..at
+    };
     let literal = |label: i64| {
         let int = ast::Expr::Int {
             text: label.unsigned_abs().to_string(),

@@ -97,6 +97,7 @@ fn a_hardware_static_is_written_only_under_a_clock_edge() {
     );
 }
 
+#[cfg(feature = "llvm")]
 const HARDWARE: &str = r#"module probe;
 
 entity Counter { clk: Bit in, rst: Bit in, q: unsigned<8> out, twice: unsigned<8> out }
@@ -158,6 +159,7 @@ impl Bad {
 }
 "#;
 
+#[cfg(feature = "llvm")]
 const GOOD: &str = r#"module probe;
 
 fn next_id() -> integer {

@@ -46,18 +46,24 @@ struct Cli {
     /// The root entity to build (default: the sole uninstantiated entity).
     #[arg(long)]
     top: Option<String>,
-    /// Output path for a native object or test executable.
+    /// Output path: a native object, a test executable, or the text of an
+    /// `--emit` mode that otherwise prints it.
     #[arg(short, long)]
     out: Option<PathBuf>,
     /// Write Make-format source dependencies alongside a successful compilation.
     #[arg(long, value_name = "PATH")]
     dep_info: Option<PathBuf>,
-    /// Compile `#[test]` entities into a native test executable.
+    /// Compile `#[test]` entities into a native test executable, or, with
+    /// `--emit ir` or `--emit llvm-ir`, print the IR that executable is built from.
     #[arg(long)]
     test: bool,
     /// Emit Siox source DWARF and disable LLVM optimization.
     #[arg(short = 'g', long)]
     debug: bool,
+    /// Which functions native code calls: a choice by use, or all or none of
+    /// those it can, to check that it changes no result.
+    #[arg(long, value_enum, default_value_t = CliCalls::Chosen, hide = true)]
+    calls: CliCalls,
     /// Compiler artifact to emit.
     #[arg(long, value_enum, default_value_t = CliEmit::Object)]
     emit: CliEmit,
@@ -102,7 +108,7 @@ struct Cli {
     link: Vec<PathBuf>,
     /// Compile a test executable as up to N function partitions in parallel,
     /// as rustc's `-C codegen-units` (default: the host's threads, at most
-    /// 16; 1 is serial). A single object or a `-g` build is one unit.
+    /// 4; 1 is serial). A single object or a `-g` build is one unit.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     codegen_units: Option<u32>,
 }
@@ -144,6 +150,13 @@ fn lint_levels(matches: &clap::ArgMatches, cli: &Cli) -> Vec<(Level, String)> {
 enum CrateType {
     Bin,
     Lib,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum CliCalls {
+    Chosen,
+    InPlace,
+    Called,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
@@ -219,7 +232,7 @@ fn print_queries(cli: &Cli) -> Result<String, String> {
                     .file
                     .as_deref()
                     .ok_or("--print file-names requires FILE (it need not exist)")?;
-                let kind = if cli.test {
+                let kind = if cli.test && cli.emit == CliEmit::Object {
                     FileArtifact::TestExecutable
                 } else if cli.emit == CliEmit::Object {
                     FileArtifact::Object
@@ -281,10 +294,10 @@ pub fn run() -> ExitCode {
         };
     }
     let lints = lint_levels(&matches, &cli);
-    if cli.test && cli.emit != CliEmit::Object {
+    if cli.test && !matches!(cli.emit, CliEmit::Object | CliEmit::Ir | CliEmit::LlvmIr) {
         return cli
             .error_format
-            .error("--test currently requires --emit object");
+            .error("--test requires --emit object, --emit ir or --emit llvm-ir");
     }
     if !cli.link.is_empty() && !cli.test {
         return cli
@@ -303,7 +316,7 @@ pub fn run() -> ExitCode {
     let file = cli
         .file
         .expect("clap requires FILE without --explain, --version or --print");
-    let emit = if cli.test {
+    let emit = if cli.test && cli.emit == CliEmit::Object {
         Emit::TestExecutable
     } else {
         match cli.emit {
@@ -333,17 +346,24 @@ pub fn run() -> ExitCode {
     }
     let mut request = CompileRequest::new(SourceInput::path(file), emit.clone())
         .with_debug(cli.debug)
+        .with_calls(match cli.calls {
+            CliCalls::Chosen => siox::ir::Calls::Chosen,
+            CliCalls::InPlace => siox::ir::Calls::InPlace,
+            CliCalls::Called => siox::ir::Calls::Called,
+        })
         .with_lint_levels(lints)
         .with_link(cli.link)
         .with_module_sources(modules)
         .with_cfg(cli.cfg)
-        .with_library(cli.crate_type == CrateType::Lib);
+        .with_library(cli.crate_type == CrateType::Lib)
+        .with_tests(cli.test);
     if let Some(units) = cli.codegen_units {
         request = request.with_codegen_units(units as usize);
     }
     if !cli.test_sources.is_empty() {
         request = request.with_test_sources(cli.test_sources);
     }
+    let output = cli.out.clone();
     if let Some(output) = cli.out {
         request = request.with_output(output);
     }
@@ -398,6 +418,14 @@ pub fn run() -> ExitCode {
 
     if let Some(artifact) = &compilation.artifact {
         match artifact {
+            // A text artifact honours `--out` as a file does (#963).
+            Artifact::Text(text) if output.is_some() => {
+                let path = output.as_deref().expect("checked by the guard");
+                if let Err(error) = std::fs::write(path, text) {
+                    eprintln!("sioxc: cannot write `{}`: {error}", path.display());
+                    return ExitCode::FAILURE;
+                }
+            }
             Artifact::Text(text) => match emit {
                 // Preserve the historical token trace on stderr; other
                 // textual compiler artifacts are ordinary stdout.

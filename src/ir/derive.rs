@@ -61,9 +61,9 @@ fn process_forms(
                     target: assignment.target,
                     cond: assignment.guard,
                     expr: assignment.value,
-                    meta: None,
                     ctx: assignment.driver_context,
                     span: Some(assignment.span),
+                    part: Vec::new(),
                 });
             }
         }
@@ -128,8 +128,8 @@ fn process_forms(
                         target: assignment.target,
                         cond: assignment.guard,
                         expr: assignment.value,
-                        meta: None,
                         span: Some(assignment.span),
+                        part: Vec::new(),
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -369,6 +369,7 @@ fn digital_expr(ir: &ProcessIr, id: ProcessValueId) -> Result<Expr, String> {
             | ProcessValueKind::CheckedIndex { .. }
             | ProcessValueKind::Select { .. }
             | ProcessValueKind::MetaCompare { .. }
+            | ProcessValueKind::SharedCall { .. }
             | ProcessValueKind::ForeignCall { .. } => {}
             ProcessValueKind::Signal { signals: ids, .. } if ids.len() == 1 => {
                 if signals.insert(ids[0]) {
@@ -495,12 +496,17 @@ pub(super) fn digital_node(
             table: *table,
             index: recurse(*index)?,
         },
+        // What a value may be is checked where it runs, not scheduled.
+        ProcessValueKind::CheckedIndex {
+            index, value: true, ..
+        } => child_expression(*index)?,
         ProcessValueKind::CheckedIndex {
             index,
             valid,
             left,
             right,
             span,
+            value: false,
         } => Expr::CheckedIndex {
             index: recurse(*index)?,
             valid: recurse(*valid)?,
@@ -702,9 +708,9 @@ mod tests {
                 target: SignalId(2),
                 cond: None,
                 expr: Expr::Const(1),
-                meta: None,
                 ctx: 77,
                 span: Some(span),
+                part: Vec::new(),
             }],
             process_ir,
             ..Design::default()

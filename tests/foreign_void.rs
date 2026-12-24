@@ -95,3 +95,28 @@ fn hardware_cannot_schedule_a_testbench_only_call() {
         assert!(out.contains(message), "{name}: {out}");
     }
 }
+
+/// A result nothing reads is dropped: `c_int` names no kernel type, so its
+/// width came from the value that reads it, and the call did not lower.
+#[test]
+fn a_c_result_may_be_ignored() {
+    let out = run(
+        "ignored",
+        r#"module ignored;
+use std::ffi::c_int;
+extern "C" { fn srand(seed: c_int); fn rand() -> c_int; }
+#[test] entity T {}
+impl T {
+    process {
+        srand(7);
+        let a: c_int = rand();
+        let b: c_int = rand();
+        srand(7);
+        rand();
+        print!("second={}", rand() == b and a != b);
+    }
+}
+"#,
+    );
+    assert!(out.contains("second=true"), "{out}");
+}

@@ -55,11 +55,7 @@ impl Spans {
         self.text.push_str(label);
         let end = self.text.len() as u32;
         self.text.push('\n');
-        Span {
-            file: self.file,
-            start,
-            end,
-        }
+        Span::new(self.file, start..end)
     }
 
     fn ident(&mut self, text: &str) -> Ident {
@@ -1045,10 +1041,17 @@ pub fn entity_methods(modules: &mut [Module], sources: &mut SourceMap, sink: &mu
     if methods.is_empty() {
         return;
     }
-    let entity_params = entity_params(modules);
+    let entities = entity_names(modules);
+    let params = entity_params(modules);
     let tests = test_entities(modules);
-    let signals = entity_signals(modules);
+    let signals = entity_signals(modules, &entities);
     for module in modules.iter_mut() {
+        // What each entity name means here (#959).
+        let at = module_name(module);
+        let methods = named_from(&methods, &entities, &at);
+        let entity_params = named_from(&params, &entities, &at);
+        let signals = named_from(&signals, &entities, &at);
+        let tests = named_from(&tests, &entities, &at);
         // Each module's generated names live in a file of its own, counted
         // as that module's, so privacy treats them as written there.
         let file = sources.add("<entity methods>", "");
@@ -1079,7 +1082,7 @@ pub fn entity_methods(modules: &mut [Module], sources: &mut SourceMap, sink: &mu
                         implementation,
                         &methods,
                         &entity_params,
-                        tests.contains(&target),
+                        tests.contains_key(&target),
                         &mut spans,
                         sink,
                     );
@@ -1100,40 +1103,59 @@ fn head_name(ty: &Type) -> Option<String> {
     }
 }
 
-/// Entities marked `#[test]`.
-fn test_entities(modules: &[Module]) -> HashSet<String> {
-    modules
-        .iter()
-        .flat_map(|module| &module.items)
-        .filter_map(|item| match item {
-            Item::Entity(entity)
-                if entity.attrs.iter().any(|attr| {
-                    attr.name.segments.len() == 1 && attr.name.segments[0].text == "test"
-                }) =>
-            {
-                Some(entity.name.text.clone())
-            }
+/// An entity by its module and name: two modules may each declare a `Cell`,
+/// and by name alone one's signals and methods were the other's (#959).
+type EntityKey = (String, String);
+
+fn entity_names(modules: &[Module]) -> ItemNames {
+    ItemNames::new(modules, |item| match item {
+        Item::Entity(entity) => Some(&entity.name),
+        _ => None,
+    })
+}
+
+/// The entries of `all` that names mean in module `at`, by those names.
+fn named_from<T: Clone>(
+    all: &HashMap<EntityKey, T>,
+    entities: &ItemNames,
+    at: &str,
+) -> HashMap<String, T> {
+    all.iter()
+        .filter(|(key, _)| entities.resolve(at, &key.1).as_ref() == Some(key))
+        .map(|(key, value)| (key.1.clone(), value.clone()))
+        .collect()
+}
+
+/// Every entity, with its key.
+fn entities_of(modules: &[Module]) -> impl Iterator<Item = (EntityKey, &EntityDecl)> {
+    modules.iter().flat_map(|module| {
+        let at = module_name(module);
+        module.items.iter().filter_map(move |item| match item {
+            Item::Entity(entity) => Some(((at.clone(), entity.name.text.clone()), entity)),
             _ => None,
         })
+    })
+}
+
+/// Entities marked `#[test]`.
+fn test_entities(modules: &[Module]) -> HashMap<EntityKey, ()> {
+    entities_of(modules)
+        .filter(|(_, entity)| {
+            entity
+                .attrs
+                .iter()
+                .any(|attr| attr.name.segments.len() == 1 && attr.name.segments[0].text == "test")
+        })
+        .map(|(key, _)| (key, ()))
         .collect()
 }
 
 /// Each entity's generic parameter names, in order.
-fn entity_params(modules: &[Module]) -> HashMap<String, Vec<String>> {
-    modules
-        .iter()
-        .flat_map(|module| &module.items)
-        .filter_map(|item| match item {
-            Item::Entity(entity) => Some((
-                entity.name.text.clone(),
-                entity
-                    .params
-                    .params
-                    .iter()
-                    .map(|p| p.name.text.clone())
-                    .collect(),
-            )),
-            _ => None,
+fn entity_params(modules: &[Module]) -> HashMap<EntityKey, Vec<String>> {
+    entities_of(modules)
+        .map(|(key, entity)| {
+            let params = entity.params.params.iter();
+            (key, params.map(|p| p.name.text.clone()).collect())
         })
         .collect()
 }
@@ -1158,17 +1180,11 @@ fn own_types(module: &Module) -> HashSet<String> {
         .collect()
 }
 
-fn collect(modules: &[Module]) -> HashMap<String, Vec<Method>> {
-    let entities: HashSet<String> = modules
-        .iter()
-        .flat_map(|module| &module.items)
-        .filter_map(|item| match item {
-            Item::Entity(entity) => Some(entity.name.text.clone()),
-            _ => None,
-        })
-        .collect();
-    let mut methods: HashMap<String, Vec<Method>> = HashMap::new();
+fn collect(modules: &[Module]) -> HashMap<EntityKey, Vec<Method>> {
+    let entities = entity_names(modules);
+    let mut methods: HashMap<EntityKey, Vec<Method>> = HashMap::new();
     for module in modules {
+        let at = module_name(module);
         let own = own_types(module);
         for item in &module.items {
             let Item::Impl(implementation) = item else {
@@ -1178,7 +1194,8 @@ fn collect(modules: &[Module]) -> HashMap<String, Vec<Method>> {
                 continue;
             }
             let Some(target) = head_name(&implementation.target)
-                .filter(|t| entities.contains(t) && !own.contains(t))
+                .filter(|target| !own.contains(target))
+                .and_then(|target| entities.resolve(&at, &target))
             else {
                 continue;
             };
@@ -1258,30 +1275,36 @@ fn bit_type(spans: &mut Spans) -> Type {
 /// Replace each method of the child with its process.
 /// Every signal an entity's methods may write, with its declared type, for
 /// the defaults: its ports and the `let`s of all its implementations.
-fn entity_signals(modules: &[Module]) -> HashMap<String, HashMap<String, Type>> {
-    let mut signals: HashMap<String, HashMap<String, Type>> = HashMap::new();
-    for item in modules.iter().flat_map(|module| &module.items) {
-        match item {
-            Item::Entity(entity) => {
-                let own = signals.entry(entity.name.text.clone()).or_default();
-                for port in &entity.ports {
-                    own.insert(port.name.text.clone(), port.ty.clone());
-                }
-            }
-            Item::Impl(implementation) => {
-                let Some(target) = head_name(&implementation.target) else {
-                    continue;
-                };
-                let own = signals.entry(target).or_default();
-                for member in &implementation.items {
-                    if let ImplItem::Let(declaration) = member {
-                        if let Some(ty) = &declaration.ty {
-                            own.insert(declaration.name.text.clone(), ty.clone());
-                        }
+fn entity_signals(
+    modules: &[Module],
+    entities: &ItemNames,
+) -> HashMap<EntityKey, HashMap<String, Type>> {
+    let mut signals: HashMap<EntityKey, HashMap<String, Type>> = HashMap::new();
+    for (key, entity) in entities_of(modules) {
+        let own = signals.entry(key).or_default();
+        for port in &entity.ports {
+            own.insert(port.name.text.clone(), port.ty.clone());
+        }
+    }
+    for module in modules {
+        let at = module_name(module);
+        for item in &module.items {
+            let Item::Impl(implementation) = item else {
+                continue;
+            };
+            let Some(target) =
+                head_name(&implementation.target).and_then(|target| entities.resolve(&at, &target))
+            else {
+                continue;
+            };
+            let own = signals.entry(target).or_default();
+            for member in &implementation.items {
+                if let ImplItem::Let(declaration) = member {
+                    if let Some(ty) = &declaration.ty {
+                        own.insert(declaration.name.text.clone(), ty.clone());
                     }
                 }
             }
-            _ => {}
         }
     }
     signals
@@ -1360,7 +1383,8 @@ fn method_process(
     let mut rename = |e: &mut Expr| {
         match e {
             Expr::Path(path)
-                if path.segments.len() == 1 && params.contains(&path.segments[0].text) =>
+                // `p::length` too, still a path here (#959).
+                if path.segments.len() <= 2 && params.contains(&path.segments[0].text) =>
             {
                 path.segments[0].text = format!("{name}#{}", path.segments[0].text);
             }
@@ -1383,15 +1407,17 @@ fn method_process(
         value
     });
     // Every signal the body writes falls back to its default when the
-    // method is not called; locals the body declares are its own.
+    // method is not called; locals the body declares are its own. One it
+    // writes only on a clock edge is state, which holds between them.
     let mut locals = HashSet::new();
-    let mut written = Vec::new();
+    let (mut written, mut unclocked) = (Vec::new(), Vec::new());
     for statement in &stmts {
-        written_roots(statement, &mut locals, &mut written);
+        written_roots(statement, &mut locals, &mut written, true);
+        written_roots(statement, &mut HashSet::new(), &mut unclocked, false);
     }
     let mut items = Vec::new();
     let mut process_body = Vec::new();
-    for target in written.iter().filter(|w| !locals.contains(*w)) {
+    for target in (written.iter()).filter(|w| !locals.contains(*w) && unclocked.contains(*w)) {
         let Some(ty) = declared.get(target) else {
             continue;
         };
@@ -1459,7 +1485,14 @@ fn contains_return(statement: &Stmt) -> bool {
 }
 
 /// The root names a statement assigns, and the locals it declares.
-fn written_roots(statement: &Stmt, locals: &mut HashSet<String>, out: &mut Vec<String>) {
+/// The signals `statement` writes, by root name, and in `locals` the locals
+/// it declares; with `clocked` false, not those written in clocked logic.
+fn written_roots(
+    statement: &Stmt,
+    locals: &mut HashSet<String>,
+    out: &mut Vec<String>,
+    clocked: bool,
+) {
     match statement {
         Stmt::Let(declaration) => {
             locals.insert(declaration.name.text.clone());
@@ -1477,17 +1510,18 @@ fn written_roots(statement: &Stmt, locals: &mut HashSet<String>, out: &mut Vec<S
                 }
             }
         }
+        Stmt::If(chain) if !clocked && chain_has_edge(chain) => {}
         Stmt::If(chain) => {
             let mut link = Some(chain);
             while let Some(current) = link {
                 for inner in &current.then.stmts {
-                    written_roots(inner, locals, out);
+                    written_roots(inner, locals, out, clocked);
                 }
                 link = match current.else_.as_deref() {
                     Some(ElseBranch::If(next)) => Some(next),
                     Some(ElseBranch::Block(block)) => {
                         for inner in &block.stmts {
-                            written_roots(inner, locals, out);
+                            written_roots(inner, locals, out, clocked);
                         }
                         None
                     }
@@ -1498,13 +1532,13 @@ fn written_roots(statement: &Stmt, locals: &mut HashSet<String>, out: &mut Vec<S
         Stmt::Match(m) => {
             for arm in &m.arms {
                 for inner in &arm.body.stmts {
-                    written_roots(inner, locals, out);
+                    written_roots(inner, locals, out, clocked);
                 }
             }
         }
         Stmt::For { body, .. } | Stmt::While { body, .. } => {
             for inner in &body.stmts {
-                written_roots(inner, locals, out);
+                written_roots(inner, locals, out, clocked);
             }
         }
         _ => {}

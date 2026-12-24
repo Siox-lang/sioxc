@@ -7,14 +7,17 @@ import argparse
 from pathlib import Path
 
 
-def read_vcd(path: Path) -> tuple[dict[str, list[tuple[int, str]]], list[int]]:
+def read_vcd(
+    path: Path, declarations: dict[str, tuple[str, int]] | None = None,
+) -> tuple[dict[str, list[tuple[int, str]]], list[int]]:
     text = path.read_text()
     for required in ("$timescale 1fs $end", "$enddefinitions $end"):
         if required not in text:
             raise AssertionError(f"{path}: missing {required}")
 
     scopes: list[str] = []
-    identifiers: dict[str, str] = {}
+    # Names of one signal share its identifier.
+    identifiers: dict[str, list[str]] = {}
     wire_widths: dict[str, int] = {}
     changes: dict[str, list[tuple[int, str]]] = {}
     timestamps: list[int] = []
@@ -26,7 +29,10 @@ def read_vcd(path: Path) -> tuple[dict[str, list[tuple[int, str]]], list[int]]:
             scopes.pop()
         elif line.startswith("$var "):
             fields = line.split()
-            identifiers[fields[3]] = ".".join([*scopes, fields[4]])
+            name = ".".join([*scopes, fields[4]])
+            identifiers.setdefault(fields[3], []).append(name)
+            if declarations is not None:
+                declarations[name] = (fields[1], int(fields[2]))
             if fields[1] == "wire":
                 wire_widths[fields[3]] = int(fields[2])
         elif line.startswith("#"):
@@ -34,18 +40,18 @@ def read_vcd(path: Path) -> tuple[dict[str, list[tuple[int, str]]], list[int]]:
             timestamps.append(now)
         elif line and line[0] in "01xzXZ":
             identifier = line[1:]
-            if identifier in identifiers:
-                changes.setdefault(identifiers[identifier], []).append((now, line[0].lower()))
+            for name in identifiers.get(identifier, []):
+                changes.setdefault(name, []).append((now, line[0].lower()))
         elif line and line[0] in "bBrRsS":
             value, identifier = line[1:].split(maxsplit=1)
             if line[0] in "bB" and identifier in wire_widths:
                 if len(value) > wire_widths[identifier]:
                     raise AssertionError(
-                        f"{identifiers[identifier]}: {len(value)} waveform bits "
+                        f"{identifiers[identifier][0]}: {len(value)} waveform bits "
                         f"exceed the declared width {wire_widths[identifier]}"
                     )
-            if identifier in identifiers:
-                changes.setdefault(identifiers[identifier], []).append((now, value.lower()))
+            for name in identifiers.get(identifier, []):
+                changes.setdefault(name, []).append((now, value.lower()))
 
     if timestamps != sorted(timestamps):
         raise AssertionError(f"{path}: timestamps are not monotonic")
@@ -59,12 +65,139 @@ def values(changes: dict[str, list[tuple[int, str]]], path: str) -> list[str]:
         raise AssertionError(f"missing VCD signal {path}") from error
 
 
-def check_profile(profile: str, changes: dict[str, list[tuple[int, str]]]) -> None:
-    if profile == "concurrent_process_test":
+def check_profile(
+    profile: str, changes: dict[str, list[tuple[int, str]]],
+    declarations: dict[str, tuple[str, int]] | None = None,
+) -> None:
+    if profile == "aggregate_constant_contexts_test":
+        assert declarations is not None, "aggregate constants require VCD declaration metadata"
+        root = "AggregateConstantContexts.dut."
+        expected = {
+            name: (3, [(0, "101"), (1_000_000, "011")])
+            for name in ("source", "result")
+        }
+        expected.update({
+            f"lanes[{index}]": (64, [(0, f"{value:064b}")])
+            for index, value in enumerate((10, 11))
+        })
+        for name, (width, events) in expected.items():
+            path = root + name
+            assert declarations.get(path) == ("wire", width), path
+            assert changes.get(path) == events, path
+    elif profile == "packed_logic_index_test":
+        root = "PackedLogicIndexTest.probe."
+        expected = {
+            "index": [(time * 1_000_000, f"{value:064b}")
+                      for time, value in enumerate((6, 5, 4, 3, 0, 8, 7, 6))],
+            "seen": [(0, "x"), (7_000_000, "z")],
+            "nested": [(0, "x"), (7_000_000, "z")],
+            "wide": [(0, "x")],
+            "dynamic": [(0, "x"), (1_000_000, "z"), (2_000_000, "x"),
+                        (3_000_000, "x"), (4_000_000, "x"), (5_000_000, "0"),
+                        (6_000_000, "1"), (7_000_000, "x"), (7_000_000, "z")],
+            "value.data": [(0, "01xzxx01x"), (7_000_000, "01zxxx01x")],
+            "value.wide": [(0, "01xzxx01x" * 9)],
+        }
+        for name, events in expected.items():
+            assert changes.get(root + name) == events, name
+    elif profile == "length_expr_test":
+        assert changes["LengthExprTest.dut.source"] == [(0, "1001")]
+        assert changes["LengthExprTest.dut.value"] == [(0, "001")]
+    elif profile == "consteval_contexts_test":
+        assert changes["ConstantContexts.dut.source"] == [(0, "low"), (1_000_000, "above")]
+        assert changes["ConstantContexts.dut.constant_choice"] == [(0, f"{13:064b}")]
+        assert changes["ConstantContexts.dut.runtime_choice"] == [
+            (0, f"{13:064b}"), (1_000_000, f"{21:064b}")
+        ]
+        assert changes["ConstantContexts.dut.generated_choice"] == [(0, f"{14:064b}")]
+        assert changes["ConstantContexts.dut.packed_choice"] == [(0, f"{8:08b}")]
+        assert changes["ConstantContexts.dut.wrapped_choice"] == [(0, f"{144:08b}")]
+    elif profile == "enum_phase_values_test":
+        root = "EnumPhaseValues.dut."
+        for name in ("value", "seen"):
+            assert changes[root + name] == [(0, "low"), (1_000_000, "high")], name
+        assert changes[root + "inherited"] == [(0, "high")]
+        assert changes[root + "normalized"] == [(0, "next")]
+        assert changes[root + "code"] == [(0, f"{9:064b}"), (1_000_000, f"{10:064b}")]
+        assert changes[root + "macro_value"] == [(0, "next")]
+        assert changes[root + "macro_code"] == [(0, f"{22:064b}")]
+    elif profile == "enum_owner_alias_test":
+        root = "EnumOwnerAliasTest.dut."
+        assert changes[root + "zero_code"] == [(0, f"{31:064b}")]
+        for name, first, second in (("left_code", 9, 17), ("right_code", 3, 5),
+                                    ("matched_code", 9, 17), ("forwarded_code", 9, 17)):
+            assert changes[root + name] == [(0, f"{first:064b}"),
+                                            (1_000_000, f"{second:064b}")], name
+    elif profile == "enum_constant_values_test":
+        root = "EnumConstantValues.dut."
+        for signal, expected in {
+            "a": [(0, "1"), (1_000_000, "x"), (2_000_000, "z")],
+            "b": [(0, "0"), (1_000_000, "1")],
+            "both": [(0, "0"), (1_000_000, "x")],
+            "either": [(0, "1"), (1_000_000, "x"), (1_000_000, "1")],
+            "inverted": [(0, "0"), (1_000_000, "x")],
+            "shared": [(0, "x"), (2_000_000, "1")],
+        }.items():
+            assert changes[root + signal] == expected, signal
+    elif profile == "generic_layout_values_test":
+        assert changes["GenericLayoutValues.dut.value"] == [
+            (0, "101"), (1_000_000, "011")
+        ]
+    elif profile == "trait_value_arguments_test":
+        assert changes["TraitValueArgumentsTest.dut.result"] == [
+            (0, f"{42:064b}"), (1_000_000, f"{47:064b}")
+        ]
+    elif profile == "range_hook_identity_test":
+        root = "RangeRoles.dut."
+        for signal, initial, updated in [("canonical", 15, 19), ("explicit", 107, 113)]:
+            assert changes[root + signal] == [
+                (0, f"{initial:064b}"), (1_000_000, f"{updated:064b}")
+            ]
+    elif profile == "bool_literal_identity_test":
+        root = "BoolLiterals.dut."
+        assert values(changes, root + "yes") == ["true"]
+        assert values(changes, root + "no") == ["false"]
+        assert changes[root + "enabled"] == [(0, "true"), (2_000_000, "false")]
+        assert changes[root + "selected"] == [
+            (0, f"{13:064b}"), (2_000_000, f"{29:064b}")
+        ]
+    elif profile in ("entity_aliases_test", "entity_alias_connections_test"):
+        root, expected = (
+            ("AliasTest", (7, 7, 7)) if profile == "entity_aliases_test"
+            else ("AliasOrder", (17, 17, 17))
+        )
+        for instance, value in zip(("direct", "group[0]", "group[1]"), expected):
+            path = f"{root}.{instance}.value"
+            assert values(changes, path)[-1] == f"{value:064b}", path
+    elif profile == "generic_entity_aliases_test":
+        root = "GenericAliases."
+        for instance, value in (("direct", 9), ("group[0]", 10), ("group[1]", 10), ("selected", 11)):
+            path = root + instance + ".count"
+            assert values(changes, path)[-1] == f"{value:064b}", path
+        for instance, value in (("group[0]", 11), ("group[1]", 22), ("selected", 31)):
+            path = root + instance + ".value"
+            assert values(changes, path)[-1] == f"{value:064b}", path
+        assert float(values(changes, root + "direct.value")[-1]) == 2.5
+    elif profile == "generic_data_aliases_test":
+        assert values(changes, "AliasData.wire.value")[-1] == f"{6:09b}"
+        assert values(changes, "AliasData.wide.value")[-1] == f"{11:010b}"
+    elif profile == "concurrent_process_test":
         for signal, when in [("a", 2_000_000), ("b", 1_000_000)]:
             expected = [(0, "0"), (when, "1")]
             assert changes[f"ConcurrentProcessTest.dut.{signal}"] == expected
             assert changes[f"ConcurrentProcessTest.dut.seen_{signal}"] == expected
+    elif profile == "metavalue_state_test":
+        root = "MetavalueStateTest.dut."
+        assert changes[root + "comb"] == [(0, "x000"), (3_000_000, "0000")]
+        assert values(changes, root + "concurrent") == ["x000"]
+        assert changes[root + "reg"] == [
+            (0, "0000"), (1_000_000, "x000"), (4_000_000, "0000")
+        ]
+        assert values(changes, root + "narrowed") == ["xxxx"]
+    elif profile == "packed_partial_write_test":
+        root = "PackedPartialWriteTest.comb."
+        assert values(changes, root + "q") == ["00001010"]
+        assert values(changes, root + "neutral") == ["zzzz1z1z"]
     elif profile == "basic_mux":
         assert changes["BasicMuxTest.dut.y"] == [
             (time, f"{value:08b}") for time, value in
@@ -299,9 +432,10 @@ def main() -> None:
     parser.add_argument("vcd", type=Path)
     parser.add_argument("--profile")
     args = parser.parse_args()
-    changes, _ = read_vcd(args.vcd)
+    declarations: dict[str, tuple[str, int]] = {}
+    changes, _ = read_vcd(args.vcd, declarations)
     if args.profile:
-        check_profile(args.profile, changes)
+        check_profile(args.profile, changes, declarations)
 
 
 if __name__ == "__main__":

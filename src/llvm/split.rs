@@ -47,10 +47,12 @@ const MIN_PARTITION_INSTRUCTIONS: usize = 2_000;
 /// function is most of it gains too little from compiling the rest beside it.
 const MIN_SPEEDUP: f64 = 1.25;
 
-/// rustc's default `-C codegen-units` ceiling.
-const MAX_DEFAULT_UNITS: usize = 16;
+/// Most units by default. Code generation is what runs in parallel, and past
+/// four its share of a compile is gone: 400 distinct entities took 25.0 s on
+/// one, 20.7 s on four and 20.6 s on eight, each unit holding the module.
+const MAX_DEFAULT_UNITS: usize = 4;
 
-/// The default number of codegen units: the host's threads, at most 16.
+/// The default number of codegen units: the host's threads, at most 4.
 pub fn default_codegen_units() -> usize {
     std::thread::available_parallelism()
         .map_or(1, |threads| threads.get())

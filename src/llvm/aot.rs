@@ -16,7 +16,6 @@ use inkwell::OptimizationLevel;
 use siox::diag::SourceMap;
 use siox::ir::Design;
 
-use super::emit::build_module;
 use super::split;
 pub use super::split::default_codegen_units;
 
@@ -85,7 +84,18 @@ fn target_machine(level: OptimizationLevel) -> Result<TargetMachine, String> {
 /// Emit `design` as a native object file at `path` (`.o`). The object exports
 /// `sx_reset`/`sx_set`/`sx_read`/`sx_settle`.
 pub fn emit_object(design: &Design, path: &Path) -> Result<(), String> {
-    emit_object_module(design, None, path, false)
+    emit_object_module(design, None, None, path, false, false)
+}
+
+/// [`emit_object`] for a compiled source: process code with no native
+/// lowering is an error at its location in `sources`. The object is the one
+/// [`emit_object`] writes; no source text reaches it.
+pub fn emit_object_checked(
+    design: &Design,
+    sources: &SourceMap,
+    path: &Path,
+) -> Result<(), String> {
+    emit_object_module(design, Some(sources), None, path, false, false)
 }
 
 /// Emit an object with the source locations needed by its fixed runtime.
@@ -94,7 +104,7 @@ pub fn emit_object_with_sources(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), path, false)
+    emit_object_module(design, Some(sources), Some(sources), path, false, false)
 }
 
 /// Emit source DWARF directly from Process IR, without LLVM optimization.
@@ -103,11 +113,25 @@ pub fn emit_object_with_debug(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), path, true)
+    emit_object_module(design, Some(sources), Some(sources), path, true, false)
 }
 
-/// Emit the design as one or more objects in `directory`, for a native link
-/// that takes them all. Without `debug`, the module is optimized whole and
+/// The optimized machine code an object of `design` would hold, as
+/// assembly text: what a process costs once LLVM is done with it.
+pub fn emit_assembly(design: &Design) -> Result<String, String> {
+    let tm = target_machine(OptimizationLevel::Default)?;
+    let ctx = Context::create();
+    let module = super::emit::build_module(&ctx, design)?;
+    super::emit::optimize_module(&module, &tm)?;
+    let buffer = tm
+        .write_to_memory_buffer(&module, FileType::Assembly)
+        .map_err(|e| format!("assembly emission failed: {e}"))?;
+    Ok(String::from_utf8_lossy(buffer.as_slice()).into_owned())
+}
+
+/// Emit a `--test` executable's design as one or more objects in `directory`,
+/// for a native link that takes them all: the module without the object ABI
+/// that only C harnesses call (see `build_module_guarded`). Without `debug`, the module is optimized whole and
 /// then compiled as up to `units` function partitions in parallel, one
 /// object each (rustc's `-C codegen-units`; see `split`). With `debug`, one
 /// unoptimized object carries the source DWARF.
@@ -120,12 +144,13 @@ pub fn emit_link_objects(
 ) -> Result<Vec<PathBuf>, String> {
     let single = directory.join("design.o");
     if debug {
-        emit_object_module(design, Some(sources), &single, true)?;
+        emit_object_module(design, Some(sources), Some(sources), &single, true, true)?;
         return Ok(vec![single]);
     }
     let tm = target_machine(OptimizationLevel::Default)?;
     let ctx = Context::create();
-    let module = super::emit::build_module_with_debug(&ctx, design, Some(sources), false)?;
+    let module =
+        super::emit::build_module_guarded(&ctx, design, Some(sources), Some(sources), false, true)?;
     super::emit::optimize_module(&module, &tm)?;
     match split::plan(&module, units) {
         Some(plan) => {
@@ -143,9 +168,11 @@ pub fn emit_link_objects(
 
 fn emit_object_module(
     design: &Design,
+    guard: Option<&SourceMap>,
     sources: Option<&SourceMap>,
     path: &Path,
     debug: bool,
+    test_executable: bool,
 ) -> Result<(), String> {
     let tm = target_machine(if debug {
         OptimizationLevel::None
@@ -153,10 +180,8 @@ fn emit_object_module(
         OptimizationLevel::Default
     })?;
     let ctx = Context::create();
-    let module = match sources {
-        Some(sources) => super::emit::build_module_with_debug(&ctx, design, Some(sources), debug)?,
-        None => build_module(&ctx, design)?,
-    };
+    let module =
+        super::emit::build_module_guarded(&ctx, design, guard, sources, debug, test_executable)?;
     if debug {
         module.set_triple(&tm.get_triple());
         module.set_data_layout(&tm.get_target_data().get_data_layout());
@@ -173,13 +198,13 @@ mod tests {
     use siox::diag::{FileId, Span};
     use siox::elab::InstanceId;
     use siox::ir::{
-        BinOp, Driver, Expr, LayoutDirection, LayoutField, LayoutKind, LookupTable, LookupTableId,
-        ProcessActivation, ProcessAggregateField, ProcessAssignment, ProcessBinaryOp, ProcessBlock,
-        ProcessBlockId, ProcessCfg, ProcessId, ProcessInstruction, ProcessIr, ProcessLocal,
-        ProcessLocalId, ProcessNumber, ProcessRegion, ProcessSensitivity, ProcessSignalState,
-        ProcessStorage, ProcessStorageBinding, ProcessStorageId, ProcessSuspendOp,
-        ProcessTerminator, ProcessTest, ProcessValue, ProcessValueId, ProcessValueKind,
-        ScalarDomain, Signal, SignalId, SourceLayout,
+        LayoutDirection, LayoutField, LayoutKind, LookupTable, LookupTableId, ProcessActivation,
+        ProcessAggregateField, ProcessAssignment, ProcessBinaryOp, ProcessBlock, ProcessBlockId,
+        ProcessCfg, ProcessId, ProcessInstruction, ProcessIr, ProcessLocal, ProcessLocalId,
+        ProcessNumber, ProcessRegion, ProcessSensitivity, ProcessSignalState, ProcessStorage,
+        ProcessStorageBinding, ProcessStorageId, ProcessSuspendOp, ProcessTerminator, ProcessTest,
+        ProcessValue, ProcessValueId, ProcessValueKind, ScalarDomain, Signal, SignalId,
+        SourceLayout,
     };
     use siox::resolve::DefId;
     use std::process::Command;
@@ -198,6 +223,62 @@ mod tests {
             init: vec![0],
             enum_type: None,
         }
+    }
+
+    /// `ir` with a process that keeps signal 2 the sum of signals 0 and 1.
+    fn with_adder(mut ir: ProcessIr, width: u32) -> ProcessIr {
+        let span = siox::diag::Span::new(siox::diag::FileId(0), 0..0);
+        let mut value = |kind| {
+            ir.values.push(ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(width),
+                kind,
+            });
+            ProcessValueId(ir.values.len() as u32 - 1)
+        };
+        let [left, right, target] = [0, 1, 2].map(|signal| {
+            value(ProcessValueKind::Signal {
+                signals: vec![SignalId(signal)],
+                state: ProcessSignalState::Current,
+            })
+        });
+        let sum = value(ProcessValueKind::Binary {
+            operation: ProcessBinaryOp::Add,
+            left,
+            right,
+        });
+        ir.processes.push(ProcessCfg {
+            id: ProcessId(ir.processes.len() as u32),
+            root: InstanceId(0),
+            owner: InstanceId(0),
+            label: Some("adder".into()),
+            span,
+            activation: ProcessActivation::Reactive {
+                sensitivity: [0, 1]
+                    .map(|signal| ProcessSensitivity::Signal(SignalId(signal)))
+                    .to_vec(),
+            },
+            region: ProcessRegion::Procedural,
+            entry: ProcessBlockId(0),
+            inline_calls: Vec::new(),
+            locals: vec![],
+            blocks: vec![ProcessBlock {
+                id: ProcessBlockId(0),
+                instructions: vec![ProcessInstruction::Assign {
+                    semantics: ProcessAssignment::StagedSignal,
+                    driver_context: None,
+                    target,
+                    value: sum,
+                    span,
+                }],
+                terminator: ProcessTerminator::Return {
+                    value: None,
+                    span: None,
+                },
+            }],
+        });
+        ir
     }
 
     /// Emit an adder to a native object, link a C `main` that drives it, and
@@ -383,41 +464,12 @@ mod tests {
         };
         let design = Design {
             signals: vec![sig("E.a", 8), sig("E.b", 8), sig("E.y", 8)],
-            drivers: vec![Driver {
-                span: None,
-                ctx: 0,
-                target: SignalId(2),
-                cond: None,
-                expr: Expr::Binary {
-                    op: BinOp::Add,
-                    lhs: Box::new(Expr::Current(SignalId(0))),
-                    rhs: Box::new(Expr::Current(SignalId(1))),
-                },
-                meta: None,
-            }],
-            event_blocks: vec![],
-            process_ir,
-            process_labels: Default::default(),
-            procedural_items: Vec::new(),
-            parametric: false,
-            resolved_process_labels: Default::default(),
-            enum_syms: Default::default(),
-            enum_bases: Default::default(),
-            new_defaults: Default::default(),
-            logic_encodings: Default::default(),
+            process_ir: with_adder(process_ir, 8),
             lookup_tables: vec![LookupTable {
                 element_width: 4,
                 values: vec![7, 9],
             }],
-            base_dir: Default::default(),
-            meta_of: Default::default(),
-            metavalue_temps: Default::default(),
-            testbench_nets: Default::default(),
-            array_element_enums: Default::default(),
-            array_element_of_family: Default::default(),
-            source_layouts: Default::default(),
-            type_layouts: Default::default(),
-            arithmetic_sites: Default::default(),
+            ..Design::default()
         };
 
         let dir = std::env::temp_dir().join(format!("siox_aot_{}", std::process::id()));
@@ -704,7 +756,13 @@ signed main(void) {
 extern void sx_reset(void);
 extern unsigned long long sx_read_word(unsigned, unsigned);
 extern unsigned char sx_process_commit(void);
-extern unsigned char sx_process_changed(unsigned);
+extern unsigned sx_process_change_count;
+extern unsigned sx_process_changes[];
+static int changed(unsigned source) {
+    for (unsigned i = 0; i < sx_process_change_count; i++)
+        if (sx_process_changes[i] == source) return 1;
+    return 0;
+}
 typedef unsigned char (*sx_process_entry)(unsigned resume_block);
 extern sx_process_entry const sx_process_entries[];
 extern const unsigned sx_process_initial_blocks[];
@@ -712,11 +770,11 @@ signed main(void) {
     sx_reset();
     if (sx_process_entries[0](sx_process_initial_blocks[0]) != 0) return 1;
     if (sx_read_word(0, 0) != 0 || sx_read_word(0, 1) != 0) return 2;
-    if (sx_process_commit() != 1 || sx_process_changed(0) != 1 || sx_process_changed(99) != 0) return 3;
+    if (sx_process_commit() != 1 || !changed(0) || changed(99)) return 3;
     if (sx_read_word(0, 0) != 0x0123456789abcdefULL || sx_read_word(0, 1) != 1) return 4;
     if (sx_process_entries[1](sx_process_initial_blocks[1]) != 2) return 5;
     if (sx_process_entries[0](sx_process_initial_blocks[0]) != 0) return 6;
-    if (sx_process_commit() != 0 || sx_process_changed(0) != 0) return 7;
+    if (sx_process_commit() != 0 || changed(0)) return 7;
     if (sx_process_entries[1](sx_process_initial_blocks[1]) != 3) return 8;
     if (sx_process_entries[2](sx_process_initial_blocks[2]) != 255) return 9;
     if (sx_process_commit() != 0) return 10;
@@ -764,9 +822,14 @@ signed main(void) {
             span,
             kind: LayoutKind::Packed {
                 width: 8,
+                field: 1,
                 family: "unsigned".into(),
+                owner: None,
+                signed: false,
                 range: None,
                 element_enum: None,
+                element: None,
+                element_owner: None,
             },
         };
         let values = vec![
@@ -829,6 +892,17 @@ signed main(void) {
                     right: ProcessValueId(6),
                 },
             },
+            // An `input::event` reader: only a storage something observes
+            // keeps the snapshot its changed flag is computed from.
+            ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::StorageState {
+                    storage: ProcessStorageId(0),
+                    state: ProcessSignalState::Event,
+                },
+            },
         ];
         let process_ir = ProcessIr {
             functions: Vec::new(),
@@ -866,6 +940,7 @@ signed main(void) {
                     scope: None,
                     ty: None,
                     layout: Some(packed()),
+                    known: false,
                 }],
                 blocks: vec![
                     ProcessBlock {
@@ -931,8 +1006,13 @@ signed main(void) {
 extern void sx_reset(void);
 extern unsigned long long sx_read(unsigned);
 extern unsigned char sx_process_commit(void);
-extern unsigned char sx_process_changed(unsigned);
-extern unsigned char sx_process_storage_changed(unsigned);
+extern unsigned sx_process_change_count;
+extern unsigned sx_process_changes[];
+static int changed(unsigned source) {
+    for (unsigned i = 0; i < sx_process_change_count; i++)
+        if (sx_process_changes[i] == source) return 1;
+    return 0;
+}
 typedef unsigned char (*sx_process_entry)(unsigned resume_block);
 extern sx_process_entry const sx_process_entries[];
 extern const unsigned sx_process_initial_blocks[];
@@ -940,15 +1020,14 @@ signed main(void) {
     sx_reset();
     if (sx_read(0) != 0) return 1;
     if (sx_process_commit() != 1 || sx_read(0) != 3) return 2;
-    if (sx_process_changed(0) != 1 || sx_process_storage_changed(0) != 0 ||
-        sx_process_storage_changed(99) != 0) return 3;
+    if (!changed(0) || changed(1)) return 3;
 
     if (sx_process_entries[0](sx_process_initial_blocks[0]) != 2) return 4;
     if (sx_read(0) != 3) return 5;
     if (sx_process_commit() != 1 || sx_read(0) != 6) return 6;
-    if (sx_process_changed(0) != 1 || sx_process_storage_changed(0) != 1) return 7;
+    if (!changed(0) || !changed(1)) return 7;
     if (sx_process_commit() != 0) return 8;
-    if (sx_process_changed(0) != 0 || sx_process_storage_changed(0) != 0) return 9;
+    if (changed(0) || changed(1)) return 9;
 
     sx_reset();
     if (sx_process_commit() != 1 || sx_read(0) != 3) return 10;
@@ -1000,6 +1079,7 @@ signed main(void) {
                 width: 8,
                 domain: ScalarDomain::Bits,
                 nominal: None,
+                owner: None,
                 value_range: None,
             },
         };
@@ -1008,6 +1088,8 @@ signed main(void) {
             kind: LayoutKind::Struct {
                 name: "Pair".into(),
                 view: None,
+                owner: None,
+                overlay: false,
                 fields: vec![
                     LayoutField {
                         name: "a".into(),
@@ -1027,6 +1109,8 @@ signed main(void) {
             kind: LayoutKind::Struct {
                 name: "Envelope".into(),
                 view: None,
+                owner: None,
+                overlay: false,
                 fields: vec![
                     LayoutField {
                         name: "pad".into(),
@@ -1041,7 +1125,7 @@ signed main(void) {
                 ],
             },
         };
-        let pair_ty = siox::types::Ty::Named(siox::resolve::DefId(41), Vec::new());
+        let pair_ty = siox::types::Ty::named(siox::resolve::DefId(41));
         let number = |value| ProcessValue {
             span,
             ty: None,
@@ -1207,6 +1291,7 @@ signed main(void) {
                     scope: None,
                     ty: Some(pair_ty),
                     layout: Some(pair.clone()),
+                    known: false,
                 }],
                 blocks: vec![ProcessBlock {
                     id: ProcessBlockId(0),
@@ -1361,9 +1446,14 @@ signed main(void) {
             span,
             kind: LayoutKind::Packed {
                 width: 8,
+                field: 1,
                 family: "unsigned".into(),
+                owner: None,
+                signed: false,
                 range: None,
                 element_enum: None,
+                element: None,
+                element_owner: None,
             },
         };
         let number = |width, value| ProcessValue {
@@ -1459,6 +1549,7 @@ signed main(void) {
                     scope: None,
                     ty: None,
                     layout: Some(byte()),
+                    known: false,
                 }],
                 blocks: vec![ProcessBlock {
                     id: ProcessBlockId(0),
@@ -1604,6 +1695,7 @@ signed main(void) {
                     left: 0,
                     right: 3,
                     span: checked_site,
+                    value: false,
                 },
             },
             ProcessValue {
@@ -1804,38 +1896,8 @@ signed main(void) {
 
         let design = Design {
             signals: vec![sig("E.a", 512), sig("E.b", 512), sig("E.y", 512)],
-            drivers: vec![Driver {
-                span: None,
-                ctx: 0,
-                target: SignalId(2),
-                cond: None,
-                expr: Expr::Binary {
-                    op: BinOp::Add,
-                    lhs: Box::new(Expr::Current(SignalId(0))),
-                    rhs: Box::new(Expr::Current(SignalId(1))),
-                },
-                meta: None,
-            }],
-            event_blocks: vec![],
-            process_ir: Default::default(),
-            process_labels: Default::default(),
-            procedural_items: Vec::new(),
-            parametric: false,
-            resolved_process_labels: Default::default(),
-            enum_syms: Default::default(),
-            enum_bases: Default::default(),
-            new_defaults: Default::default(),
-            logic_encodings: Default::default(),
-            lookup_tables: Default::default(),
-            base_dir: Default::default(),
-            meta_of: Default::default(),
-            metavalue_temps: Default::default(),
-            testbench_nets: Default::default(),
-            array_element_enums: Default::default(),
-            array_element_of_family: Default::default(),
-            source_layouts: Default::default(),
-            type_layouts: Default::default(),
-            arithmetic_sites: Default::default(),
+            process_ir: with_adder(ProcessIr::default(), 512),
+            ..Design::default()
         };
 
         let dir = std::env::temp_dir().join(format!("siox_aot_wide_{}", std::process::id()));

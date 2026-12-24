@@ -3,10 +3,145 @@
 
 use super::*;
 
+/// What a waveform shows under one name: a signal, or an element of one, by its
+/// lowest bit and its width.
+pub(super) type WaveItem = (usize, Option<(u32, u32)>);
+
 #[derive(Default)]
 pub(super) struct WaveScope {
     pub(super) children: BTreeMap<String, WaveScope>,
-    pub(super) signals: Vec<(usize, String)>,
+    pub(super) signals: Vec<(WaveItem, String)>,
+}
+
+/// An element a waveform shows: its label, its lowest bit and its width.
+type WaveElement = (i64, (u32, u32));
+
+/// The enum and the elements of an array that keeps them in one signal. A
+/// waveform shows each as a signal of its own.
+fn wave_elements<'d>(
+    design: &'d Design,
+    signal: &siox::ir::Signal,
+) -> Option<(&'d str, Vec<WaveElement>)> {
+    enum_elements(design, design.source_layouts.get(&signal.path)?)
+}
+
+/// The same of an array with this layout, from the array's lowest bit.
+fn enum_elements<'d>(
+    design: &Design,
+    layout: &'d SourceLayout,
+) -> Option<(&'d str, Vec<WaveElement>)> {
+    let LayoutKind::Packed {
+        width,
+        field,
+        family,
+        range: Some(range),
+        element_enum: Some(name),
+        ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    if !family.is_empty() || !design.enum_syms.contains_key(name) {
+        return None;
+    }
+    let elements = (0..width / field).rev().map(|position| {
+        let (_, low) = siox::ir::ElementSpan::one(position, *field).bits();
+        (range.label_of_bit(position), (low, *field))
+    });
+    Some((name, elements.collect()))
+}
+
+/// A leaf of an element of an array of vectors or structs, as a waveform
+/// shows it: its name after the signal's, its lowest bit and its width, the
+/// lowest bit of its codes where it holds metavalues, and the enum of its
+/// elements or, of a leaf that is one value, its own.
+struct WaveLeaf {
+    name: String,
+    bits: (u32, u32),
+    codes: Option<u32>,
+    element_enum: Option<String>,
+    enum_type: Option<String>,
+    real: bool,
+}
+
+/// The leaves of every element of an array of vectors or structs, the first
+/// label first. A waveform shows each as a signal of its own.
+fn wave_composite(design: &Design, signal: &siox::ir::Signal) -> Option<Vec<WaveLeaf>> {
+    let layout = design.source_layouts.get(&signal.path)?;
+    let mut out = Vec::new();
+    wave_composite_leaves(design, layout, "", 0, &mut out)?;
+    Some(out)
+}
+
+/// The leaves of every element of the packed `layout`, whose lowest bit is
+/// at `low`, named after `prefix`. An array of vectors or structs in a field
+/// of an element shows its own elements, each with its codes, as it did
+/// before the array was stored in that field.
+fn wave_composite_leaves(
+    design: &Design,
+    layout: &SourceLayout,
+    prefix: &str,
+    low: u32,
+    out: &mut Vec<WaveLeaf>,
+) -> Option<()> {
+    let (element, field) = composite_element(layout)?;
+    let LayoutKind::Packed {
+        width,
+        range: Some(range),
+        ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    let leaves = element_leaves(design, element);
+    for position in (0..width / field).rev() {
+        let (_, lowest) = ElementSpan::one(position, field).bits();
+        let name = format!("{prefix}[{}]", range.label_of_bit(position));
+        for leaf in &leaves {
+            let at = low + lowest + leaf.offset;
+            let name = format!("{name}{}", leaf.path);
+            if wave_composite_leaves(design, &leaf.layout, &name, at, out).is_some() {
+                continue;
+            }
+            if let Some((enum_type, elements)) = enum_elements(design, &leaf.layout) {
+                out.extend(elements.into_iter().map(|(label, (low, width))| WaveLeaf {
+                    name: format!("{name}[{label}]"),
+                    bits: (at + low, width),
+                    codes: None,
+                    element_enum: None,
+                    enum_type: Some(enum_type.to_owned()),
+                    real: false,
+                }));
+                continue;
+            }
+            let (mut element_enum, mut enum_type, mut real) = (None, None, false);
+            match &leaf.layout.kind {
+                LayoutKind::Packed {
+                    element_enum: name, ..
+                } => element_enum = name.clone(),
+                LayoutKind::Scalar {
+                    domain: ScalarDomain::Enum(name),
+                    ..
+                } => {
+                    enum_type = Some(name.clone());
+                }
+                LayoutKind::Scalar {
+                    domain: ScalarDomain::Real,
+                    ..
+                } => real = true,
+                _ => {}
+            }
+            out.push(WaveLeaf {
+                name,
+                bits: (at, leaf.value),
+                codes: leaf.codes.then_some(at + leaf.value),
+                element_enum,
+                enum_type,
+                real,
+            });
+        }
+    }
+    Some(())
 }
 
 /// Translate a std-defined logic encoding to the four VCD states. Weak values
@@ -38,30 +173,39 @@ pub(super) fn wave_logic_symbols_for_type(
     Some(values)
 }
 
-pub(super) fn wave_logic_symbols(
-    design: &Design,
-    signal: &siox::ir::Signal,
-) -> Option<Vec<(u64, String)>> {
-    wave_logic_symbols_for_type(design, signal.enum_type.as_deref()?)
+/// The leaves of arrays of vectors or structs, by the item each is.
+type WaveLeaves = HashMap<WaveItem, WaveLeaf>;
+
+/// The enum whose variants a waveform item takes.
+fn wave_enum<'d>(design: &'d Design, leaves: &'d WaveLeaves, item: WaveItem) -> Option<&'d str> {
+    if let Some(leaf) = leaves.get(&item) {
+        return leaf.enum_type.as_deref();
+    }
+    let (id, field) = item;
+    let signal = &design.signals[id];
+    match field {
+        Some(_) => wave_elements(design, signal).map(|(name, _)| name),
+        None => signal.enum_type.as_deref(),
+    }
 }
 
-pub(super) fn emit_wave_scope_header(
+fn emit_wave_scope_header(
     out: &mut String,
     name: &str,
     scope: &WaveScope,
     design: &Design,
+    shown: &HashMap<WaveItem, WaveItem>,
+    leaves: &WaveLeaves,
 ) {
     out.push_str(&format!("$scope module {name} $end\n"));
-    for &(id, ref signal_name) in &scope.signals {
+    for &((id, field), ref signal_name) in &scope.signals {
         let signal = &design.signals[id];
-        let logic = wave_logic_symbols(design, signal).is_some();
-        let kind = if signal.real {
+        let name = wave_enum(design, leaves, (id, field));
+        let logic = name.is_some_and(|name| wave_logic_symbols_for_type(design, name).is_some());
+        let real = signal.real || leaves.get(&(id, field)).is_some_and(|leaf| leaf.real);
+        let kind = if real {
             "real"
-        } else if signal
-            .enum_type
-            .as_ref()
-            .is_some_and(|name| !logic && design.enum_syms.contains_key(name))
-        {
+        } else if name.is_some_and(|name| !logic && design.enum_syms.contains_key(name)) {
             "string"
         } else {
             "wire"
@@ -69,12 +213,17 @@ pub(super) fn emit_wave_scope_header(
         let width = if kind == "string" || logic {
             1
         } else {
-            signal.width.max(1)
+            field.map_or(signal.width, |(_, width)| width).max(1)
         };
-        out.push_str(&format!("$var {kind} {width} v{id} {signal_name} $end\n"));
+        // Names of one signal share its identifier, as a VCD allows.
+        let (id, field) = shown.get(&(id, field)).copied().unwrap_or((id, field));
+        let field = field.map_or(String::new(), |(low, _)| format!("_{low}"));
+        out.push_str(&format!(
+            "$var {kind} {width} v{id}{field} {signal_name} $end\n"
+        ));
     }
     for (child_name, child) in &scope.children {
-        emit_wave_scope_header(out, child_name, child, design);
+        emit_wave_scope_header(out, child_name, child, design, shown, leaves);
     }
     out.push_str("$upscope $end\n");
 }
@@ -84,7 +233,7 @@ pub(super) fn collect_wave_scopes(
     parent: Option<u32>,
     names: &mut Vec<String>,
     parents: &mut Vec<u32>,
-    signal_scopes: &mut HashMap<usize, (u32, String)>,
+    signal_scopes: &mut HashMap<WaveItem, (u32, String)>,
 ) {
     for (name, child) in &scope.children {
         let id = u32::try_from(names.len()).expect("waveform scope count exceeds its ABI index");
@@ -100,31 +249,65 @@ pub(super) fn collect_wave_scopes(
 /// Emit the design-independent waveform ABI as immutable object data.
 ///
 /// Kinds are `0 = bits`, `1 = real`, `2 = symbolic enum`, `3 = scalar Logic`,
-/// and `4 = packed Logic with a discriminant companion plane`. Symbol ranges
+/// and `4 = packed Logic with a discriminant companion plane`. A companion
+/// field other than `u32::MAX` is the lowest bit of an element's codes in its
+/// companion, which is then the element's own signal. Symbol ranges
 /// map either enum discriminants to names or Logic discriminants to one VCD
-/// character. Companion and temporary metavalue planes are deliberately not
-/// visible as independent waveform signals.
+/// character. A field other than `u32::MAX` is the lowest bit of the element
+/// of a signal an entry stands for, and the entry's width is the element's.
+/// An entry's identifier is the number of the signal it names; its value is
+/// that of the signal in `ids`, which another entry may show already: then its
+/// alias is that entry, and else itself.
+/// Companion and temporary metavalue planes, and what a procedural process
+/// contributes to a resolved signal, are deliberately not visible as
+/// independent waveform signals.
 pub(super) fn emit_wave_metadata<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
 ) {
-    let hidden = design
-        .meta_of
-        .values()
-        .chain(design.metavalue_temps.iter())
-        .copied()
-        .collect::<std::collections::HashSet<_>>();
+    let hidden =
+        design
+            .meta_of
+            .values()
+            .chain(design.metavalue_temps.iter())
+            .chain((design.procedural_items.iter()).flat_map(|item| {
+                (item.contributions.iter()).map(|(_, contribution)| &contribution.0)
+            }))
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+    let mut composite = WaveLeaves::new();
     let visible = design
         .signals
         .iter()
         .enumerate()
         .filter(|(id, _)| !hidden.contains(&(*id as u32)))
+        .flat_map(|(id, signal)| {
+            if let Some(leaves) = wave_composite(design, signal) {
+                return (leaves.into_iter())
+                    .map(|leaf| {
+                        let path = format!("{}{}", signal.path, leaf.name);
+                        let item = (id, Some(leaf.bits));
+                        composite.insert(item, leaf);
+                        (item, signal, path)
+                    })
+                    .collect();
+            }
+            match wave_elements(design, signal) {
+                None => vec![((id, None), signal, signal.path.clone())],
+                Some((_, elements)) => (elements.into_iter())
+                    .map(|(label, bits)| {
+                        let path = format!("{}[{label}]", signal.path);
+                        ((id, Some(bits)), signal, path)
+                    })
+                    .collect(),
+            }
+        })
         .collect::<Vec<_>>();
 
     let mut root = WaveScope::default();
-    for &(id, signal) in &visible {
-        let mut parts = signal.path.split('.').collect::<Vec<_>>();
+    for (item, _, path) in &visible {
+        let mut parts = path.split('.').collect::<Vec<_>>();
         let signal_name = parts.pop().unwrap_or("signal").to_string();
         if parts.is_empty() {
             parts.push("top");
@@ -133,12 +316,24 @@ pub(super) fn emit_wave_metadata<'ctx>(
         for part in parts {
             scope = scope.children.entry(part.to_string()).or_default();
         }
-        scope.signals.push((id, signal_name));
+        scope.signals.push((*item, signal_name));
+    }
+    // The entry that shows each other one's signal, the same way.
+    let mut first = HashMap::new();
+    let mut shown = HashMap::new();
+    let mut aliases = Vec::with_capacity(visible.len());
+    for (index, &(item, ..)) in (0u32..).zip(&visible) {
+        let stored = design.stored(siox::ir::SignalId(item.0 as u32));
+        let codes = composite.get(&item).and_then(|leaf| leaf.codes);
+        let key = (stored.0, item.1, codes, wave_enum(design, &composite, item));
+        let &mut (at, entry) = first.entry(key).or_insert((index, item));
+        aliases.push(at);
+        shown.insert(item, entry);
     }
     let mut header =
         String::from("$version siox native test executable $end\n$timescale 1fs $end\n");
     for (name, scope) in &root.children {
-        emit_wave_scope_header(&mut header, name, scope, design);
+        emit_wave_scope_header(&mut header, name, scope, design, &shown, &composite);
     }
     header.push_str("$enddefinitions $end\n");
 
@@ -155,49 +350,62 @@ pub(super) fn emit_wave_metadata<'ctx>(
 
     let mut ids = Vec::with_capacity(visible.len());
     let mut widths = Vec::with_capacity(visible.len());
+    let mut fields = Vec::with_capacity(visible.len());
     let mut kinds = Vec::with_capacity(visible.len());
     let mut companions = Vec::with_capacity(visible.len());
+    let mut companion_fields = Vec::with_capacity(visible.len());
     let mut signal_scopes = Vec::with_capacity(visible.len());
     let mut signal_names = Vec::with_capacity(visible.len());
     let mut symbol_offsets = Vec::with_capacity(visible.len() + 1);
     let mut symbol_values = Vec::new();
     let mut symbol_texts = Vec::new();
-    for &(id, signal) in &visible {
-        ids.push(id as u32);
-        widths.push(signal.width.max(1));
-        let (scope, name) = signal_scope_map
-            .get(&id)
+    for &(item, signal, _) in &visible {
+        let (id, field) = item;
+        // One connected to another signal has its value there.
+        let stored = design.stored(siox::ir::SignalId(id as u32)).0;
+        ids.push(stored);
+        widths.push(field.map_or(signal.width.max(1), |(_, width)| width));
+        fields.push(field.map_or(u32::MAX, |(low, _)| low));
+        let (scope, label) = signal_scope_map
+            .get(&item)
             .expect("visible waveform signal belongs to a scope");
         signal_scopes.push(*scope);
-        signal_names.push(name.clone());
+        signal_names.push(label.clone());
         // Scalar logic retains its full discriminant in the value frame.
         // An incidental IR companion cannot change its waveform shape or
         // cause extra change events; only packed values consume that plane.
-        let scalar_symbols = wave_logic_symbols(design, signal);
-        let companion = design
-            .meta_of
-            .get(&(id as u32))
-            .copied()
-            .filter(|_| scalar_symbols.is_none());
+        let name = wave_enum(design, &composite, item);
+        let scalar_symbols = name.and_then(|name| wave_logic_symbols_for_type(design, name));
+        // A vector element of an array of them keeps its codes beside its
+        // value plane, in the same signal.
+        let leaf = composite.get(&item);
+        let codes = leaf.and_then(|leaf| leaf.codes);
+        let companion = match leaf {
+            Some(_) => codes.map(|_| stored),
+            None => design
+                .meta_of
+                .get(&stored)
+                .copied()
+                .filter(|_| scalar_symbols.is_none()),
+        };
         companions.push(companion.unwrap_or(u32::MAX));
+        companion_fields.push(codes.unwrap_or(u32::MAX));
         symbol_offsets.push(symbol_values.len() as u32);
 
-        let (kind, symbols) = if signal.real {
+        let (kind, symbols) = if signal.real || leaf.is_some_and(|leaf| leaf.real) {
             (1, Vec::new())
         } else if let Some(symbols) = scalar_symbols {
             (3, symbols)
         } else if companion.is_some() {
-            let symbols = design
-                .array_element_enums
-                .get(&(id as u32))
+            let element = match leaf {
+                Some(leaf) => leaf.element_enum.as_ref(),
+                None => design.array_element_enums.get(&(id as u32)),
+            };
+            let symbols = element
                 .and_then(|name| wave_logic_symbols_for_type(design, name))
                 .unwrap_or_default();
             (4, symbols)
-        } else if let Some(symbols) = signal
-            .enum_type
-            .as_ref()
-            .and_then(|name| design.enum_syms.get(name))
-        {
+        } else if let Some(symbols) = name.and_then(|name| design.enum_syms.get(name)) {
             let mut symbols = symbols
                 .iter()
                 .map(|(&discriminant, symbol)| (discriminant, symbol.clone()))
@@ -222,9 +430,21 @@ pub(super) fn emit_wave_metadata<'ctx>(
         visible.len() as u32,
     );
     u32_table(context, module, "sx_wave_signal_ids", &ids);
+    let numbers = (visible.iter())
+        .map(|((id, _), ..)| *id as u32)
+        .collect::<Vec<_>>();
+    u32_table(context, module, "sx_wave_signal_numbers", &numbers);
+    u32_table(context, module, "sx_wave_signal_aliases", &aliases);
     u32_table(context, module, "sx_wave_signal_widths", &widths);
+    u32_table(context, module, "sx_wave_signal_fields", &fields);
     u8_table(context, module, "sx_wave_signal_kinds", &kinds);
     u32_table(context, module, "sx_wave_signal_companions", &companions);
+    u32_table(
+        context,
+        module,
+        "sx_wave_signal_companion_fields",
+        &companion_fields,
+    );
     u32_global(
         context,
         module,
@@ -257,6 +477,12 @@ pub(super) fn emit_wave_metadata<'ctx>(
         &symbol_texts,
     );
     public_string(context, module, "sx_wave_vcd_header", &header);
+}
+
+/// Where the runtime finds the bits of an element's code in a companion: in
+/// so many groups, one bit of each element in each.
+fn emit_companion_layout<'ctx>(context: &'ctx Context, module: &Module<'ctx>) {
+    u32_global(context, module, "sx_companion_groups", GROUPS);
 }
 
 /// Embed only source locations referenced by Process runtime operations.
@@ -348,6 +574,10 @@ pub(super) fn emit_source_locations<'ctx>(
         .iter()
         .map(|site| site.right as u64)
         .collect::<Vec<_>>();
+    let index_values = index_sites
+        .iter()
+        .map(|site| u64::from(site.value))
+        .collect::<Vec<_>>();
     let index_locations = index_sites
         .iter()
         .map(|site| {
@@ -364,6 +594,7 @@ pub(super) fn emit_source_locations<'ctx>(
     );
     u64_table(context, module, "sx_index_site_left", &index_left);
     u64_table(context, module, "sx_index_site_right", &index_right);
+    u64_table(context, module, "sx_index_site_value", &index_values);
     string_table(
         context,
         module,
@@ -514,6 +745,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     emit_state_helpers(context, module, design, supported_values, activity_values);
     emit_wave_metadata(context, module, design);
     emit_source_locations(context, module, design, sources);
+    emit_companion_layout(context, module);
     u32_global(
         context,
         module,
@@ -587,27 +819,52 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
             ProcessActivation::Reactive { .. } => 1,
         })
         .collect::<Vec<_>>();
-    let mut sensitivity_offsets = Vec::with_capacity(process_ir.processes.len() + 1);
-    let mut sensitivity_kinds = Vec::new();
-    let mut sensitivity_ids = Vec::new();
+    let signals = design.signals.len();
+    let source = |item: &ProcessSensitivity| match item {
+        ProcessSensitivity::Signal(signal) => design.stored(*signal).0 as usize,
+        ProcessSensitivity::Storage(storage) => signals + storage.0 as usize,
+    };
+    let mut waiting = vec![Vec::new(); signals + process_ir.storages.len()];
+    for (process, waiter) in process_ir.processes.iter().zip(0u32..) {
+        let ProcessActivation::Reactive { sensitivity } = &process.activation else {
+            continue;
+        };
+        for item in sensitivity {
+            waiting[source(item)].push(waiter);
+        }
+    }
+    let (waiter_offsets, waiters) = flattened(&waiting);
+    // Where a process waiting for a condition tests it again, under each
+    // source it reads; first those that test it after any change.
+    let mut conditions = vec![Vec::new(); waiting.len() + 1];
     for process in &process_ir.processes {
-        sensitivity_offsets.push(sensitivity_ids.len() as u32);
-        if let ProcessActivation::Reactive { sensitivity } = &process.activation {
-            for item in sensitivity {
-                match item {
-                    ProcessSensitivity::Signal(signal) => {
-                        sensitivity_kinds.push(0);
-                        sensitivity_ids.push(signal.0);
-                    }
-                    ProcessSensitivity::Storage(storage) => {
-                        sensitivity_kinds.push(1);
-                        sensitivity_ids.push(storage.0);
-                    }
+        for block in &process.blocks {
+            let ProcessTerminator::Suspend {
+                operation:
+                    siox::ir::ProcessSuspendOp::AwaitCondition
+                    | siox::ir::ProcessSuspendOp::AwaitConditionFor { .. },
+                resume,
+                ..
+            } = &block.terminator
+            else {
+                continue;
+            };
+            let read =
+                crate::ir::sensitivity::of_condition(process, *resume, process_ir, &design.meta_of);
+            let sources = match &read {
+                Some(read) => read.iter().map(|item| source(item) + 1).collect(),
+                None => vec![0],
+            };
+            for source in sources {
+                let waiter = (process.id.0, resume.0);
+                if !conditions[source].contains(&waiter) {
+                    conditions[source].push(waiter);
                 }
             }
         }
     }
-    sensitivity_offsets.push(sensitivity_ids.len() as u32);
+    let (condition_offsets, conditions) = flattened(&conditions);
+    let (condition_processes, condition_blocks): (Vec<_>, Vec<_>) = conditions.into_iter().unzip();
 
     u32_table(context, module, "sx_process_roots", &roots);
     u32_table(context, module, "sx_process_owners", &owners);
@@ -618,24 +875,32 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         &initial_blocks,
     );
     u8_table(context, module, "sx_process_activations", &activations);
+    u32_global(context, module, "sx_process_signal_count", signals as u32);
     u32_table(
         context,
         module,
-        "sx_process_sensitivity_offsets",
-        &sensitivity_offsets,
+        "sx_process_waiter_offsets",
+        &waiter_offsets,
     );
-    u8_table(
-        context,
-        module,
-        "sx_process_sensitivity_kinds",
-        &sensitivity_kinds,
-    );
+    u32_table(context, module, "sx_process_waiters", &waiters);
+    u32_table(context, module, "sx_condition_offsets", &condition_offsets);
     u32_table(
         context,
         module,
-        "sx_process_sensitivity_ids",
-        &sensitivity_ids,
+        "sx_condition_processes",
+        &condition_processes,
     );
+    u32_table(context, module, "sx_condition_blocks", &condition_blocks);
+}
+
+/// `lists` end to end, and where each starts, with the end of the last.
+fn flattened<T: Clone>(lists: &[Vec<T>]) -> (Vec<u32>, Vec<T>) {
+    let mut offsets = vec![0];
+    offsets.extend(lists.iter().scan(0, |end, list| {
+        *end += list.len() as u32;
+        Some(*end)
+    }));
+    (offsets, lists.concat())
 }
 
 /// Testbench storages and process locals with a ranged type (`let s:

@@ -40,7 +40,24 @@ pub(super) struct StaticPlace {
     pub(super) root_width: u32,
     pub(super) offset: u32,
     pub(super) width: u32,
-    pub(super) reverse: bool,
+    /// The bits of each element, where the elements run against the order
+    /// they are stored in.
+    pub(super) reverse: Option<u32>,
+}
+
+impl StaticPlace {
+    /// The part of this place that `span` names.
+    fn elements(mut self, span: ElementSpan) -> Option<Self> {
+        let (high, low) = span.bits();
+        let offset = match self.reverse {
+            Some(_) => self.width.checked_sub(high.checked_add(1)?)?,
+            None => low,
+        };
+        self.offset = self.offset.checked_add(offset)?;
+        self.width = span.width();
+        self.reverse = (self.reverse.is_some() != span.reversed()).then_some(span.field);
+        (self.offset.checked_add(self.width)? <= self.root_width).then_some(self)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +88,8 @@ pub(super) struct ScheduleSite {
     pub(super) metadata_width: Option<u32>,
     pub(super) lanes: Vec<ScheduleLane>,
     pub(super) span: siox::diag::Span,
+    /// The place the delayed write writes.
+    pub(super) target: ProcessValueId,
 }
 
 #[derive(Clone, Copy)]
@@ -103,10 +122,11 @@ fn scalar_lane_widths(layout: &SourceLayout, widths: &mut Vec<u32>) -> Option<()
     match &layout.kind {
         LayoutKind::Scalar { width, .. } => widths.push(*width),
         // A packed source array is one storage leaf but each element has its
-        // own projected waveform. The primary value plane is one bit per
+        // own projected waveform. A vector's value plane is one bit per
         // element; multi-valued metadata is carried by its companion plane.
-        LayoutKind::Packed { width, .. } => {
-            widths.extend(std::iter::repeat_n(1, usize::try_from(*width).ok()?));
+        LayoutKind::Packed { width, field, .. } => {
+            let count = usize::try_from(width.checked_div(*field)?).ok()?;
+            widths.extend(std::iter::repeat_n(*field, count));
         }
         LayoutKind::Array {
             range: Some(range),
@@ -155,15 +175,17 @@ fn scheduled_lane_widths(design: &Design, target: ProcessValueId, width: u32) ->
 pub(super) fn delayed_place(design: &Design, target: ProcessValueId) -> Option<StaticPlace> {
     // Dynamic selectors are evaluated once at enqueue time. This descriptor
     // owns the root/width; its actual offset is carried by the event, not here.
-    let place = static_place(design, target).or_else(|| {
-        dynamic_place(design, target).map(|place| StaticPlace {
-            root: place.root,
-            root_width: place.root_width,
-            offset: 0,
-            width: place.width,
-            reverse: false,
-        })
-    })?;
+    let place = composite_delayed_place(design, target)
+        .or_else(|| static_place(design, target))
+        .or_else(|| {
+            dynamic_place(design, target).map(|place| StaticPlace {
+                root: place.root,
+                root_width: place.root_width,
+                offset: 0,
+                width: place.width,
+                reverse: None,
+            })
+        })?;
     match place.root {
         StaticPlaceRoot::Local(_, _) => None,
         StaticPlaceRoot::Signal(signal) => design
@@ -219,7 +241,13 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
                 };
                 let waveform = *waveforms.entry(key).or_insert(next);
                 let mut offset = 0u32;
-                let lanes = scheduled_lane_widths(design, *target, place.width)
+                let composite = composite_write(design, *target);
+                let widths = match composite.as_ref().and_then(|write| write.vector) {
+                    // Each element of a vector is a scalar.
+                    Some(_) => vec![1; place.width as usize],
+                    None => scheduled_lane_widths(design, *target, place.width),
+                };
+                let lanes = widths
                     .into_iter()
                     .map(|width| {
                         let lane = ScheduleLane {
@@ -241,11 +269,20 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
                     instruction,
                     place,
                     width: place.width,
-                    metadata_width: match place.root {
-                        StaticPlaceRoot::Storage(storage) => storage_meta_width(design, storage)
-                            .and_then(|_| place.width.checked_mul(4)),
+                    metadata_width: match (place.root, composite) {
+                        // An element's codes are in its field, its event's in
+                        // the event's companion.
+                        (_, Some(write)) => write
+                            .has_codes(design)
+                            .then(|| companion_width(place.width))
+                            .flatten(),
+                        (StaticPlaceRoot::Storage(storage), None) => {
+                            storage_meta_width(design, storage)
+                                .and_then(|_| companion_width(place.width))
+                        }
                         _ => None,
                     },
+                    target: *target,
                     lanes,
                     span: *span,
                 });
@@ -253,6 +290,21 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
         }
     }
     sites
+}
+
+/// Whether a read or write of `width` bits is of one element of `layout`. The
+/// element of a vector is its enum's code, which the vector keeps as a bit.
+fn packed_element_fits(layout: &SourceLayout, width: Option<u32>, element: u32) -> bool {
+    // An array's vector or struct is written as its value; its field holds
+    // that as it is stored.
+    if let Some((composite, _)) = composite_element(layout) {
+        return width.is_some() && width == layout_width(composite);
+    }
+    if layout.field() == 1 {
+        width.is_some()
+    } else {
+        width == Some(element)
+    }
 }
 
 pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<StaticPlace> {
@@ -265,7 +317,7 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
                 root_width: width,
                 offset: 0,
                 width,
-                reverse: false,
+                reverse: None,
             })
         }
         ProcessValueKind::Storage(storage) => {
@@ -275,7 +327,7 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
                 root_width: width,
                 offset: 0,
                 width,
-                reverse: false,
+                reverse: None,
             })
         }
         ProcessValueKind::Signal { signals, state } => {
@@ -291,8 +343,19 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
                 root_width: width,
                 offset: 0,
                 width,
-                reverse: false,
+                reverse: None,
             })
+        }
+        // A field of an element of an array of structs, where its field
+        // holds it.
+        ProcessValueKind::Field { .. } if composite_part(design, id).is_some() => {
+            let (element, layout, offset, bits) = composite_part(design, id)?;
+            let mut place = static_place(design, element)?;
+            place.offset = place.offset.checked_add(offset)?;
+            place.width = bits;
+            (value.bit_width)
+                .is_none_or(|width| Some(width) == layout_width(layout))
+                .then_some(place)
         }
         ProcessValueKind::Field { base, field } => {
             let mut place = static_place(design, *base)?;
@@ -308,43 +371,25 @@ pub(super) fn static_place(design: &Design, id: ProcessValueId) -> Option<Static
             let mut place = static_place(design, *base)?;
             let base_layout = process_value_layout(design, *base)?;
             let index = process_constant_i64(design, *index)?;
-            let (offset, width) = match &base_layout.kind {
-                LayoutKind::Array { .. } => {
-                    let selected = array_slice(base_layout, index)?;
-                    (selected.offset, selected.width)
-                }
-                LayoutKind::Packed {
-                    range: Some(range), ..
-                } => (packed_label_position(*range, index)?, 1),
-                _ => return None,
-            };
-            place.offset = place.offset.checked_add(offset)?;
-            place.width = width;
-            let value_width_matches = match &base_layout.kind {
-                LayoutKind::Packed { .. } => value.bit_width.is_some(),
-                _ => value.bit_width == Some(width),
-            };
-            (place.offset.checked_add(width)? <= place.root_width && value_width_matches)
-                .then_some(place)
+            if matches!(base_layout.kind, LayoutKind::Packed { .. }) {
+                return place
+                    .elements(packed_span(base_layout, index, index)?)
+                    .filter(|place| {
+                        packed_element_fits(base_layout, value.bit_width, place.width)
+                    });
+            }
+            let selected = array_slice(base_layout, index)?;
+            place.offset = place.offset.checked_add(selected.offset)?;
+            place.width = selected.width;
+            (place.offset.checked_add(place.width)? <= place.root_width
+                && value.bit_width == Some(place.width))
+            .then_some(place)
         }
         ProcessValueKind::PackedSlice { base, left, right } => {
-            let mut place = static_place(design, *base)?;
             let layout = process_value_layout(design, *base)?;
-            let LayoutKind::Packed {
-                range: Some(range), ..
-            } = layout.kind
-            else {
-                return None;
-            };
-            let left = packed_label_position(range, *left)?;
-            let right = packed_label_position(range, *right)?;
-            let low = left.min(right);
-            let width = left.abs_diff(right).checked_add(1)?;
-            place.offset = place.offset.checked_add(low)?;
-            place.width = width;
-            place.reverse = left < right;
-            (place.offset.checked_add(width)? <= place.root_width && value.bit_width == Some(width))
-                .then_some(place)
+            static_place(design, *base)?
+                .elements(packed_span(layout, *left, *right)?)
+                .filter(|place| value.bit_width == Some(place.width))
         }
         _ => None,
     }
@@ -394,6 +439,15 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                     indices: Vec::new(),
                 })
             }
+            ProcessValueKind::Field { .. } if composite_part(design, id).is_some() => {
+                let (element, layout, offset, bits) = composite_part(design, id)?;
+                let mut place = walk(design, element)?;
+                place.constant_offset = place.constant_offset.checked_add(offset)?;
+                place.width = bits;
+                (value.bit_width)
+                    .is_none_or(|width| Some(width) == layout_width(layout))
+                    .then_some(place)
+            }
             ProcessValueKind::Field { base, field } => {
                 let mut place = walk(design, *base)?;
                 let selected = field_slice(process_value_layout(design, *base)?, field)?;
@@ -413,9 +467,10 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                             let selected = array_slice(base_layout, index)?;
                             (selected.offset, selected.width)
                         }
-                        LayoutKind::Packed {
-                            range: Some(range), ..
-                        } => (packed_label_position(*range, index)?, 1),
+                        LayoutKind::Packed { .. } => {
+                            let element = packed_span(base_layout, index, index)?;
+                            (element.bits().1, element.field)
+                        }
                         _ => return None,
                     };
                     place.constant_offset = place.constant_offset.checked_add(offset)?;
@@ -427,8 +482,10 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                             element,
                         } => (*range, layout_width(element)?, true),
                         LayoutKind::Packed {
-                            range: Some(range), ..
-                        } => (*range, 1, false),
+                            range: Some(range),
+                            field,
+                            ..
+                        } => (*range, *field, false),
                         _ => return None,
                     };
                     place.indices.push(DynamicPlaceIndex {
@@ -440,10 +497,23 @@ pub(super) fn dynamic_place(design: &Design, id: ProcessValueId) -> Option<Dynam
                     place.width = stride;
                 }
                 let width_matches = match &base_layout.kind {
-                    LayoutKind::Packed { .. } => value.bit_width.is_some(),
+                    LayoutKind::Packed { .. } => {
+                        packed_element_fits(base_layout, value.bit_width, place.width)
+                    }
                     _ => value.bit_width == Some(place.width),
                 };
                 width_matches.then_some(place)
+            }
+            // Part of an element selected at run time (`tarr[i][3..0]`).
+            ProcessValueKind::PackedSlice { base, left, right } => {
+                let mut place = walk(design, *base)?;
+                let span = packed_span(process_value_layout(design, *base)?, *left, *right)?;
+                if span.reversed() {
+                    return None;
+                }
+                place.constant_offset = place.constant_offset.checked_add(span.bits().1)?;
+                place.width = span.width();
+                (value.bit_width == Some(place.width)).then_some(place)
             }
             _ => None,
         }
@@ -580,6 +650,40 @@ pub(super) fn assignment_value<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    let part = composite_index(design, target)
+        .map(|(_, _, _, element, field)| (element, field))
+        .or_else(|| composite_part(design, target).map(|(_, part, _, bits)| (part, bits)));
+    if let Some((element, field)) = part {
+        if width != field {
+            return None;
+        }
+        let frame = process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            value,
+            element,
+            None,
+            index_sites,
+            cache,
+        )?;
+        let meta = match layout_has_packed_metadata(design, element) {
+            true => Some(process_value_meta_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                value,
+                element,
+                None,
+                index_sites,
+                cache,
+            )?),
+            false => None,
+        };
+        return element_to_stored(builder, design, element, field, frame, meta);
+    }
     if let Some(layout) = packed_bit_place_layout(design, target) {
         if width != 1 {
             return None;
@@ -598,7 +702,7 @@ pub(super) fn assignment_value<'ctx>(
             index_sites,
             cache,
         )?;
-        return logic_value_bit(context, builder, encoding, scalar);
+        return logic_plane_bit(context, builder, encoding, scalar);
     }
     if let Some(layout) = process_value_layout(design, target)
         .filter(|layout| process_value_width_in_layout(design, target, layout) == Some(width))
@@ -682,6 +786,7 @@ pub(super) fn assignment_metadata<'ctx>(
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
+    owner: Option<ProcessId>,
     root: StaticPlaceRoot,
     target: ProcessValueId,
     assigned: ProcessValueId,
@@ -689,13 +794,67 @@ pub(super) fn assignment_metadata<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<Option<IntValue<'ctx>>> {
-    if matches!(root, StaticPlaceRoot::Signal(_)) {
-        return Some(None);
+    // A signal keeps codes only in a companion: without one, it has none.
+    // Hardware lowered to drivers writes its companions with drivers of
+    // their own; a procedural process writes them beside its values. Codes
+    // that cannot be worked out leave the companion as it is.
+    if let StaticPlaceRoot::Signal(signal) = root {
+        let procedural = owner
+            .and_then(|owner| design.process_ir.processes.get(owner.0 as usize))
+            .is_some_and(|process| matches!(process.region, siox::ir::ProcessRegion::Procedural));
+        if !procedural || !design.meta_of.contains_key(&signal.0) {
+            return Some(None);
+        }
+        return Some(
+            place_metadata(
+                context,
+                module,
+                builder,
+                design,
+                root,
+                target,
+                assigned,
+                width,
+                index_sites,
+                cache,
+            )
+            .flatten(),
+        );
     }
+    place_metadata(
+        context,
+        module,
+        builder,
+        design,
+        root,
+        target,
+        assigned,
+        width,
+        index_sites,
+        cache,
+    )
+}
+
+/// The codes a write of `assigned` to `target` stores beside its value, as
+/// [`assignment_metadata`] gives them.
+#[allow(clippy::too_many_arguments)]
+fn place_metadata<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    root: StaticPlaceRoot,
+    target: ProcessValueId,
+    assigned: ProcessValueId,
+    width: u32,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<Option<IntValue<'ctx>>> {
     let Some(root_layout) = place_root_layout(design, root) else {
         return Some(None);
     };
-    if !layout_has_packed_metadata(design, root_layout) {
+    // An array's vector or struct keeps its codes in its field.
+    if !layout_has_packed_metadata(design, root_layout) || writes_composite(design, target) {
         return Some(None);
     }
     if let Some(layout) = packed_bit_place_layout(design, target) {
@@ -772,12 +931,7 @@ pub(super) fn stage_storage_value<'ctx>(
         };
         let ranged = design.signals.get(signal.0 as usize)?.range.is_some();
         let staged = if ranged {
-            let checked_width = part.get_type().get_bit_width().max(signal_width).max(64);
-            let checked = if design.signals.get(signal.0 as usize)?.integer {
-                fit_signed(builder, part, checked_width)?
-            } else {
-                fit(builder, part, checked_width)?
-            };
+            let checked = range_candidate(builder, design.signals.get(signal.0 as usize)?, part)?;
             latch_range_failure(
                 context,
                 module,
@@ -793,6 +947,15 @@ pub(super) fn stage_storage_value<'ctx>(
             fit(builder, part, signal_width)?
         };
         stage_signal(module, builder, signal, staged)?;
+        drive_stored_codes(
+            module,
+            builder,
+            design,
+            storage,
+            &binding.projection,
+            signal,
+            value,
+        )?;
     }
     Some(())
 }
@@ -816,11 +979,67 @@ pub(super) fn stage_storage_metadata<'ctx>(
             continue;
         };
         let (offset, width) = storage_binding_slice(design, storage.id, &binding.projection)?;
-        let width = width.checked_mul(4)?;
-        let value = extract_region(builder, metadata, offset.checked_mul(4)?, width)?;
+        let value = extract_companion(builder, metadata, offset, width)?;
         stage_signal(module, builder, SignalId(companion), value)?;
     }
     Some(())
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Where each of `signals`, the leaves of one value, sits in that value laid
+/// out as `layout`: one after another, or, where the layout overlays some
+/// (a payload enum's variants share their bits), each at its own place.
+pub(super) fn signal_group_offsets(
+    design: &Design,
+    signals: &[SignalId],
+    layout: Option<&SourceLayout>,
+) -> Option<Vec<u32>> {
+    let widths = (signals.iter())
+        .map(|signal| design.signal_width(*signal))
+        .collect::<Option<Vec<u32>>>()?;
+    fn overlays(layout: &SourceLayout) -> bool {
+        layout.is_overlay()
+            || match &layout.kind {
+                LayoutKind::Struct { fields, .. } => {
+                    fields.iter().any(|field| overlays(&field.layout))
+                }
+                LayoutKind::Array { element, .. } => overlays(element),
+                _ => false,
+            }
+    }
+    let Some(layout) = layout.filter(|layout| overlays(layout)) else {
+        let starts = widths.iter().scan(0u32, |offset, width| {
+            let start = *offset;
+            *offset += width;
+            Some(start)
+        });
+        return Some(starts.collect());
+    };
+    let paths = (signals.iter())
+        .map(|signal| {
+            design
+                .signals
+                .get(signal.0 as usize)
+                .map(|signal| signal.path.as_str())
+        })
+        .collect::<Option<Vec<&str>>>()?;
+    let first = paths.first()?;
+    let projected = |root: &str| {
+        (paths.iter()).all(|path| {
+            path.strip_prefix(root)
+                .is_some_and(|rest| rest.starts_with(['.', '[']))
+        })
+    };
+    let root = (first.match_indices(['.', '[']))
+        .rev()
+        .map(|(at, _)| &first[..at])
+        .find(|root| projected(root))?;
+    (paths.iter().zip(&widths))
+        .map(|(path, width)| {
+            let slice = projection_slice(layout, path.strip_prefix(root)?)?;
+            (slice.width == *width).then_some(slice.offset)
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -830,21 +1049,18 @@ pub(super) fn stage_signal_group<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
     signals: &[SignalId],
+    offsets: &[u32],
     value: IntValue<'ctx>,
     span: siox::diag::Span,
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
-    let mut offset = 0u32;
-    for signal in signals {
+    let mut end = 0u32;
+    for (signal, &offset) in signals.iter().zip(offsets) {
         let width = design.signal_width(*signal)?;
+        end = end.max(offset.checked_add(width)?);
         let part = extract_region(builder, value, offset, width)?;
         if design.signals.get(signal.0 as usize)?.range.is_some() {
-            let checked_width = width.max(64);
-            let checked = if design.signals.get(signal.0 as usize)?.integer {
-                fit_signed(builder, part, checked_width)?
-            } else {
-                fit(builder, part, checked_width)?
-            };
+            let checked = range_candidate(builder, design.signals.get(signal.0 as usize)?, part)?;
             latch_range_failure(
                 context,
                 module,
@@ -857,7 +1073,6 @@ pub(super) fn stage_signal_group<'ctx>(
             )?;
         }
         stage_signal(module, builder, *signal, part)?;
-        offset = offset.checked_add(width)?;
     }
-    (offset == value.get_type().get_bit_width()).then_some(())
+    (signals.len() == offsets.len() && end == value.get_type().get_bit_width()).then_some(())
 }

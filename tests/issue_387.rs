@@ -4,6 +4,7 @@
 //! parameter, and a `match` inside a loop. Each program prints the hardware
 //! output beside the same function evaluated in the testbench.
 
+#![cfg(feature = "llvm")]
 use std::process::Command;
 
 fn agrees(name: &str, source: &str) {

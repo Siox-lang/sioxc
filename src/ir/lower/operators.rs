@@ -23,105 +23,237 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Resolve a character literal against its counterpart's type (the
-    /// literal has no identity of its own): a `Char` counterpart reads it
-    /// through the Unicode table (code point); an enum counterpart reads it
-    /// as the matching variant. `None` keeps the default logic-literal form.
-    pub(super) fn typed_char_literal(&self, c: char, other: &ast::Expr) -> Option<Expr> {
-        let t = self.operand_type_name(other)?;
-        if t == "Char" {
-            return Some(Expr::Const(c as u32 as u64));
+    /// A literal beside an operand of another type takes that type's value: a
+    /// character through the Unicode table for a `Char` (code point) and as the
+    /// matching variant for an enum, a number (`l == 3`) as the variant the
+    /// source gives it. `None` keeps the default literal form.
+    pub(super) fn typed_literal(&self, literal: &ast::Expr, other: &ast::Expr) -> Option<Expr> {
+        match literal {
+            ast::Expr::CharLit { ch, .. } => {
+                let t = self.operand_type(other)?;
+                if self.is_kernel(Some(t), "Char") {
+                    return Some(Expr::Const(*ch as u32 as u64));
+                }
+                self.char_disc_of(*ch, t).map(Expr::Const)
+            }
+            ast::Expr::Int { text, .. } => {
+                let enumeration = self.stored_enum(other, &HashMap::new())?;
+                let code = self.out.enum_code(&enumeration, parse_int(text)?)?;
+                Some(Expr::Const(code))
+            }
+            _ => None,
         }
-        let vars = self.enum_variants.get(&t)?;
-        vars.get(&format!("'{c}'")).map(|&d| Expr::Const(d))
+    }
+
+    /// The enum of `operand`, where it is stored as other codes than its
+    /// source numbers, as [`Design::enum_numbers`] keys it.
+    fn stored_enum(&self, operand: &ast::Expr, env: &HashMap<String, Val>) -> Option<String> {
+        if matches!(operand, ast::Expr::CharLit { .. } | ast::Expr::Int { .. }) {
+            return None;
+        }
+        let stored = |owner: DefId| {
+            self.free_fns
+                .enum_id_key(owner)
+                .filter(|name| self.out.enum_numbers.contains_key(name))
+        };
+        let layout = || match self.source_operand_layout(operand, env)?.kind {
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Enum(_),
+                owner,
+                ..
+            } => owner,
+            _ => None,
+        };
+        let checked = || match self.expr_types.get(&ast::expr_span(operand))? {
+            crate::types::Ty::Named(definition, ..) => Some(*definition),
+            _ => None,
+        };
+        (self.operand_type(operand))
+            .filter(|ty| self.is_enum(*ty))
+            .and_then(|(owner, _)| stored(owner))
+            .or_else(|| layout().and_then(stored))
+            .or_else(|| {
+                checked()
+                    .filter(|owner| self.is_enum((*owner, None)))
+                    .and_then(stored)
+            })
+    }
+
+    /// `operand`'s lowered `value` as a number: an enum's is the one its
+    /// source gives the variant, not the code it is stored as.
+    pub(super) fn numeric_value(
+        &self,
+        operand: &ast::Expr,
+        value: Expr,
+        env: &HashMap<String, Val>,
+    ) -> Expr {
+        match self.stored_enum(operand, env) {
+            Some(name) => self.source_values.borrow_mut().source_number(
+                &value,
+                &self.out.enum_numbers[&name],
+                ast::expr_span(operand),
+            ),
+            None => value,
+        }
+    }
+
+    /// The enum an otherwise-untyped logic literal takes: std's
+    /// `default_logic` lang item (`ULogic`). A typed context (an enum
+    /// signal/local or a comparison counterpart) overrides it.
+    pub(super) fn default_logic(&self) -> Option<DefId> {
+        self.resolved.lang("default_logic")
+    }
+
+    /// [`Self::char_disc_of`] in the default logic type.
+    pub(super) fn default_logic_disc(&self, ch: char) -> Option<u64> {
+        self.char_disc_of(ch, (self.default_logic()?, None))
+    }
+
+    /// The default logic type's std-derived encoding.
+    pub(super) fn default_logic_encoding(&self) -> Option<&LogicEncoding> {
+        self.logic_encoding(self.default_logic_key.as_deref()?)
     }
 
     /// A char literal's value in enum `en` — its position in that enum's own
-    /// declaration (VHDL `T'pos`), from `enum_variants`. Char variants are keyed
+    /// declaration (VHDL `T'pos`), from shared enum facts. Char variants are keyed
     /// with quotes (`'g'`). `None` if `en` has no such variant.
+    #[cfg(test)]
     pub(super) fn char_disc(&self, ch: char, en: &str) -> Option<u64> {
         self.enum_variant(en, &format!("'{ch}'"))
     }
 
+    /// The enum a signal holds, by the declaration its layout recorded.
+    pub(super) fn signal_enum(&self, signal: SignalId) -> Option<DefId> {
+        self.sig_type
+            .get(&signal.0)
+            .filter(|&&ty| self.is_enum(ty))
+            .map(|&(owner, _)| owner)
+    }
+
+    /// [`Self::char_disc`] in the enum an operand type is.
+    pub(super) fn char_disc_of(&self, ch: char, ty: ImplOwner) -> Option<u64> {
+        self.enum_variant_of(ty, &format!("'{ch}'"))
+    }
+
+    /// [`Self::enum_variant`] in the enum an operand type is.
+    pub(super) fn enum_variant_of(&self, ty: ImplOwner, variant: &str) -> Option<u64> {
+        self.enum_members_of(ty)?
+            .find_map(|(name, value)| (name == variant).then_some(value))
+    }
+
     /// The discriminant of `variant` in enum `en`, from std's declaration —
     /// the one place enum values come from. `None` if either is unknown.
+    #[cfg(test)]
     pub(super) fn enum_variant(&self, en: &str, variant: &str) -> Option<u64> {
-        self.enum_variants
-            .get(en)
-            .and_then(|m| m.get(variant))
-            .copied()
+        self.enum_members(en)?
+            .find_map(|(name, value)| (name == variant).then_some(value))
     }
 
-    /// The discriminant an `Enum::Variant` path names.
-    pub(super) fn enum_variant_path(&self, path: &ast::Path) -> Option<u64> {
-        let (enumeration, variant) = self.free_fns.enum_variant_key(path)?;
-        self.enum_variant(&enumeration, &variant)
+    /// [`Self::enum_members_of`] for the enum a layout's enum domain names.
+    #[cfg(test)]
+    pub(super) fn enum_members(
+        &self,
+        en: &str,
+    ) -> Option<impl Iterator<Item = (&str, u64)> + Clone> {
+        self.enum_members_of((self.free_fns.enum_key_id(en)?, None))
     }
 
-    /// Decode a bit-string literal into `(value, discs)`, MSB-first: `value` is
-    /// the per-element 0/1 bit (element *i* at bit *i*); `discs` is the full
-    /// per-element `std_ulogic` discriminant packed 4 bits each (element *i* at
-    /// nibble *i*), so a metavalue's exact value survives. A hex string (`x"…"`)
-    /// is pure 2-value. This is the front-end half of X/Z vector support (see
-    /// "X/Z propagation through vectors" in `siox-paper/docs/simulation.md`); `discs` is
-    /// stored in the element-container companion.
-    pub(super) fn decode_bit_string(&self, base: char, digits: &str) -> (u64, u64) {
-        let (value, discs) = self.decode_bit_string_words(base, digits);
-        (
-            value.first().copied().unwrap_or(0),
-            discs.first().copied().unwrap_or(0),
+    /// Each variant and the code it is stored as. Only known representable
+    /// discriminants enter native consumers; unknown members remain unknown,
+    /// rather than acquiring guessed positions.
+    pub(super) fn enum_members_of(
+        &self,
+        (owner, view): ImplOwner,
+    ) -> Option<impl Iterator<Item = (&str, u64)> + Clone> {
+        view.is_none().then_some(())?;
+        Some(
+            self.free_fns
+                .enum_members(owner)?
+                .iter()
+                .filter_map(move |(variant, _)| {
+                    let number = self.free_fns.enum_value(owner, *variant)?;
+                    Some((
+                        self.resolved.def(*variant)?.name.as_str(),
+                        self.code_of(owner, number)?,
+                    ))
+                }),
         )
     }
 
-    /// Arbitrary-width counterpart of [`Self::decode_bit_string`]. Both
-    /// results are low-word-first, with one value bit and one discriminant
-    /// nibble per source element respectively.
-    pub(super) fn decode_bit_string_words(&self, base: char, digits: &str) -> (Vec<u64>, Vec<u64>) {
-        // Radix-expanded 2-value strings: hex is 4 bits/digit, octal 3.
-        if let Some(bits) = crate::syntax::is_radix_prefix(base)
-            .then(|| crate::syntax::bits_per_digit(base) as usize)
-        {
-            // `_` is a separator, not a digit: it contributes no bits and
-            // must not shift the ones after it.
-            let width = crate::syntax::radix_digits(digits)
-                .count()
-                .saturating_mul(bits);
-            let mut value = vec![0u64; width.div_ceil(64).max(1)];
-            let mut discs = vec![0u64; width.saturating_mul(4).div_ceil(64).max(1)];
-            for (digit_index, ch) in crate::syntax::radix_digits(digits).rev().enumerate() {
-                let digit = ch.to_digit(crate::syntax::radix_of(base)).unwrap_or(0);
-                for bit in 0..bits {
-                    let pos = digit_index * bits + bit;
-                    let value_bit = u64::from((digit & (1 << bit)) != 0);
-                    value[pos / 64] |= value_bit << (pos % 64);
-                    discs[(4 * pos) / 64] |= value_bit << ((4 * pos) % 64);
-                }
-            }
-            return (value, discs);
-        }
-        let n = digits.len();
-        let mut value = vec![0u64; n.div_ceil(64).max(1)];
-        let mut discs = vec![0u64; n.saturating_mul(4).div_ceil(64).max(1)];
-        for (i, ch) in digits.chars().enumerate() {
-            let pos = n - 1 - i; // MSB-first: first digit is the top bit
-            let disc = self.char_disc(ch, DEFAULT_LOGIC_TYPE).unwrap_or(0);
-            let bit = self
-                .logic_encoding(DEFAULT_LOGIC_TYPE)
-                .and_then(|encoding| encoding.value_bit(disc))
-                .unwrap_or(0);
-            value[pos / 64] |= bit << (pos % 64);
-            discs[(4 * pos) / 64] |= (disc & 0xF) << ((4 * pos) % 64);
-        }
-        (value, discs)
+    /// The code of the variant an `Enum::Variant` path names.
+    pub(super) fn enum_variant_path(&self, path: &ast::Path) -> Option<u64> {
+        let (owner, variant) = self.free_fns.declarations().enum_variant(path)?;
+        self.code_of(owner, self.free_fns.enum_value(owner, variant)?)
     }
 
-    /// The `(base, digits)` of a bit-string-like value: an explicit radix
-    /// literal `x"…"`/`o"…"`, or a plain string (internal base `'b'`, per-char
-    /// binary) — a string of logic values reads as a logic array, no prefix.
-    pub(super) fn bit_string_parts(e: &ast::Expr) -> Option<(char, &str)> {
+    /// The logic enum a string literal's characters name: the element of the
+    /// vector it is stored into, as the type checker found it, else std's
+    /// default.
+    fn literal_element(&self, span: crate::diag::Span) -> Option<DefId> {
+        (self.literal_elements.get(&span).copied())
+            .filter(|element| self.encoded_enum_owners.contains(element))
+            .or_else(|| self.default_logic())
+    }
+
+    /// A logic string (`"1X0Z"`) of `element` as the words of its value bits
+    /// and, where it spells a metavalue, its elements' codes, lowest first.
+    pub(super) fn logic_string_words(
+        &self,
+        text: &str,
+        element: Option<DefId>,
+    ) -> (Vec<u64>, Option<Vec<u64>>) {
+        let codes = (text.chars().rev())
+            .map(|ch| {
+                element
+                    .and_then(|element| self.char_disc_of(ch, (element, None)))
+                    .unwrap_or(0)
+            })
+            .collect();
+        self.element_code_words(codes, element)
+    }
+
+    /// The words of the value bits of elements with these codes, the lowest
+    /// first, and the codes where those bits do not tell them.
+    pub(super) fn element_code_words(
+        &self,
+        codes: Vec<u64>,
+        element: Option<DefId>,
+    ) -> (Vec<u64>, Option<Vec<u64>>) {
+        let encoding = element.and_then(|element| self.enum_encoding(element));
+        let mut value = vec![0u64; codes.len().div_ceil(64).max(1)];
+        let mut metavalue = false;
+        for (position, code) in codes.iter().enumerate() {
+            let bit = encoding.and_then(|encoding| encoding.value_bit(*code));
+            value[position / 64] |= bit.unwrap_or(0) << (position % 64);
+            metavalue |= encoding.is_some_and(|encoding| !encoding.binary.contains(code));
+        }
+        (value, metavalue.then_some(codes))
+    }
+
+    /// A bit string (`x"AB"`, `"1X0Z"`) as the words of its value bits, element
+    /// *i* at bit *i*, and, where it spells a metavalue, its elements' codes,
+    /// the lowest first. `None` for any other expression.
+    pub(super) fn bit_string_words(&self, e: &ast::Expr) -> Option<(Vec<u64>, Option<Vec<u64>>)> {
+        let words = |bits: usize| vec![0u64; bits.div_ceil(64).max(1)];
         match e {
-            ast::Expr::BitStrLit { base, digits, .. } => Some((*base, digits)),
-            ast::Expr::StrLit { text, .. } => Some(('b', text)),
+            ast::Expr::StrLit { text, span } => {
+                Some(self.logic_string_words(text, self.literal_element(*span)))
+            }
+            ast::Expr::BitStrLit { base, digits, .. } => {
+                // `_` is a separator, not a digit: it contributes no bits and
+                // must not shift the ones after it.
+                let digits = crate::syntax::radix_digits(digits);
+                let bits = crate::syntax::bits_per_digit(*base) as usize;
+                let mut value = words(digits.clone().count() * bits);
+                for (index, ch) in digits.rev().enumerate() {
+                    let digit = ch.to_digit(crate::syntax::radix_of(*base)).unwrap_or(0);
+                    for bit in 0..bits {
+                        let pos = index * bits + bit;
+                        value[pos / 64] |= u64::from(digit >> bit & 1) << (pos % 64);
+                    }
+                }
+                Some((value, None))
+            }
             _ => None,
         }
     }
@@ -135,50 +267,72 @@ impl<'a> Lowering<'a> {
     /// companion, wherever it is read: an `if` branch (`if oe { d } else {
     /// "ZZZZ" }`) lost them, and a disabled tristate driver read `0000`.
     pub(super) fn literal_with_metavalues(&self, e: &ast::Expr, value: Expr) -> Expr {
-        let Some(meta) = self.bit_string_meta(e) else {
+        let Some(explicit) = self.bit_string_meta(e) else {
             return value;
         };
+        self.with_metavalues(&value, explicit, ast::expr_span(e))
+    }
+
+    /// `value` with a companion of its own.
+    pub(super) fn with_metavalues(
+        &self,
+        value: &Expr,
+        explicit: source_values::ExplicitMeta,
+        span: crate::diag::Span,
+    ) -> Expr {
         // Its own arena node, which the companion is recorded on: a bound
         // constant stays a bare constant.
         let mut arena = self.source_values.borrow_mut();
-        let id = arena.append(&value, ast::expr_span(e), None);
-        arena.set_explicit_meta(id, meta);
+        let id = arena.append(value, span, None);
+        arena.set_explicit_meta(id, explicit);
         arena.reference(id)
     }
 
     /// Whether `e` is typed as a scalar logic enum (`Logic`), whose read is
     /// its discriminant rather than one value bit.
     pub(super) fn is_logic_scalar(&self, e: &ast::Expr) -> bool {
-        let logic = |name: &str| {
-            self.logic_encodings
-                .keys()
-                .any(|key| key.rsplit("::").next() == name.rsplit("::").next())
-        };
+        self.logic_scalar(e).is_some()
+    }
+
+    /// The logic enum `e` is a scalar of, if it is one.
+    pub(super) fn logic_scalar(&self, e: &ast::Expr) -> Option<DefId> {
+        let logic = |owner: &DefId| self.encoded_enum_owners.contains(owner);
         // Hardware bodies carry no checked types: a signal says it itself.
         if let Some(id) = expr_path(e).and_then(|path| self.locals.get(&path)) {
             let signal = &self.out.signals[id.0 as usize];
             if !self.out.meta_of.contains_key(&id.0)
                 && !self.out.array_element_enums.contains_key(&id.0)
-                && signal.enum_type.as_deref().is_some_and(logic)
             {
-                return true;
+                let element = (signal.enum_type.is_some())
+                    .then(|| self.signal_enum(*id))
+                    .flatten()
+                    .filter(logic);
+                if element.is_some() {
+                    return element;
+                }
             }
         }
-        matches!(
-            self.expr_types.get(&ast::expr_span(e)),
-            Some(crate::types::Ty::Named(definition, ..))
-                if self.resolved.def(*definition).is_some_and(|definition| {
-                    self.logic_encodings
-                        .keys()
-                        .any(|key| key.rsplit("::").next() == Some(definition.name.as_str()))
-                })
-        )
+        match self.expr_types.get(&ast::expr_span(e)) {
+            Some(crate::types::Ty::Named(definition, ..)) => Some(*definition).filter(logic),
+            _ => None,
+        }
     }
 
-    /// A logic discriminant's value-plane bit: the encoding's for it (`'X'`
-    /// reads 0, as a literal's does), not its low bit.
-    pub(super) fn logic_value_bit(&self, discriminant: &Expr, span: crate::diag::Span) -> Expr {
-        let Some(encoding) = self.logic_encoding(DEFAULT_LOGIC_TYPE) else {
+    /// The encoding of the logic enum `element`.
+    pub(super) fn enum_encoding(&self, element: DefId) -> Option<&LogicEncoding> {
+        self.logic_encoding(&self.free_fns.enum_id_key(element)?)
+    }
+
+    /// A discriminant of the logic enum `element`'s value-plane bit: the
+    /// encoding's for it (`'X'` reads 0, as a literal's does), not its low
+    /// bit.
+    pub(super) fn logic_value_bit(
+        &self,
+        element: DefId,
+        discriminant: &Expr,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let Some(encoding) = self.enum_encoding(element) else {
             return discriminant.clone();
         };
         let mut ones = encoding
@@ -204,47 +358,30 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    pub(super) fn bit_string_meta(&self, e: &ast::Expr) -> Option<Expr> {
-        let (base, digits) = Self::bit_string_parts(e)?;
-        let (_, discs) = self.decode_bit_string_words(base, digits);
-        self.has_metavalue(&discs).then(|| words_const(discs))
+    /// The companion of a bit string that spells a metavalue.
+    pub(super) fn bit_string_meta(&self, e: &ast::Expr) -> Option<source_values::ExplicitMeta> {
+        let codes = self.bit_string_words(e)?.1?;
+        Some(source_values::ExplicitMeta::of(&codes))
     }
 
     /// The std-derived encoding for a logic type, which owns the value table
     /// rather than the backend.
     pub(super) fn logic_encoding(&self, ty: &str) -> Option<&LogicEncoding> {
-        self.logic_encodings.get(ty)
-    }
-
-    /// Whether any discriminant in the set is a metavalue, so a companion plane
-    /// is needed.
-    pub(super) fn has_metavalue(&self, discs: &[u64]) -> bool {
-        let Some(encoding) = self.logic_encoding(DEFAULT_LOGIC_TYPE) else {
-            return false;
-        };
-        (0..discs.len() * 16).any(|element| {
-            let disc = (discs[element / 16] >> (4 * (element % 16))) & 0xF;
-            !encoding.binary.contains(&disc)
-        })
-    }
-
-    /// The discriminant of `'X'`, from std's encoding rather than a constant.
-    pub(super) fn x_disc(&self) -> u64 {
-        self.logic_encoding(DEFAULT_LOGIC_TYPE)
-            .and_then(LogicEncoding::canonical_unknown)
-            .unwrap_or(0)
+        self.out.logic_encodings.get(ty)
     }
 
     /// Rewrite every `Expr::Logic(c)` left in the design — those a typed context
     /// (enum signal, comparison counterpart) did not already resolve — to its
-    /// position in std's [`DEFAULT_LOGIC_TYPE`]. After this the backends see
+    /// position in std's [`Self::default_logic`]. After this the backends see
     /// only `Const`s, so no engine hardcodes what `'0'`/`'Z'`/… mean.
     pub(super) fn normalize_logic_literals(&mut self) {
         let lut = self
-            .enum_variants
-            .get(DEFAULT_LOGIC_TYPE)
-            .cloned()
-            .unwrap_or_default();
+            .default_logic()
+            .and_then(|owner| self.enum_members_of((owner, None)))
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect();
         let arena = self.source_values.get_mut();
         arena.normalize_logic_literals(&lut);
     }
@@ -257,35 +394,12 @@ impl<'a> Lowering<'a> {
     /// the Unicode table (its code point), and an enum with that character as
     /// a variant takes the variant's position. Anything else is left for the
     /// default logic-literal resolution.
-    pub(super) fn resolve_char_literal(&self, ty: Option<&str>, v: Expr) -> Expr {
+    pub(super) fn resolve_char_literal(&self, ty: Option<ImplOwner>, v: Expr) -> Expr {
         let Expr::Logic(c) = v else { return v };
         match ty {
-            Some("Char") => Expr::Const(c as u32 as u64),
-            Some(en) => self.char_disc(c, en).map_or(Expr::Logic(c), Expr::Const),
+            Some(_) if self.is_kernel(ty, "Char") => Expr::Const(c as u32 as u64),
+            Some(en) => self.char_disc_of(c, en).map_or(Expr::Logic(c), Expr::Const),
             None => Expr::Logic(c),
-        }
-    }
-
-    pub(super) fn coerce_to_target(&self, target: SignalId, expr: Expr) -> Expr {
-        let sig = &self.out.signals[target.0 as usize];
-        // A char literal assigned to an enum-typed signal takes that variant's
-        // position in the enum's *own* declaration (VHDL `T'pos`) — data-driven
-        // from `enum_variants`, not a hardcoded Logic map, so a user char enum
-        // (`enum Color { 'r','g','b' }`) resolves correctly.
-        if let (Some(en), Expr::Logic(c)) = (&sig.enum_type, &expr) {
-            if let Some(d) = self.char_disc(*c, en) {
-                return Expr::Const(d);
-            }
-        }
-        if sig.char {
-            if let Expr::Logic(c) = expr {
-                return Expr::Const(c as u32 as u64);
-            }
-        }
-        if sig.real {
-            self.coerce_real(expr, self.cur_span.unwrap_or(sig.declaration_span))
-        } else {
-            expr
         }
     }
 
@@ -321,9 +435,8 @@ impl<'a> Lowering<'a> {
         let span = ast::expr_span(e);
         self.widening.borrow_mut().insert(span);
         let result = (|| {
-            let target = self.free_fns.canonical_type_key(&family);
-            let source = self.operand_type_name(e)?;
-            let function = self.conversion_impl(&target, &source)?;
+            let source = self.operand_type(e)?;
+            let function = self.conversion_impl((family, None), &self.operand_input(source))?;
             let number = |value: i64| {
                 let literal = ast::Expr::Int {
                     text: value.unsigned_abs().to_string(),
@@ -344,7 +457,14 @@ impl<'a> Lowering<'a> {
                 hi: Box::new(number(low)),
                 span,
             };
-            let value = self.inline_in_format(function, &index, e, std::slice::from_ref(e), env)?;
+            let value = self.inline_in_format(
+                function,
+                Some(family),
+                &index,
+                e,
+                std::slice::from_ref(e),
+                env,
+            )?;
             // A word of the format: a sign-extended source carries no bits
             // above it.
             Some(if len < 64 {
@@ -528,8 +648,8 @@ impl<'a> Lowering<'a> {
             return built;
         }
         let vector = |e: &ast::Expr| {
-            self.operand_type_name(e)
-                .is_some_and(|f| self.out.array_element_of_family.contains_key(&f))
+            self.operand_type(e)
+                .is_some_and(|f| self.family_element(f).is_some())
         };
         if !vector(lhs) && !vector(rhs) {
             return built;
@@ -705,13 +825,6 @@ impl<'a> Lowering<'a> {
     /// already carries for a foreign call: argument representations do not
     /// determine a declared return type. An inlined siox call is no different.
     pub(super) fn declares_kernel_integer(&self, e: &ast::Expr) -> bool {
-        if self
-            .block_local_type(e)
-            .and_then(|ty| self.free_fns.type_head_key(&ty))
-            .is_some_and(|name| name == "integer")
-        {
-            return true;
-        }
         // A parameter of the function being inlined, declared `integer`. The
         // value bound to it may read a `signed<N>` signal (`abs(sext(x))`),
         // and that must not decide the body's signedness either.
@@ -729,16 +842,15 @@ impl<'a> Lowering<'a> {
         // interdependent — a signed compare that zero-extends its operand is no
         // better than an unsigned one.)
         if let ast::Expr::Path(p) = callee.as_ref() {
-            if p.segments.len() == 1 && p.segments[0].text == "integer" {
+            if self.is_kernel(self.type_path_owner(p), "integer") {
                 return true;
             }
         }
         // A module function whose declared return type is `integer`.
-        self.free_fns
-            .get(callee)
-            .and_then(|f| f.ret.as_ref())
-            .and_then(type_head_name)
-            == Some("integer")
+        self.written_is_kernel(
+            self.free_fns.get(callee).and_then(|f| f.ret.as_ref()),
+            "integer",
+        )
     }
 
     /// Whether a binary operation uses kernel-`integer` semantics, from both
@@ -796,10 +908,10 @@ impl<'a> Lowering<'a> {
         // `Ord`, and the built-in compared signed `c` as unsigned.
         // Any constant, not just a bare literal (`(0 - 3) == (a >> 1)`).
         if self.eval_const(lhs, &self.cur_env).is_some()
-            && self.operand_type_name(lhs).as_deref() == Some("integer")
+            && self.is_kernel(self.operand_type(lhs), "integer")
             && self
-                .operand_type_name(rhs)
-                .is_some_and(|ty| self.op_impls.contains(trait_name, &ty))
+                .operand_type(rhs)
+                .is_some_and(|ty| self.operator_impls(trait_name, ty).is_some())
         {
             let mirrored = match op_str {
                 "<" => ">",
@@ -810,15 +922,13 @@ impl<'a> Lowering<'a> {
             };
             return self.inline_cmp(mirrored, rhs, lhs, env);
         }
-        let ty = self.operand_type_name(lhs)?;
-        if !self.op_impls.contains(trait_name, &ty) {
-            return None;
-        }
+        let ty = self.operand_type(lhs)?;
+        self.operator_impls(trait_name, ty)?;
         if self
             .inlining_methods
             .borrow()
             .iter()
-            .any(|(owner, name)| *owner == ty && name == method)
+            .any(|(owner, name)| *owner == Some(ty) && name == method)
         {
             return None;
         }
@@ -844,13 +954,19 @@ impl<'a> Lowering<'a> {
         rhs: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
-        let family = self.operand_type_name(rhs)?;
-        let function = self.source_unary_operator(op, &family)?;
+        let checked = || match op {
+            "-" | "not" => None,
+            // A custom operator in an operator's body, as `inline_op`'s.
+            _ => self.checked_family(rhs),
+        };
+        let family = self.operand_type(rhs).or_else(checked)?;
+        let function = self.source_unary_operator(op, family)?;
         self.inline_source_operator(
             function,
             ast::expr_span(rhs),
             self.source_operator_operand(rhs, env, self.ast_width(rhs)),
             None,
+            HashMap::new(),
         )
     }
 
@@ -863,25 +979,27 @@ impl<'a> Lowering<'a> {
     ///    — project onto the inherited fields.
     pub(super) fn derived_conversion(
         &self,
-        target: &str,
-        src: Option<&str>,
+        target: ImplOwner,
+        src: Option<ImplOwner>,
         arg: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
         let src = src?;
+        let (to, from) = (target.0, src.0);
         // A newtype over an enum unwrapped (`Mode(im)` of `struct
         // InnerMode(Mode)`) is the enum's own value: the newtype's signal is
         // laid out, and its operand typed, as the enum (#712).
         if src == target
-            || self.enum_variants.contains_key(target) && self.struct_derives_from(src, target)
+            || self.resolved.kind_of(to) == Some(crate::resolve::DefKind::Enum)
+                && self.struct_derives_from(from, to)
         {
             return Some(self.lower_val_env(arg, env));
         }
         // Enum case: chain-connected and source variants subset of target.
-        if let (Some(sv), Some(tv)) = (self.enum_variants.get(src), self.enum_variants.get(target))
+        if let (Some(mut sv), Some(tv)) = (self.enum_members_of(src), self.enum_members_of(target))
         {
-            let connected = self.enum_ancestor(src, target) || self.enum_ancestor(target, src);
-            let total = sv.keys().all(|v| tv.contains_key(v));
+            let connected = self.enum_ancestor(from, to) || self.enum_ancestor(to, from);
+            let total = sv.all(|(name, _)| tv.clone().any(|(other, _)| name == other));
             if connected && total {
                 return Some(self.lower_val_env(arg, env)); // identity
             }
@@ -890,10 +1008,10 @@ impl<'a> Lowering<'a> {
         // Struct case: project a derived struct onto its base fields by
         // reading the source's per-field signals (a bare struct path isn't
         // itself a Val::Fields).
-        if self.struct_derives_from(src, target) {
+        if self.struct_derives_from(from, to) {
             let base = expr_path(arg)?;
             let fields = self
-                .struct_field_names(target)
+                .struct_field_names(to)
                 .into_iter()
                 .map(|n| {
                     let expr = self
@@ -910,10 +1028,9 @@ impl<'a> Lowering<'a> {
         // `struct Outer(Inner)`): with no fields of its own it is the
         // base's value, as an enum's is. It lowered to nothing and crashed
         // hardware (#604).
-        if self.struct_derives_from(target, src)
+        if self.struct_derives_from(to, from)
             && self
-                .structs
-                .get(target)
+                .structure_of(target)
                 .is_some_and(|declaration| declaration.fields.is_empty())
         {
             return Some(self.lower_val_env(arg, env));
@@ -921,73 +1038,73 @@ impl<'a> Lowering<'a> {
         None
     }
 
-    /// Whether `anc` is a (transitive) enum-derivation ancestor of `name`.
-    pub(super) fn enum_ancestor(&self, anc: &str, name: &str) -> bool {
-        let mut cur = name.to_string();
+    /// Whether enum `anc` is a (transitive) enum-derivation ancestor of `name`.
+    pub(super) fn enum_ancestor(&self, ancestor: DefId, mut current: DefId) -> bool {
         let mut seen = HashSet::new();
-        while let Some(b) = self.enum_bases.get(&cur) {
-            if !seen.insert(cur.clone()) {
+        while seen.insert(current) {
+            let Some(base) = self.free_fns.declarations().enum_base(current) else {
                 break;
-            }
-            if b == anc {
+            };
+            if base == ancestor {
                 return true;
             }
-            cur = b.clone();
+            current = base;
         }
         false
     }
 
-    /// Whether struct `name` derives (transitively) from struct `base`.
-    pub(super) fn struct_derives_from(&self, name: &str, base: &str) -> bool {
-        let mut cur = name.to_string();
+    /// Whether struct `name` (transitively) derives from `base`, by the
+    /// declarations its written bases resolve to.
+    pub(super) fn struct_derives_from(&self, name: DefId, base: DefId) -> bool {
+        let mut current = name;
         let mut seen = HashSet::new();
-        while let Some(s) = self.structs.get(&cur) {
-            if !seen.insert(cur.clone()) {
+        while let Some(s) = self.free_fns.declarations().structure(current) {
+            if !seen.insert(current) {
                 break;
             }
             let Some(b) = s
                 .base
                 .as_ref()
-                .and_then(|ty| self.free_fns.type_head_key(ty))
+                .and_then(|ty| self.free_fns.type_head_id(ty))
             else {
                 return false;
             };
             if b == base {
                 return true;
             }
-            cur = b;
+            current = b;
         }
         false
     }
 
     /// A struct type's full (inherited + own) field names, base chain first.
-    pub(super) fn struct_field_names(&self, name: &str) -> Vec<String> {
-        self.struct_field_names_at(name, &mut HashSet::new())
+    pub(super) fn struct_field_names(&self, owner: DefId) -> Vec<String> {
+        self.struct_field_names_at(owner, &mut HashSet::new())
     }
 
     /// Cycle-safe, like [`Self::struct_derives_from`]: a cyclic derivation is
     /// reported by resolve, but lowering still runs best-effort.
     pub(super) fn struct_field_names_at(
         &self,
-        name: &str,
-        seen: &mut HashSet<String>,
+        owner: DefId,
+        seen: &mut HashSet<DefId>,
     ) -> Vec<String> {
-        if !seen.insert(name.to_string()) {
+        if !seen.insert(owner) {
             return Vec::new();
         }
-        let Some(s) = self.structs.get(name) else {
+        let Some(s) = self.free_fns.declarations().structure(owner) else {
             return Vec::new();
         };
         let mut out = match s
             .base
             .as_ref()
-            .and_then(|ty| self.free_fns.type_head_key(ty))
+            .and_then(|ty| self.free_fns.type_head_id(ty))
         {
-            Some(b) => self.struct_field_names_at(&b, seen),
+            Some(b) => self.struct_field_names_at(b, seen),
             None => Vec::new(),
         };
         out.extend(s.fields.iter().map(|f| f.name.text.clone()));
-        seen.remove(name);
+        seen.remove(&owner);
         out
     }
 }

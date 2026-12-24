@@ -17,35 +17,48 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
+use crate::resolve::declarations::DeclarationIndex;
 use crate::resolve::{is_compiler_trait, DefId, DefKind, Resolved};
 use crate::syntax::ast::*;
 use crate::syntax::Module;
 
+mod applications;
+pub(crate) use applications::nominal_application;
 mod assignments;
+pub use applications::{ConstantArgument, TypeArgument};
 mod ast_types;
 mod calls;
 mod collect;
+pub(crate) mod consteval;
+pub(crate) mod conversion_heads;
+pub(crate) mod enum_values;
 mod expand;
 mod expressions;
 mod helpers;
 mod impls;
 mod indexing;
 mod inference;
-mod persistent;
-pub use persistent::{PersistentTy, TypeIdentityError, TypeImportContext, TypeImportError};
 mod items;
 mod keys;
+mod layout_cycles;
+mod layouts;
 mod literals;
 mod members;
 mod operators;
+mod persistent;
+pub use persistent::{
+    PersistentConstant, PersistentTy, PersistentTypeArgument, TypeIdentityError, TypeImportContext,
+    TypeImportError,
+};
 mod patterns;
 mod statements;
+mod trait_contracts;
 mod tuples;
 
 use helpers::*;
 
 /// A checked, interned type.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     /// The kernel base type `integer` — an unbounded mathematical number, NOT
     /// a bit collection. Coerces to/from bit vectors, supports arithmetic and
@@ -60,10 +73,8 @@ pub enum Ty {
     /// The kernel character scalar. Unlike library enums, its value set is the
     /// full Unicode scalar range rather than a finite declaration.
     Char,
-    /// Named struct / enum / entity, keyed by its definition, with the type
-    /// arguments it is applied to (`Box<integer>` keeps its `integer`);
-    /// empty for a non-generic type.
-    Named(crate::resolve::DefId, Vec<Ty>),
+    /// Named struct / enum / entity and its ordered original parameter bindings.
+    Named(DefId, Option<std::sync::Arc<[(DefId, TypeArgument)]>>),
     /// The single indexed collection representation. Plain arrays have no
     /// family; a library newtype over an unconstrained array (`unsigned`,
     /// `signed`, or a user equivalent) retains its nominal family for method
@@ -73,11 +84,14 @@ pub enum Ty {
         elem: Box<Ty>,
         /// Element count. Widths are concrete by this stage.
         len: u32,
-        /// The nominal family for a library newtype such as `unsigned`, which
-        /// drives method and operator dispatch. `None` for a plain array.
-        family: Option<String>,
-        /// The lowest index: 0 for `unsigned<8>` (`7..0`), `-4` for
-        /// `sfixed<8, 4>` (`3..-4`). With `len` it is the whole range, which
+        /// The nominal family declaration for a library newtype such as
+        /// `unsigned`, which drives method and operator dispatch. `None` for
+        /// a plain array. An identity, never a spelling: a user namesake of
+        /// a std family is a different family.
+        family: Option<DefId>,
+        /// The lowest declared index of any array: 10 for `integer[10..11]`,
+        /// 0 for `unsigned<8>` (`7..0`), -4 for `sfixed<8, 4>` (`3..-4`).
+        /// With `len` it is the whole index domain, which
         /// for a fixed or float format *is* the format: `ufixed<8, 4>` and
         /// `ufixed<8, 2>` are different types.
         low: i64,
@@ -88,19 +102,78 @@ pub enum Ty {
     /// A declared function or method with no return type. Unlike `Error`, this
     /// is known and must be rejected anywhere a value is required.
     Void,
-    /// A value argument of a generic type (`8` of `Packet<8>`), folded: it
-    /// tells `Packet<8>` from `Packet<16>` (#779). Never the type of a value.
-    Value(i128),
     /// Placeholder for an as-yet-unresolved/error type.
     Error,
 }
 
 impl Ty {
+    /// A declaration with no applied arguments requires no argument allocation.
+    pub fn named(definition: DefId) -> Self {
+        Self::Named(definition, None)
+    }
+
+    /// An aggregate may retain known components after another component failed.
+    fn contains_error(&self) -> bool {
+        match self {
+            Self::Error => true,
+            Self::Array { elem, .. } => elem.contains_error(),
+            Self::Tuple(elems) => elems.iter().any(Self::contains_error),
+            Self::Named(_, Some(arguments)) => {
+                arguments.iter().any(|(_, arg)| arg.contains_error())
+            }
+            _ => false,
+        }
+    }
+
+    /// Generic arguments require exact types, except for already-erroneous parts.
+    fn same_known_type(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Error, _) | (_, Self::Error) => true,
+            (Self::Named(a, aa), Self::Named(b, ba)) => {
+                let aa = aa.as_deref().unwrap_or_default();
+                let ba = ba.as_deref().unwrap_or_default();
+                a == b
+                    && aa.len() == ba.len()
+                    && aa
+                        .iter()
+                        .zip(ba)
+                        .all(|((id, a), (other, b))| id == other && a.same_known_argument(b))
+            }
+            (Self::Tuple(left), Self::Tuple(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|(left, right)| left.same_known_type(right))
+            }
+            (
+                Self::Array {
+                    elem: left,
+                    len,
+                    family,
+                    low,
+                },
+                Self::Array {
+                    elem: right,
+                    len: other_len,
+                    family: other_family,
+                    low: other_low,
+                },
+            ) => {
+                len == other_len
+                    && family == other_family
+                    && low == other_low
+                    && left.same_known_type(right)
+            }
+            _ => self == other,
+        }
+    }
+
     /// Whether this type crosses to C by pointer: a struct, a fixed array, or
     /// a packed value wider than the 64-bit word (little-endian words).
     pub fn is_c_aggregate(&self) -> bool {
         match self {
-            Ty::Named(..) | Ty::Array { family: None, .. } => true,
+            Ty::Named(_, _) | Ty::Array { family: None, .. } => true,
             Ty::Array {
                 family: Some(_),
                 len,
@@ -133,41 +206,91 @@ impl Ty {
             Ty::Tuple(elems) => elems
                 .iter()
                 .try_fold(0u32, |total, elem| total.checked_add(elem.bit_width()?)),
-            Ty::Named(..) | Ty::Void | Ty::Value(_) | Ty::Error => None,
+            Ty::Named(_, _) | Ty::Void | Ty::Error => None,
         }
     }
 }
 
-/// Resolved method requirements retained for downstream semantic consumers.
-/// Method IDs refer to declarations owned by the trait, not an implementation.
-#[derive(Clone, Debug, Default)]
-pub struct TraitContract {
-    /// Methods an implementation must provide.
-    pub required_methods: Vec<DefId>,
-    /// Methods with a default body, which an implementation may omit.
-    pub default_methods: Vec<DefId>,
+/// The rungs of the numeric promotion ladder (spec 3.17), each the std
+/// family that registers the lang role: `(role, rung, signed)`. Rung 1 is
+/// an integer word, 2 fixed point, 3 floating point. The role, never the
+/// spelling, makes a family numeric: a user `signed` is an ordinary family.
+const NUMERIC_ROLES: [(&str, u8, bool); 5] = [
+    ("packed_word", 1, false),
+    ("signed_word", 1, true),
+    ("unsigned_fixed", 2, false),
+    ("signed_fixed", 2, true),
+    ("floating_point", 3, true),
+];
+
+/// The `(rung, signed)` a family's lang role places it on the numeric
+/// promotion ladder, if any.
+pub(crate) fn numeric_rung(resolved: &Resolved, family: DefId) -> Option<(u8, bool)> {
+    let role = resolved.lang_of(family)?;
+    NUMERIC_ROLES
+        .iter()
+        .find(|(name, ..)| *name == role)
+        .map(|&(_, rung, signed)| (rung, signed))
+}
+
+/// The family registered for one rung of the numeric ladder.
+pub(crate) fn numeric_family(resolved: &Resolved, rung: u8, signed: bool) -> Option<DefId> {
+    let (role, ..) = NUMERIC_ROLES
+        .iter()
+        .find(|(_, r, s)| *r == rung && *s == signed)?;
+    resolved.lang(role)
+}
+
+/// Whether a family is the two's-complement integer word (`signed`), whose
+/// top bit is a sign: by its lang role, never by its name.
+pub(crate) fn is_signed_word(resolved: &Resolved, family: DefId) -> bool {
+    numeric_rung(resolved, family) == Some((1, true))
+}
+
+/// Whether a family is either integer word (`unsigned` or `signed`).
+pub(crate) fn is_integer_word(resolved: &Resolved, family: DefId) -> bool {
+    numeric_rung(resolved, family).is_some_and(|(rung, _)| rung == 1)
+}
+
+/// The scheduler's delay operand follows the registered duration type.
+pub(crate) fn is_time_operand(operand: &Expr, ty: Option<&Ty>, resolved: &Resolved) -> bool {
+    if let Some(time) = resolved.lang("time") {
+        return matches!(ty, Some(Ty::Named(owner, _)) if *owner == time);
+    }
+    // Bare frontends have no std provider; only built-in duration units qualify.
+    matches!((operand, ty), (Expr::SuffixLit { suffix, .. }, Some(Ty::Integer) | None)
+        if duration_suffix_scale(&suffix.text).is_some())
 }
 
 /// Outcome of type checking: a type for every expression/signal, ready for the
 /// elaborator and IR lowering.
 #[derive(Clone, Default)]
 pub struct Typed {
-    /// Nominal array family keys mapped to their defining declarations.
-    array_families: HashMap<String, DefId>,
-    /// Trait requirements keyed by resolved declaration identity.
-    trait_contracts: HashMap<DefId, TraitContract>,
+    /// Checked nominal array families at the portable type boundary.
+    array_families: HashMap<DefId, crate::resolve::PersistentDefId>,
+    /// Source-owned enum values computed once by resolved declaration identity.
+    pub(crate) enum_values: std::sync::Arc<enum_values::EnumValues>,
     /// Checked type of each expression, keyed by its span.
     expr_types: HashMap<Span, Ty>,
+    /// The element enum a string literal spells out (`"1X0Z"` stored into a
+    /// vector of them), by the literal's span.
+    literal_elements: HashMap<Span, DefId>,
     /// Each read of a type attribute (`x::integers`), keyed by the read's
     /// span, to the attribute's declared value in terms of `self`. See
     /// [`expand_type_attrs`].
     type_attr_reads: HashMap<Span, Expr>,
+    /// Checked integer metadata values, including copied reads, by value span.
+    metadata_constants: HashMap<Span, i64>,
     /// Each operand of a mixed numeric operation that widens, keyed by its
     /// span, to the type it widens to (spec 3.17, ``From``).
     promotions: HashMap<Span, Ty>,
     /// Each value an `impl Into` converts where it is stored, keyed by its
     /// span (conversions proposal).
     conversions: HashMap<Span, Conversion>,
+    /// Explicit applied `From` calls selected with a concrete array operand.
+    array_from_calls: HashMap<Span, ArrayFromCall>,
+    /// Specialized or applied-view receiver calls, keyed by the callee span.
+    specialized_calls: HashMap<Span, DefId>,
     /// Each `match` whose arms cover its scrutinee without a `_` (every
     /// combination of a tuple, every value of a number), by the match's
     /// span: its last arm needs no condition.
@@ -190,40 +313,44 @@ pub struct Typed {
     /// Each sliced range in a chain whose array is a packed vector (`v[5..2]`
     /// of `unsigned<8>`), by the range's span: its index 0 is its right end.
     packed_slices: HashSet<Span>,
-    /// A call of a specialized impl's method (`a.cross(b)` on a `Vector<T,
-    /// 3>`), by the receiver's (or qualifier path's) span and the method
-    /// name's, to the name the method takes after checking: a macro body's
-    /// call has one name span for every expansion, its `$a` receiver the
-    /// caller's (#886). See [`rename_specialized_methods`].
-    specialized_calls: HashMap<(Span, Span), String>,
 }
 
 /// A value converted where it is stored, through `impl Into<T> for S`.
 #[derive(Clone, Debug)]
 pub struct Conversion {
+    /// The checked source representation, including an array literal's context.
+    pub source: Ty,
     /// The type stored into, `T` at its declared width.
     pub target: Ty,
-    /// `T`'s key: a type's head, or `[Logic]` for a plain array.
+    /// The exact `into` declaration selected by semantic checking.
+    pub function: DefId,
+    /// `T`'s layout name, not a conversion lookup key.
     pub target_key: String,
-    /// The value's type `S`, keyed the same way.
+    /// The source layout name, not a conversion lookup key.
     pub source_key: String,
 }
 
+/// Checked source contract of an explicit nominal array conversion.
+#[derive(Clone, Debug)]
+pub(crate) struct ArrayFromCall {
+    pub(crate) source: Ty,
+    pub(crate) target: Ty,
+    pub(crate) function: DefId,
+}
+
 impl Typed {
-    /// Nominal array families, independent of import alias spelling.
-    pub fn array_families(&self) -> &HashMap<String, DefId> {
-        &self.array_families
+    pub(crate) fn specialized_calls(&self) -> &HashMap<Span, DefId> {
+        &self.specialized_calls
     }
 
-    /// Resolved trait contracts; IDs map through `Resolved::persistent_id`.
-    /// These method requirements are not yet importable compiled metadata.
-    pub fn trait_contracts(&self) -> &HashMap<DefId, TraitContract> {
-        &self.trait_contracts
+    pub(crate) fn array_from_calls(&self) -> &HashMap<Span, ArrayFromCall> {
+        &self.array_from_calls
     }
 
-    /// Whether the tuple `match` at `span` covers its scrutinee without a
-    /// `_` arm.
-    pub fn covers_tuple_match(&self, span: Span) -> bool {
+    /// Whether the `match` at `span` covers its scrutinee without a `_`
+    /// arm: its arms name every variant of an enum, every value of a number
+    /// or every combination of a tuple.
+    pub fn covers_match(&self, span: Span) -> bool {
         self.covered_tuple_matches.contains(&span)
     }
 
@@ -240,11 +367,6 @@ impl Typed {
     /// Every implicit conversion, keyed by the converted value's span.
     pub fn conversions(&self) -> &HashMap<Span, Conversion> {
         &self.conversions
-    }
-
-    /// The matches [`Self::covers_tuple_match`] answers for.
-    pub fn covered_matches(&self) -> &HashSet<Span> {
-        &self.covered_tuple_matches
     }
 
     /// Every operand promotion, keyed by the operand's span.
@@ -267,11 +389,17 @@ impl Typed {
     pub fn expr_types(&self) -> &HashMap<Span, Ty> {
         &self.expr_types
     }
+
+    /// The element enum each string literal of a vector spells out, by its span.
+    pub fn literal_elements(&self) -> &HashMap<Span, DefId> {
+        &self.literal_elements
+    }
 }
 
+pub use enum_values::refresh_enum_values;
 pub use expand::{
     expand_constructor_formats, expand_partial_ranges, expand_type_attrs, flatten_slice_chains,
-    fold_type_attributes, fold_value_lengths, inline_loop_ranges, rename_specialized_methods,
+    fold_metadata_constants, fold_type_attributes, fold_value_lengths, inline_loop_ranges,
     type_instance_slots,
 };
 pub use tuples::{lower_tuples, tuple_struct_arity, tuple_struct_name};
@@ -299,6 +427,7 @@ pub fn check<'a>(
     let mut checker = Checker::new(sink, resolved, modules);
     checker.collect(modules);
     checker.check_struct_field_cycles();
+    checker.check_source_layouts(modules);
     checker.check_type_attr_cycles();
     checker.collect_aggregate_extern_fns(modules);
     for m in modules {
@@ -310,22 +439,8 @@ pub fn check<'a>(
     checker.finish()
 }
 
-/// Analogue (Phase-2) system attributes that must error rather than be silently
-/// accepted in Phase 1 (spec Stage 4). The full analogue set is a Phase-2
-/// concern; `::ddt` is kept here only as the guard the spec calls out.
-const PHASE2_ATTRS: &[&str] = PHASE2_ATTRIBUTES;
-
-/// Every system attribute the compiler implements (spec 3.9 / 3.23). Anything
-/// else after a `'` is reported rather than lowered: an unrecognized one used
-/// to pass every stage and become an `Unknown` in the IR, surfacing only as
-/// "no engine can run this design" with nothing naming the attribute.
-const SYS_ATTRS: &[&str] = SYSTEM_ATTRIBUTES;
-
-/// A specialized impl's constant arguments by position (`None` for a bound
-/// name) and the owner key its methods are kept under (`Vector<_, 3>`).
-type Specialization = (Vec<Option<i128>>, String);
-
 /// A port as seen by the checker: its name, resolved type, and direction.
+#[derive(Clone)]
 struct PortInfo {
     /// Port name as declared.
     name: String,
@@ -338,7 +453,7 @@ struct PortInfo {
     /// directions come from `view` instead.
     dir: Option<Direction>,
     /// Named directional view when this port is view-typed.
-    view: Option<String>,
+    view: Option<DefId>,
     /// Declared bounds of a ranged numeric (`integer<0..10>`); `Ty` does not
     /// carry them, and an out-of-range constant otherwise wrapped at store
     /// time so the runtime range assert could never see it.
@@ -361,37 +476,55 @@ enum AttrValueTy {
     Other,
 }
 
-/// `(operator trait, implementing type)` to its overloads, each
-/// `(input type, output type)`.
-type OperatorSignatures = HashMap<(String, String), Vec<(Option<String>, Option<OperatorOutput>)>>;
-/// An operator's output type key, and the type as written when it is more
-/// than its head (`unsigned<3>`, an alias), which the result keeps (#143).
-type OperatorOutput = (String, Option<Type>);
-/// Each `Into` impl by its (target, source) keys: its declared target and
-/// source types and whether it is generic (#491).
-type IntoSignatures = HashMap<(String, String), Vec<(Ty, Ty, bool)>>;
-/// Each `Index`/`IndexAssign` impl by (trait, owner): its index and value
-/// type keys, and the value type as written, whose width, elements or
-/// tuple shape a key drops (#630, #637, #640).
-type IndexSignatures =
-    HashMap<(String, String), Vec<(Option<String>, Option<String>, Option<Type>)>>;
-/// A generic function's declared parameters and their written types.
-type GenericFnSignature = (Vec<Param>, Vec<Option<Type>>);
-/// A method's declared non-`self` parameter types, `None` where the
-/// type was left to inference.
-type MethodParams = Vec<Option<Type>>;
-/// A trait's defaulted method: name, return type, parameters, and
-/// whether it takes `self`.
-type TraitDefaultSignature = (String, Option<Type>, MethodParams, bool);
-/// A method a type inherits from a trait: owner, name, return type,
-/// parameters, and whether it takes `self`.
-type InheritedMethodSignature = (String, String, Option<Type>, MethodParams, bool);
+/// Symbols are syntax; the receivers and borrowed contracts are declaration identities.
+type OperatorSignatures<'a> = HashMap<String, HashMap<DefId, Vec<&'a ImplDecl>>>;
+/// Index overloads keyed by the resolved hook and receiver declaration.
+type IndexSignatures<'a> = HashMap<(DefId, DefId), Vec<&'a ImplDecl>>;
+/// Function and ordered binder identities, with complete checked argument types.
+type GenericInstantiation = (DefId, Vec<(DefId, Ty)>);
 /// The environment one impl body is checked in: port directions,
 /// named types in scope, and declared numeric ranges.
 type ImplEnvironment = (PortDirs, HashMap<String, Ty>, HashMap<String, (i64, i64)>);
 
-/// Where a member may be named from, resolved once at collection so
-/// every later access checks against the same answer.
+/// Resolved owner of a collected method: the implementing declaration and,
+/// for a view applied to a backing type (`impl Source for Stream`), that
+/// backing declaration. Spelling, imports and module order never enter it.
+type MethodOwner = (DefId, Option<DefId>);
+
+/// An owner-qualified member. A `None` owner is a blanket `impl<T> Tr for T`,
+/// whose members every type has; only member labels are text.
+type MethodKey = (Option<MethodOwner>, String);
+
+/// Signature and implementation context belong to the original declarations.
+#[derive(Clone, Copy)]
+struct MethodContract<'a> {
+    function: &'a FnDecl,
+    implementation: &'a ImplDecl,
+}
+
+#[derive(Clone, Copy)]
+struct TypeAttributeContract<'a> {
+    declaration: &'a AttrDecl,
+    implementation: &'a ImplDecl,
+}
+
+impl<'a> MethodContract<'a> {
+    fn parameters(self) -> impl Iterator<Item = &'a FnParam> + Clone {
+        self.function
+            .params
+            .iter()
+            .filter(|parameter| !parameter.is_self)
+    }
+
+    fn has_receiver(self) -> bool {
+        self.function
+            .params
+            .iter()
+            .any(|parameter| parameter.is_self)
+    }
+}
+
+/// Visibility of one selected original member, including its diagnostic span.
 #[derive(Clone)]
 struct MemberVisibility {
     /// Whether the member is declared `pub`.
@@ -399,8 +532,8 @@ struct MemberVisibility {
     /// Inherent members and representation fields belong to the owning type.
     /// Trait methods instead inherit the trait declaration's module boundary.
     type_private: bool,
-    /// Type or trait that declares the member.
-    owner: String,
+    /// Resolved type that declares the member; `None` for a blanket impl.
+    owner: Option<MethodOwner>,
     /// Module the visibility boundary is drawn around.
     module: String,
     /// Declaration span, so a violation can point at it.
@@ -415,21 +548,26 @@ struct MemberVisibility {
 /// rather than registries: they track where in the tree the checker
 /// currently is, and are borrowed from `&self` methods.
 struct Checker<'a> {
-    /// Generic module functions' declarations, checked once per distinct set
-    /// of type arguments at their calls (spec: "each call is").
-    generic_bodies: HashMap<DefId, &'a FnDecl>,
-    /// Inherent impls with generic parameters, re-checked for each
-    /// instantiation of their entity (#481).
-    generic_impls: Vec<&'a ImplDecl>,
+    /// Source declarations and contracts, borrowed by resolved identity.
+    declarations: DeclarationIndex<'a>,
+    enum_values: enum_values::EnumValues,
     /// Type parameters bound while a generic body is checked for one call.
-    type_bindings: std::cell::RefCell<HashMap<String, Ty>>,
+    type_bindings: std::cell::RefCell<HashMap<DefId, Ty>>,
+    value_bindings: std::cell::RefCell<HashMap<DefId, ConstantArgument>>,
+    /// Original nodes with diagnosed layout errors. Macro copies may share spans.
+    invalid_type_layouts: HashSet<usize>,
+    /// Source-owned type parameters that actually occupy each struct's storage.
+    stored_layout_parameters: HashMap<DefId, HashSet<DefId>>,
     /// Instantiations already checked, by function and type arguments.
-    instantiated: std::cell::RefCell<HashSet<String>>,
+    instantiated: std::cell::RefCell<HashSet<GenericInstantiation>>,
     /// Generic functions whose body is being checked, against recursion.
     instantiating: std::cell::RefCell<Vec<DefId>>,
+    /// Walk-local impl identity and concrete owner; no copied declaration registry.
+    checked_impl_instances: HashSet<(usize, Ty)>,
+    checking_impls: HashSet<usize>,
     /// Entities carrying `#[test]`: testbenches, where the stimulus
     /// primitives (`await`, `assert!`, `print!`, `warn!`) are meaningful.
-    test_entities: HashSet<String>,
+    test_entities: HashSet<DefId>,
     /// Whether the statements being checked belong to a testbench impl.
     in_testbench: std::cell::Cell<bool>,
     /// Whether the statements being checked are a function body. `return`
@@ -452,130 +590,45 @@ struct Checker<'a> {
     /// Whether the walk is inside a `process`, which is sequential code and,
     /// like a `match` arm, never had its instances gathered.
     in_process: std::cell::Cell<bool>,
-    /// Generic parameter names in scope (an impl's binder, a fn's own). A
-    /// parameter is never an entity instantiation even when an entity happens
-    /// to share its name — elaboration excludes them the same way.
-    type_params: std::cell::RefCell<HashSet<String>>,
+    /// Whether this impl/method scope is generic, for static-state checks.
+    in_generic_scope: std::cell::Cell<bool>,
     /// Where type diagnostics are emitted.
     sink: &'a mut DiagnosticSink,
     /// Name resolution results, for definition lookup.
     resolved: &'a Resolved,
-    /// Entity name -> its ports.
-    entities: HashMap<String, Vec<PortInfo>>,
-    /// Attribute name -> the target keywords it may be applied to.
-    attr_targets: HashMap<String, Vec<String>>,
-    /// Attribute name -> the value type it expects.
-    attr_value_kinds: HashMap<String, AttrValueTy>,
+    /// Entity identity -> its checked port facts.
+    entities: HashMap<DefId, Vec<PortInfo>>,
+    /// Resolved attribute identity -> allowed target kinds or type references.
+    attr_targets: HashMap<DefId, Vec<Ident>>,
+    /// Resolved attribute identity -> the value type it expects.
+    attr_value_kinds: HashMap<DefId, AttrValueTy>,
     /// Trait name -> set of type (head) names that implement it.
-    trait_impls: HashMap<String, HashSet<String>>,
-    /// Trait name -> its defaulted methods (name -> declared return type). A
-    /// trait method *with* a body is a default the impl may omit — which
-    /// `trait_required` already allows — so the implementing type has to be
-    /// able to call it.
-    trait_defaults: HashMap<String, Vec<TraitDefaultSignature>>,
-    /// The default methods of each trait without parameters, checked
-    /// against every type that inherits them (#574).
-    trait_default_bodies: HashMap<String, Vec<FnDecl>>,
-    /// Each non-generic trait impl's (trait, arguments, type), to report a
-    /// second one (#603).
-    trait_impl_sites: HashSet<(String, String, String)>,
-    /// Type identity -> the traits it implements, for that inheritance.
-    trait_impls_by_type: HashMap<String, Vec<String>>,
-    /// (trait, owner) -> the trait bounds a generic impl puts on its owner's
-    /// type arguments, by position: `impl<T: Eq> Eq<Box<T>> for Box<T>` is
-    /// `[(0, "Eq")]`. A key alone took `Box<NoEq>` for comparable (#403).
-    impl_bounds: HashMap<(String, String), Vec<(usize, String)>>,
-    /// Owner -> its impls' type parameters, by the position each takes in
-    /// the owner's arguments: `impl<T> Add<T, Box<T>> for Box<T>` records
-    /// `T` at 0, so a signature's `T` reads as `Box<Bit>`'s `Bit` (#608).
-    // ponytail: one map per owner; two impls naming different positions
-    // with the same letter would collide, key by impl if that turns up.
-    type_param_positions: HashMap<String, HashMap<String, usize>>,
-    /// Trait name -> the methods an implementation must provide (those the
-    /// trait declares without a default body). Spec 3.20: a trait is a
-    /// compile-time contract, so a partial impl is an error.
-    trait_required: HashMap<String, Vec<String>>,
-    /// Each trait's parameter names and declared methods, to hold an impl's
-    /// methods to their signatures (#615).
-    trait_signatures: HashMap<String, (Vec<String>, Vec<FnDecl>)>,
-    /// Trait name -> exported flag, owning module, and declaration span.
-    /// Methods in a trait impl inherit this visibility.
-    trait_visibility: HashMap<String, (bool, String, Span)>,
+    trait_impls: HashMap<DefId, HashSet<DefId>>,
     /// (operator trait, implementing type) -> (input type, output type).
     /// Multiple entries are overloads selected by the right operand.
-    operator_sigs: OperatorSignatures,
-    /// (`Index`/`IndexAssign`, target) -> (index type, value/output type).
-    index_sigs: IndexSignatures,
+    operator_sigs: OperatorSignatures<'a>,
+    /// (`Index`/`IndexAssign`, target) -> original implementations.
+    index_sigs: IndexSignatures<'a>,
     /// Custom operator symbol to its declared precedence and declaration
     /// span. The span makes a conflicting redeclaration reportable at both
     /// sites.
     operator_precedence: HashMap<String, (u8, Span)>,
     /// Enum name -> its EFFECTIVE variant names (inherited + own).
-    enum_variants: HashMap<String, Vec<String>>,
-    /// Enum name -> only its own declared variants (pre-inheritance).
-    own_variants: HashMap<String, Vec<String>>,
-    /// Enum name -> the head name after `:` (a base enum or numeric repr).
-    enum_bases: HashMap<String, String>,
     /// Explicit `impl From<Source> for Target` conversion routes. Keeping the
     /// source in the key prevents an unrelated `From` implementation from
     /// making every one-argument constructor appear legal.
-    conversion_sigs: HashSet<(String, String)>,
-    /// Struct name -> (derivation base, own field names) for inheritance.
-    structs: HashMap<String, (Option<Type>, Vec<String>)>,
-    /// Raw representation fields are private unless exported. Views are
-    /// checked separately because applying one is an explicit interface.
-    field_visibility: HashMap<(String, String), MemberVisibility>,
-    /// Struct name -> each field's `(name, declared type head, span)`. A
-    /// struct that transitively contains itself has no finite layout, and
-    /// flattening one in elaboration recursed until the stack gave out with
-    /// typecheck reporting nothing at all.
-    struct_field_types: HashMap<String, Vec<(String, String, Span)>>,
-    /// Struct name -> field name -> the field's *full* declared type. The map
-    /// above keeps only the head name (`unsigned<16>` -> `unsigned`), which is
-    /// enough to name a type and not enough to compare a width — so a field
-    /// target typed as `Ty::Error` and the strict assignment-width rule had
-    /// nothing to check.
-    field_decl_types: HashMap<String, HashMap<String, Type>>,
-    /// Struct key -> its generic parameter names, in order.
-    struct_params: HashMap<String, Vec<String>>,
-    /// While a literal of an instantiated generic struct is checked
-    /// (`Box<integer> { .val = 3.14 }`), its key and parameter bindings, so a
-    /// field's declared `T` is checked as `integer` (#486).
-    literal_bindings: std::cell::RefCell<Vec<(String, HashMap<String, GenericArg>)>>,
-    /// View name -> underlying struct type.
-    views: HashMap<String, Type>,
+    conversion_sigs: HashSet<(
+        conversion_heads::ConversionHead,
+        conversion_heads::ConversionHead,
+    )>,
     /// Nominal newtypes whose representation is an array (`struct F([T])`).
-    array_families: HashSet<String>,
-    /// Trait identity -> its required and defaulted method declarations,
-    /// handed on in [`Typed`] for persistent metadata.
-    trait_contracts: HashMap<DefId, TraitContract>,
-    /// Nominal array family -> element type, following derived array bases.
-    array_elements: HashMap<String, String>,
+    array_families: HashSet<DefId>,
+    /// Resolved array owner -> resolved element, following derived array bases.
+    array_elements: HashMap<DefId, DefId>,
     /// Trait/operator keys implemented generically for an unconstrained array
     /// target (`impl<T: Tr> Tr for [T]`). A nominal array family may forward
     /// one of these only when its element type implements the same key.
-    blanket_array_impls: HashMap<String, String>,
-    /// Generic module fns: definition -> (type params with bounds, value params).
-    /// Bounds are checked at each call (spec: generic bounds).
-    generic_fns: HashMap<DefId, GenericFnSignature>,
-    /// Generic methods by (type head, name): their parameters and declared
-    /// value parameter types, for call-site bound checks (#477).
-    generic_methods: HashMap<(String, String), GenericFnSignature>,
-    /// `(type_key, method_name)` -> parameter types of `static fn` impl members,
-    /// used to check generic sum-type constructors against an expected target (#841).
-    static_method_params: HashMap<(String, String), Vec<Option<Type>>>,
-    /// Declared free function -> its parameter count, for call-arity checking.
-    /// Covers module `fn`s and `extern "C"` declarations; runtime-provided std
-    /// functions (rand/fs) have no declaration and are not listed.
-    fn_arity: HashMap<DefId, usize>,
-    /// Free-function definition -> its declared parameter types. Arguments were
-    /// checked for count but never for type, so a value of the wrong type was
-    /// reinterpreted bit-for-bit at the call.
-    fn_param_types: HashMap<DefId, Vec<Option<Type>>>,
-    /// Free-function definition -> its declared return type. A call expression used
-    /// to type as `Error` even for a known declaration, suppressing checks in
-    /// assignments, conditions, arguments, and enclosing expressions.
-    fn_return_types: HashMap<DefId, Option<Type>>,
+    blanket_array_impls: HashMap<String, DefId>,
     /// `extern "C"` functions declared without a result: C `void`.
     void_extern_fns: HashSet<DefId>,
     /// `extern "C"` functions taking a struct or array by pointer, which only
@@ -591,75 +644,36 @@ struct Checker<'a> {
     /// Calls from hardware to functions, checked once every body has been
     /// seen against `testbench_only_fns`.
     hardware_fn_calls: std::cell::RefCell<Vec<(DefId, Span, String)>>,
-    /// Module constant definition -> its declared value type. Constant paths
-    /// are values, not nominal types; retaining the declaration identity lets
-    /// equal leaves in different modules keep distinct contracts.
-    const_types: HashMap<DefId, Type>,
-    /// Constant definition -> its initializer, folded on demand where a
-    /// static analysis needs a value (match-arm ranges).
-    const_values: HashMap<DefId, Expr>,
-    /// Literal suffix -> the type names defining it via `impl Suffix<sym, _>
-    /// for T` (more than one is an ambiguity error at the use site).
-    suffix_types: HashMap<String, Vec<String>>,
-    /// Suffixes whose impl takes an `integer` (`ns`): a fractional literal
-    /// of one has no value (#612).
-    integer_suffixes: HashSet<String>,
-    /// Bit-string prefix (`x`, `o`) -> the type names defining it via
+    /// Literal suffix -> original implementations, including input and target.
+    /// Interpret after family discovery; more than one is ambiguous at use.
+    suffix_types: HashMap<String, Vec<&'a ImplDecl>>,
+    /// Bit-string prefix (`x`, `o`) -> borrowed targets declared via
     /// `impl Prefix<sym, _> for T` (spec 3.24). std declares which prefixes
     /// exist; the compiler evaluates the known radix ones intrinsically.
-    prefix_types: HashMap<String, Vec<String>>,
-    /// `type X = T;` aliases, resolved through when typing.
-    aliases: HashMap<String, Type>,
+    prefix_types: HashMap<String, Vec<&'a Type>>,
     /// Indexed local -> its inclusive declared labels. Range direction is not
     /// retained in `Ty`: both `unsigned<15..8>` and `unsigned<8..15>` have
     /// length 8, while their valid labels are 8..15 rather than 0..7. The
     /// declaration is therefore authoritative for vectors and data arrays.
     array_bounds: std::cell::RefCell<HashMap<String, (i64, i64)>>,
-    /// Aliases currently being expanded, so a cycle (`type A = B; type B =
-    /// A`) is caught instead of recursing until the stack overflows.
-    expanding: std::cell::RefCell<HashSet<String>>,
-    /// (type head, method name) -> the method's declared return type, for
-    /// typing method calls `recv.method(args)` (spec 3.20). Covers both
-    /// inherent (`impl T`) and trait (`impl Tr for T`) impl methods.
-    methods: HashMap<(String, String), Option<Type>>,
-    /// (type head, method name) -> the declarations defining it, so a
-    /// method call joins the call graph the testbench-only check walks.
-    method_ids: HashMap<(String, String), Vec<DefId>>,
-    /// Struct and trait members with a receiver, which a bare call cannot
-    /// supply (`read_v(2)` for `self.read_v(2)`).
-    receiver_members: HashSet<DefId>,
-    /// Each `static fn`'s name to its owner's key, for a bare call's
-    /// `Owner::name(..)` suggestion (#710); `None` where several types
-    /// declare it (`default`).
-    static_owners: HashMap<String, Option<String>>,
-    /// `(type head, method name)` -> the traits whose impls define it, so a
-    /// method two traits share is ambiguous unqualified.
-    method_traits: HashMap<(String, String), Vec<String>>,
+    /// Original inherent/trait method contracts by resolved owner and member.
+    methods: HashMap<MethodKey, MethodContract<'a>>,
     /// Methods of blanket `impl .. for [T]` blocks, which every array has.
     array_methods: HashSet<String>,
-    /// `(type head, method name)` -> declared non-`self` parameter types.
-    /// Method calls used to check only that a name existed, so wrong counts
-    /// and raw-bit reinterpretations both passed semantic analysis.
-    method_param_types: HashMap<(String, String), MethodParams>,
     /// Every parameter list declared for a `(type, method)`: trait impls may
     /// overload one name by argument type (`Index<integer, _>` and
     /// `Index<Range, _>` both give `index`).
-    method_overloads: HashMap<(String, String), Vec<MethodParams>>,
-    /// Whether a collected method declares a `self` receiver. Instance and
-    /// associated call syntax are distinct and cannot substitute for each
-    /// other merely because the owner/name pair exists.
-    method_has_self: HashMap<(String, String), bool>,
-    /// `(type head, method name)` to where the method may be named from.
-    method_visibility: HashMap<(String, String), MemberVisibility>,
+    method_overloads: HashMap<MethodKey, Vec<MethodContract<'a>>>,
     /// Entity implementation state is never part of the entity's structural
     /// interface. Keep its declaration site so `instance.hidden` is diagnosed
     /// as a privacy violation instead of falling through as an unchecked
     /// field access.
-    private_entity_members: HashMap<(String, String), Span>,
-    /// Named view -> per-field directions.
-    view_dirs: HashMap<String, HashMap<String, Direction>>,
+    private_entity_members: HashMap<(DefId, String), Span>,
     /// Persistent Stage-4 facts keyed by the AST expression's stable span.
     expr_types: std::cell::RefCell<HashMap<Span, Ty>>,
+    /// As [`Typed::literal_elements`]; `None` for a literal that a generic body
+    /// or a macro reads as more than one.
+    literal_elements: std::cell::RefCell<HashMap<Span, Option<DefId>>>,
     /// Expressions of a generic body two instantiations typed differently;
     /// their type is left unrecorded.
     conflicting_expr_types: HashSet<Span>,
@@ -671,8 +685,9 @@ struct Checker<'a> {
     /// Struct literals are reached both from their contextual consumer and
     /// from the ordinary expression walk. Keep structural/privacy diagnostics
     /// single-shot while still checking the consumer's expected type on every
-    /// contextual visit.
-    checked_struct_literals: std::cell::RefCell<HashSet<Span>>,
+    /// contextual visit. Original node identity distinguishes generated copies;
+    /// each actual generic-body check uses its own seen set.
+    checked_struct_literals: std::cell::RefCell<HashSet<usize>>,
     /// Concrete meaning of the `Self` type while checking one impl. The
     /// resolver correctly binds `Self` locally, but its synthetic definition
     /// is not the impl target and must not become a distinct nominal type.
@@ -680,19 +695,17 @@ struct Checker<'a> {
     /// Semantic impl target while checking an implementation. Applied views
     /// have the backing struct as `Self` but remain a distinct method owner,
     /// so privacy checks need both identities.
-    current_impl_owner: std::cell::RefCell<Option<String>>,
+    current_impl_owner: std::cell::RefCell<Option<MethodOwner>>,
+    /// The actual implementation target, distinct from a view's backing Self.
+    current_impl_target: std::cell::RefCell<Option<Ty>>,
     /// Whether the implementation being checked is an entity's inherent one,
     /// the only place a process may stand, generate-built or not.
     in_entity_impl: std::cell::Cell<bool>,
     /// Source file to its declared module path. Privacy belongs to the
     /// module, never to the file that happened to hold the declaration.
     file_modules: HashMap<crate::diag::FileId, String>,
-    /// Every entity name, so a type that is not an entity is not mistaken
-    /// for an instantiation.
-    entity_names: HashSet<String>,
-    /// (type key, name) -> a type attribute its implementation declares
-    /// (`pub attr integers: integer = self::high + 1;`).
-    type_attrs: HashMap<(String, String), AttrDecl>,
+    /// Nominal owner and member -> original declarations, selected by application.
+    type_attrs: HashMap<(DefId, String), Vec<TypeAttributeContract<'a>>>,
     /// Each type attribute read, by span, to the declared value it expands
     /// to; handed on in [`Typed`].
     /// Attribute reads two instantiations of one generic body expanded
@@ -708,26 +721,20 @@ struct Checker<'a> {
     /// Slice-chain constants and packed slices; handed on in [`Typed`].
     slice_constants: HashMap<Span, i64>,
     packed_slices: HashSet<Span>,
-    /// A type head's specialized impls (`impl<T> Vector<T, 3>`): each one's
-    /// constant arguments by position (`None` for a bound name) and the owner
-    /// key its methods are kept under (`Vector<_, 3>`), which also holds the
-    /// general impl's methods.
-    specializations: HashMap<String, Vec<Specialization>>,
-    /// (specialized owner key, method) for the methods a specialized impl
-    /// declares itself.
-    specialized_methods: HashMap<(String, String), String>,
-    /// Calls of those methods; handed on in [`Typed`].
-    specialized_calls: std::cell::RefCell<HashMap<(Span, Span), String>>,
     type_attr_reads: HashMap<Span, Expr>,
+    metadata_constants: HashMap<Span, i64>,
     /// Operand promotions of mixed numeric operations; handed on in [`Typed`].
     promotions: HashMap<Span, Ty>,
-    /// `impl Into<T> for S` as `(T, S)` keys (see `conversion_key`).
-    /// Each `Into` impl's (target, source) keys, to the declared target and
-    /// source types and whether the impl is generic: a key alone took
-    /// `Source<real>` into `Target<integer>` (#491).
-    into_sigs: IntoSignatures,
+    /// Original conversion implementations by their `into` declaration ID.
+    into_sigs: HashMap<DefId, &'a ImplDecl>,
     /// Values converted by an `impl Into` where stored; handed on in [`Typed`].
     conversions: HashMap<Span, Conversion>,
+    array_from_calls: HashMap<Span, ArrayFromCall>,
+    specialized_calls: HashMap<Span, DefId>,
+    /// Call sites of a generic body two instantiations select different
+    /// methods for (`bus.read()` with `bus: Bus` through two views): left to
+    /// lowering, which dispatches on the receiver's concrete type.
+    conflicting_specialized_calls: HashSet<Span>,
 }
 
 #[cfg(test)]
