@@ -1776,3 +1776,10 @@ gone from `docs/proposals`, as the owner asked; `git log -- docs/proposals` has
 them. Open points moved to `rtl-interface.md` ("Open questions") and the board.
 `alloc.md`, `rust-core-std.md` and `compiler-foundations.md` follow when their
 work lands. A comment says what the code does, not which proposal it came from.
+
+## 2026-12-24 - Bob (compiled libraries): proposal, and who does what
+
+`docs/proposals/compiled-libraries.md` replaces section 6 of the foundations; the
+owner asked for it and for the work to start. Step 1 is Jeb's
+(`fix/library-independence`), step 2 goes with the checker's table copies on
+`feat/finish-foundations`, step 3 starts here in new files (`src/library/`).
