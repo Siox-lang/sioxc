@@ -1,6 +1,7 @@
 //! IR expression builders, widths, and constant evaluation.
 
 use super::*;
+use crate::types::consteval::{self, Binding, Environment, IntegerDomain};
 
 /// Whether a pattern matches everything, including a `_` written inside an
 /// alternation (`A | _`).
@@ -152,10 +153,17 @@ pub(in crate::ir) fn type_width(
     t: &ast::Type,
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
-    structs: &HashMap<String, &ast::StructDecl>,
-    ranges: &HashMap<String, (i64, i64)>,
 ) -> u32 {
-    type_width_at(t, env, fns, structs, ranges, &mut HashSet::new())
+    type_width_with_declarations(t, env, fns, fns.declarations())
+}
+
+pub(in crate::ir) fn type_width_with_declarations(
+    t: &ast::Type,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+    declarations: &crate::resolve::declarations::DeclarationIndex<'_>,
+) -> u32 {
+    type_width_at(t, env, fns, declarations, &mut HashSet::new())
 }
 
 /// `type_width` with cycle detection. A cyclic derivation
@@ -165,100 +173,78 @@ pub(in crate::ir) fn type_width_at(
     t: &ast::Type,
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
-    structs: &HashMap<String, &ast::StructDecl>,
-    ranges: &HashMap<String, (i64, i64)>,
-    seen: &mut HashSet<String>,
+    declarations: &crate::resolve::declarations::DeclarationIndex<'_>,
+    seen: &mut HashSet<crate::resolve::DefId>,
 ) -> u32 {
+    let Some(normalized) = declarations.normalize_type(t) else {
+        return 0;
+    };
+    let t = normalized.as_ref();
     match t {
         ast::Type::Tuple { elems, .. } => elems.iter().fold(0u32, |total, elem| {
-            total.saturating_add(type_width_at(elem, env, fns, structs, ranges, seen))
+            total.saturating_add(type_width_at(elem, env, fns, declarations, seen))
         }),
-        ast::Type::Path(_) => match fns.type_head_key(t).as_deref() {
+        // The kernel the head resolves to, never a type spelled like one.
+        ast::Type::Path(_) => match fns
+            .type_head_id(t)
+            .and_then(|head| fns.resolved().builtin_name(head))
+        {
             Some("integer") | Some("natural") | Some("real") => 64, // native kernel word / f64 bits
             Some("Char") => 32, // symbol storage (implementation detail)
             // A derived type inherits its base array's size/range: `struct Byte
             // : [Logic; 8]` is 8 bits, `struct Word : unsigned<16>` is 16 (spec:
             // nominal derivation reuses the base representation).
-            Some(name) => {
-                if !seen.insert(name.to_string()) {
+            _ if fns.type_head_key(t).is_some() => {
+                let Some((owner, declaration)) = declarations.structure_for_type(t) else {
+                    return 0;
+                };
+                if !seen.insert(owner) {
                     return 0;
                 }
-                let width = structs
-                    .get(name)
-                    .and_then(|s| s.base.as_ref())
-                    .map(|b| type_width_at(b, env, fns, structs, ranges, seen))
+                let width = declaration
+                    .base
+                    .as_ref()
+                    .map(|b| type_width_at(b, env, fns, declarations, seen))
                     .unwrap_or(0);
-                seen.remove(name);
+                seen.remove(&owner);
                 width
             }
-            None => 0,
+            _ => 0,
         },
         // For `unsigned<8>` the index is the width; for `[Logic; 31..0]` it is the
         // span; unconstrained `[T]` stays width 0 ("set at use").
         ast::Type::Indexed { index: None, .. } => 0,
         ast::Type::Indexed {
             index: Some(index), ..
-        } => match index.as_ref() {
-            ast::Expr::Range { lo, hi, .. } => {
-                match (
-                    eval_const_fns(lo, env, fns, 0),
-                    eval_const_fns(hi, env, fns, 0),
-                ) {
-                    (Some(a), Some(b)) => {
-                        u32::try_from((i128::from(a) - i128::from(b)).unsigned_abs())
-                            .ok()
-                            .and_then(|width| width.checked_add(1))
-                            .unwrap_or(0)
-                    }
-                    _ => 0,
-                }
-            }
-            // A *range* constant used as the index (`unsigned<SPAN>` where
-            // `const SPAN: range = 7..0`) states a span, not a width. Falling
-            // through to the integer path found no integer and produced a
-            // zero-width signal in silence — the literal `unsigned<7..0>`
-            // spelling of the same thing was eight bits.
-            ast::Expr::Path(path)
-                if fns
-                    .constant_path_key(path)
-                    .is_some_and(|key| ranges.contains_key(&key)) =>
-            {
-                let key = fns.constant_path_key(path).expect("guarded range key");
-                let (a, b) = ranges[&key];
-                u32::try_from((i128::from(a) - i128::from(b)).unsigned_abs())
-                    .ok()
-                    .and_then(|width| width.checked_add(1))
-                    .unwrap_or(0)
-            }
-            e => eval_const_fns(e, env, fns, 0)
-                .map(|v| v.max(0) as u32)
+        } => match eval_index_fns(index, env, fns) {
+            Some(EvaluatedIndex::Scalar(n)) => u32::try_from(n).unwrap_or(0),
+            Some(EvaluatedIndex::Range(left, right)) => u32::try_from(left.abs_diff(right))
+                .ok()
+                .and_then(|width| width.checked_add(1))
                 .unwrap_or(0),
+            None => 0,
         },
         // `uf<8>` for `struct uf<N: integer>([Logic; N])`: the struct's base is
         // sized by its own parameters, so bind them to the arguments first.
-        ast::Type::Generic { base, args, .. } => {
-            let name = fns.type_head_key(base);
-            let declaration = name.as_deref().and_then(|name| structs.get(name));
-            match (name, declaration) {
-                (Some(name), Some(declaration))
-                    if !declaration.params.params.is_empty() && declaration.base.is_some() =>
-                {
-                    if !seen.insert(name.clone()) {
-                        return 0;
-                    }
-                    let inner = bind_generic_values(&declaration.params, args, env, fns);
-                    let width = declaration
-                        .base
-                        .as_ref()
-                        .map(|b| type_width_at(b, &inner, fns, structs, ranges, seen))
-                        .unwrap_or(0);
-                    seen.remove(&name);
-                    width
+        ast::Type::Generic { base, args, .. } => match declarations.structure_for_type(base) {
+            Some((owner, declaration))
+                if !declaration.params.params.is_empty() && declaration.base.is_some() =>
+            {
+                if !seen.insert(owner) {
+                    return 0;
                 }
-                _ => type_width(base, env, fns, structs, ranges),
+                let inner = bind_generic_values(&declaration.params, args, env, fns);
+                let width = declaration
+                    .base
+                    .as_ref()
+                    .map(|b| type_width_at(b, &inner, fns, declarations, seen))
+                    .unwrap_or(0);
+                seen.remove(&owner);
+                width
             }
-        }
-        ast::Type::View { target: base, .. } => type_width(base, env, fns, structs, ranges),
+            _ => type_width_at(base, env, fns, declarations, seen),
+        },
+        ast::Type::View { target: base, .. } => type_width_at(base, env, fns, declarations, seen),
     }
 }
 
@@ -291,313 +277,557 @@ fn bind_generic_values(
 /// Representation follows the declared base chain; names such as `time` and
 /// `frequency` are not special to the compiler.
 pub(in crate::ir) fn struct_derives_kernel(
-    name: &str,
+    owner: DefId,
     kernel: &str,
-    structs: &HashMap<String, &ast::StructDecl>,
     fns: &FunctionIndex<'_>,
 ) -> bool {
-    if name == kernel {
+    let Some(kernel) = fns.resolved().builtin(kernel) else {
+        return false;
+    };
+    if owner == kernel {
         return true;
     }
-    let mut current = name.to_string();
+    let Some(mut current) = fns.declarations().structure(owner) else {
+        return false;
+    };
+    let declarations = fns.declarations();
     let mut seen = HashSet::new();
-    while seen.insert(current.clone()) {
-        let Some(st) = structs.get(&current) else {
+    loop {
+        let Some(owner) = fns.resolved().declared(current.name.span) else {
             return false;
         };
-        if !st.fields.is_empty() {
+        if !seen.insert(owner) || !current.fields.is_empty() {
             return false;
         }
-        let Some(base) = st.base.as_ref().and_then(|ty| fns.type_head_key(ty)) else {
+        let Some(base) = current
+            .base
+            .as_ref()
+            .and_then(|ty| declarations.normalize_type(ty))
+        else {
             return false;
         };
-        if base == kernel {
+        let head = match base.as_ref() {
+            path @ ast::Type::Path(_) => path,
+            ast::Type::Generic { base, .. } => base,
+            _ => return false,
+        };
+        if declarations.scalar_type_id(head) == Some(kernel) {
             return true;
         }
-        current = base;
+        let Some((_, declaration)) = declarations.structure_for_type(&base) else {
+            return false;
+        };
+        current = declaration;
     }
-    false
 }
 
-/// Const-evaluate a width expression against a parameter environment.
-pub(in crate::ir) fn eval_const(e: &ast::Expr, env: &HashMap<String, i64>) -> Option<i64> {
-    let resolved = Resolved::default();
-    let fns = FunctionIndex::new(&resolved);
-    eval_const_fns(e, env, &fns, 0)
+/// Substitution has no declaration context: fold only closed integer arithmetic.
+pub(in crate::ir) fn eval_integer_literal(e: &ast::Expr) -> Option<i64> {
+    consteval::evaluate(e, &IntegerLiterals, 0)
+        .ok()
+        .and_then(|value| i64::try_from(value).ok())
 }
 
-/// `eval_const` with module functions in scope: a call whose arguments
-/// const-evaluate runs the function body statically (recursion allowed to a
-/// bounded depth) — `clog2(DEPTH)` works in width positions.
-///
-/// For where the language asks for a constant (a width, an initial value).
-/// Everything is a plain integer here, so a function over vectors neither
-/// wraps nor complements at its width; an expression that can be built as a
-/// value is folded by [`eval_const_exact`] instead.
+struct IntegerLiterals;
+
+impl Environment for IntegerLiterals {
+    fn domain(&self) -> IntegerDomain {
+        IntegerDomain::NativeWord
+    }
+
+    fn literal(&self, text: &str) -> Option<i128> {
+        parse_int(text).map(|value| i128::from(value as i64))
+    }
+}
+
+/// Widths, constants and const-fn calls use the shared interpreter.
 pub fn eval_const_fns(
     e: &ast::Expr,
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
     depth: u32,
 ) -> Option<i64> {
-    eval_integer(e, env, fns, false, depth)
+    let environment = WordConstants::words(env, fns);
+    let value = consteval::evaluate_value(e, &environment, None, depth);
+    fns.constant_source().word(value.ok()?)
 }
 
-/// As [`eval_const_fns`], but only where plain integers give exactly what the
-/// expression's own types would: `None` for a call of a function over vectors.
-pub fn eval_const_exact(
-    e: &ast::Expr,
+pub(in crate::ir) fn eval_declared_const(
+    declaration: &ast::ConstDecl,
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
-) -> Option<i64> {
-    eval_integer(e, env, fns, true, 0)
+) -> Option<consteval::Value> {
+    consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0).ok()
 }
 
-fn eval_integer(
-    e: &ast::Expr,
+/// Whether a constant's value overflows its declared type (`1 << 64` shifts
+/// out of an `integer`): a kernel number is exact, and past its range is an
+/// error, never a wrapped word.
+pub(in crate::ir) fn declared_const_overflows(
+    declaration: &ast::ConstDecl,
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
-    exact: bool,
+) -> bool {
+    consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0).is_err_and(
+        |error| {
+            matches!(
+                error.reason,
+                consteval::Reason::Overflow | consteval::Reason::InvalidShift
+            )
+        },
+    )
+}
+
+/// Type arguments keep semantic literal rules, not native-word wrapping.
+pub(in crate::ir) fn eval_type_argument(
+    expression: &ast::Expr,
+    ty: &ast::Type,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+) -> Option<consteval::Value> {
+    eval_applied_constant(expression, Some(ty), env, fns, &[])
+}
+
+pub(in crate::ir) fn eval_applied_constant(
+    expression: &ast::Expr,
+    ty: Option<&ast::Type>,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+    arguments: &[(DefId, crate::types::TypeArgument)],
+) -> Option<consteval::Value> {
+    let environment = TypeConstants(WordConstants::words(env, fns), arguments);
+    match ty {
+        Some(ty) => consteval::evaluate_typed(expression, ty, &environment, 0),
+        None => consteval::evaluate_value(expression, &environment, None, 0),
+    }
+    .ok()
+}
+
+/// Source defaults use semantic constants, not the native-word literal adapter.
+pub(in crate::ir) fn eval_default_value(
+    ty: &ast::Type,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+) -> Result<consteval::Value, consteval::NotConstant> {
+    consteval::evaluate_default(ty, &TypeConstants(WordConstants::words(env, fns), &[]), 0)
+}
+
+/// A checked index may be either a scalar or an inclusive ordered range.
+pub(in crate::ir) enum EvaluatedIndex {
+    Scalar(i64),
+    Range(i64, i64),
+}
+
+pub(in crate::ir) fn eval_index_fns(
+    expression: &ast::Expr,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+) -> Option<EvaluatedIndex> {
+    if let ast::Expr::Range { lo, hi, .. } = expression {
+        return Some(EvaluatedIndex::Range(
+            eval_const_fns(lo, env, fns, 0)?,
+            eval_const_fns(hi, env, fns, 0)?,
+        ));
+    }
+    let value =
+        consteval::evaluate_value(expression, &WordConstants::words(env, fns), None, 0).ok()?;
+    let source = fns.constant_source();
+    if let Some((left, right)) = source.range_bounds(&value) {
+        return Some(EvaluatedIndex::Range(
+            i64::try_from(left).ok()?,
+            i64::try_from(right).ok()?,
+        ));
+    }
+    source.word(value).map(EvaluatedIndex::Scalar)
+}
+
+pub(in crate::ir) fn eval_range_fns(
+    expression: &ast::Expr,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+) -> Option<(i64, i64)> {
+    match eval_index_fns(expression, env, fns)? {
+        EvaluatedIndex::Range(left, right) => Some((left, right)),
+        EvaluatedIndex::Scalar(_) => None,
+    }
+}
+
+pub(in crate::ir) fn eval_condition_fns(
+    expression: &ast::Expr,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+    depth: u32,
+) -> Option<bool> {
+    consteval::evaluate_condition(expression, &WordConstants::numbers(env, fns), depth).ok()
+}
+
+pub(in crate::ir) fn eval_range_order_fns(
+    left: &ast::Expr,
+    right: &ast::Expr,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+    expected_enum: Option<DefId>,
+) -> Option<consteval::RangeOrder> {
+    consteval::evaluate_range_order(
+        left,
+        right,
+        &WordConstants::numbers(env, fns),
+        expected_enum,
+        0,
+    )
+    .ok()
+}
+
+/// A constant call's value as it is stored: an enum's as its code.
+pub(in crate::ir) fn eval_call_fns(
+    callee: &ast::Expr,
+    arguments: &[ast::Expr],
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
     depth: u32,
 ) -> Option<i64> {
-    if depth > 64 {
-        return None;
-    }
-    match e {
-        ast::Expr::Int { text, .. } => parse_int(text).map(|v| v as i64),
-        ast::Expr::Path(path) => fns
-            .constant_path_key(path)
-            .and_then(|key| env.get(&key).copied())
-            // `true`/`false` (`Bool::true`) are 1 and 0, as elaboration folds
-            // them: a generate `if true` read as a run-time condition, and its
-            // instances' outputs were never driven (#611).
-            .or_else(|| match path.segments.last()?.text.as_str() {
-                "true" => Some(1),
-                "false" => Some(0),
-                _ => None,
-            }),
-        // `CFG.width`, `WIDTHS[0]`: a constant aggregate's part, as its key
-        // names it (#459).
-        ast::Expr::Field { .. } | ast::Expr::Index { .. } => fns
-            .constant_expr_key(e)
-            .and_then(|key| env.get(&key).copied()),
-        // A bound argument's range attribute (`v::low`), as the caller binds it.
-        ast::Expr::SysAttr { base, attr, .. } => match base.as_ref() {
-            ast::Expr::Path(path) if path.segments.len() == 1 => env
-                .get(&format!("{}::{}", path.segments[0].text, attr.text))
-                .copied(),
-            _ => None,
-        },
-        ast::Expr::IfExpr {
-            cond, then, els, ..
-        } => {
-            if eval_integer(cond, env, fns, exact, depth + 1)? != 0 {
-                eval_integer(then, env, fns, exact, depth + 1)
-            } else {
-                eval_integer(els, env, fns, exact, depth + 1)
-            }
-        }
-        ast::Expr::Call { callee, args, .. } => {
-            let name = call_fn_key(callee)?;
-            // Kernel conversions are value-transparent in const context.
-            if name == "integer" || name == "Char" {
-                if let Some(ast::Expr::Path(path)) = args.first() {
-                    if let Some(number) = fns.variant_number(path) {
-                        return Some(number);
-                    }
-                }
-                return eval_integer(args.first()?, env, fns, exact, depth + 1);
-            }
-            let f = fns.get(callee)?;
-            let body = f.body.as_ref()?;
-            if exact && !fns.runs_on_integers(f) {
-                return None;
-            }
-            // Parameters shadow local leaves, while resolver-qualified module
-            // constants remain available inside the called function body.
-            // Starting from an empty map made `fn f() { return VALUE; }`
-            // cease to be constant even though `VALUE` was in the caller's
-            // compile-time environment.
-            let mut fenv = env.clone();
-            for (p, a) in f.params.iter().filter(|p| !p.is_self).zip(args) {
-                let n = p.name.as_ref()?;
-                fenv.insert(n.text.clone(), eval_integer(a, env, fns, exact, depth + 1)?);
-            }
-            eval_integer_stmts(&body.stmts, &fenv, fns, exact, depth + 1)
-        }
-        ast::Expr::Unary { op, rhs, .. } => {
-            let v = eval_integer(rhs, env, fns, exact, depth + 1)?;
-            match op {
-                ast::UnOp::Neg => v.checked_neg(),
-                // Of a `Bool`; another integer's complement has a width.
-                ast::UnOp::Not => matches!(v, 0 | 1).then_some(1 - v),
-                ast::UnOp::Custom { .. } => None,
-            }
-        }
-        ast::Expr::Binary { op, lhs, rhs, .. } => {
-            let (a, b) = (
-                eval_integer(lhs, env, fns, exact, depth + 1)?,
-                eval_integer(rhs, env, fns, exact, depth + 1)?,
-            );
-            match op {
-                ast::BinOp::Add => a.checked_add(b),
-                ast::BinOp::Sub => a.checked_sub(b),
-                ast::BinOp::Mul => a.checked_mul(b),
-                ast::BinOp::Div => a.checked_div(b),
-                ast::BinOp::Rem => a.checked_rem(b),
-                ast::BinOp::Shl => u32::try_from(b).ok().and_then(|shift| a.checked_shl(shift)),
-                ast::BinOp::Shr => u32::try_from(b).ok().and_then(|shift| a.checked_shr(shift)),
-                ast::BinOp::Eq => Some((a == b) as i64),
-                ast::BinOp::Ne => Some((a != b) as i64),
-                ast::BinOp::Lt => Some((a < b) as i64),
-                ast::BinOp::Le => Some((a <= b) as i64),
-                ast::BinOp::Gt => Some((a > b) as i64),
-                ast::BinOp::Ge => Some((a >= b) as i64),
-                // Bit by bit, which for a `Bool`'s 0 and 1 is the same.
-                ast::BinOp::And => Some(a & b),
-                ast::BinOp::Or => Some(a | b),
-                ast::BinOp::Custom { .. } => None,
-            }
-        }
-        _ => None,
+    let value =
+        consteval::evaluate_call(callee, arguments, &WordConstants::words(env, fns), depth).ok()?;
+    let owner = value.enum_owner();
+    let word = fns.constant_source().word(value)?;
+    match owner {
+        Some(owner) => fns.enum_code(owner, word as u64).map(|code| code as i64),
+        None => Some(word),
     }
 }
 
-/// Statically execute the body of a function [`FunctionIndex::runs_on_integers`]
-/// holds of: `return`s and `if`/`else` chains.
+/// Evaluate a pure function body through the shared constant interpreter.
 pub fn eval_const_stmts(
     stmts: &[ast::Stmt],
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
-) -> Option<i64> {
-    eval_integer_stmts(stmts, env, fns, true, 0)
-}
-
-fn eval_integer_stmts(
-    stmts: &[ast::Stmt],
-    env: &HashMap<String, i64>,
-    fns: &FunctionIndex<'_>,
-    exact: bool,
     depth: u32,
 ) -> Option<i64> {
-    run_block(stmts, &|e| eval_integer(e, env, fns, exact, depth))?
+    consteval::evaluate_value_statements(stmts, &WordConstants::words(env, fns), None, depth)
+        .ok()
+        .flatten()
+        .and_then(|value| fns.constant_source().word(value))
 }
 
-/// Run a body of `return`s and `if`/`else` chains, each expression through
-/// `eval`. `None` when a statement or an expression does not fold;
-/// `Some(None)` when the block falls through; `Some(Some(v))` when it
-/// returns `v`. One `None` for both let a taken branch that did not fold
-/// read as a fall-through, and a later `return` gave the call its value:
-/// `if x > 0 { let y = x + 10; return y; } return 999;` folded to 999 (#704).
-fn run_block<T: Copy + PartialEq + Default>(
-    statements: &[ast::Stmt],
-    eval: &impl Fn(&ast::Expr) -> Option<T>,
-) -> Option<Option<T>> {
-    for statement in statements {
-        match statement {
-            ast::Stmt::Return {
-                value: Some(value), ..
-            } => return Some(Some(eval(value)?)),
-            ast::Stmt::If(branch) => {
-                let taken = if eval(&branch.cond)? != T::default() {
-                    run_block(&branch.then.stmts, eval)?
-                } else {
-                    match branch.else_.as_deref() {
-                        Some(ast::ElseBranch::Block(block)) => run_block(&block.stmts, eval)?,
-                        Some(ast::ElseBranch::If(nested)) => {
-                            run_block(std::slice::from_ref(&ast::Stmt::If(nested.clone())), eval)?
-                        }
-                        None => None,
-                    }
-                };
-                if taken.is_some() {
-                    return Some(taken);
-                }
+struct WordConstants<'a, 'r> {
+    env: &'a HashMap<String, i64>,
+    fns: &'a FunctionIndex<'r>,
+    domain: IntegerDomain,
+}
+
+impl<'a, 'r> WordConstants<'a, 'r> {
+    /// Narrow words, in the kernel integer ABI.
+    fn words(env: &'a HashMap<String, i64>, fns: &'a FunctionIndex<'r>) -> Self {
+        let domain = IntegerDomain::NativeWord;
+        Self { env, fns, domain }
+    }
+
+    /// Exact numbers, as elaboration evaluates the same conditions.
+    fn numbers(env: &'a HashMap<String, i64>, fns: &'a FunctionIndex<'r>) -> Self {
+        let domain = IntegerDomain::Analysis;
+        Self { env, fns, domain }
+    }
+}
+
+struct TypeConstants<'a, 'r>(
+    WordConstants<'a, 'r>,
+    &'a [(DefId, crate::types::TypeArgument)],
+);
+
+impl Environment for TypeConstants<'_, '_> {
+    fn source(&self) -> Option<consteval::Source<'_, '_>> {
+        self.0.source()
+    }
+    fn binding(&self, path: &ast::Path) -> Option<Binding<'_>> {
+        if let Some(id) = self.0.fns.resolved().resolved(path.span) {
+            if let Some((_, crate::types::TypeArgument::Value(value))) =
+                self.1.iter().find(|(parameter, _)| *parameter == id)
+            {
+                return Some(Binding::Value(value.as_ref()?.value().clone()));
             }
-            _ => return None,
+        }
+        self.0.binding(path)
+    }
+    fn attribute(&self, base: &ast::Expr, attr: &ast::Ident) -> Option<i128> {
+        self.0.attribute(base, attr)
+    }
+    fn function(&self, callee: &ast::Expr) -> Option<&ast::FnDecl> {
+        self.0.function(callee)
+    }
+}
+
+impl Environment for WordConstants<'_, '_> {
+    fn source(&self) -> Option<consteval::Source<'_, '_>> {
+        Some(self.fns.constant_source())
+    }
+
+    fn domain(&self) -> IntegerDomain {
+        self.domain
+    }
+
+    /// A narrow word reads a literal as its ABI word (`u64::MAX` is -1); a
+    /// condition reads it as the number elaboration reads.
+    fn literal(&self, text: &str) -> Option<i128> {
+        match self.domain {
+            IntegerDomain::NativeWord => parse_int(text).map(|value| i128::from(value as i64)),
+            IntegerDomain::Analysis => consteval::literal_number(text),
         }
     }
-    Some(None)
-}
 
-/// Evaluate the deliberately small pure subset used by `LogicEncoding` and
-/// scalar logic operator tables. Unlike integer const evaluation, character
-/// literals here are resolved against the implementing enum's source-owned
-/// variant map.
-pub(in crate::ir) fn eval_logic_function(
-    function: &ast::FnDecl,
-    env: &HashMap<String, u64>,
-    variants: &HashMap<String, u64>,
-) -> Option<u64> {
-    eval_logic_stmts(&function.body.as_ref()?.stmts, env, variants)
-}
-
-/// Evaluate a std function body over logic values, so the value tables come
-/// from std source rather than being duplicated in the backend.
-pub(in crate::ir) fn eval_logic_stmts(
-    statements: &[ast::Stmt],
-    env: &HashMap<String, u64>,
-    variants: &HashMap<String, u64>,
-) -> Option<u64> {
-    run_block(statements, &|e| eval_logic_expr(e, env, variants))?
-}
-
-/// Evaluate one std expression over logic values.
-pub(in crate::ir) fn eval_logic_expr(
-    expression: &ast::Expr,
-    env: &HashMap<String, u64>,
-    variants: &HashMap<String, u64>,
-) -> Option<u64> {
-    match expression {
-        ast::Expr::Path(path) => {
-            let name = &path.segments.last()?.text;
-            env.get(name).copied().or_else(|| match name.as_str() {
-                "false" => Some(0),
-                "true" => Some(1),
-                _ => variants.get(name).copied(),
-            })
-        }
-        ast::Expr::CharLit { ch, .. } => variants.get(&format!("'{ch}'")).copied(),
-        ast::Expr::Int { text, .. } => parse_int(text),
-        ast::Expr::Unary { op, rhs, .. } => {
-            let value = eval_logic_expr(rhs, env, variants)?;
-            match op {
-                ast::UnOp::Not => Some(u64::from(value == 0)),
-                ast::UnOp::Neg => value.checked_neg(),
-                ast::UnOp::Custom { .. } => None,
+    fn binding(&self, path: &ast::Path) -> Option<Binding<'_>> {
+        // A packed word built by a call: lowering folded it, through the
+        // interpreter first, and its fallback when the interpreter could not.
+        if let Some(owner) = self.fns.constant_owner(path) {
+            if let (Some(constant), Some(word)) = (
+                self.fns.declarations().constant(owner),
+                self.fns.constant_word(owner, ""),
+            ) {
+                if self.fns.constant_source().shares_word(constant) {
+                    return Some(Binding::Value(consteval::Value::Integer(i128::from(word))));
+                }
             }
         }
-        ast::Expr::Binary { op, lhs, rhs, .. } => {
-            let left = eval_logic_expr(lhs, env, variants)?;
-            let right = eval_logic_expr(rhs, env, variants)?;
-            Some(match op {
-                ast::BinOp::Eq => u64::from(left == right),
-                ast::BinOp::Ne => u64::from(left != right),
-                ast::BinOp::Lt => u64::from(left < right),
-                ast::BinOp::Le => u64::from(left <= right),
-                ast::BinOp::Gt => u64::from(left > right),
-                ast::BinOp::Ge => u64::from(left >= right),
-                ast::BinOp::And => u64::from(left != 0 && right != 0),
-                ast::BinOp::Or => u64::from(left != 0 || right != 0),
-                ast::BinOp::Add => left.checked_add(right)?,
-                ast::BinOp::Sub => left.checked_sub(right)?,
-                ast::BinOp::Mul => left.checked_mul(right)?,
-                ast::BinOp::Div => left.checked_div(right)?,
-                ast::BinOp::Rem => left.checked_rem(right)?,
-                ast::BinOp::Shl => left.checked_shl(u32::try_from(right).ok()?)?,
-                ast::BinOp::Shr => left.checked_shr(u32::try_from(right).ok()?)?,
-                ast::BinOp::Custom { .. } => return None,
-            })
+        self.fns.constant_source().binding(path).or_else(|| {
+            let value = match self.fns.constant_owner(path) {
+                // A constant the interpreter cannot type, by its identity.
+                Some(owner) => self.fns.constant_word(owner, "")?,
+                None => match path.segments.as_slice() {
+                    [name] => *self.env.get(&name.text)?,
+                    _ => return None,
+                },
+            };
+            Some(Binding::Value(consteval::Value::Integer(i128::from(value))))
+        })
+    }
+
+    fn attribute(&self, base: &ast::Expr, attr: &ast::Ident) -> Option<i128> {
+        let name = expr_path(base)?;
+        self.env
+            .get(&format!("{name}::{}", attr.text))
+            .copied()
+            .map(i128::from)
+    }
+
+    fn function(&self, callee: &ast::Expr) -> Option<&ast::FnDecl> {
+        let function = self.fns.get(callee)?;
+        self.fns
+            .constant_source()
+            .supports_function(function)
+            .then_some(function)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declared_widths_keep_original_structs_aliases_and_applied_values() {
+        let mut sources = [
+            "module left;
+             pub enum Digit { Zero, One }
+             #[vector] pub struct Word([Digit; 7]); pub struct Wrapped(Word);
+             pub type Alias = Wrapped;
+             #[vector] pub struct Sized<N: integer>([Digit; N]);
+             pub type Generic<M: integer> = Sized<M>;
+             fn probe(a: Alias, b: Generic<11>, c: (Alias, Generic<9>), d: [Digit; 5..2]) {}",
+            "module right;
+             pub enum Digit { Zero, One }
+             #[vector] pub struct Word([Digit; 13]); pub struct Wrapped(Word);
+             pub type Alias = Wrapped;
+             #[vector] pub struct Sized<N: integer>([Digit; N]);
+             pub type Generic<M: integer> = Sized<M>;
+             fn probe(a: Alias, b: Generic<17>, c: (Alias, Generic<19>), d: [Digit; -2..1]) {}",
+            "module client; use A = left::Alias; use B = right::Alias;
+             fn probe(a: A, b: B, c: left::Generic<8>, d: right::Generic<10>) {}",
+        ];
+        for _ in 0..2 {
+            let mut sink = crate::diag::DiagnosticSink::new();
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    crate::syntax::parse_module(
+                        crate::diag::FileId(index as u32),
+                        source,
+                        &mut sink,
+                    )
+                })
+                .collect();
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let mut functions = FunctionIndex::new(&resolved);
+            for item in modules.iter().flat_map(|module| &module.items) {
+                functions.insert_declaration(item);
+            }
+            let env = HashMap::new();
+            for module in &modules {
+                let function = module
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        ast::Item::Fn(function) => Some(function),
+                        _ => None,
+                    })
+                    .unwrap();
+                let expected = match module.path.segments[0].text.as_str() {
+                    "left" => [7, 11, 16, 4],
+                    "right" => [13, 17, 32, 4],
+                    "client" => [7, 13, 8, 10],
+                    _ => unreachable!(),
+                };
+                for (parameter, expected) in function.params.iter().zip(expected) {
+                    assert_eq!(
+                        type_width(parameter.ty.as_ref().unwrap(), &env, &functions),
+                        expected,
+                        "{}::{}",
+                        module.path.segments[0].text,
+                        parameter.name.as_ref().unwrap().text
+                    );
+                }
+                if module.path.segments[0].text != "client" {
+                    let original = module
+                        .items
+                        .iter()
+                        .find_map(|item| match item {
+                            ast::Item::Struct(declaration)
+                                if declaration.name.text == "Wrapped" =>
+                            {
+                                Some(declaration)
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    let ty = function.params[0].ty.as_ref().unwrap();
+                    let (owner, borrowed) =
+                        functions.declarations().structure_for_type(ty).unwrap();
+                    assert_eq!(Some(owner), resolved.declared(original.name.span));
+                    assert!(std::ptr::eq(borrowed, original));
+                    assert_eq!(functions.declarations().view_target_id(ty), Some(owner));
+                    assert!(functions
+                        .declarations()
+                        .structure_for_type(function.params[3].ty.as_ref().unwrap())
+                        .is_none());
+                }
+            }
+            let widths = derived_widths(&modules, &functions);
+            // This public helper historically accepts an index with no declarations.
+            assert_eq!(
+                derived_widths(&modules, &FunctionIndex::new(&resolved)),
+                widths
+            );
+            for (name, expected) in [
+                ("left::Word", 7),
+                ("left::Wrapped", 7),
+                ("right::Word", 13),
+                ("right::Wrapped", 13),
+            ] {
+                assert_eq!(widths.get(name), Some(&expected), "{name}");
+            }
+            assert!(widths.keys().all(|name| !name.ends_with("Sized")));
+            sources.reverse();
         }
-        ast::Expr::IfExpr {
-            cond, then, els, ..
-        } => {
-            if eval_logic_expr(cond, env, variants)? != 0 {
-                eval_logic_expr(then, env, variants)
-            } else {
-                eval_logic_expr(els, env, variants)
+    }
+
+    #[test]
+    fn declared_width_cycles_do_not_hide_unrelated_or_repeated_types() {
+        let mut sink = crate::diag::DiagnosticSink::new();
+        let mut modules = [crate::syntax::parse_module(
+            crate::diag::FileId(0),
+            "module cycles;
+             struct A<N: integer>(B<N>); struct B<N: integer>(A<N>);
+             struct Good(integer); type Alias = Good;
+             fn probe(cycle: A<2>, healthy: Alias, pair: (Good, Good), mixed: (A<3>, Good)) {}",
+            &mut sink,
+        )];
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let mut functions = FunctionIndex::new(&resolved);
+        for item in &modules[0].items {
+            functions.insert_declaration(item);
+        }
+        let function = modules[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                ast::Item::Fn(function) => Some(function),
+                _ => None,
+            })
+            .unwrap();
+        for (parameter, expected) in function.params.iter().zip([0, 64, 128, 64]) {
+            assert_eq!(
+                type_width(parameter.ty.as_ref().unwrap(), &HashMap::new(), &functions),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn type_argument_constants_preserve_semantic_values_without_word_wrapping() {
+        let mut sink = crate::diag::DiagnosticSink::new();
+        let module = crate::syntax::parse_module(
+            crate::diag::FileId(0),
+            "module arguments;
+             const INVALID: integer = 18446744073709551615;
+             const VALID: natural = 18446744073709551615;
+             const NEGATIVE: integer = -1;
+             const FRACTION: real = 1.5;
+             const COUNT: integer = 7;
+             const COPY: integer = COUNT;
+             entity Carrier<N: integer> { data: [integer; N] in }",
+            &mut sink,
+        );
+        let mut modules = [module];
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        let mut functions = FunctionIndex::new(&resolved);
+        for item in &modules[0].items {
+            functions.insert_declaration(item);
+        }
+        let env = HashMap::from([("COUNT".to_string(), 99), ("N".to_string(), 3)]);
+        for item in &modules[0].items {
+            match item {
+                ast::Item::Const(declaration) => {
+                    let expected = match declaration.name.text.as_str() {
+                        "INVALID" => None,
+                        "VALID" => Some(consteval::Value::Natural(u64::MAX)),
+                        "NEGATIVE" => Some(consteval::Value::Integer(-1)),
+                        "FRACTION" => Some(consteval::Value::Real(1.5)),
+                        "COUNT" | "COPY" => Some(consteval::Value::Integer(7)),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(
+                        eval_type_argument(&declaration.value, &declaration.ty, &env, &functions),
+                        expected,
+                        "{}",
+                        declaration.name.text
+                    );
+                    if declaration.name.text == "INVALID" {
+                        assert_eq!(
+                            eval_const_fns(&declaration.value, &env, &functions, 0),
+                            Some(-1),
+                            "legacy word evaluation keeps its existing wrapping domain"
+                        );
+                    }
+                }
+                ast::Item::Entity(declaration) => {
+                    let ast::Type::Indexed {
+                        index: Some(index), ..
+                    } = &declaration.ports[0].ty
+                    else {
+                        panic!("parameter-sized port");
+                    };
+                    assert_eq!(
+                        eval_type_argument(
+                            index,
+                            declaration.params.params[0].bound.as_ref().unwrap(),
+                            &env,
+                            &functions
+                        ),
+                        Some(consteval::Value::Integer(3))
+                    );
+                }
+                _ => {}
             }
         }
-        _ => None,
     }
 }

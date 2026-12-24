@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// A power-on value's planes: value words and element discriminants, low
+/// word first (the second empty when no element is a metavalue).
+type Planes = (Vec<u64>, Vec<u64>);
+
 impl<'a> Lowering<'a> {
     /// A ranged signal nothing initializes starts in its range
     /// ([`crate::ir::range_start`]): an `integer<2..5> in` port started at
@@ -169,10 +173,8 @@ impl<'a> Lowering<'a> {
             _ => None,
         };
         if let Some(values) = self
-            .free_fns
-            .constant_expr_key(value)
-            .and_then(|key| self.const_arrays.get(&key))
-            .cloned()
+            .const_array_for(value)
+            .map(|table| table.values.clone())
             .or_else(slice)
         {
             if let Some(&id) = self.locals.get(prefix) {
@@ -202,19 +204,13 @@ impl<'a> Lowering<'a> {
                 // arrays or structs still seeds nothing below the top.
                 // A canonical element (`ARR_FN = make_arr()`) is a constant
                 // too, and was skipped, powering on at 0 (#701).
-                let (Some(word), Some(&id)) = (
-                    self.constant_expr(&folded).map(|value| value as u64),
+                let (Some((words, discs)), Some(&id)) = (
+                    self.leaf_planes(&folded),
                     self.locals.get(&format!("{prefix}[{index}]")),
                 ) else {
                     continue;
                 };
-                let width = self.out.signals[id.0 as usize].width;
-                let masked = if width > 0 && width < 64 {
-                    word & ((1u64 << width) - 1)
-                } else {
-                    word
-                };
-                self.out.signals[id.0 as usize].init = vec![masked];
+                self.seed_planes(id, words, discs);
             }
             return;
         }
@@ -241,7 +237,7 @@ impl<'a> Lowering<'a> {
                         .collect();
                     let elems: Vec<ast::Expr> =
                         elems.iter().map(|e| subst_expr_paths(e, &bound)).collect();
-                    self.seed_elements(prefix, elems.iter().collect(), span);
+                    self.seed_elements(prefix, elems.iter().collect(), f.ret.as_ref(), span);
                     return;
                 }
             }
@@ -250,56 +246,51 @@ impl<'a> Lowering<'a> {
         // `TABLE: [Entry; 2]`) is folded leaf by leaf (`MATRIX[0][1]`,
         // `TABLE[0].a`), not as one row, and seeded nothing (#618): each
         // leaf seeds the signal's leaf of the same path.
-        if let Some(key) = self.free_fns.constant_expr_key(value) {
+        if let Some(known) = self.free_fns.constant_member(value) {
             // An array of structs in one signal: each element's leaves in
             // its field.
             if let Some(&id) = self.locals.get(prefix) {
-                if self.seed_composite_leaves(prefix, id, &key) {
+                if self.seed_composite_leaves(prefix, id, &known) {
                     return;
                 }
             }
-            let mut leaves: Vec<(String, u64)> = self
+            let (owner, member) = known;
+            let leaf = |key: &ConstMember| {
+                (key.0 == owner)
+                    .then(|| key.1.strip_prefix(member.as_str()))
+                    .flatten()
+                    .filter(|rest| rest.starts_with('['))
+                    .map(str::to_string)
+            };
+            let mut leaves: Vec<(String, Planes)> = self
                 .const_values
                 .iter()
-                .filter_map(|(name, value)| {
-                    let rest = name
-                        .strip_prefix(&key)
-                        .filter(|rest| rest.starts_with('['))?;
-                    let word = match value {
-                        Expr::Const(word) => *word,
-                        other => self.constant_expr(other)? as u64,
-                    };
-                    Some((rest.to_string(), word))
-                })
+                .filter_map(|(key, value)| Some((leaf(key)?, self.leaf_planes(value)?)))
                 .collect();
-            // A leaf's code, where it has one: `consts` holds the number the
-            // source gives an enum's value.
-            let numbers = self.consts.iter();
-            let numbers = numbers.filter(|(name, _)| !self.const_values.contains_key(*name));
-            leaves.extend(numbers.filter_map(|(name, value)| {
-                let rest = name
-                    .strip_prefix(&key)
-                    .filter(|rest| rest.starts_with('['))?;
-                Some((rest.to_string(), *value as u64))
-            }));
+            // A leaf's code, where it has one: `constant_words` holds the
+            // number the source gives an enum's value.
+            leaves.extend(
+                self.free_fns
+                    .constant_words
+                    .iter()
+                    .filter(|(key, _)| !self.const_values.contains_key(*key))
+                    .filter_map(|(key, value)| {
+                        Some((leaf(key)?, (vec![*value as u64], Vec::new())))
+                    }),
+            );
             let mut seeded = false;
             let mut rows: HashMap<SignalId, Vec<(u32, u64)>> = HashMap::new();
-            for (rest, word) in leaves {
+            for (rest, (words, discs)) in leaves {
                 let path = format!("{prefix}{rest}");
                 let Some(&id) = self.locals.get(&path) else {
                     // An element of a row that is one packed signal.
                     if let Some((row, position)) = self.packed_element(&path) {
-                        rows.entry(row).or_default().push((position, word));
+                        let code = words.first().copied().unwrap_or(0);
+                        rows.entry(row).or_default().push((position, code));
                     }
                     continue;
                 };
-                let width = self.out.signals[id.0 as usize].width;
-                let masked = if width > 0 && width < 64 {
-                    word & ((1u64 << width) - 1)
-                } else {
-                    word
-                };
-                self.out.signals[id.0 as usize].init = vec![masked];
+                self.seed_planes(id, words, discs);
                 seeded = true;
             }
             for (id, codes) in rows {
@@ -320,7 +311,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn seed_struct_literal(
         &mut self,
         prefix: &str,
-        struct_name: Option<&str>,
+        struct_ty: Option<ImplOwner>,
         args: &[ast::ConnectArg],
         spread: Option<&ast::Expr>,
         span: crate::diag::Span,
@@ -348,8 +339,8 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        let fields: Vec<(String, ast::Type)> = struct_name
-            .and_then(|h| self.structs.get(h))
+        let fields: Vec<(String, ast::Type)> = struct_ty
+            .and_then(|h| self.structure_of(h))
             .map(|sd| {
                 sd.fields
                     .iter()
@@ -390,19 +381,13 @@ impl<'a> Lowering<'a> {
                     let inner_ty = fields
                         .iter()
                         .find(|(n, _)| *n == field)
-                        .and_then(|(_, ty)| self.free_fns.type_head_key(ty));
-                    self.seed_struct_literal(
-                        &path,
-                        inner_ty.as_deref(),
-                        inner,
-                        inner_spread.as_deref(),
-                        span,
-                    );
+                        .and_then(|(_, ty)| self.free_fns.impl_owner(ty));
+                    self.seed_struct_literal(&path, inner_ty, inner, inner_spread.as_deref(), span);
                     continue;
                 }
                 // `{ .arr = [4, 5, 6] }` seeds `arr[0..2]`.
                 ast::Expr::Array { elems, .. } => {
-                    self.seed_elements(&path, elems.iter().collect::<Vec<_>>(), span);
+                    self.seed_elements(&path, elems.iter().collect::<Vec<_>>(), field_ty, span);
                     continue;
                 }
                 // `{ .name = "abc" }` seeds one element per character.
@@ -410,10 +395,7 @@ impl<'a> Lowering<'a> {
                     let indices = self.local_array.get(&path).cloned().unwrap_or_default();
                     for (c, i) in text.chars().zip(&indices) {
                         if let Some(&id) = self.locals.get(&format!("{path}[{i}]")) {
-                            let en = self.out.signals[id.0 as usize].enum_type.clone();
-                            let v = en
-                                .and_then(|e| self.char_disc(c, &e))
-                                .unwrap_or(c as u32 as u64);
+                            let v = self.signal_char_disc(id, c).unwrap_or(c as u32 as u64);
                             self.out.signals[id.0 as usize].init = vec![v];
                         }
                     }
@@ -430,7 +412,7 @@ impl<'a> Lowering<'a> {
             };
             // The field's own enum type resolves a character literal
             // (`.state = 'Z'`) to its variant.
-            if !self.seed_constant_leaf(id, value) {
+            if !self.seed_constant_leaf(id, value, field_ty) {
                 self.report_non_constant_init(&path, span);
             }
         }
@@ -441,6 +423,7 @@ impl<'a> Lowering<'a> {
         &mut self,
         prefix: &str,
         elems: Vec<&ast::Expr>,
+        array: Option<&ast::Type>,
         span: crate::diag::Span,
     ) {
         if let Some(&id) = self.locals.get(prefix) {
@@ -453,18 +436,27 @@ impl<'a> Lowering<'a> {
             }
             return;
         }
+        let element = array.and_then(|ty| match self.resolve_alias(ty) {
+            ast::Type::Indexed {
+                base,
+                vector: false,
+                ..
+            } => Some(base.as_ref().clone()),
+            _ => None,
+        });
+        let element = element.as_ref();
         let indices = self.local_array.get(prefix).cloned().unwrap_or_default();
         for (elem, i) in elems.into_iter().zip(indices) {
             let path = format!("{prefix}[{i}]");
             if let (true, ast::Expr::Array { elems, .. }) = (self.locals.contains_key(&path), elem)
             {
-                self.seed_elements(&path, elems.iter().collect(), span);
+                self.seed_elements(&path, elems.iter().collect(), element, span);
                 continue;
             }
             let Some(&id) = self.locals.get(&path) else {
                 if self.local_array.contains_key(&path) {
                     if let ast::Expr::Array { elems, .. } = elem {
-                        self.seed_elements(&path, elems.iter().collect(), span);
+                        self.seed_elements(&path, elems.iter().collect(), element, span);
                     }
                     continue;
                 }
@@ -474,7 +466,7 @@ impl<'a> Lowering<'a> {
                 // field of every element at zero. It is a struct literal in
                 // element position, read against the element's type like any
                 // other.
-                if let Some(struct_name) = self.local_struct.get(&path).cloned() {
+                if let Some(struct_ty) = self.local_struct.get(&path).copied() {
                     // `[Pt::default(), ..]`: a call returning one literal is
                     // that literal; it was skipped and zeroed (#708).
                     let folded = self.call_as_struct_literal(elem);
@@ -482,27 +474,21 @@ impl<'a> Lowering<'a> {
                     match elem {
                         ast::Expr::Construct { args, spread, .. } => self.seed_struct_literal(
                             &path,
-                            Some(&struct_name),
+                            Some(struct_ty),
                             args,
                             spread.as_deref(),
                             span,
                         ),
                         _ => {
-                            if let Some(args) = self.positional_struct_args(&struct_name, elem) {
-                                self.seed_struct_literal(
-                                    &path,
-                                    Some(&struct_name),
-                                    &args,
-                                    None,
-                                    span,
-                                );
+                            if let Some(args) = self.positional_struct_args(struct_ty, elem) {
+                                self.seed_struct_literal(&path, Some(struct_ty), &args, None, span);
                             }
                         }
                     }
                 }
                 continue;
             };
-            if !self.seed_constant_leaf(id, elem) {
+            if !self.seed_constant_leaf(id, elem, element) {
                 self.report_non_constant_init(&path, span);
             }
         }
@@ -527,7 +513,10 @@ impl<'a> Lowering<'a> {
             },
             _ => return None,
         };
-        let family = self.structs.get(&self.free_fns.struct_path_key(path)?)?;
+        let family = self
+            .free_fns
+            .declarations()
+            .structure(self.free_fns.struct_path_id(path)?)?;
         (family.fields.is_empty() && matches!(family.base, Some(ast::Type::Indexed { .. })))
             .then_some(elems.as_slice())
     }
@@ -565,10 +554,17 @@ impl<'a> Lowering<'a> {
         if self.signal_composite(id).is_some() {
             return self.seed_composite(id, elements);
         }
-        let element = self.signal_element(id).cloned();
+        let element = self.signal_element(id);
         let mut codes = Vec::new();
         for &(position, value) in elements {
-            let Some(code) = self.const_init_value(value, element.as_deref(), false) else {
+            // A character is the element's; any other constant has its own type.
+            let code = match (&element, value) {
+                (Some(element), ast::Expr::CharLit { .. }) => self.element_code(value, element),
+                _ => self
+                    .const_init_words(value, None, None, false)
+                    .and_then(|(words, _)| words.first().copied()),
+            };
+            let Some(code) = code else {
                 return false;
             };
             codes.push((position, code));
@@ -641,38 +637,83 @@ impl<'a> Lowering<'a> {
     /// Every constant storage leaf owns both its value bits and literal
     /// metadata. Array elements and struct fields must not silently use a
     /// value-only initializer while an equivalent scalar retains X/Z.
-    pub(super) fn seed_constant_leaf(&mut self, id: SignalId, expression: &ast::Expr) -> bool {
+    pub(super) fn seed_constant_leaf(
+        &mut self,
+        id: SignalId,
+        expression: &ast::Expr,
+        ty: Option<&ast::Type>,
+    ) -> bool {
         if self.code_elements.contains_key(&id.0) {
             let value = self.lower_for_signal(expression, id);
             let width = self.out.signals[id.0 as usize].width;
-            let words = self.constant_bits(&value, width);
-            let constant = words.is_some();
-            if let Some(words) = words {
+            if let Some(words) = self.constant_bits(&value, width) {
                 self.out.signals[id.0 as usize].init = words;
+                return true;
             }
-            return constant;
+        }
+        // A constant of a packed array that only the evaluator folds.
+        if let Some(codes) = ty.and_then(|ty| self.evaluated_element_codes(expression, ty)) {
+            self.seed_element_words(id, &codes);
+            return true;
+        }
+        if self.code_elements.contains_key(&id.0) {
+            return false;
         }
         let signal = &self.out.signals[id.0 as usize];
-        let Some(mut words) =
-            self.const_init_words(expression, signal.enum_type.as_deref(), signal.char)
+        let Some((words, discs)) =
+            self.const_init_words(expression, ty, self.signal_enum(id), signal.char)
         else {
             return false;
         };
-        let width = signal.width;
-        if width > 0 {
-            words.truncate(width.div_ceil(64) as usize);
-            if !width.is_multiple_of(64) && words.len() == width.div_ceil(64) as usize {
-                if let Some(last) = words.last_mut() {
-                    *last &= (1u64 << (width % 64)) - 1;
+        self.seed_planes(id, words, discs);
+        true
+    }
+
+    /// Seed a leaf's power-on value: the value plane cut to its width, and
+    /// its elements' `codes`, the lowest first, where any is a metavalue, so it
+    /// reads `"10XZ"` before anything drives it.
+    pub(super) fn seed_planes(&mut self, id: SignalId, mut words: Vec<u64>, codes: Vec<u64>) {
+        fn cut(words: &mut Vec<u64>, width: u32) {
+            if width > 0 {
+                words.truncate(width.div_ceil(64) as usize);
+                if !width.is_multiple_of(64) && words.len() == width.div_ceil(64) as usize {
+                    if let Some(last) = words.last_mut() {
+                        *last &= (1u64 << (width % 64)) - 1;
+                    }
                 }
             }
         }
+        let width = self.out.signals[id.0 as usize].width;
+        cut(&mut words, width);
+        if self.signal_composite(id).is_some() {
+            self.seed_composite_stored(id, words);
+            return;
+        }
         self.out.signals[id.0 as usize].init = words;
-        if let Some((_, Some(codes))) = self.bit_string_words(expression) {
+        if !codes.is_empty() {
             let codes = (0..width).zip(codes).collect::<Vec<_>>();
             self.seed_packed_codes(id, &codes);
         }
-        true
+    }
+
+    /// A folded constant leaf's power-on planes: a bit pattern's with its
+    /// discriminants, else its one word.
+    fn leaf_planes(&self, value: &Expr) -> Option<Planes> {
+        self.pattern_planes(value).or_else(|| {
+            let words = match value {
+                Expr::Const(word) => vec![*word],
+                Expr::WideConst(words) => words.clone(),
+                other => match (self.constant_expr(other), other) {
+                    (Some(word), _) => vec![word as u64],
+                    (None, Expr::Canonical { value: id, .. }) => {
+                        let width = self.source_values.borrow().ir.values[id.0 as usize].bit_width;
+                        self.constant_bits(other, width?)?
+                    }
+                    _ => return None,
+                },
+            };
+            Some((words, Vec::new()))
+        })
     }
 
     /// An initializer is a power-on value, folded at elaboration (spec 3.29).
@@ -687,9 +728,8 @@ impl<'a> Lowering<'a> {
     pub(super) fn seed_from_struct_const(&mut self, prefix: &str, value: &ast::Expr) -> bool {
         let Some(fields) = self
             .free_fns
-            .constant_expr_key(value)
-            .and_then(|key| self.const_struct_value(&key))
-            .or_else(|| expr_path(value).and_then(|name| self.const_struct_value(&name)))
+            .constant_member(value)
+            .and_then(|member| self.const_struct_value(&member))
         else {
             return false;
         };
@@ -697,67 +737,25 @@ impl<'a> Lowering<'a> {
         // (`.inner = K_INNER`) is a source value, folded to its word here
         // (#627); a constant computed by a call is folded only as a value
         // (ponytail: no Expr evaluator yet).
-        let mut words = Vec::new();
-        // A vector with metavalues (`.a = "X1"`) is no number: it seeds its
-        // codes, element by element, and an array of vectors its stored bits.
-        let mut coded = Vec::new();
-        let mut stored = Vec::new();
-        for (field, value) in fields {
-            let word = match &value {
-                Expr::Const(word) => Some(*word),
-                other => self.constant_expr(other).map(|word| word as u64),
-            };
-            if let Some(word) = word {
-                words.push((field, word));
-                continue;
-            }
-            let path = format!("{prefix}.{field}");
-            let Some(&id) = self.locals.get(&path) else {
-                // An element of an array of vectors seeded whole below.
-                let whole = (path.rsplit_once('['))
-                    .and_then(|(array, _)| self.locals.get(array))
-                    .is_some_and(|&array| self.signal_composite(array).is_some());
-                if whole {
-                    continue;
-                }
-                return false;
-            };
-            let width = self.out.signals[id.0 as usize].width;
-            if self.signal_composite(id).is_some() {
-                let Some(bits) = self.constant_bits(&value, width) else {
-                    return false;
-                };
-                stored.push((id, bits));
-                continue;
-            }
-            let Some(codes) = self.constant_codes(&value, width) else {
-                return false;
-            };
-            coded.push((id, codes));
-        }
-        for (id, bits) in stored {
-            self.seed_composite_stored(id, bits);
-        }
-        for (id, codes) in coded {
-            self.seed_packed_codes(id, &codes);
-        }
+        let planes: Option<Vec<(String, Planes)>> = fields
+            .into_iter()
+            .map(|(field, value)| Some((field, self.leaf_planes(&value)?)))
+            .collect();
+        let Some(planes) = planes else {
+            return false;
+        };
         let mut parts: HashMap<SignalId, Vec<(u32, u64)>> = HashMap::new();
-        for (field, word) in words {
+        for (field, (words, discs)) in planes {
             let path = format!("{prefix}.{field}");
             let Some(&id) = self.locals.get(&path) else {
                 // An element of a field that is one packed signal.
                 if let Some((signal, position)) = self.packed_element(&path) {
-                    parts.entry(signal).or_default().push((position, word));
+                    let code = words.first().copied().unwrap_or(0);
+                    parts.entry(signal).or_default().push((position, code));
                 }
                 continue;
             };
-            let width = self.out.signals[id.0 as usize].width;
-            let masked = if width > 0 && width < 64 {
-                word & ((1u64 << width) - 1)
-            } else {
-                word
-            };
-            self.out.signals[id.0 as usize].init = vec![masked];
+            self.seed_planes(id, words, discs);
         }
         for (id, codes) in parts {
             self.seed_packed_codes(id, &codes);
@@ -765,15 +763,11 @@ impl<'a> Lowering<'a> {
         true
     }
 
-    /// The code of each of the `elements` of a constant vector `value` that
-    /// holds metavalues, by position from the lowest: what its read recorded.
-    fn constant_codes(&self, value: &Expr, elements: u32) -> Option<Vec<(u32, u64)>> {
-        let Expr::Canonical { value: id, .. } = value else {
-            return None;
-        };
-        let codes = self.leaf_codes_of(*id, elements)?;
+    /// The code of each of the `elements` whose grouped `codes` are constant,
+    /// the lowest first.
+    pub(super) fn element_codes(&self, codes: &Expr, elements: u32) -> Option<Vec<u64>> {
         let groups = crate::ir::storage::CODE_GROUPS;
-        let words = self.constant_bits(&codes, elements.checked_mul(groups)?)?;
+        let words = self.constant_bits(codes, elements.checked_mul(groups)?)?;
         let bit = |at: u32| {
             words
                 .get(at as usize / 64)
@@ -783,10 +777,9 @@ impl<'a> Lowering<'a> {
             (0..elements)
                 .map(|element| {
                     let parts = crate::ir::storage::group_parts(groups, elements, element, 1);
-                    let code = (0..)
+                    (0..)
                         .zip(parts)
-                        .fold(0, |code, (group, part)| code | bit(part.whole) << group);
-                    (element, code)
+                        .fold(0, |code, (group, part)| code | bit(part.whole) << group)
                 })
                 .collect(),
         )
@@ -809,13 +802,13 @@ impl<'a> Lowering<'a> {
     /// unbound are then reported by the checks that already look for them.
     pub(super) fn positional_struct_args(
         &self,
-        struct_name: &str,
+        struct_ty: ImplOwner,
         value: &ast::Expr,
     ) -> Option<Vec<ast::ConnectArg>> {
         let ast::Expr::Concat { parts, span } = value else {
             return None;
         };
-        let declared = self.structs.get(struct_name)?;
+        let declared = self.structure_of(struct_ty)?;
         Some(
             parts
                 .iter()
@@ -834,23 +827,31 @@ impl<'a> Lowering<'a> {
     /// as it is written (`= [1, 2]`) or converted (`= Vector<..>([1, 2])`).
     pub(super) fn newtype_array_args(
         &self,
-        struct_name: &str,
+        struct_ty: ImplOwner,
         value: &ast::Expr,
     ) -> Option<Vec<ast::ConnectArg>> {
-        let declared = self.structs.get(struct_name)?;
+        let declared = self.structure_of(struct_ty)?;
         let [field] = declared.fields.as_slice() else {
             return None;
         };
-        if field.name.text != "0" {
+        if field.name.text != "0"
+            || !matches!(self.resolve_alias(&field.ty), ast::Type::Indexed { .. })
+        {
             return None;
         }
         let array = match value {
             ast::Expr::Array { .. } => value,
-            ast::Expr::Call { callee, args, .. }
-                if matches!(callee.as_ref(), ast::Expr::Path(path)
-                    if path.segments.last().map(|s| s.text.as_str())
-                        == struct_name.rsplit("::").next()) =>
-            {
+            ast::Expr::Call { callee, args, .. } => {
+                let ast::Expr::Path(path) = callee.as_ref() else {
+                    return None;
+                };
+                let (_, converted) = self
+                    .free_fns
+                    .declarations()
+                    .structure_for_type(&ast::Type::Path(path.clone()))?;
+                if !std::ptr::eq(declared, converted) {
+                    return None;
+                }
                 match args.as_slice() {
                     [array @ ast::Expr::Array { .. }] => array,
                     _ => return None,
@@ -876,8 +877,8 @@ impl<'a> Lowering<'a> {
     /// re-derived per site.
     pub(super) fn as_struct_literal(&self, ty: Option<&ast::Type>, value: &ast::Expr) -> ast::Expr {
         let Some(args) = ty
-            .and_then(|ty| self.free_fns.type_head_key(ty))
-            .and_then(|head| self.positional_struct_args(&head, value))
+            .and_then(|ty| self.free_fns.impl_owner(ty))
+            .and_then(|head| self.positional_struct_args(head, value))
         else {
             return value.clone();
         };
@@ -892,13 +893,17 @@ impl<'a> Lowering<'a> {
     /// A struct constant's folded fields, keyed off the dotted entries
     /// `fold_const` left in the constant table. `None` when `name` names no
     /// struct constant.
-    pub(super) fn const_struct_value(&self, name: &str) -> Option<Vec<(String, Expr)>> {
+    pub(super) fn const_struct_value(
+        &self,
+        (owner, member): &ConstMember,
+    ) -> Option<Vec<(String, Expr)>> {
         // `K.a` is field `a`; `[T; 0].x` is leaf `[0].x` of `T`.
         let mut fields: Vec<(String, Expr)> = self
             .const_values
             .iter()
-            .filter_map(|(key, value)| {
-                let rest = key.strip_prefix(name)?;
+            .filter(|((key, _), _)| key == owner)
+            .filter_map(|((_, key), value)| {
+                let rest = key.strip_prefix(member.as_str())?;
                 let leaf = match rest.strip_prefix('.') {
                     Some(field) => field,
                     None if rest.starts_with('[') => rest,
@@ -910,31 +915,18 @@ impl<'a> Lowering<'a> {
         if fields.is_empty() {
             return None;
         }
+        // An array kept whole (`arr`) has its elements (`arr[0].a`) in it.
+        let known: std::collections::HashSet<String> =
+            fields.iter().map(|(leaf, _)| leaf.clone()).collect();
+        fields.retain(|(leaf, _)| {
+            !leaf
+                .match_indices(['.', '['])
+                .any(|(at, _)| known.contains(&leaf[..at]))
+        });
         // Leaves are matched by name downstream; a stable order only keeps the
         // emitted IR reproducible.
         fields.sort_by(|a, b| a.0.cmp(&b.0));
         Some(fields)
-    }
-
-    /// A struct constant's `(field, value)` pairs. A named argument binds by
-    /// name; a positional one binds to the declared field at that position, so
-    /// both spellings of a literal fold the same way. `None` when the type is
-    /// not a known struct or an argument carries no value.
-    pub(super) fn const_struct_fields(
-        &self,
-        ty: &ast::Type,
-        args: &[ast::ConnectArg],
-    ) -> Option<Vec<(String, ast::Expr)>> {
-        let declared = self.structs.get(&self.free_fns.type_head_key(ty)?)?;
-        let mut out = Vec::new();
-        for (position, arg) in args.iter().enumerate() {
-            let field = match &arg.field {
-                Some(name) => name.text.clone(),
-                None => declared.fields.get(position)?.name.text.clone(),
-            };
-            out.push((field, arg.value.clone()?));
-        }
-        Some(out)
     }
 
     /// Report a `let` initializer that is not constant (E-P021). An initializer
@@ -955,132 +947,43 @@ impl<'a> Lowering<'a> {
         );
     }
 
-    /// Constants use the source arena too, including their evaluation spans.
-    /// This is deliberately independent of hardware signal lookup: an unknown
-    /// constant must defer to the next fixed-point round, not read storage.
-    pub(super) fn lower_const_value(
-        &self,
-        expression: &ast::Expr,
-        scope: &HashMap<String, i64>,
-    ) -> Option<Expr> {
-        let span = ast::expr_span(expression);
-        match expression {
-            ast::Expr::Int { text, .. } if text.contains('.') => {
-                text.replace('_', "").parse().ok().map(Expr::Real)
-            }
-            ast::Expr::Int { text, .. } => integer_const(text),
-            ast::Expr::Path(path) => self.free_fns.constant_path_key(path).and_then(|key| {
-                self.const_values
-                    .get(&key)
-                    .cloned()
-                    .or_else(|| scope.get(&key).map(|value| Expr::Const(*value as u64)))
-            }),
-            ast::Expr::Unary { op, rhs, .. } => {
-                let rhs = self.lower_const_value(rhs, scope)?;
-                let operation = match op {
-                    ast::UnOp::Neg => ProcessUnaryOp::Neg,
-                    ast::UnOp::Not => ProcessUnaryOp::Not,
-                    // A user operator runs its impl: not a constant here.
-                    ast::UnOp::Custom { .. } => return None,
-                };
-                Some(self.source_values.borrow_mut().unary(operation, &rhs, span))
-            }
-            ast::Expr::Binary { op, lhs, rhs, .. } => {
-                let operation = lower_binop(op.clone())?;
-                let lhs = self.lower_const_value(lhs, scope)?;
-                let rhs = self.lower_const_value(rhs, scope)?;
-                Some(self.source_binary(operation, &lhs, &rhs, span))
-            }
-            ast::Expr::IfExpr {
-                cond, then, els, ..
-            } => {
-                let cond = self.lower_const_value(cond, scope)?;
-                let then = self.lower_const_value(then, scope)?;
-                let els = self.lower_const_value(els, scope)?;
-                Some(self.source_select(&cond, &then, &els, span))
-            }
-            // A user `impl Suffix` (`4kB`) is its function's value, and a
-            // fractional number scales exactly (`1.5ns` is 1_500_000 fs).
-            // Only an integer one with a fixed scale folded, so `const MEM:
-            // Bytes = 4kB` read 4 and `1.5ns` did not fold at all (#247).
-            ast::Expr::SuffixLit { text, suffix, .. } => {
-                let builtin = ast::suffix_scale(&suffix.text);
-                // A user `impl Suffix` scales by its own body: `1.5scale10`
-                // read as unscaled 1.5 and did not fold, and `2.0scale10` as
-                // 2 (#716). The fixed-scale units keep the exact path below.
-                if builtin.is_none() {
-                    if let Some(value) =
-                        self.suffix_impls
-                            .get(&suffix.text)
-                            .and_then(|(_, function)| {
-                                super::source_processes::fold_real_suffix(function, text)
-                            })
-                    {
-                        return Some(Expr::Real(value));
-                    }
-                    if let Some(Val::Scalar(value)) = self.inline_suffix(expression) {
-                        return Some(value);
-                    }
-                }
-                let scale = builtin.unwrap_or(1);
-                if text.contains('.') {
-                    let scaled = text.replace('_', "").parse::<f64>().ok()? * scale as f64;
-                    return (scaled.fract() == 0.0 && scaled >= 0.0 && scaled < u64::MAX as f64)
-                        .then_some(Expr::Const(scaled as u64));
-                }
-                if let Some(Val::Scalar(value)) = self.inline_suffix(expression) {
-                    return Some(value);
-                }
-                Some(self.source_binary(
-                    BinOp::Mul,
-                    &integer_const(text)?,
-                    &Expr::Const(scale as u64),
-                    span,
-                ))
-            }
-            _ => None,
-        }
-    }
-
     /// Literal/constant initializers retain every low-word-first ABI word.
     pub(super) fn const_init_words(
         &self,
         expression: &ast::Expr,
-        target: Option<&str>,
+        ty: Option<&ast::Type>,
+        target: Option<DefId>,
         is_char: bool,
-    ) -> Option<Vec<u64>> {
-        if let Some((value, _)) = self.bit_string_words(expression) {
-            return Some(value);
+    ) -> Option<Planes> {
+        if let Some((value, codes)) = self.bit_string_words(expression) {
+            return Some((value, codes.unwrap_or_default()));
         }
         // Arithmetic on literals alone is exact, as in a testbench local:
         // `0 - 17262465143367426459` wrapped in the 64-bit kernel. A negative
         // value is sign-extended; the caller truncates to the signal's width.
         if !matches!(expression, ast::Expr::Int { .. }) {
             if let Some(value) = super::source_processes::literal_arithmetic(expression) {
-                let pattern = value as u128;
-                let fill = if value < 0 { u64::MAX } else { 0 };
-                let mut words = vec![pattern as u64, (pattern >> 64) as u64];
-                words.resize(64, fill);
-                return Some(words);
+                return Some((value.words(64 * 64), Vec::new()));
             }
         }
         // An element of a constant table (`= TABLE[1]`, #357).
         if let Some(Err(element)) = self.const_table_index(expression, &self.cur_env) {
             match element {
-                Expr::Const(value) => return Some(vec![value]),
-                Expr::WideConst(words) => return Some(words),
-                _ => {}
+                Expr::Const(value) => return Some((vec![value], Vec::new())),
+                Expr::WideConst(words) => return Some((words, Vec::new())),
+                pattern => {
+                    if let Some(planes) = self.pattern_planes(&pattern) {
+                        return Some(planes);
+                    }
+                }
             }
         }
-        match self.lower_const_value(expression, &self.cur_env) {
-            Some(Expr::WideConst(words)) => Some(words),
-            Some(Expr::Const(value)) => Some(vec![value]),
-            // A `real` constant initializes with its IEEE bits (#716).
-            Some(Expr::Real(value)) => Some(vec![value.to_bits()]),
-            _ => self
-                .const_init_value(expression, target, is_char)
-                .map(|value| vec![value]),
-        }
+        // Any other constant is the shared evaluator's, at the declared type
+        // (a `real` initializes with its IEEE bits, #716).
+        self.evaluated_init_words(expression, ty).or_else(|| {
+            self.const_init_value(expression, target, is_char)
+                .map(|value| (vec![value], Vec::new()))
+        })
     }
 
     /// The initial value of a constant `let` initializer, folded at compile
@@ -1094,7 +997,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn const_init_value(
         &self,
         e: &ast::Expr,
-        target: Option<&str>,
+        target: Option<DefId>,
         is_char: bool,
     ) -> Option<u64> {
         match e {
@@ -1138,8 +1041,8 @@ impl<'a> Lowering<'a> {
             // constant character.
             ast::Expr::CharLit { ch, .. } if is_char => Some(*ch as u32 as u64),
             ast::Expr::CharLit { ch, .. } => target
-                .and_then(|en| self.char_disc(*ch, en))
-                .or_else(|| self.char_disc(*ch, DEFAULT_LOGIC_TYPE)),
+                .and_then(|en| self.char_disc_of(*ch, (en, None)))
+                .or_else(|| self.default_logic_disc(*ch)),
             // --- enum variants: a name resolved to its discriminant ---
             // Includes `Bool`'s `true`/`false` (desugared to `Bool::true` etc.).
             ast::Expr::Path(p) if p.segments.len() >= 2 => self.enum_variant_path(p),
@@ -1155,40 +1058,50 @@ impl<'a> Lowering<'a> {
             // so the signal kept its default and read 0.
             ast::Expr::Call { callee, args, .. }
                 if (match callee.as_ref() {
-                    ast::Expr::Path(path) => self.free_fns.struct_path_key(path),
+                    ast::Expr::Path(path) => self.free_fns.struct_path_id(path),
                     _ => None,
                 })
-                .and_then(|name| self.structs.get(&name).cloned())
+                .and_then(|owner| self.free_fns.declarations().structure(owner))
                 .is_some_and(|s| s.fields.is_empty() && s.base.is_some()) =>
             {
                 self.const_init_value(args.first()?, target, is_char)
             }
-            _ => eval_const_fns(e, &self.cur_env, &self.free_fns, 0).map(|v| v as u64),
+            _ => {
+                let number = eval_const_fns(e, &self.cur_env, &self.free_fns, 0)? as u64;
+                match target.filter(|owner| self.free_fns.enum_members(*owner).is_some()) {
+                    Some(owner) => self.code_of(owner, number),
+                    None => Some(number),
+                }
+            }
         }
     }
 
     /// Fold each `impl Default for T { fn default() -> T { return <const>; } }` to the
-    /// type's uninitialized default value. Runs after `impls`/`enum_variants`
+    /// type's uninitialized default value. Runs after impls and shared enum facts
     /// are collected.
-    pub(super) fn compute_new_defaults(&self) -> HashMap<String, u64> {
+    pub(super) fn compute_explicit_defaults(&self) -> HashMap<DefId, u64> {
         let mut out = HashMap::new();
         // Trait impls land in `op_impls` keyed by (trait, type); `impl Default for T`
         // has a `default()` whose constant body is `T`'s uninitialized default.
-        for (tr, ty, fns) in self.op_impls.iter() {
+        for (tr, owner_ty, fns) in self.op_impls.iter() {
             if tr != "Default" {
                 continue;
             }
-            for (f, _) in fns {
+            for (f, _, implementation) in fns {
                 if f.name.text != "default" {
                     continue;
                 }
+                let Some(owner) = self.source_default_owner(&implementation.target) else {
+                    continue;
+                };
                 if let Some(body) = &f.body {
                     for st in &body.stmts {
                         if let ast::Stmt::Return { value: Some(e), .. } = st {
-                            let is_char = ty == "Char"
-                                || struct_derives_kernel(ty, "Char", &self.structs, &self.free_fns);
-                            if let Some(v) = self.const_init_value(e, Some(ty), is_char) {
-                                out.insert(ty.to_owned(), v);
+                            let is_char = self.resolved.builtin("Char") == Some(owner)
+                                || struct_derives_kernel(owner_ty.0, "Char", &self.free_fns);
+                            // A character literal reads against the type's own variants.
+                            if let Some(v) = self.const_init_value(e, Some(owner_ty.0), is_char) {
+                                out.insert(owner, v);
                             }
                         }
                     }
@@ -1196,5 +1109,27 @@ impl<'a> Lowering<'a> {
             }
         }
         out
+    }
+
+    /// Find a default's nominal owner without treating a plain array as its
+    /// element type or turning a transparent alias into a second owner.
+    pub(super) fn source_default_owner(&self, ty: &ast::Type) -> Option<DefId> {
+        let normalized = self.free_fns.normalize_type(ty)?;
+        let mut head = normalized.as_ref();
+        while let ast::Type::Generic { base, .. }
+        | ast::Type::Indexed {
+            base, vector: true, ..
+        } = head
+        {
+            head = base;
+        }
+        self.free_fns.declarations().scalar_type_id(head)
+    }
+
+    pub(super) fn source_type_default(&self, owner: DefId) -> Option<u64> {
+        self.explicit_defaults
+            .get(&owner)
+            .copied()
+            .or_else(|| self.code_of(owner, self.free_fns.first_enum_value(owner)?))
     }
 }

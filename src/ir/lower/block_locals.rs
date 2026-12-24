@@ -98,11 +98,11 @@ impl<'a> Lowering<'a> {
                 }
             }
             ast::Stmt::If(conditional) => {
-                let Some(selected) = self.eval_const(&conditional.cond, &self.cur_env) else {
+                let Some(selected) = self.eval_condition(&conditional.cond, &self.cur_env) else {
                     seen.clear();
                     return;
                 };
-                if selected != 0 {
+                if selected {
                     for nested in &conditional.then.stmts {
                         self.lint_generated_dead_statement(nested, true, seen);
                     }
@@ -217,7 +217,6 @@ impl<'a> Lowering<'a> {
                 array_of(
                     &base_type,
                     &self.cur_env,
-                    &self.const_ranges,
                     &self.array_families,
                     &self.free_fns,
                 )
@@ -498,13 +497,8 @@ impl<'a> Lowering<'a> {
                 // its element at the index, apart into its leaves, read on.
                 let layout = self.source_layout(ty, &self.cur_env);
                 let element = layout.composite_element()?;
-                let (element_ty, _) = array_of(
-                    ty,
-                    &self.cur_env,
-                    &self.const_ranges,
-                    &self.array_families,
-                    &self.free_fns,
-                )?;
+                let (element_ty, _) =
+                    array_of(ty, &self.cur_env, &self.array_families, &self.free_fns)?;
                 let stored = self.composite_field_at(&value, &layout, index, &HashMap::new())?;
                 let Val::Fields(leaves) =
                     self.element_value(&stored, element, ast::expr_span(index))
@@ -518,7 +512,7 @@ impl<'a> Lowering<'a> {
 
     /// The bit width of a block local's type.
     pub(super) fn block_local_width(&self, ty: &ast::Type) -> u32 {
-        self.enum_representation(ty)
+        self.enum_representation_owner(ty)
             .map(|(width, _)| width)
             .or_else(|| self.ranged_numeric(ty).map(|(width, _, _)| width))
             .unwrap_or_else(|| self.declared_width(ty))
@@ -533,25 +527,13 @@ impl<'a> Lowering<'a> {
                 return layout.packed_width().unwrap_or(0);
             }
         }
-        type_width(
-            ty,
-            &self.cur_env,
-            &self.free_fns,
-            &self.structs,
-            &self.const_ranges,
-        )
+        type_width(ty, &self.cur_env, &self.free_fns)
     }
 
     /// The element type and labels of an array held as one value per element,
     /// so not of one whose elements share a register.
     fn separate_elements<'t>(&self, ty: &'t ast::Type) -> Option<(&'t ast::Type, Vec<i64>)> {
-        let array = array_of(
-            ty,
-            &self.cur_env,
-            &self.const_ranges,
-            &self.array_families,
-            &self.free_fns,
-        )?;
+        let array = array_of(ty, &self.cur_env, &self.array_families, &self.free_fns)?;
         let layout = self.source_layout(ty, &self.cur_env);
         (!matches!(layout.kind, LayoutKind::Packed { .. })).then_some(array)
     }
@@ -574,17 +556,16 @@ impl<'a> Lowering<'a> {
         if matches!(&layout.kind, LayoutKind::Packed { family, .. } if family.is_empty()) {
             return self.layout_default(&layout);
         }
-        let Some(head) = self.free_fns.type_head_key(ty) else {
-            return Val::Scalar(Expr::Const(0));
-        };
-        if let Some(fields) = self.struct_default_leaves(&head, "") {
+        if let Some(fields) = self
+            .free_fns
+            .type_head_id(ty)
+            .and_then(|head| self.struct_default_leaves(head, ""))
+        {
             return Val::Fields(fields);
         }
         let value = self
-            .new_defaults
-            .get(&head)
-            .or_else(|| self.enum_first_disc.get(&head))
-            .copied()
+            .source_default_owner(ty)
+            .and_then(|owner| self.source_type_default(owner))
             .unwrap_or(0);
         Val::Scalar(Expr::Const(value))
     }
@@ -634,22 +615,24 @@ impl<'a> Lowering<'a> {
         let Val::Scalar(mut expression) = value else {
             return value;
         };
-        if let Some((_, enum_name)) = self.enum_representation(ty) {
+        if let Some((_, owner)) = self.enum_representation_owner(ty) {
             if let Expr::Logic(character) = expression {
-                if let Some(discriminant) = self.char_disc(character, &enum_name) {
+                if let Some(discriminant) = self.char_disc_of(character, (owner, None)) {
                     expression = Expr::Const(discriminant);
                 } else {
                     expression = Expr::Logic(character);
                 }
             }
         }
-        let head = self.free_fns.type_head_key(ty).unwrap_or_default();
-        if head == "Char" || struct_derives_kernel(&head, "Char", &self.structs, &self.free_fns) {
+        let head = self.free_fns.type_head_id(ty);
+        let derives =
+            |kernel| head.is_some_and(|head| struct_derives_kernel(head, kernel, &self.free_fns));
+        if derives("Char") {
             if let Expr::Logic(character) = expression {
                 expression = Expr::Const(character as u32 as u64);
             }
         }
-        if head == "real" || struct_derives_kernel(&head, "real", &self.structs, &self.free_fns) {
+        if derives("real") {
             return Val::Scalar(self.coerce_real(expression, span));
         }
         let width = self.block_local_width(ty);
@@ -720,26 +703,26 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The written type of a call argument: a block local's, or a port's of
-    /// the entity being lowered.
+    /// The written type of a call argument, retaining the generic arguments
+    /// of its lexical binding or resolved source declaration.
     pub(super) fn argument_written_type(&self, argument: &ast::Expr) -> Option<ast::Type> {
         self.block_local_type(argument).or_else(|| {
             // A compound operand (`(a + b).scale(2)`) is written as its
             // operator's or method's result, the impl's parameters bound
             // from its own operands (#888).
             let result = |function: &ast::FnDecl, base: &ast::Expr, args: &[ast::Expr]| {
-                self.impl_instance(function, base, args)
+                self.hardware_impl_instance(function, base, args)
                     .and_then(|instance| instance.ret)
                     .or_else(|| function.ret.clone())
             };
             let path = match argument {
                 ast::Expr::Path(path) => path,
                 ast::Expr::Binary { op, lhs, rhs, span } => {
-                    let family = self.operand_type_name(lhs)?;
+                    let family = self.operand_type(lhs)?;
                     let function = self.source_binary_operator(
                         crate::syntax::pretty::bin_op(op),
-                        &family,
-                        self.operand_type_name(rhs).as_deref(),
+                        family,
+                        self.operand_type(rhs),
                         *span,
                     )?;
                     return result(function, lhs, std::slice::from_ref(rhs));
@@ -748,31 +731,19 @@ impl<'a> Lowering<'a> {
                     let ast::Expr::Field { base, field, .. } = callee.as_ref() else {
                         return None;
                     };
-                    let ty = self.operand_type_name(base)?;
-                    let function = self.find_method(&ty, &field.text, None)?;
+                    let ty = self.operand_type(base)?;
+                    let function = self.find_method(ty, &field.text, None)?;
                     return result(function, base, args);
                 }
                 _ => return None,
             };
-            let [name] = path.segments.as_slice() else {
-                return None;
-            };
-            let id = self.lower_stack.last()?;
-            let entity = self.entities.get(id)?;
-            entity
-                .ports
-                .iter()
-                .find(|port| port.name.text == name.text)
-                .map(|port| port.ty.clone())
-                // An entity body's own `let swap: Matrix<..> = ..`.
-                .or_else(|| {
-                    self.impls.get(id)?.iter().find_map(|im| {
-                        im.items.iter().find_map(|item| match item {
-                            ast::ImplItem::Let(l) if l.name.text == name.text => l.ty.clone(),
-                            _ => None,
-                        })
-                    })
-                })
+            let declaration = self.resolved.resolved(path.span)?;
+            self.source_written_parameter(declaration).or_else(|| {
+                self.free_fns
+                    .declarations()
+                    .value_type(declaration)
+                    .cloned()
+            })
         })
     }
 

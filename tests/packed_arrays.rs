@@ -64,7 +64,7 @@ fn slices_run_in_the_direction_they_are_written() {
             &format!(
                 r#"module g;
 use std::logic::Bit;
-struct W([Bit]);
+#[vector] struct W([Bit]);
 entity E {{ a: {whole} in, up: {half} out, down: {half} out, y: {whole} out, z: {whole} out }}
 impl E {{
     up = a[2..5]; down = a[5..2];
@@ -106,7 +106,7 @@ fn a_loop_over_a_ports_range_writes_every_element() {
             &format!(
                 r#"module g;
 use std::logic::Bit;
-struct W([Bit]);
+#[vector] struct W([Bit]);
 entity E {{ a: {vector} in, y: {vector} out, z: {vector} out }}
 impl E {{
     for k in a::low..a::high {{ y[k] = a[k]; }}
@@ -376,7 +376,7 @@ fn numbers_with_gaps_come_back() {
          enum Two { A = 0, B = 200 }\n\
          enum Three { A = 10, B = 20, C = 30 }\n\
          enum Letter { 'a' = 9, 'b' = 4, 'c' = 6 }\n\
-         struct Letters([Letter]);\n\
+         #[vector] struct Letters([Letter]);\n\
          const SIZE: integer = integer(Three::B);\n\
          fn next(x: Three) -> Three {\n\
          \x20   return match x { Three::A => Three::B, Three::B => Three::C, Three::C => Three::A };\n\

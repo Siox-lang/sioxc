@@ -481,3 +481,47 @@ impl T {
     );
     both("clean", source, &["q 1"]);
 }
+
+/// A `match` arm may name its variant through a type alias, in a testbench
+/// process as in hardware. An array's slot that a construction wires is one
+/// instance: its ports are signals once, all driven.
+#[test]
+fn alias_patterns_and_wired_slots_lower_once() {
+    let source = r#"module alias_pattern;
+pub enum Base { Low = 9, High = 17 }
+pub enum Mode(Base);
+pub type Alias = Mode;
+impl Mode {
+    pub static fn new(v: integer) -> Self {
+        if v == 0 { return Mode::Low; }
+        return Mode::High;
+    }
+}
+entity Select { value: integer in, code: integer out }
+impl Select {
+    code = match Alias::new(value) { Alias::Low => 9, Alias::High => 17 };
+}
+#[test]
+entity Tb {}
+impl Tb {
+    let group: [Select; 2];
+    group[0] = Select { .value = 0 };
+    group[1] = Select { .value = 1 };
+    process {
+        let own: integer = match Alias::new(1) { Alias::Low => 9, Alias::High => 17 };
+        await 1ns;
+        print!("own {} {} {}", own, group[0].code, group[1].code);
+    }
+}
+"#;
+    for processes in [false, true] {
+        let printed = run("alias_pattern", source, processes, None);
+        assert!(printed.contains("own 17 9 17"), "{printed}");
+    }
+    let ir = ir("alias_pattern_ir", source);
+    let ports = ir
+        .lines()
+        .filter(|line| line.starts_with("signal "))
+        .count();
+    assert_eq!(ports, 4, "{ir}");
+}

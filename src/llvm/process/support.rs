@@ -220,6 +220,10 @@ impl InLayout<'_> {
                 storage,
                 state: ProcessSignalState::Old,
             } => storage_state_width(design, *storage) == Some(width),
+            ProcessValueKind::StorageState {
+                state: ProcessSignalState::Event,
+                ..
+            } => width == 1 && has(id),
             ProcessValueKind::StorageState { .. } => false,
             ProcessValueKind::Local { process, local } => local_width(design, *process, *local)
                 .is_some_and(|local_width| {
@@ -241,10 +245,7 @@ impl InLayout<'_> {
                             && stored_width.is_some()
                             && matches!(
                                 layout.kind,
-                                LayoutKind::Scalar {
-                                    domain: siox::ir::ScalarDomain::Integer,
-                                    ..
-                                }
+                                LayoutKind::Scalar { .. } | LayoutKind::Packed { .. }
                             )
                             && has(id)
                 }
@@ -571,7 +572,10 @@ pub(super) fn process_packed_meta_supported(
         ProcessValueKind::Concat(parts) => {
             let LayoutKind::Packed {
                 family,
+                owner,
+                signed,
                 element_enum,
+                element_owner,
                 ..
             } = &layout.kind
             else {
@@ -590,12 +594,15 @@ pub(super) fn process_packed_meta_supported(
                         width: part_width,
                         field: 1,
                         family: family.clone(),
+                        owner: *owner,
+                        signed: *signed,
                         range: Some(LayoutRange {
                             left: 0,
                             right: i64::from(part_width) - 1,
                         }),
                         element_enum: element_enum.clone(),
                         element: None,
+                        element_owner: *element_owner,
                     },
                 };
                 process_packed_meta_supported(design, *part, &part_layout, supported)
@@ -1086,6 +1093,7 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
             ProcessValueKind::Suffixed { .. }
             | ProcessValueKind::Definition(_)
             | ProcessValueKind::Intrinsic(_)
+            | ProcessValueKind::Associated { .. }
             | ProcessValueKind::Range { .. }
             | ProcessValueKind::Invalid => false,
             // A recursive call of a shared value function: a native call.

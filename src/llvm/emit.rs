@@ -223,6 +223,8 @@ mod bitpack_tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -251,7 +253,7 @@ pub fn emit_test_module_ir(
     debug: bool,
 ) -> Result<String, String> {
     let ctx = Context::create();
-    let module = build_test_module(&ctx, design, Some(sources), debug)?;
+    let module = build_module_guarded(&ctx, design, Some(sources), Some(sources), debug, true)?;
     Ok(module.print_to_string().to_string())
 }
 
@@ -289,26 +291,22 @@ pub(crate) fn build_module_with_debug<'ctx>(
     sources: Option<&siox::diag::SourceMap>,
     debug: bool,
 ) -> Result<Module<'ctx>, String> {
-    build_module_for(ctx, design, sources, debug, false)
+    build_module_guarded(ctx, design, sources, sources, debug, false)
 }
 
-/// The module of a `--test` executable. The process runtime drives it
-/// through `sx_reset_test`, `sx_process_*` and `sx_read_word` only, so the
-/// object ABI's `sx_settle` (with a second copy of every combinational
-/// driver in its `sx_comb_*` helpers), `sx_set`, `sx_read`, `sx_set_word`
-/// and `sx_reset` are left out: about half of every test program.
-pub(crate) fn build_test_module<'ctx>(
+/// Build a module whose process code `guard` locates when it has no native
+/// lowering. Only `sources` reaches the module itself: runtime diagnostic
+/// locations, and source DWARF when `debug`.
+///
+/// The process runtime drives a `test_executable` through `sx_reset_test`,
+/// `sx_process_*` and `sx_read_word` only, so the object ABI's `sx_settle`
+/// (with a second copy of every combinational driver in its `sx_comb_*`
+/// helpers), `sx_set`, `sx_read`, `sx_set_word` and `sx_reset` are left out:
+/// about half of every test program.
+pub(crate) fn build_module_guarded<'ctx>(
     ctx: &'ctx Context,
     design: &Design,
-    sources: Option<&siox::diag::SourceMap>,
-    debug: bool,
-) -> Result<Module<'ctx>, String> {
-    build_module_for(ctx, design, sources, debug, true)
-}
-
-fn build_module_for<'ctx>(
-    ctx: &'ctx Context,
-    design: &Design,
+    guard: Option<&siox::diag::SourceMap>,
     sources: Option<&siox::diag::SourceMap>,
     debug: bool,
     test_executable: bool,
@@ -388,6 +386,12 @@ fn build_module_for<'ctx>(
             return Err("scheduler expressions must be canonical Process roots".into());
         }
     }
+    // A compiled source's process code that has no native lowering is a
+    // compile error. Hand-built fixtures without sources still reach the
+    // runtime's own `PROCESS_UNSUPPORTED` status, which stays transactional.
+    if guard.is_some() {
+        super::process::reject_unsupported_blocks(design, guard, &cg.canonical)?;
+    }
     super::process::declare_state(ctx, &cg.module, design);
     cg.declare();
     *cg.debug.borrow_mut() = if debug {
@@ -410,6 +414,9 @@ fn build_module_for<'ctx>(
         &cg.canonical,
         debug_info.as_ref(),
     );
+    if guard.is_some() {
+        super::process::reject_unlowered_returns(&cg.module, design, guard)?;
+    }
     if let Some(debug) = debug_info.as_ref() {
         debug.finish(&cg.module, design);
     }
@@ -4584,6 +4591,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -5027,6 +5036,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -5060,6 +5071,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -5095,6 +5108,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -5135,6 +5150,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -5203,6 +5220,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -5254,6 +5273,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -5308,6 +5329,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
@@ -5377,6 +5400,8 @@ mod tests {
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
+            signed_families: Default::default(),
+            bool_discriminants: Default::default(),
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),

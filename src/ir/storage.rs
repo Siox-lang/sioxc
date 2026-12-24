@@ -280,11 +280,19 @@ pub fn composite_field(layout: &SourceLayout, holds_codes: &dyn Fn(&str) -> bool
 /// Whether the leaves of `layout`, or of a struct in it, stay signals of
 /// their own: a view or a direction gives each its own direction, and a
 /// labelled generate's record (`Entity#label`, `syntax::generate`) is a scope
-/// whose signals its iterations' processes drive, not a value.
+/// whose signals its iterations' processes drive, not a value. An overlay's
+/// variants share bits, which leaves side by side do not.
 fn kept_apart(layout: &SourceLayout) -> bool {
     match &layout.kind {
-        LayoutKind::Struct { name, view, fields } => {
+        LayoutKind::Struct {
+            name,
+            view,
+            overlay,
+            fields,
+            ..
+        } => {
             name.contains('#')
+                || *overlay
                 || view.is_some()
                 || (fields.iter())
                     .any(|field| field.direction.is_some() || kept_apart(&field.layout))

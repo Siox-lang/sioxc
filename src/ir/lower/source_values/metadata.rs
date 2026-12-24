@@ -218,7 +218,17 @@ impl SourceValues {
         span: crate::diag::Span,
     ) -> Expr {
         let (plane, meta) = self.stored_of(codes, elements, span);
-        let operand = self.append(&plane, span, None);
+        let mut operand = self.append(&plane, span, None);
+        // As wide as the call's result, which a constant or a zero-extended
+        // plane need not be.
+        let declared = (self.ir.value_layouts[call.0 as usize].as_ref())
+            .and_then(crate::ir::SourceLayout::packed_width);
+        if let Some(width) = declared {
+            if self.ir.values[operand.0 as usize].bit_width != Some(width) {
+                let fitted = self.at_width(&plane, width, span);
+                operand = self.append(&fitted, span, None);
+            }
+        }
         let node = &self.ir.values[call.0 as usize];
         let value = ProcessValue {
             span: node.span,
@@ -711,7 +721,7 @@ mod tests {
         };
         let before = arena.ir.values[input.0 as usize].clone();
         let mut tables = Vec::new();
-        arena.compact_lookups(&mut tables, &mut HashMap::new());
+        arena.compact_lookups(&mut tables, &mut HashMap::new(), &|_, _| None);
         let ProcessValueKind::TableLookup { table, index } =
             arena.ir.values[binary.0 as usize].kind
         else {

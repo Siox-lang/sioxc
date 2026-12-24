@@ -160,6 +160,7 @@ pub(super) struct SourceValues {
     links: HashMap<(Vec<ProcessValueId>, crate::diag::Span), ProcessValueId>,
     meta_epoch: usize,
     meta_presence: Vec<bool>,
+    widths_checked: usize,
 }
 
 impl SourceValues {
@@ -537,6 +538,7 @@ impl SourceValues {
     }
 
     fn clear_analysis(&mut self) {
+        self.widths_checked = 0;
         self.real.clear();
         self.non_integer.clear();
         self.meta_width.clear();
@@ -574,7 +576,11 @@ impl SourceValues {
     }
 
     /// Inspect only the fixed lookup shape, never project or expand its index.
-    fn packed_lookup(&self, value: ProcessValueId) -> Option<(LookupTable, ProcessValueId)> {
+    fn packed_lookup(
+        &self,
+        value: ProcessValueId,
+        own_width: OwnWidth<'_>,
+    ) -> Option<(LookupTable, ProcessValueId)> {
         let ProcessValueKind::BitSlice { base, high, low: 0 } =
             self.ir.values[value.0 as usize].kind
         else {
@@ -598,9 +604,11 @@ impl SourceValues {
             return None;
         };
         // A concrete intermediate representation is an evaluation boundary,
-        // not an identity that table recognition may silently bypass.
+        // not an identity that table recognition may silently bypass. The
+        // operation's own width, once worked out, is none.
         if [base, packed, offset, stride].iter().any(|id| {
-            self.ir.values[id.0 as usize].bit_width.is_some()
+            let width = self.ir.values[id.0 as usize].bit_width;
+            width.is_some() && width != own_width(&self.ir, *id)
                 || self
                     .ir
                     .value_layouts
@@ -629,10 +637,13 @@ impl SourceValues {
         &mut self,
         tables: &mut Vec<LookupTable>,
         intern: &mut HashMap<LookupTable, LookupTableId>,
+        own_width: OwnWidth<'_>,
     ) {
         let mut changed = false;
         for index in 0..self.ir.values.len() {
-            let Some((table, operand)) = self.packed_lookup(ProcessValueId(index as u32)) else {
+            let Some((table, operand)) =
+                self.packed_lookup(ProcessValueId(index as u32), own_width)
+            else {
                 continue;
             };
             let table = match intern.get(&table).copied() {
@@ -665,6 +676,17 @@ impl SourceValues {
         ty: Option<crate::types::Ty>,
         span: crate::diag::Span,
     ) -> ProcessValueId {
+        // Already of that type and evaluated at its full format: the
+        // boundary would only be another link. A narrower evaluation keeps
+        // it (a stride `x * 4` is a 64-bit `integer`, not a table index).
+        let value = &self.ir.values[operand.0 as usize];
+        if ty.is_some()
+            && value.ty == ty
+            && value.bit_width.is_some()
+            && value.bit_width == ty.as_ref().and_then(crate::types::Ty::bit_width)
+        {
+            return operand;
+        }
         let id = ProcessValueId(self.ir.values.len() as u32);
         self.ir.values.push(ProcessValue {
             span,
@@ -679,8 +701,6 @@ impl SourceValues {
         id
     }
 
-    /// Storage-free locals still have a declared representation. Keep that
-    /// boundary in the arena, including signed ranges and nominal families.
     /// The enum a value bound to a layout holds.
     pub(super) fn enum_of(&self, expression: &Expr) -> Option<String> {
         let Expr::Canonical { value, .. } = expression else {
@@ -695,6 +715,8 @@ impl SourceValues {
         }
     }
 
+    /// Storage-free locals still have a declared representation. Keep that
+    /// boundary in the arena, including signed ranges and nominal families.
     fn bind_layout(
         &mut self,
         expression: &Expr,
@@ -710,17 +732,71 @@ impl SourceValues {
                 .value_layouts
                 .get(value.0 as usize)
                 .and_then(Option::as_ref)
-                == Some(&layout)
+                .is_some_and(|bound| bound.kind == layout.kind)
             {
                 return *value;
             }
         }
         let operand = self.append(expression, span, None);
+        if self.represents(operand, &layout) {
+            return operand;
+        }
         let id = self.bind_scalar(operand, None, span);
         self.ir.values[id.0 as usize].bit_width = layout.packed_width();
+        // A same-width boundary keeps a literal's companion on the node an
+        // element read slices (`W[0]` of a constant `"1Z0X"`).
+        if self.ir.values[operand.0 as usize].bit_width == layout.packed_width() {
+            if let Some(meta) = self.explicit_meta.get(&operand).cloned() {
+                self.explicit_meta.insert(id, meta);
+                self.meta_presence.clear();
+            }
+        }
         self.ir.value_layouts.resize(self.ir.values.len(), None);
         self.ir.value_layouts[id.0 as usize] = Some(layout);
         id
+    }
+
+    /// Whether `operand` already has `layout`'s width and representation, so
+    /// a boundary would change nothing: untyped signed integer arithmetic
+    /// bound to a plain `integer` (the backend reads such a node as a signed,
+    /// checked kernel integer either way). An unsigned-looking node (`Add`, a
+    /// slice) keeps its boundary: the layout is what makes it signed. So does
+    /// a node with a layout of its own (an inline call's result): the
+    /// debugger binds the caller's local at the boundary.
+    fn represents(&self, operand: ProcessValueId, layout: &SourceLayout) -> bool {
+        let value = &self.ir.values[operand.0 as usize];
+        value.bit_width.is_some()
+            && value.bit_width == layout.packed_width()
+            && self
+                .ir
+                .value_layouts
+                .get(operand.0 as usize)
+                .is_none_or(Option::is_none)
+            && matches!(value.ty, None | Some(crate::types::Ty::Integer))
+            && matches!(
+                layout.kind,
+                LayoutKind::Scalar {
+                    domain: ScalarDomain::Integer,
+                    nominal: None,
+                    value_range: None,
+                    ..
+                }
+            )
+            && matches!(
+                value.kind,
+                ProcessValueKind::Binary {
+                    operation: ProcessBinaryOp::SignedAdd
+                        | ProcessBinaryOp::SignedSub
+                        | ProcessBinaryOp::SignedMul
+                        | ProcessBinaryOp::SignedDiv
+                        | ProcessBinaryOp::SignedRem
+                        | ProcessBinaryOp::ArithmeticShr,
+                    ..
+                } | ProcessValueKind::Unary {
+                    operation: ProcessUnaryOp::Neg,
+                    ..
+                }
+            )
     }
 
     pub(super) fn remap_expression(&self, expression: &mut Expr, mapped: &[ProcessValueId]) {
@@ -911,6 +987,9 @@ fn visit_references(expression: &mut Expr, visit: &mut impl FnMut(ProcessValueId
     }
 }
 
+/// The width an operation has of its operands' widths.
+type OwnWidth<'a> = &'a dyn Fn(&ProcessIr, ProcessValueId) -> Option<u32>;
+
 impl HardwareDraft {
     pub(super) fn expressions_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
         self.drivers
@@ -943,33 +1022,18 @@ impl Lowering<'_> {
             Expr::WideConst(words) => u32::try_from(words.len()).ok()?.checked_mul(64),
             Expr::Slice { hi, lo, .. } => hi.checked_sub(*lo)?.checked_add(1),
             Expr::Canonical { value, .. } => {
-                let arena = self.source_values.borrow();
-                let mut value = *value;
-                loop {
-                    let node = &arena.ir.values[value.0 as usize];
-                    if let Some(width) = node.bit_width {
-                        return Some(width);
-                    }
-                    if let ProcessValueKind::InlineCall { operand, .. } = node.kind {
-                        value = operand;
-                        continue;
-                    }
-                    return match &node.kind {
-                        ProcessValueKind::Signal {
-                            state: ProcessSignalState::Event,
-                            ..
-                        } => Some(1),
-                        ProcessValueKind::Signal { signals, .. } => {
-                            signals.iter().try_fold(0u32, |total, signal| {
-                                total.checked_add(self.out.signal_width(*signal)?)
-                            })
-                        }
-                        ProcessValueKind::BitSlice { high, low, .. } => {
-                            high.checked_sub(*low)?.checked_add(1)
-                        }
-                        _ => None,
-                    };
+                let mut arena = self.source_values.borrow_mut();
+                // Appended values are dependency-ordered; share the canonical width rule once.
+                for index in arena.widths_checked..arena.ir.values.len() {
+                    let width = super::hardware::normalized_value_width(
+                        &arena.ir,
+                        ProcessValueId(index as u32),
+                        &self.out,
+                    );
+                    arena.ir.values[index].bit_width = width;
                 }
+                arena.widths_checked = arena.ir.values.len();
+                arena.ir.values.get(value.0 as usize)?.bit_width
             }
             _ => None,
         }
@@ -1036,12 +1100,13 @@ impl Lowering<'_> {
                 ) => Expr::Const(u64::from(character as u32)),
                 (
                     LayoutKind::Scalar {
-                        domain: ScalarDomain::Enum(name),
+                        domain: ScalarDomain::Enum(_),
+                        owner,
                         ..
                     },
                     Expr::Logic(character),
-                ) => self
-                    .char_disc(character, name)
+                ) => owner
+                    .and_then(|owner| self.char_disc_of(character, (owner, None)))
                     .map(Expr::Const)
                     .unwrap_or(Expr::Logic(character)),
                 (
@@ -1101,7 +1166,12 @@ impl Lowering<'_> {
     /// A value whose packed arrays come as their elements (`[0]`, `v[1]`), as
     /// constants keep them, with each joined; and one whose elements the layout
     /// keeps apart, split.
-    fn fit_packed_leaves(&self, value: Val, layout: &SourceLayout, span: crate::diag::Span) -> Val {
+    pub(super) fn fit_packed_leaves(
+        &self,
+        value: Val,
+        layout: &SourceLayout,
+        span: crate::diag::Span,
+    ) -> Val {
         let mut arrays = Vec::new();
         enum_arrays(layout, String::new(), &mut arrays);
         if arrays.is_empty() {
@@ -1374,14 +1444,18 @@ impl Lowering<'_> {
 
     pub(super) fn compact_source_lookups(&mut self) {
         let arena = self.source_values.get_mut();
-        let tables = &mut self.out.lookup_tables;
+        let mut tables = std::mem::take(&mut self.out.lookup_tables);
         let mut intern = tables
             .iter()
             .cloned()
             .enumerate()
             .map(|(index, table)| (table, LookupTableId(index)))
             .collect();
-        arena.compact_lookups(tables, &mut intern);
+        let out = &self.out;
+        arena.compact_lookups(&mut tables, &mut intern, &|ir, id| {
+            super::hardware::normalized_value_width(ir, id, out)
+        });
+        self.out.lookup_tables = tables;
     }
 }
 
@@ -1462,6 +1536,7 @@ mod tests {
                 width: 4,
                 domain: ScalarDomain::Integer,
                 nominal: Some("integer".into()),
+                owner: None,
                 value_range: None,
             },
         };
@@ -1470,7 +1545,7 @@ mod tests {
         arena.ir.value_layouts[first.0 as usize] = Some(layout.clone());
         let before = arena.ir.values.clone();
         let mut tables = Vec::new();
-        arena.compact_lookups(&mut tables, &mut HashMap::new());
+        arena.compact_lookups(&mut tables, &mut HashMap::new(), &|_, _| None);
         assert_eq!(
             tables,
             vec![LookupTable {
@@ -1566,6 +1641,7 @@ mod tests {
                 width: 5,
                 domain: ScalarDomain::Enum("TestLogic".into()),
                 nominal: Some("TestLogic".into()),
+                owner: None,
                 value_range: None,
             },
         };
@@ -1616,6 +1692,7 @@ mod tests {
                 width: 4,
                 domain: ScalarDomain::Enum("Logic".into()),
                 nominal: Some("Logic".into()),
+                owner: None,
                 value_range: None,
             },
         };
@@ -1686,6 +1763,144 @@ mod tests {
     }
 
     #[test]
+    fn binding_an_already_typed_alias_does_not_resize_for_a_new_source_span() {
+        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
+        let layout = SourceLayout {
+            span,
+            kind: LayoutKind::Packed {
+                width: 81,
+                field: 1,
+                family: "UserWord".to_string(),
+                owner: None,
+                signed: false,
+                range: Some(crate::ir::LayoutRange { left: 80, right: 0 }),
+                element_enum: None,
+                element: None,
+                element_owner: None,
+            },
+        };
+        let mut arena = SourceValues::default();
+        let original = arena.bind_layout(&Expr::Const(17), layout.clone(), span);
+        let expression = arena.reference(original);
+        let mut alias = layout.clone();
+        alias.span = crate::diag::Span::new(crate::diag::FileId(0), 10..11);
+        let count = arena.ir.values.len();
+        assert_eq!(
+            arena.bind_layout(&expression, alias.clone(), alias.span),
+            original
+        );
+        assert_eq!(
+            arena.ir.values.len(),
+            count,
+            "no redundant storage boundary"
+        );
+        for changed in [
+            LayoutKind::Packed {
+                width: 80,
+                field: 1,
+                family: "UserWord".to_string(),
+                owner: None,
+                signed: false,
+                range: Some(crate::ir::LayoutRange { left: 79, right: 0 }),
+                element_enum: None,
+                element: None,
+                element_owner: None,
+            },
+            LayoutKind::Packed {
+                width: 81,
+                field: 1,
+                family: "OtherWord".to_string(),
+                owner: None,
+                signed: false,
+                range: Some(crate::ir::LayoutRange { left: 80, right: 0 }),
+                element_enum: None,
+                element: None,
+                element_owner: None,
+            },
+            LayoutKind::Packed {
+                width: 81,
+                field: 1,
+                family: "UserWord".to_string(),
+                owner: None,
+                signed: false,
+                range: Some(crate::ir::LayoutRange { left: 0, right: 80 }),
+                element_enum: None,
+                element: None,
+                element_owner: None,
+            },
+        ] {
+            let changed = SourceLayout {
+                span: alias.span,
+                kind: changed,
+            };
+            assert_ne!(
+                arena.bind_layout(&expression, changed, alias.span),
+                original
+            );
+        }
+    }
+
+    #[test]
+    fn integer_storage_reuses_known_arithmetic_width_but_keeps_required_widening() {
+        let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
+        let mut sink = DiagnosticSink::default();
+        let resolved = crate::resolve::resolve(&mut [], &mut sink);
+        let lowering = Lowering::new(&mut sink, &resolved);
+        let layout = SourceLayout {
+            span,
+            kind: LayoutKind::Scalar {
+                width: 64,
+                domain: ScalarDomain::Integer,
+                nominal: None,
+                owner: None,
+                value_range: None,
+            },
+        };
+        let addition =
+            lowering.source_binary(BinOp::SAdd, &Expr::Const(u64::MAX), &Expr::Const(1), span);
+        let Val::Scalar(Expr::Canonical { value, .. }) =
+            lowering.bind_value_layout(Val::Scalar(addition), layout.clone(), span)
+        else {
+            panic!("typed integer binding");
+        };
+        {
+            // Signed arithmetic already at the storage width is its own
+            // binding: no boundary node, no slice.
+            let arena = lowering.source_values.borrow();
+            assert!(matches!(
+                arena.ir.values[value.0 as usize].kind,
+                ProcessValueKind::Binary {
+                    operation: ProcessBinaryOp::SignedAdd,
+                    ..
+                }
+            ));
+            assert_eq!(arena.ir.values[value.0 as usize].bit_width, Some(64));
+        }
+        let negative =
+            lowering
+                .source_values
+                .borrow_mut()
+                .unary(ProcessUnaryOp::Neg, &Expr::Const(3), span);
+        let Val::Scalar(Expr::Canonical { value, .. }) =
+            lowering.bind_value_layout(Val::Scalar(negative), layout, span)
+        else {
+            panic!("typed negative binding");
+        };
+        let arena = lowering.source_values.borrow();
+        let ProcessValueKind::RawResize { operand } = arena.ir.values[value.0 as usize].kind else {
+            panic!("storage boundary");
+        };
+        assert!(matches!(
+            arena.ir.values[operand.0 as usize].kind,
+            ProcessValueKind::BitSlice {
+                high: 63,
+                low: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn concrete_local_formats_survive_reconstruction_and_reachability_compaction() {
         let span = crate::diag::Span::new(crate::diag::FileId(0), 0..1);
         let layout = SourceLayout {
@@ -1694,6 +1909,7 @@ mod tests {
                 width: 4,
                 domain: ScalarDomain::Integer,
                 nominal: Some("integer".to_owned()),
+                owner: None,
                 value_range: Some((-8, 7)),
             },
         };
@@ -1762,7 +1978,7 @@ mod tests {
         let bound_id = arena.import_test_fragment(&bound, span, None);
         let bound_node = arena.ir.values[bound_id.0 as usize].clone();
         let mut tables = Vec::new();
-        arena.compact_lookups(&mut tables, &mut HashMap::new());
+        arena.compact_lookups(&mut tables, &mut HashMap::new(), &|_, _| None);
         assert_eq!(tables.len(), 1);
         assert!(matches!(
             arena.ir.values[unbound_id.0 as usize].kind,

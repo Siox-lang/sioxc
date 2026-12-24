@@ -3,6 +3,7 @@
 //! function-body forms they rely on: loops, reassignment and width-generic
 //! locals.
 
+#[cfg(feature = "llvm")]
 use std::process::Command;
 
 #[cfg(feature = "llvm")]
@@ -545,7 +546,7 @@ module type_attrs;
 use std::fixed::{ufixed, sfixed};
 use std::float::float;
 
-struct Q<W: integer, F: integer>([Logic; W - F - 1 .. 0 - F]);
+#[vector] struct Q<W: integer, F: integer>([Logic; W - F - 1 .. 0 - F]);
 impl Q {
     pub attr ints: integer = self::high + 1;
     attr double: integer = self::ints * 2;
@@ -667,7 +668,7 @@ fn loops_in_functions_called_from_operator_bodies() {
         "loops_in_operators",
         r#"
 module loops_in_operators;
-struct G<W: integer, M: integer>([Logic; W - M - 1 .. 0 - M]);
+#[vector] struct G<W: integer, M: integer>([Logic; W - M - 1 .. 0 - M]);
 
 // Restoring division with a bound read off a negative `'low`.
 fn loopdiv<T>(a: integer, b: integer, format: T) -> integer {
@@ -727,8 +728,8 @@ fn newtype_testbench_locals_take_the_wrapped_range() {
         "newtype_locals",
         r#"
 module newtype_locals;
-struct W([Logic; 7..0]);
-struct H([Logic; 8]);
+#[vector] struct W([Logic; 7..0]);
+#[vector] struct H([Logic; 8]);
 struct Word(unsigned<16>);
 fn top(v: W) -> Logic { return v[7]; }
 entity Dut { a: W in, y: W out }
@@ -1314,7 +1315,8 @@ fn bit_counts_emit_a_few_word_operations() {
         eprintln!("{method}: {narrow:?} {wide:?}");
         // Eight times the elements, under twice the size: what grows is the
         // constant masks, one doubling step per bit of the length.
-        assert!(wide.0 <= 200 && wide.1 <= 70, "{method}: {wide:?}");
+        // The values include one boundary per typed local, which emits nothing.
+        assert!(wide.0 <= 240 && wide.1 <= 70, "{method}: {wide:?}");
         assert!(
             wide.0 < 2 * narrow.0 && wide.1 < 2 * narrow.1,
             "{method}: {narrow:?} at 8 bits, {wide:?} at 64"

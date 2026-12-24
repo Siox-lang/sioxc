@@ -3,6 +3,403 @@
 use super::*;
 
 #[test]
+fn aliased_enum_variant_keys_share_the_selected_domain() {
+    let source = "module model;
+        enum Base { Low = 9, High = 17 }
+        enum Mode(Base);
+        type Alias = Mode;
+        fn value() -> Alias { return Alias::High; }";
+    let mut sink = DiagnosticSink::new();
+    let mut module = crate::syntax::parse_module(FileId(0), source, &mut sink);
+    let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    let mut functions = FunctionIndex::new(&resolved);
+    for item in &module.items {
+        functions.insert_declaration(item);
+    }
+    let ast::Item::Fn(function) = &module.items[3] else {
+        panic!("function")
+    };
+    let ast::Stmt::Return {
+        value: Some(ast::Expr::Path(path)),
+        ..
+    } = &function.body.as_ref().unwrap().stmts[0]
+    else {
+        panic!("variant")
+    };
+    assert_eq!(
+        functions.enum_variant_key(path),
+        Some(("Mode".into(), "High".into()))
+    );
+}
+
+#[test]
+fn associated_self_calls_keep_their_lexical_owner_not_the_result_type() {
+    let source = "module model;
+        enum Mode { Low, High }
+        impl Mode {
+            pub fn new() -> integer { return 9; }
+            fn forwarded() -> integer { return Self::new(); }
+        }
+        struct Packet { pub data: integer }
+        impl Packet {
+            pub fn new() -> integer { return 17; }
+            fn forwarded() -> integer { return Self::new(); }
+        }
+        entity Device {}
+        impl Device {
+            pub fn new() -> integer { return 42; }
+            fn forwarded() -> integer { return Self::new(); }
+        }";
+    let mut sink = DiagnosticSink::new();
+    let mut module = crate::syntax::parse_module(FileId(0), source, &mut sink);
+    let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    let mut functions = FunctionIndex::new(&resolved);
+    for item in &module.items {
+        functions.insert_declaration(item);
+        if let ast::Item::Impl(implementation) = item {
+            let owner = functions.impl_owner(&implementation.target).unwrap();
+            for item in &implementation.items {
+                if let ast::ImplItem::Fn(function) = item {
+                    functions.insert_associated((Some(owner), None), function);
+                }
+            }
+        }
+    }
+    let mut count = 0;
+    for item in &module.items {
+        let ast::Item::Impl(implementation) = item else {
+            continue;
+        };
+        let ast::ImplItem::Fn(expected) = &implementation.items[0] else {
+            panic!("constructor")
+        };
+        let ast::ImplItem::Fn(forwarded) = &implementation.items[1] else {
+            panic!("caller")
+        };
+        let ast::Stmt::Return {
+            value: Some(ast::Expr::Call { callee, .. }),
+            ..
+        } = &forwarded.body.as_ref().unwrap().stmts[0]
+        else {
+            panic!("call")
+        };
+        assert!(std::ptr::eq(functions.get(callee).unwrap(), expected));
+        count += 1;
+    }
+    assert_eq!(count, 3);
+}
+
+#[test]
+fn unresolved_generic_self_does_not_select_a_same_spelled_concrete_owner() {
+    let mut sink = DiagnosticSink::new();
+    let sources = [
+        "module model;
+         pub struct T {}
+         impl T { pub fn new() -> integer { return 42; } }
+         trait Make { fn new() -> integer; fn forwarded() -> integer; }
+         impl<T> Make for T {
+             fn new() -> integer { return 9; }
+             fn forwarded() -> integer { return Self::new(); }
+         }",
+        "module other; pub struct T {}",
+    ];
+    let mut modules: Vec<_> = sources
+        .iter()
+        .enumerate()
+        .map(|(file, source)| crate::syntax::parse_module(FileId(file as u32), source, &mut sink))
+        .collect();
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    let mut functions = FunctionIndex::new(&resolved);
+    let mut call = None;
+    for module in &modules {
+        for item in &module.items {
+            functions.insert_declaration(item);
+            if let ast::Item::Impl(implementation) = item {
+                // A blanket `impl<T> Make for T` owns no declaration.
+                let owner = functions.impl_owner(&implementation.target);
+                for item in &implementation.items {
+                    if let ast::ImplItem::Fn(function) = item {
+                        functions.insert_associated((owner, None), function);
+                        if !implementation.params.params.is_empty()
+                            && function.name.text == "forwarded"
+                        {
+                            let ast::Stmt::Return {
+                                value: Some(ast::Expr::Call { callee, .. }),
+                                ..
+                            } = &function.body.as_ref().unwrap().stmts[0]
+                            else {
+                                panic!("call")
+                            };
+                            call = Some(callee.as_ref());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let call = call.unwrap();
+    let ast::Expr::Path(path) = call else {
+        panic!("path")
+    };
+    let owner = functions.declarations().associated_owner(path).unwrap();
+    assert_eq!(
+        resolved.kind_of(owner),
+        Some(crate::resolve::DefKind::Param)
+    );
+    assert_eq!(
+        functions.nominal_type_key(owner).as_deref(),
+        Some("model::T")
+    );
+    // By identity the concrete struct selects its own `new`, distinct from
+    // the blanket impl's that an owner-less (generic) receiver selects.
+    let concrete = modules[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ast::Item::Struct(declaration) => resolved.declared(declaration.name.span),
+            _ => None,
+        })
+        .unwrap();
+    let own = functions
+        .get_associated_of(Some(functions.impl_owner_of(concrete)), "new")
+        .unwrap();
+    let blanket = functions.get_associated_of(None, "new").unwrap();
+    assert!(!std::ptr::eq(own, blanket));
+    assert!(functions.get(call).is_none());
+}
+
+#[test]
+fn inherited_variant_keys_use_the_recorded_owner_not_generated_qualifier_spans() {
+    let source = "module user;
+        enum Base { A, B }
+        enum Derived(Base);
+        fn value() -> Derived { return Derived::A; }";
+    let mut sink = DiagnosticSink::new();
+    let mut module = crate::syntax::parse_module(FileId(0), source, &mut sink);
+    let ast::Item::Fn(function) = &mut module.items[2] else {
+        panic!("function")
+    };
+    let ast::Stmt::Return {
+        value: Some(ast::Expr::Path(path)),
+        ..
+    } = &mut function.body.as_mut().unwrap().stmts[0]
+    else {
+        panic!("variant")
+    };
+    for segment in &mut path.segments {
+        segment.span = path.span;
+    }
+    let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    let functions = FunctionIndex::new(&resolved);
+    let ast::Item::Fn(function) = &module.items[2] else {
+        panic!("function")
+    };
+    let ast::Stmt::Return {
+        value: Some(ast::Expr::Path(path)),
+        ..
+    } = &function.body.as_ref().unwrap().stmts[0]
+    else {
+        panic!("variant")
+    };
+    assert_eq!(
+        functions.enum_variant_key(path),
+        Some(("Derived".into(), "A".into()))
+    );
+}
+
+#[test]
+fn inherited_variant_keys_keep_equal_module_leaves_distinct_after_renaming() {
+    for coincident in [false, true] {
+        for reverse in [false, true] {
+            let mut sink = DiagnosticSink::new();
+            let sources = [
+                "module user; use Left = a::state::State; use Right = b::state::State;
+                 fn left() -> Left { return Left::A; }
+                 fn right() -> Right { return Right::A; }",
+                "module a::state; pub enum Base { A = 3, B = 7 } pub enum State(Base);",
+                "module b::state; pub enum Base { A = 1, B = 9 } pub enum State(Base);",
+            ];
+            let mut modules: Vec<_> = sources
+                .iter()
+                .enumerate()
+                .map(|(file, source)| {
+                    crate::syntax::parse_module(FileId(file as u32), source, &mut sink)
+                })
+                .collect();
+            if coincident {
+                for item in &mut modules[0].items {
+                    let ast::Item::Fn(function) = item else {
+                        continue;
+                    };
+                    let ast::Stmt::Return {
+                        value: Some(ast::Expr::Path(path)),
+                        ..
+                    } = &mut function.body.as_mut().unwrap().stmts[0]
+                    else {
+                        panic!("variant")
+                    };
+                    for segment in &mut path.segments {
+                        segment.span = path.span;
+                    }
+                }
+            }
+            if reverse {
+                modules.reverse();
+            }
+            let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+            assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+            let functions = FunctionIndex::new(&resolved);
+            let user = modules.iter().find(|m| m.span.file == FileId(0)).unwrap();
+            for item in &user.items {
+                let ast::Item::Fn(function) = item else {
+                    continue;
+                };
+                let ast::Stmt::Return {
+                    value: Some(ast::Expr::Path(path)),
+                    ..
+                } = &function.body.as_ref().unwrap().stmts[0]
+                else {
+                    panic!("variant")
+                };
+                let expected = if function.name.text == "left" {
+                    "a::state::State"
+                } else {
+                    "b::state::State"
+                };
+                assert_eq!(
+                    functions.enum_variant_key(path),
+                    Some((expected.into(), "A".into()))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn renamed_range_provider_keeps_its_identity_in_generated_index_arguments() {
+    let source = "module user;
+        struct Range { pub left: integer, pub right: integer }
+        struct Buffer { pub value: integer }
+        impl Index<core::ops::Bounds, integer> for Buffer {
+            fn index(r: core::ops::Bounds) -> integer { return r.left; }
+        }
+        impl Index<Range, integer> for Buffer {
+            fn index(r: Range) -> integer { return 99; }
+        }
+        entity E { y: integer out }
+        impl E { let buffer: Buffer; y = buffer[1..2]; }";
+    let core = "module core::ops;
+        pub struct Bounds { pub left: integer, pub right: integer }
+        attr lang for Bounds = \"range\";";
+    for core_first in [false, true] {
+        let mut sink = DiagnosticSink::new();
+        let mut modules = vec![
+            crate::syntax::parse_module(FileId(0), source, &mut sink),
+            crate::syntax::parse_module(FileId(1), core, &mut sink),
+        ];
+        if core_first {
+            modules.reverse();
+        }
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        let typed = crate::types::check(&modules, &resolved, &mut sink);
+        let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
+        let mut design = lower(&modules, &resolved, &hierarchy, &mut sink);
+        expand_fixture_expressions(&mut design);
+        assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+        assert!(design.validate().is_empty(), "{:?}", design.validate());
+        let output = design
+            .signals
+            .iter()
+            .position(|signal| signal.path == "E.y")
+            .unwrap();
+        let driver = design
+            .drivers
+            .iter()
+            .find(|driver| driver.target == SignalId(output as u32))
+            .unwrap();
+        assert!(matches!(driver.expr, Expr::Const(1)), "{:?}", driver.expr);
+    }
+}
+
+#[test]
+fn index_assignment_selects_both_argument_types_without_declaration_order() {
+    let source = "module user;
+        struct Buffer { pub value: integer }
+        struct Bounds { pub left: integer, pub right: integer }
+        struct Other { pub left: integer, pub right: integer }
+        impl IndexAssign<Bounds, real> for Buffer {
+            fn index_assign(r: Bounds, value: real) { self.value = 1; }
+        }
+        impl IndexAssign<Bounds, integer> for Buffer {
+            fn index_assign(r: Bounds, value: integer) { self.value = 2; }
+        }
+        impl IndexAssign<Other, integer> for Buffer {
+            fn index_assign(r: Other, value: integer) { self.value = 3; }
+        }";
+    let mut sink = DiagnosticSink::new();
+    let mut module = crate::syntax::parse_module(FileId(0), source, &mut sink);
+    let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    let implementations: Vec<_> = module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ast::Item::Impl(implementation) => Some(implementation),
+            _ => None,
+        })
+        .collect();
+    for reverse in [false, true] {
+        let mut functions = FunctionIndex::new(&resolved);
+        for position in 0..implementations.len() {
+            let position = if reverse {
+                implementations.len() - 1 - position
+            } else {
+                position
+            };
+            functions.insert_operator_impl(implementations[position]);
+        }
+        let declared = |name: &str| {
+            resolved.builtin(name).or_else(|| {
+                (0..resolved.defs().len())
+                    .map(|index| DefId(index as u32))
+                    .find(|id| resolved.def(*id).is_some_and(|def| def.name == name))
+            })
+        };
+        let input = |name: &str| functions.type_input(declared(name).unwrap());
+        let buffer = declared("Buffer").map(|id| functions.impl_owner_of(id));
+        assert!(buffer.is_some());
+        for (index, value, expected) in [
+            ("Bounds", "real", "1"),
+            ("Bounds", "integer", "2"),
+            ("Other", "integer", "3"),
+        ] {
+            let function = functions
+                .get_index_assignment(buffer, Some(&input(index)), Some(&input(value)))
+                .unwrap();
+            let ast::Stmt::Assign {
+                value: ast::Expr::Int { text, .. },
+                ..
+            } = &function.body.as_ref().unwrap().stmts[0]
+            else {
+                panic!("assignment fixture")
+            };
+            assert_eq!(text, expected);
+        }
+        assert!(functions.get_index_assignment(buffer, None, None).is_none());
+        assert!(functions
+            .get_index_assignment(buffer, Some(&input("Bounds")), None)
+            .is_none());
+        assert!(functions
+            .get_index_assignment(buffer, Some(&input("Other")), Some(&input("real")))
+            .is_none());
+    }
+}
+
+#[test]
 fn source_process_keeps_multiple_targets_in_one_canonical_cfg() {
     let design = lower_src(
         "module source; entity E { input: integer in, a: integer out, b: integer out, c: integer out }\n\
@@ -720,6 +1117,7 @@ fn process_aggregate_layout_requires_canonical_packed_width() {
             width: 8,
             domain: ScalarDomain::Bits,
             nominal: None,
+            owner: None,
             value_range: None,
         },
     };
@@ -770,6 +1168,7 @@ fn process_aggregate_layout_requires_canonical_packed_width() {
                     width: 1,
                     domain: ScalarDomain::Bits,
                     nominal: None,
+                    owner: None,
                     value_range: None,
                 },
             }),
@@ -988,6 +1387,8 @@ fn validate_accepts_good_and_flags_bad_ir() {
         testbench_nets: Default::default(),
         array_element_enums: Default::default(),
         array_element_of_family: Default::default(),
+        signed_families: Default::default(),
+        bool_discriminants: Default::default(),
         source_layouts: Default::default(),
         type_layouts: Default::default(),
         arithmetic_sites: Default::default(),

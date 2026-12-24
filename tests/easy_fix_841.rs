@@ -37,6 +37,30 @@ fn run(name: &str, source: &str) -> String {
 }
 
 #[test]
+fn factory_result_arguments_follow_named_slots_not_written_order() {
+    let stdout = run(
+        "named_factory_841",
+        r#"module named_factory_841;
+struct Entry<First, Second> { pub first: First, pub second: Second }
+
+fn entry<U, V>(second: V, first: U) -> Entry<Second = V, First = U> {
+    return { .first = first, .second = second };
+}
+
+#[test] entity Tb {}
+impl Tb {
+    process {
+        let pair: Entry<integer, String> = entry("tag", 9);
+        assert!(pair.first == 9);
+        print!("named={}", pair.second);
+    }
+}
+"#,
+    );
+    assert!(stdout.contains("named=tag"), "{stdout}");
+}
+
+#[test]
 fn generic_sum_constructors_reject_mismatched_payload_types() {
     let bad_opt = compile_metadata(
         "bad_opt_841",

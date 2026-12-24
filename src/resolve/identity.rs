@@ -110,6 +110,7 @@ pub(super) fn index(
     modules: &[Module],
     crate_identity: &CrateIdentity,
     module_crates: &HashMap<String, CrateIdentity>,
+    source_module_names: &HashMap<String, String>,
     parameters: &HashMap<DefId, Vec<DefId>>,
 ) -> (Vec<Option<PersistentDefId>>, HashMap<Span, PersistentDefId>) {
     let backings: HashMap<_, _> = modules
@@ -158,10 +159,11 @@ pub(super) fn index(
                 }
                 Item::Impl(implementation) => {
                     let ordinal = impl_counts.entry(name.clone()).or_default();
+                    let source_name = source_module_names.get(&name).unwrap_or(&name);
                     let identity = PersistentDefId {
                         crate_identity: crate_for_module(&name, crate_identity, module_crates),
                         path: DefinitionPath::Implementation {
-                            module: name.clone(),
+                            module: source_name.clone(),
                             disambiguator: *ordinal,
                         },
                     };
@@ -173,7 +175,7 @@ pub(super) fn index(
                         if let ImplItem::Process(process) = member {
                             let path = match &process.label {
                                 Some(label) => DefinitionPath::Named {
-                                    module: name.clone(),
+                                    module: source_name.clone(),
                                     namespace: DefinitionNamespace::Value,
                                     name: label.text.clone(),
                                     parent: Some(Box::new(identity.path.clone())),
@@ -241,6 +243,7 @@ pub(super) fn index(
         resolved,
         crate_identity,
         module_crates,
+        source_module_names,
         backings,
         parameter_owners,
         associated,
@@ -285,6 +288,7 @@ struct Builder<'a> {
     resolved: &'a Resolved,
     crate_identity: &'a CrateIdentity,
     module_crates: &'a HashMap<String, CrateIdentity>,
+    source_module_names: &'a HashMap<String, String>,
     backings: HashMap<DefId, DefId>,
     parameter_owners: HashMap<DefId, (Owner, usize)>,
     associated: HashMap<DefId, Owner>,
@@ -339,6 +343,11 @@ impl Builder<'_> {
             } else {
                 crate_for_module(&module, self.crate_identity, self.module_crates)
             };
+            let module = self
+                .source_module_names
+                .get(&module)
+                .cloned()
+                .unwrap_or(module);
             let parent = match self.associated.get(&id).cloned() {
                 Some(owner) => Some(Box::new(self.owner(owner)?.path)),
                 None => match definition.parent {

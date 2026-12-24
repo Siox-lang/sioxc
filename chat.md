@@ -1138,3 +1138,21 @@ count_ones over 64 bits went from 715 to 297 instructions as processes, the
 same at 8 bits; results match `-Z evaluator`, 'X'/'Z'/'H' inputs included.
 What is left of the bit counts is std's loops, kept as loops (NVC); the
 size test in bit_methods stays on the evaluator.
+
+### 2026-12-23 — Claude — merge main into the one-pipeline stack
+
+Merging `origin/main` (f5b461e1) into `feat/packed-storage`, then upwards
+through `feat/enum-backend`, `feat/one-pipeline`, `feat/hw-processes`,
+`feat/hw-default` and `feat/evaluator-removal`; merge commits, local until the
+owner approves a push. Owning all of `src/ir/lower*`, `src/ir/functions.rs`,
+`src/types` and `src/llvm` in those worktrees meanwhile. How the two sides
+meet: main's structure wins (selection by `DefId`, the shared constant
+evaluator, `EnumValues`), and the stack's storage goes into it. An enum is
+stored as its code (its position among the variants, a width by count), the
+source's number is read from `EnumValues`; `constant_words` holds numbers and
+`const_values` holds codes. `Design`'s exported tables keep their string keys.
+
+Also from the merge: a constant function may leave a local at its default and
+write a part of one (`let r: [Bit; 70]; r[0] = '1';`), as the stack's constants
+do. Negative enum numbers stay legal, so `ui/enum_phase_values` in the corpus
+needs its two E-P003 lines removed when this lands.

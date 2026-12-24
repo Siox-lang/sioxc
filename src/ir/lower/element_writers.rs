@@ -109,9 +109,13 @@ impl<'a> Lowering<'a> {
         };
         match (range, hi / field, lo / field) {
             _ if (hi, lo) == (signal.width.max(1) - 1, 0) => path.clone(),
-            (Some(range), hi, lo) if hi == lo => format!("{path}[{}]", range.label_at(lo)),
+            (Some(range), hi, lo) if hi == lo => format!("{path}[{}]", range.label_of_bit(lo)),
             (Some(range), hi, lo) => {
-                format!("{path}[{}..{}]", range.label_at(hi), range.label_at(lo))
+                format!(
+                    "{path}[{}..{}]",
+                    range.label_of_bit(hi),
+                    range.label_of_bit(lo)
+                )
             }
             (None, ..) => path.clone(),
         }

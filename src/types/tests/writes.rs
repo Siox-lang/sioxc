@@ -3,6 +3,45 @@
 use super::*;
 
 #[test]
+fn view_directions_select_backing_identity_through_aliases_and_overloads() {
+    let source = "module roles;
+        struct Bus { pub data: integer, pub ready: integer }
+        struct Queue { pub data: integer, pub ready: integer }
+        type Alias = Bus;
+        view Source for Bus { data out, ready in }
+        view Source for Queue { data in, ready out }
+        entity Ports { bus: Alias Source, queue: Queue Source }
+        impl Ports {
+            bus.data = 1; queue.ready = 1;
+            bus.ready = 0; queue.data = 0;
+        }
+        impl Bus Source {
+            fn drive() { self.data = 1; self.ready = 0; }
+        }
+        impl Queue Source {
+            fn drive() { self.ready = 1; self.data = 0; }
+        }";
+    let mut sink = DiagnosticSink::default();
+    let module = crate::syntax::parse_module(FileId(0), source, &mut sink);
+    let mut modules = with_core(vec![module], &mut sink);
+    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
+    check(&modules, &resolved, &mut sink);
+    let errors: Vec<_> = sink
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|diagnostic| diagnostic.code == Some(codes::WRITE_TO_INPUT_PORT)),
+        "{errors:?}"
+    );
+}
+
+#[test]
 /// Writing an input leaf of a bus is rejected like any other input write.
 fn rejects_write_to_input_bus_leaf() {
     // Driving an `in` leaf of a bus-mode port (`bus.ready` in the Source
@@ -62,9 +101,10 @@ fn conversion_help_names_only_a_defined_conversion() {
              impl E {{ {body} }}\n{VEC}"
         );
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         sink.diagnostics()
             .iter()
             .filter(|d| d.code == Some(codes::TYPE_MISMATCH))
@@ -256,9 +296,10 @@ fn a_view_method_cannot_drive_an_input_leaf() {
     let count = |src: &str| {
         let src = format!("{src}{VEC}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         sink.diagnostics()
             .iter()
             .filter(|d| d.code == Some(codes::WRITE_TO_INPUT_PORT))
@@ -361,9 +402,10 @@ fn an_impl_function_cannot_assign_to_a_const() {
     let count = |src: &str| {
         let src = format!("{src}{VEC}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         sink.diagnostics()
             .iter()
             .filter(|d| d.code == Some(codes::INVALID_ASSIGN_TARGET))
@@ -410,9 +452,10 @@ fn an_impl_function_checks_ranged_assignments() {
     let count = |src: &str| {
         let src = format!("{src}{VEC}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         sink.diagnostics()
             .iter()
             .filter(|d| d.message.contains("outside the range"))
@@ -463,9 +506,10 @@ fn an_impl_function_checks_widths_of_its_own_parameters() {
     let count = |src: &str| {
         let src = format!("{src}{VEC}");
         let mut sink = DiagnosticSink::new();
-        let mut module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let resolved = crate::resolve::resolve(std::slice::from_mut(&mut module), &mut sink);
-        check(std::slice::from_ref(&module), &resolved, &mut sink);
+        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
+        let mut modules = with_core(vec![module], &mut sink);
+        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
+        check(&modules, &resolved, &mut sink);
         sink.diagnostics()
             .iter()
             .filter(|d| d.message.contains("without an explicit conversion"))

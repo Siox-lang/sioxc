@@ -58,7 +58,7 @@ const ISSUE: &str = r#"module enum_array_newtype;
 
 enum State { Idle, Run, Done }
 
-struct States([State; 2]);
+#[vector] struct States([State; 2]);
 
 #[test]
 entity Tb {}
@@ -75,7 +75,7 @@ const FULL: &str = r#"module f561;
 enum State { Idle, Run, Done }
 
 #[derive(Eq)]
-struct States([State; 3]);
+#[vector] struct States([State; 3]);
 
 entity Pick {
     s: States in,
