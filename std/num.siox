@@ -1,0 +1,5 @@
+module std::num;
+
+// The errors of number conversions: rustc's `std::num` re-exports
+// `core::num`, and so does this.
+pub use core::num::{IntErrorKind, TryFromIntError};

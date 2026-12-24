@@ -974,6 +974,7 @@ pub(super) fn inline_call_once(
                 owner,
                 trait_,
                 name,
+                ..
             },
             None,
         ) => (
@@ -983,7 +984,13 @@ pub(super) fn inline_call_once(
                 (Some(owner), Some(trait_)) => {
                     context.functions.get_trait_associated(owner, trait_, &name)
                 }
-                (owner, _) => context.functions.get_associated_of(owner, &name),
+                (owner, _) => (arguments.first())
+                    .and_then(|argument| process_value_type(*argument, context))
+                    .zip(owner)
+                    .and_then(|(ty, owner)| {
+                        context.functions.get_static_overload(owner, &name, &ty)
+                    })
+                    .or_else(|| context.functions.get_associated_of(owner, &name)),
             }?,
             None,
         ),
@@ -997,6 +1004,25 @@ pub(super) fn inline_call_once(
         }
         _ => None,
     };
+    // `unsigned<8>::f(x)`: `Self` in the body is that type.
+    let self_format = match &context.process_ir.values[callee.0 as usize].kind {
+        ProcessValueKind::Associated {
+            self_type: Some(ty),
+            ..
+        } => {
+            let ty = ty.clone();
+            let layout = process_layout_for_type(&ty, function.span, context)?;
+            let zero = ProcessValueKind::Number(ProcessNumber::Integer(vec![0]));
+            let width = layout.packed_width();
+            let value = push_value(function.span, Some(ty), width, zero, context);
+            context.process_ir.value_layouts[value.0 as usize] = Some(layout);
+            Some(value)
+        }
+        _ => None,
+    };
+    let format = format
+        .or_else(|| self_format.filter(|value| returns_self_format(function, *value, context)));
+    let self_format = self_format.or(format);
     let body = function.body.as_ref()?;
     // A procedure (no result) comes here when it recurses, for the frame a
     // statement-level expansion has no means to keep (#392); its result is
@@ -1023,6 +1049,8 @@ pub(super) fn inline_call_once(
     if complete
         && !expand
         && !context.frame_functions.contains(&function.span)
+        // A called body is one for every `Self`.
+        && self_format.is_none()
         && bodies::calls_bodies(key, process, context)
     {
         // Evaluated here either way, each before a call in a later one.
@@ -1283,11 +1311,11 @@ pub(super) fn inline_call_once(
     }
     let first_body_block = entry.0 as usize;
     let first_body_value = context.process_ir.values.len();
-    if let Some(format) = format {
-        context.self_formats.push(format);
-    }
+    // A method's `Self` is its receiver's type.
+    let self_format = self_format.or(receiver);
+    context.self_formats.extend(self_format);
     let tail = lower_statements(&body.stmts, context, process, entry);
-    if format.is_some() {
+    if self_format.is_some() {
         context.self_formats.pop();
     }
     // Before normalization adds the recursive sites' own argument bindings.
@@ -1816,15 +1844,14 @@ pub(super) fn call_generic_arguments(
         .collect::<Vec<_>>();
     // `fn parse<T>() -> Result<T, E>`: what no argument binds, the type the
     // caller takes the result as does.
-    let own = |id: DefId| {
-        (function.generics.params.iter())
-            .any(|own| context.resolved.declared(own.name.span) == Some(id))
-    };
-    if bindings.iter().filter(|(id, _)| own(*id)).count() < function.generics.params.len() {
+    let own = result_parameters(function, context);
+    if bindings.iter().filter(|(id, _)| own.contains(id)).count() < own.len() {
         for (id, argument) in
             result_argument_bindings(function, expected, context).unwrap_or_default()
         {
-            if own(id) && !conflicts.contains(&id) && bindings.iter().all(|(known, _)| *known != id)
+            if own.contains(&id)
+                && !conflicts.contains(&id)
+                && bindings.iter().all(|(known, _)| *known != id)
             {
                 bindings.push((id, argument));
             }
@@ -1832,6 +1859,35 @@ pub(super) fn call_generic_arguments(
     }
     bindings.sort_unstable_by_key(|(id, _)| id.0);
     bindings
+}
+
+/// The parameters of `function` its receiver does not bind: its own, and
+/// those only the trait's arguments name (`U` of `impl<T, U> Make<U> for T`).
+pub(super) fn result_parameters(
+    function: &ast::FnDecl,
+    context: &LoweringContext<'_>,
+) -> Vec<DefId> {
+    let implementation = context.functions.owner(function);
+    let of_trait = implementation.into_iter().flat_map(|implementation| {
+        let target = match &implementation.target {
+            ast::Type::Path(path) => context.resolved.resolved(path.span),
+            _ => None,
+        };
+        (implementation.trait_args.iter())
+            .filter_map(|argument| match argument.as_type()? {
+                ast::Type::Path(path) => context.resolved.resolved(path.span),
+                _ => None,
+            })
+            .filter(move |id| Some(*id) != target)
+            .filter(|id| {
+                (implementation.params.params.iter())
+                    .any(|own| context.resolved.declared(own.name.span) == Some(*id))
+            })
+    });
+    (function.generics.params.iter())
+        .filter_map(|own| context.resolved.declared(own.name.span))
+        .chain(of_trait)
+        .collect()
 }
 
 /// Bind the impl's original parameters to an explicit qualifier, not a

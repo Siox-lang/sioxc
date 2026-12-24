@@ -2,6 +2,7 @@ module std::bits;
 
 use std::logic::Logic;
 use std::numeric::clog2;
+use core::num::{IntErrorKind, TryFromIntError};
 
 // `unsigned` and `signed` are ordinary library types, not compiler-magic
 // names. Deriving from `Logic[]` supplies their array representation. The
@@ -386,6 +387,126 @@ impl From<unsigned> for signed {
     static fn from(value: unsigned) -> signed {
         let result: signed<Self::length> = { value };
         return result;
+    }
+}
+
+// --- conversions that can fail ------------------------------------------------
+
+// The bits of `x` as an `unsigned` of its own length.
+fn word_of(x: signed) -> unsigned {
+    let word: unsigned<x::length> = { x };
+    return word;
+}
+
+// `x` is below zero: its top bit is a `'1'`.
+fn negative(x: signed) -> Bool {
+    return word_of(x) >> (x::length - 1) != 0;
+}
+
+// The value of `x`, which must be one `integer` has: a negative one is minus
+// its complement less one, so neither step leaves the range.
+fn value_of(x: signed) -> integer {
+    if negative(x) { return -integer(not word_of(x)) - 1; }
+    return integer(word_of(x));
+}
+
+fn above() -> TryFromIntError { return TryFromIntError::new(IntErrorKind::PosOverflow); }
+fn below() -> TryFromIntError { return TryFromIntError::new(IntErrorKind::NegOverflow); }
+
+impl TryFrom<integer> for unsigned {
+    type Error = TryFromIntError;
+    static fn try_from(v: integer) -> Result<unsigned, TryFromIntError> {
+        if v < 0 { return Err(below()); }
+        if Self::length < 63 {
+            if (v >> Self::length) != 0 { return Err(above()); }
+        }
+        let word: unsigned<Self::length> = v;
+        return Ok(word);
+    }
+}
+
+impl TryFrom<integer> for signed {
+    type Error = TryFromIntError;
+    static fn try_from(v: integer) -> Result<signed, TryFromIntError> {
+        if Self::length < 64 {
+            let limit: integer = 1 << (Self::length - 1);
+            if v >= limit { return Err(above()); }
+            if v < -limit { return Err(below()); }
+        }
+        return Ok(signed<Self::length>(v));
+    }
+}
+
+impl TryFrom<unsigned> for unsigned {
+    type Error = TryFromIntError;
+    static fn try_from(v: unsigned) -> Result<unsigned, TryFromIntError> {
+        if v::length > Self::length {
+            if (v >> Self::length) != 0 { return Err(above()); }
+        }
+        return Ok(resize(v, Self::length));
+    }
+}
+
+impl TryFrom<unsigned> for signed {
+    type Error = TryFromIntError;
+    static fn try_from(v: unsigned) -> Result<signed, TryFromIntError> {
+        if v::length >= Self::length {
+            if (v >> (Self::length - 1)) != 0 { return Err(above()); }
+        }
+        return Ok(signed<Self::length>(v));
+    }
+}
+
+impl TryFrom<signed> for unsigned {
+    type Error = TryFromIntError;
+    static fn try_from(v: signed) -> Result<unsigned, TryFromIntError> {
+        if negative(v) { return Err(below()); }
+        if v::length > Self::length {
+            if (word_of(v) >> Self::length) != 0 { return Err(above()); }
+        }
+        return Ok(resize(word_of(v), Self::length));
+    }
+}
+
+impl TryFrom<signed> for signed {
+    type Error = TryFromIntError;
+    static fn try_from(v: signed) -> Result<signed, TryFromIntError> {
+        if v::length > Self::length {
+            // The bits above the sign are all its copies: none left once a
+            // negative value is complemented.
+            let word: unsigned<v::length> = word_of(v);
+            if negative(v) {
+                word = not word;
+                if (word >> (Self::length - 1)) != 0 { return Err(below()); }
+            } else if (word >> (Self::length - 1)) != 0 {
+                return Err(above());
+            }
+        }
+        return Ok(signed<Self::length>(v));
+    }
+}
+
+impl TryFrom<unsigned> for integer {
+    type Error = TryFromIntError;
+    static fn try_from(v: unsigned) -> Result<integer, TryFromIntError> {
+        if v::length > 63 {
+            if (v >> 63) != 0 { return Err(above()); }
+        }
+        return Ok(integer(v));
+    }
+}
+
+impl TryFrom<signed> for integer {
+    type Error = TryFromIntError;
+    static fn try_from(v: signed) -> Result<integer, TryFromIntError> {
+        if v::length > 64 {
+            if negative(v) {
+                if ((not word_of(v)) >> 63) != 0 { return Err(below()); }
+            } else if (word_of(v) >> 63) != 0 {
+                return Err(above());
+            }
+        }
+        return Ok(value_of(v));
     }
 }
 

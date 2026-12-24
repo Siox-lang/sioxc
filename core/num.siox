@@ -1,0 +1,40 @@
+module core::num;
+
+// The errors of number conversions, as rustc's `core::num`.
+
+// Why a number could not be made: from text (`ParseIntError`) or from
+// another number (`TryFromIntError`).
+pub enum IntErrorKind {
+    // There was no text.
+    Empty,
+    // A character that is no digit of the radix.
+    InvalidDigit,
+    // Above the target's largest value.
+    PosOverflow,
+    // Below the target's smallest value.
+    NegOverflow
+}
+
+// A checked conversion between number types failed: the value is not one of
+// the target's.
+pub struct TryFromIntError {
+    reason: IntErrorKind
+}
+
+impl TryFromIntError {
+    pub static fn new(reason: IntErrorKind) -> TryFromIntError {
+        return TryFromIntError { .reason = reason };
+    }
+
+    pub fn kind() -> IntErrorKind { return self.reason; }
+}
+
+impl Eq<TryFromIntError> for TryFromIntError {
+    fn eq(rhs: TryFromIntError) -> Bool { return self.reason == rhs.reason; }
+}
+
+impl Display for TryFromIntError {
+    fn fmt(f: Formatter) {
+        write!(f, "out of range integral type conversion attempted");
+    }
+}

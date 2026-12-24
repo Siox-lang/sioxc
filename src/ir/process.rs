@@ -1082,6 +1082,9 @@ pub enum ProcessValueKind {
         trait_: Option<DefId>,
         /// The member's name.
         name: String,
+        /// The packed type `Self` is in its body: the applied `unsigned<8>`
+        /// of `unsigned<8>::f(x)`, which the owner alone does not say.
+        self_type: Option<crate::types::Ty>,
     },
     /// The recursive default value of the declared [`ProcessValue::ty`].
     ///

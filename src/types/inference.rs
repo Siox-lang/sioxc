@@ -547,7 +547,8 @@ impl<'a> Checker<'a> {
                             .as_deref()
                             .map(|qualifier| self.ast_ty(qualifier))
                             .or_else(|| self.associated_owner_ty(path))
-                            .and_then(|applied| self.specialized_static(&applied, name));
+                            .and_then(|applied| self.specialized_static(&applied, name))
+                            .or_else(|| self.static_overload(owner, name, args, sym));
                         match specialized
                             .or_else(|| owner.and_then(|owner| self.method(owner, name)))
                         {

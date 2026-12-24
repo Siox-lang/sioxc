@@ -263,6 +263,42 @@ impl<'a> Checker<'a> {
         self.specialized_member(applied, name, false)
     }
 
+    /// The member `name` of the impl of a trait for this argument's type:
+    /// `impl TryFrom<integer> for T` beside `impl TryFrom<signed> for T`
+    /// declare one name of one owner, as `From`'s bodies do. `None` unless
+    /// there is such a choice.
+    pub(super) fn static_overload(
+        &self,
+        owner: Option<MethodOwner>,
+        name: &str,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) -> Option<MethodContract<'a>> {
+        let argument = args.first()?;
+        let candidates = (self
+            .method_overloads
+            .get(&(Some(owner?), name.to_owned()))?
+            .iter())
+        .filter(|method| !method.has_receiver() && method.implementation.trait_.is_some())
+        .copied()
+        .collect::<Vec<_>>();
+        if candidates.len() < 2 {
+            return None;
+        }
+        let head = |ty: &Ty| conversion_heads::ConversionHead::checked(self.resolved, ty);
+        let ty = self.type_of(argument, sym);
+        let written = |method: &MethodContract<'a>| {
+            let declared = method.parameters().next()?.ty.as_ref()?;
+            conversion_heads::ConversionHead::written(&self.declarations, declared)
+        };
+        let taking = |wanted: conversion_heads::ConversionHead| {
+            (candidates.iter().copied()).find(|method| written(method).as_ref() == Some(&wanted))
+        };
+        (head(&ty).and_then(taking))
+            .or_else(|| (ty == Ty::Natural).then(|| taking(head(&Ty::Integer)?))?)
+            .or_else(|| taking(conversion_heads::ConversionHead::Any))
+    }
+
     fn specialized_member(
         &self,
         receiver: &Ty,
@@ -676,7 +712,8 @@ impl<'a> Checker<'a> {
             .or_else(|| self.associated_owner_ty(path))
             .unwrap_or(Ty::Error);
         let key = owner_id.map(|owner| (Some(owner), name.clone()));
-        let selected = self.specialized_static(&applied, name);
+        let selected = (self.specialized_static(&applied, name))
+            .or_else(|| self.static_overload(owner_id, name, args, sym));
         let method =
             selected.or_else(|| key.as_ref().and_then(|key| self.methods.get(key).copied()));
         if !specialized {

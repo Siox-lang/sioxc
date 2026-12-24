@@ -1,5 +1,7 @@
 module core::convert;
 
+use core::num::{IntErrorKind, TryFromIntError};
+
 // Conversions, as rustc's `core::convert`.
 
 // Explicit conversion for named types (spec 3.17): `T(x)` on a struct/enum
@@ -24,3 +26,42 @@ pub trait Into<Target> {
 }
 
 attr lang for Into = "into";
+
+// A conversion that can fail: `T::try_from(x)` is `Ok` of the value, or an
+// `Err` where `T` has none for `x`.
+//
+//   let r: Result<unsigned<8>, TryFromIntError> = unsigned<8>::try_from(300);
+pub trait TryFrom<Source> {
+    type Error;
+    static fn try_from(v: Source) -> Result<Self, Self::Error>;
+}
+
+// The same written on the value: `x.try_into()`, whose target is the type
+// the result is taken as. Every `TryFrom` gives it.
+pub trait TryInto<Target> {
+    type Error;
+    fn try_into() -> Result<Target, Self::Error>;
+}
+
+impl<T, U: TryFrom<T>> TryInto<U> for T {
+    type Error = U::Error;
+    fn try_into() -> Result<U, U::Error> { return U::try_from(self); }
+}
+
+impl TryFrom<integer> for natural {
+    type Error = TryFromIntError;
+    static fn try_from(v: integer) -> Result<natural, TryFromIntError> {
+        if v < 0 { return Err(TryFromIntError::new(IntErrorKind::NegOverflow)); }
+        return Ok(natural(v));
+    }
+}
+
+impl TryFrom<natural> for integer {
+    type Error = TryFromIntError;
+    static fn try_from(v: natural) -> Result<integer, TryFromIntError> {
+        if v > 9223372036854775807 {
+            return Err(TryFromIntError::new(IntErrorKind::PosOverflow));
+        }
+        return Ok(integer(v));
+    }
+}

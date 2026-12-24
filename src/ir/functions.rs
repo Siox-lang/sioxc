@@ -62,6 +62,9 @@ pub struct FunctionIndex<'a> {
     /// Associated functions and methods by resolved owner, then member
     /// name, so a lookup borrows both.
     associated: HashMap<AssociatedOwner, HashMap<String, &'a ast::FnDecl>>,
+    /// The static members several impls of one trait give one owner, by the
+    /// type of their first parameter (`TryFrom<integer>`, `TryFrom<signed>`).
+    static_overloads: HashMap<(AssociatedOwner, String), Vec<(ConversionHead, &'a ast::FnDecl)>>,
     /// Concrete operator implementations, keyed by source symbol and resolved
     /// owner type. Each candidate retains the impl's declared input type for
     /// overload selection; the function body remains ordinary Siox source and
@@ -111,6 +114,7 @@ impl<'a> FunctionIndex<'a> {
             enum_values: None,
             specialized_calls: None,
             associated: HashMap::new(),
+            static_overloads: HashMap::new(),
             operators: OperatorImpls::default(),
             blanket_array_operators: HashMap::new(),
             conversions: HashMap::new(),
@@ -215,6 +219,14 @@ impl<'a> FunctionIndex<'a> {
             .get(&source)
             .or_else(|| candidates.get(&ConversionHead::Any))
             .copied()
+    }
+
+    /// The declaration of a kernel, nominal or packed type.
+    pub(crate) fn type_definition(&self, ty: &Ty) -> Option<DefId> {
+        match self.conversion_head(ty)? {
+            ConversionHead::Definition(id) => Some(id),
+            _ => None,
+        }
     }
 
     fn conversion_head(&self, ty: &Ty) -> Option<ConversionHead> {
@@ -341,6 +353,47 @@ impl<'a> FunctionIndex<'a> {
             .entry(owner)
             .or_default()
             .insert(function.name.text.clone(), function);
+    }
+
+    /// Register a trait impl's static function among those of the same name
+    /// the trait's other impls give `owner`.
+    pub(crate) fn insert_static_overload(
+        &mut self,
+        owner: AssociatedOwner,
+        function: &'a ast::FnDecl,
+    ) {
+        let head = (function.params.first())
+            .filter(|parameter| !parameter.is_self)
+            .and_then(|parameter| parameter.ty.as_ref())
+            .and_then(|ty| ConversionHead::written(&self.declarations, ty));
+        if let Some(head) = head {
+            (self.static_overloads)
+                .entry((owner, function.name.text.clone()))
+                .or_default()
+                .push((head, function));
+        }
+    }
+
+    /// The member `name` of `owner` whose first parameter is of type
+    /// `argument`, where several impls of a trait declare one.
+    pub(crate) fn get_static_overload(
+        &self,
+        owner: ImplOwner,
+        name: &str,
+        argument: &Ty,
+    ) -> Option<&'a ast::FnDecl> {
+        let candidates = (self.static_overloads).get(&((Some(owner), None), name.to_string()))?;
+        if candidates.len() < 2 {
+            return None;
+        }
+        let taking = |wanted: &ConversionHead| {
+            (candidates.iter()).find_map(|(head, function)| (head == wanted).then_some(*function))
+        };
+        (self.conversion_head(argument).as_ref().and_then(taking))
+            .or_else(|| {
+                (*argument == Ty::Natural).then(|| taking(&self.conversion_head(&Ty::Integer)?))?
+            })
+            .or_else(|| taking(&ConversionHead::Any))
     }
 
     pub(crate) fn set_specialized_calls(&mut self, calls: &'a HashMap<crate::diag::Span, DefId>) {
