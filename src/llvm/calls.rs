@@ -6,11 +6,14 @@
 //! the hardware read. Only the native code has a choice, so it is made here,
 //! on the finished design and after everything else has read it.
 //!
-//! A call is possible where the shared copy gives what the expansion gives
-//! ([`callable`]). Of those, a function with one call is run in place, as a
-//! function of its own saves nothing; the others are called. What nothing
-//! reads any more, which is most of what was expanded, is dropped, so the
-//! analyses and the emitter only see what is run.
+//! Functions with equal bodies are one first ([`merge`]). A call is possible
+//! where the shared copy gives what the expansion gives ([`callable`]). Of
+//! those, a function with one call is run in place, as a function of its own
+//! saves nothing; the others are called. What nothing reads any more, which is
+//! most of what was expanded, is dropped, so the analyses and the emitter only
+//! see what is run.
+
+mod merge;
 
 use super::process::{
     arithmetic_can_fail, body_ignores_parameter_metadata, failing_call, meta_free_process_values,
@@ -33,6 +36,10 @@ pub(crate) fn choose_calls(
     calls: Calls,
     debug: bool,
 ) -> Result<(), SchedulerError> {
+    // A debugger shows each copy with the names and types of its call.
+    if !debug {
+        merge::merge_equal_functions(design);
+    }
     let callable = callable(design);
     let ir = &design.process_ir;
     // The value of a function's call of itself has no expansion: it is a

@@ -1493,3 +1493,16 @@ pointer was to a temporary. `normalize_value` now passes a copy and stores it
 after the call (`element_for_c`).
 
 `print!("{}", t == u)` of tuples printed `1`; it is a `Bool`.
+
+## 2026-12-24 - Bob (function calls): shared functions with equal bodies are one
+
+`src/llvm/calls/merge.rs`: lowering builds a shared function per signature, and
+a literal argument, which has no layout, gave another signature than a variable.
+The step that chooses the calls first makes functions with equal bodies one, by
+the number of what each value does: its operation, width, type, layout and, for
+a value that reports where it is, its place in the source. A debug build keeps
+each copy.
+
+An `integer<0..9>` passed to a shared function did not compile ("declares
+packed width 64, but its layout requires 4"): the parameter has the whole width
+of its type and now has it in its layout too.

@@ -15344,7 +15344,13 @@ fn shared_process_function(
     for (index, operand) in operands.iter().enumerate() {
         let value = &context.process_ir.values[operand.0 as usize];
         let (span, ty, width) = (value.span, value.ty.clone(), Some(widths[index]));
-        let layout = layouts[index].clone();
+        let mut layout = layouts[index].clone();
+        // A storage keeps an `integer<0..9>` in 4 bits; passed, it is whole.
+        if let Some(LayoutKind::Scalar { width, .. }) =
+            layout.as_mut().map(|layout| &mut layout.kind)
+        {
+            *width = widths[index];
+        }
         let parameter = push_value(
             span,
             ty,

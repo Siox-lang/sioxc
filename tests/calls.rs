@@ -79,7 +79,11 @@ fn compile_source(
 
 /// The names of the functions `calls` leaves in the native code.
 fn functions(calls: Calls) -> Vec<String> {
-    let (_, ir) = compile("ir", Emit::LlvmIr, calls, false);
+    functions_of(SOURCE, calls)
+}
+
+fn functions_of(source: &str, calls: Calls) -> Vec<String> {
+    let (_, ir) = compile_source("ir", source, Emit::LlvmIr, calls, false);
     let mut names: Vec<String> = (ir.lines())
         .filter(|line| line.starts_with("define"))
         .filter_map(|line| line.split("@sx.fn.").nth(1)?.split('(').next())
@@ -93,12 +97,9 @@ fn functions(calls: Calls) -> Vec<String> {
 /// for the call; one that calls itself can only be called.
 #[test]
 fn a_function_is_called_when_that_saves_a_copy() {
-    assert_eq!(functions(Calls::Chosen), ["kept", "mixed", "sum", "sum"]);
-    assert_eq!(
-        functions(Calls::Called),
-        ["kept", "mixed", "mixed", "mixed", "once", "sum", "sum"]
-    );
-    assert_eq!(functions(Calls::InPlace), ["sum", "sum"]);
+    assert_eq!(functions(Calls::Chosen), ["kept", "mixed", "sum"]);
+    assert_eq!(functions(Calls::Called), ["kept", "mixed", "once", "sum"]);
+    assert_eq!(functions(Calls::InPlace), ["sum"]);
 }
 
 /// Every choice gives the same results, for a debugger too.
@@ -165,5 +166,54 @@ impl T {
         );
         assert!(text.contains("division by zero"), "{name}: {text}");
         assert!(!text.contains("not reached"), "{name}: {text}");
+    }
+}
+
+/// Functions with equal bodies are one, whatever their arguments looked like
+/// and whatever they are called, those that call themselves included. Two that
+/// fail at different places are two: each reports its own.
+#[test]
+fn functions_that_do_the_same_are_one() {
+    let source = r#"module same;
+#[inline(never)] fn left(a: integer, b: integer) -> integer { return a * 3 - b * 5 + (a - b) * (a + b); }
+#[inline(never)] fn right(x: integer, y: integer) -> integer { return x * 3 - y * 5 + (x - y) * (x + y); }
+#[inline(never)] fn over(a: integer, b: integer) -> integer {
+    return a * 3 / b;
+}
+#[inline(never)] fn under(a: integer, b: integer) -> integer {
+    return a * 3 / b;
+}
+fn sum(n: integer) -> integer { if n <= 0 { return 0; } return n + sum(n - 1); }
+#[inline(never)] fn kind(n: integer) -> integer { return n * n - 1; }
+#[test] entity T {}
+impl T {
+    let a: integer; let b: integer; let c: integer<0..9>;
+    process {
+        a = 4; b = 7; c = 2; await 1ns;
+        print!("{} {} {}", left(a, b), right(a, b), left(3, a));
+        print!("{} {} {}", over(a, 2), under(b, 3), sum(a) + sum(3) + sum(b));
+        print!("{} {}", left(3, c), kind(c));
+        print!("{}", under(a, c - 2));
+    }
+}
+"#;
+    assert_eq!(
+        functions_of(source, Calls::Chosen),
+        // An argument with a range has a copy for itself.
+        ["kind", "left", "left", "over", "sum", "under"]
+    );
+    for (name, calls) in [
+        ("same_chosen", Calls::Chosen),
+        ("same_called", Calls::Called),
+        ("same_in_place", Calls::InPlace),
+    ] {
+        let (binary, _) = compile_source(name, source, Emit::TestExecutable, calls, false);
+        let output = Command::new(&binary).output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains("-56 -56 -18\n6 7 44\n4 3\n"),
+            "{name}: {text}"
+        );
+        assert!(text.contains("calls.siox:8:"), "{name}: {text}");
     }
 }

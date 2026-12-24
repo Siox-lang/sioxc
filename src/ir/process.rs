@@ -497,7 +497,7 @@ pub enum ProcessRuntimeOp {
 }
 
 /// A value returned by a design-independent simulation host service.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessHostValueOp {
     /// One raw deterministic 64-bit random word.
     Random,
@@ -565,7 +565,7 @@ pub enum ProcessHostValueOp {
 }
 
 /// One normalized piece of a runtime message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessFormatPart {
     /// Literal text, with escaped braces already reduced.
     Text(String),
@@ -597,7 +597,7 @@ pub enum ProcessFormatPart {
 }
 
 /// How a Process value is presented by the simulation runtime.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessDisplayKind {
     /// Unsigned arbitrary-width decimal.
     Unsigned,
@@ -628,7 +628,7 @@ pub struct ProcessMatchArm {
 }
 
 /// A match pattern, lowered to the shapes the CFG needs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessPattern {
     /// `_` — matches anything.
     Wildcard,
@@ -799,7 +799,7 @@ pub struct ProcessValue {
 
 /// Non-executable source bindings retained by a value-shaped inline call.
 /// A pruned binding has no value; inspection must not make it executable.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessValueBinding {
     /// Source spelling.
     pub name: String,
@@ -826,7 +826,7 @@ impl ProcessValueBinding {
 }
 
 /// Source identity of one expansion, including calls returning an existing value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessValueInline {
     /// Qualified function spelling.
     pub name: String,
@@ -863,7 +863,7 @@ pub enum ProcessSignalState {
 }
 
 /// A numeric literal's source-independent magnitude.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessNumber {
     /// An arbitrary-width unsigned magnitude, least-significant word first.
     Integer(Vec<u64>),
@@ -872,7 +872,7 @@ pub enum ProcessNumber {
 }
 
 /// A unary operation after parsing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessUnaryOp {
     /// Arithmetic negation.
     Neg,
@@ -895,7 +895,7 @@ pub enum ProcessUnaryOp {
 }
 
 /// A binary operation after precedence has already shaped the expression tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessBinaryOp {
     /// Addition.
     Add,
@@ -979,7 +979,7 @@ pub enum ProcessBinaryOp {
 }
 
 /// A value-producing match arm.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessValueMatchArm {
     /// Pattern selecting this value.
     pub pattern: ProcessPattern,
@@ -990,7 +990,7 @@ pub struct ProcessValueMatchArm {
 }
 
 /// One field or positional element of a constructed aggregate.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessAggregateField {
     /// Explicit field name, or `None` for a positional connection.
     pub name: Option<String>,
@@ -1001,7 +1001,7 @@ pub struct ProcessAggregateField {
 }
 
 /// Executable value forms used by process CFGs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessValueKind {
     /// A numeric literal without a language width ceiling.
     Number(ProcessNumber),
