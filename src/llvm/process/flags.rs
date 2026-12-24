@@ -604,13 +604,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                 .get(binding.signal.0 as usize)
                 .filter(|signal| signal.range.is_some())
             {
-                let width = staged.get_type().get_bit_width().max(64);
-                let checked = if signal.integer {
-                    fit_signed(&builder, staged, width)
-                } else {
-                    fit(&builder, staged, width)
-                }
-                .expect("validated ranged binding value");
+                let checked = range_candidate(&builder, signal, staged)
+                    .expect("validated ranged binding value");
                 latch_range_failure(
                     context,
                     module,

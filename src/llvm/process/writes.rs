@@ -193,12 +193,8 @@ pub(super) fn write_static_place<'ctx>(
                 stage_signal_part(context, module, builder, signal, value, offset, place.width)?
             };
             if design.signals.get(signal.0 as usize)?.range.is_some() {
-                let checked_width = place.root_width.max(64);
-                let checked = if design.signals.get(signal.0 as usize)?.integer {
-                    fit_signed(builder, value, checked_width)?
-                } else {
-                    fit(builder, value, checked_width)?
-                };
+                let checked =
+                    range_candidate(builder, design.signals.get(signal.0 as usize)?, value)?;
                 latch_range_failure(
                     context,
                     module,
@@ -504,12 +500,8 @@ pub(super) fn write_scheduled_place_masked<'ctx>(
         StaticPlaceRoot::Signal(signal) => {
             let merged = stage_signal_masked(module, builder, signal, root_value, root_mask)?;
             if design.signals.get(signal.0 as usize)?.range.is_some() {
-                let checked_width = place.root_width.max(64);
-                let checked = if design.signals.get(signal.0 as usize)?.integer {
-                    fit_signed(builder, merged, checked_width)?
-                } else {
-                    fit(builder, merged, checked_width)?
-                };
+                let checked =
+                    range_candidate(builder, design.signals.get(signal.0 as usize)?, merged)?;
                 latch_range_failure(
                     context,
                     module,
@@ -784,12 +776,8 @@ pub(super) fn write_dynamic_place<'ctx>(
                 stage_signal_masked(module, builder, SignalId(companion), value, mask)?;
             }
             if design.signals.get(signal.0 as usize)?.range.is_some() {
-                let checked_width = place.root_width.max(64);
-                let checked = if design.signals.get(signal.0 as usize)?.integer {
-                    fit_signed(builder, value, checked_width)?
-                } else {
-                    fit(builder, value, checked_width)?
-                };
+                let checked =
+                    range_candidate(builder, design.signals.get(signal.0 as usize)?, value)?;
                 latch_range_failure(
                     context,
                     module,

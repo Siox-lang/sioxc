@@ -566,20 +566,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The value of the whole of `signal`: a literal is read by the signal's
-    /// own elements.
-    pub(super) fn lower_for_signal(&self, value: &ast::Expr, signal: SignalId) -> Expr {
-        let path = &self.out.signals[signal.0 as usize].path;
-        let layout = self.out.source_layouts.get(path);
-        if let Some(layout) = layout.filter(|layout| Self::reads_shape(value, layout)) {
-            let shaped = self.lower_shaped_source(value, &HashMap::new(), layout);
-            if let Val::Scalar(value) = shaped {
-                return value;
-            }
-        }
-        self.lower_expr(value)
-    }
-
     /// What a write of `value` to the elements `index` names of an array of
     /// `layout` puts there.
     pub(super) fn lower_part_value(

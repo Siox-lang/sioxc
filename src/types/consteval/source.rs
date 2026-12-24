@@ -275,6 +275,58 @@ impl<'i, 'a> Source<'i, 'a> {
         Some(base)
     }
 
+    /// The newtype `ty` is of an array, and that array's type with its
+    /// arguments bound: `[[unsigned<8>; 2]; 3]` for a `Matrix<unsigned<8>, 3, 2>`.
+    pub(super) fn array_newtype(
+        &self,
+        ty: &Type,
+        receiver: Option<DefId>,
+    ) -> Option<(DefId, Type)> {
+        let normalized = self.declarations.normalize_type(ty)?;
+        let (owner, args) = match normalized.as_ref() {
+            Type::Generic { base, args, .. } => (self.type_id(base, receiver)?, args.as_slice()),
+            Type::Path(_) => (self.type_id(&normalized, receiver)?, &[][..]),
+            _ => return None,
+        };
+        let structure = self.structure(owner).filter(|s| s.base.is_none())?;
+        // Its position `0` is the array.
+        let base = match structure.fields.as_slice() {
+            [field] if field.name.text == "0" => &field.ty,
+            _ => return None,
+        };
+        let applied = self.declarations.arguments(&structure.params, args).ok()?;
+        let base = self.instantiated_type(&applied, base)?.into_owned();
+        let array = matches!(
+            self.normalized_type(&base)?.as_ref(),
+            Type::Indexed { vector: false, .. }
+        );
+        array.then_some((owner, base))
+    }
+
+    /// The argument of a construction of the newtype `owner`, `P([2, 3])` or
+    /// `Matrix<unsigned<8>, 2, 2>([[1, 2], [3, 4]])`.
+    pub(super) fn constructor_argument<'e>(
+        &self,
+        expression: &'e Expr,
+        owner: DefId,
+    ) -> Option<&'e Expr> {
+        let Expr::Call { callee, args, .. } = expression else {
+            return None;
+        };
+        let mut head = callee.as_ref();
+        while let Expr::Index { base, .. } = head {
+            head = base;
+        }
+        let Expr::Path(path) = head else {
+            return None;
+        };
+        let constructs = self.type_id(&Type::Path(path.clone()), None) == Some(owner);
+        match args.as_slice() {
+            [argument] if constructs => Some(argument),
+            _ => None,
+        }
+    }
+
     pub(super) fn nominal_constructor(
         &self,
         callee: &Expr,
@@ -412,6 +464,19 @@ impl<'i, 'a> Source<'i, 'a> {
             }
         }
         None
+    }
+
+    /// The number a ranged type holds: `integer` for `integer<1..10>`, whose
+    /// range limits its values.
+    pub(super) fn ranged_base(&self, ty: &Type) -> Option<Type> {
+        let normalized = self.normalized_type(ty)?;
+        let Type::Generic { base, .. } = normalized.as_ref() else {
+            return None;
+        };
+        let id = self.type_id(base, None)?;
+        (["integer", "real"].iter())
+            .any(|name| self.primitive_id(name) == Some(id))
+            .then(|| base.as_ref().clone())
     }
 
     pub(super) fn normalized_type<'t>(&self, ty: &'t Type) -> Option<std::borrow::Cow<'t, Type>>
@@ -786,6 +851,34 @@ impl<'i, 'a> Source<'i, 'a> {
             .then(|| (family, index.as_ref().clone()))
     }
 
+    /// A vector family of a fixed size and its index: `States` of `#[vector]
+    /// struct States([State; 3])`, whose own array fixes its labels (`true`),
+    /// or a sized `Loose<3>`.
+    pub(super) fn sized_family(&self, ty: &Type) -> Option<(DefId, Expr, bool)> {
+        if let Some((family, index)) = self.vector_family_index(ty) {
+            return Some((family, index, false));
+        }
+        let normalized = self.declarations.normalize_type(ty)?;
+        let family = self.declarations.scalar_type_id(&normalized)?;
+        let Some(Type::Indexed {
+            index: Some(index), ..
+        }) = self.structure(family)?.base.as_ref()
+        else {
+            return None;
+        };
+        self.is_vector_family(family)
+            .then(|| (family, index.as_ref().clone(), true))
+    }
+
+    /// The type of a vector family's elements, as its base writes it.
+    pub(super) fn family_element_type(&self, family: DefId) -> Option<Type> {
+        let base = self.structure(family)?.base.as_ref()?;
+        match self.declarations.array_representation(base)?.as_ref() {
+            Type::Indexed { base, .. } => Some(base.as_ref().clone()),
+            _ => None,
+        }
+    }
+
     /// The element enum of a vector family: `Logic` of `struct Word([Logic])`.
     pub(super) fn family_element(&self, family: DefId) -> Option<DefId> {
         let base = self.structure(family)?.base.as_ref()?;
@@ -921,6 +1014,12 @@ impl<'i, 'a> Source<'i, 'a> {
         // Either branch is the value: `if K > 0 { W } else { V }`.
         if let Expr::IfExpr { then, els, .. } = expression {
             return self.written_bits_in(ty, then, active) && self.written_bits_in(ty, els, active);
+        }
+        // Its elements, one by one: `States([State::Idle, State::Run])`.
+        if let Some((family, ..)) = self.sized_family(ty) {
+            if let Some(Expr::Array { .. }) = self.constructor_argument(expression, family) {
+                return true;
+            }
         }
         if self.vector_family_index(ty).is_some() {
             // A packed word's exact number stays its number, no pattern.

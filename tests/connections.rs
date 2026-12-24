@@ -233,3 +233,25 @@ impl T {{ let t: Top = {{}}; {test} process {{ await 1ns; }} }}"
         }
     }
 }
+
+/// The elements of a ranged array written whole have no sign the range does
+/// not give them: `3` of `integer<0..3>` is not `-1`. One outside is reported.
+#[test]
+fn ranged_elements_are_checked_as_their_own_numbers() {
+    let source = |low: i32, a: i32, b: i32| {
+        format!(
+            "module ranged;
+entity E {{ n: integer in, f: [integer<{low}..3>; 2] out }}
+impl E {{ let v: [integer<{low}..3>; 2]; v[0] = n; v[1] = {b}; f = v; }}
+#[test] entity T {{}}
+impl T {{ let n: integer = {a}; let f: [integer<{low}..3>; 2]; let t: E = {{ .n = n, .f = f }}; process {{ await 1ns; print!(\"{{}} {{}}\", f[0], f[1]); }} }}
+"
+        )
+    };
+    let out = run("unsigned", &source(0, 3, 2));
+    assert!(out.contains("3 2"), "{out}");
+    let out = run("signed", &source(-4, -4, 3));
+    assert!(out.contains("-4 3"), "{out}");
+    let out = run("outside", &source(0, 5, 2));
+    assert!(out.contains("left its range 0..3 (it was 5)"), "{out}");
+}

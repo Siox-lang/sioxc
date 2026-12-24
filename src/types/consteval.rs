@@ -1209,7 +1209,14 @@ impl<'a> Interpreter<'a> {
                         return result;
                     }
                 }
-                return self.derived_conversion(target, value, depth + 1, span);
+                return self
+                    .derived_conversion(target, value, depth + 1, span)
+                    .or_else(|error| match argument {
+                        Expr::Int { .. } | Expr::Unary { .. } | Expr::Array { .. } => {
+                            self.wrapped_literal(target, argument, depth + 1, span)
+                        }
+                        _ => Err(error),
+                    });
             }
         }
         if environment.transparent_conversion(callee) {

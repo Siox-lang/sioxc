@@ -214,6 +214,8 @@ impl<'a> Lowering<'a> {
         if let Some(built) = self.built_children.get(path) {
             subinsts.retain(|(name, _, _)| built.contains(name));
         }
+        // What each `let` starts as, for a struct update of it.
+        let mut initial: HashMap<String, ast::Expr> = HashMap::new();
         for im in &impls {
             for item in &im.items {
                 if let ast::ImplItem::Let(l) = item {
@@ -337,126 +339,6 @@ impl<'a> Lowering<'a> {
                     } else {
                         self.add_signal(path, &l.name.text, 0, l.span);
                     }
-                    // A string initializer on a flattened array
-                    // (`let arr: [Color; 3] = "rgb"`) seeds each element: a
-                    // char-enum variant, or a `Char` code point.
-                    if let Some(ast::Expr::StrLit { text, .. }) = &l.value {
-                        if let Some(indices) = self.local_array.get(&l.name.text).cloned() {
-                            for (c, i) in text.chars().zip(&indices) {
-                                if let Some(&id) = self.locals.get(&format!("{}[{i}]", l.name.text))
-                                {
-                                    let v = self.signal_char_disc(id, c).unwrap_or(c as u32 as u64);
-                                    self.out.signals[id.0 as usize].init = vec![v];
-                                }
-                            }
-                        }
-                    }
-                    // A struct-literal initializer (`let p: P = { .a = 1 }`)
-                    // seeds each field signal. The testbench interpreter has
-                    // always honoured this; hardware lowering did not, so an
-                    // entity-level struct local silently powered on at 0.
-                    if let Some(ast::Expr::Construct { args, spread, .. }) = &l.value {
-                        let head = l.ty.as_ref().and_then(|ty| self.written_type(ty, None));
-                        self.seed_struct_literal(
-                            &l.name.text,
-                            head,
-                            args,
-                            spread.as_deref(),
-                            l.span,
-                        );
-                    } else if self.local_struct.contains_key(&l.name.text) {
-                        // A struct local initialized by anything else. The
-                        // scalar fold below never sees these: it is reached
-                        // through `locals[name]`, and a struct has signals only
-                        // under `name.field`. So `let p: Pair = make(6)` seeded
-                        // nothing and every field powered on at zero, silently.
-                        if let Some(value) = &l.value {
-                            let head = l.ty.as_ref().and_then(|ty| self.written_type(ty, None));
-                            // A newtype over an array (`Matrix<T, R, C>([[T; C]; R])`)
-                            // of an array literal, written as one or by its
-                            // conversion: its position `.0` is that literal.
-                            let newtype = head.and_then(|h| self.newtype_array_args(h, value));
-                            match newtype
-                                .map(|args| (args, None))
-                                .or_else(|| self.struct_literal_from_call(value))
-                            {
-                                Some((fields, spread)) => self.seed_struct_literal(
-                                    &l.name.text,
-                                    head,
-                                    &fields,
-                                    spread.as_ref(),
-                                    l.span,
-                                ),
-                                // A default construction (`Pair::new()`,
-                                // `Pair()`) names no declared function, and its
-                                // structural zeros are the right answer — the
-                                // one shape here that must stay silent.
-                                None if Self::is_default_construction(value)
-                                    && !self.resolves_to_declared_fn(value) => {}
-                                // Everything else has no power-on value this
-                                // can fold: a body that is not one returned
-                                // literal, or a read of another signal. Say so
-                                // rather than powering on at zero — the help
-                                // names the spelling that works. This matches
-                                // the scalar rule exactly, where even a copy
-                                // from a constant-initialized local
-                                // (`let b: unsigned<8> = a`) is E-P021: an
-                                // initializer folds constants, and reading a
-                                // signal is not folding.
-                                // A whole struct constant (`let p: Pair = K`)
-                                // *is* a constant, and the scalar spelling of
-                                // it folds, so this seeds rather than reports.
-                                None if self.seed_from_struct_const(&l.name.text, value) => {}
-                                // A positional literal (`let p: Pair = { 6, 7 }`)
-                                // is the named form without the field names.
-                                None if head
-                                    .and_then(|h| self.positional_struct_args(h, value))
-                                    .is_some() =>
-                                {
-                                    let args = head
-                                        .and_then(|h| self.positional_struct_args(h, value))
-                                        .unwrap_or_default();
-                                    self.seed_struct_literal(
-                                        &l.name.text,
-                                        head,
-                                        &args,
-                                        None,
-                                        l.span,
-                                    );
-                                }
-                                None => {
-                                    self.report_non_constant_init(&l.name.text, l.span);
-                                }
-                            }
-                        }
-                    }
-                    // An array-literal initializer (`let rom: [unsigned<8>; 4] =
-                    // [1, 2, 3, 4]`) seeds each element, as the string and
-                    // struct-literal forms above do. Without it a lookup table
-                    // written this way powered on at 0 in every element and
-                    // read back as zeros with no diagnostic.
-                    // This used to walk the elements itself, with `enumerate`
-                    // for the index and no case for an element that is a
-                    // struct. `seed_elements` is the same walk done once: it
-                    // takes the indices from the declared range (so a
-                    // non-zero-based array seeds the right elements) and seeds
-                    // an aggregate element through the struct path.
-                    let plain_packed = |this: &Self| {
-                        this.persisted_layout(&l.name.text)
-                            .is_some_and(SourceLayout::is_packed_array)
-                    };
-                    if let Some(ast::Expr::Array { elems, .. }) = &l.value {
-                        let name = l.name.text.clone();
-                        self.seed_elements(&name, elems.iter().collect(), l.ty.as_ref(), l.span);
-                    } else if let Some(value) = l.value.as_ref().filter(|value| {
-                        (self.local_array.contains_key(&l.name.text) || plain_packed(self))
-                            && !self.local_struct.contains_key(&l.name.text)
-                            && !matches!(value, ast::Expr::StrLit { .. })
-                            && Self::fs_read_call(value).is_none()
-                    }) {
-                        let name = l.name.text.clone();
-                        self.seed_array_from(&name, value, l.span);
-                    }
                     // A value-less internal `let` in a component entity must be
                     // driven; record its leaves for the undriven check. Root
                     // Root entities are excluded: their wires are stimulus fed
@@ -573,6 +455,9 @@ impl<'a> Lowering<'a> {
                             })
                             .or_else(|| self.locals.get(&l.name.text).copied().map(|id| vec![id]))
                             .unwrap_or_default();
+                        let packed = self
+                            .persisted_layout(&l.name.text)
+                            .is_some_and(SourceLayout::is_packed_array);
                         match std::fs::read(self.base_dir.join(fpath)) {
                             Ok(bytes) if !targets.is_empty() => {
                                 // A file holds each element in bytes of its own.
@@ -580,7 +465,7 @@ impl<'a> Lowering<'a> {
                                 let vector = self.composite_vector_bits(targets[0]);
                                 let (count, element_width) = if let Some(bits) = vector {
                                     ((width / self.signal_field(targets[0])) as usize, bits)
-                                } else if plain_packed(self) {
+                                } else if packed {
                                     let field = self.signal_field(targets[0]);
                                     ((width / field) as usize, field)
                                 } else {
@@ -618,7 +503,7 @@ impl<'a> Lowering<'a> {
                                     self.seed_composite_planes(*id, &planes);
                                     continue;
                                 }
-                                if let (true, [id]) = (plain_packed(self), targets.as_slice()) {
+                                if let (true, [id]) = (packed, targets.as_slice()) {
                                     let code = |bytes: &[u8]| {
                                         let length = bytes.len();
                                         file_integer_words(bytes, 0, length, element_width)[0]
@@ -649,21 +534,13 @@ impl<'a> Lowering<'a> {
                         }
                         continue;
                     }
-                    // A constant initializer is the signal's reset value.
-                    if let (Some(v), Some(&id)) = (&l.value, self.locals.get(&l.name.text)) {
-                        let seeded = match self.family_literal(v).map(<[ast::Expr]>::to_vec) {
-                            Some(elements) => self.seed_family_literal(id, &l.name.text, &elements),
-                            // Seeded with the arrays above.
-                            None if plain_packed(self)
-                                && !matches!(v, ast::Expr::StrLit { .. }) =>
-                            {
-                                true
-                            }
-                            None => self.seed_constant_leaf(id, v, l.ty.as_ref()),
-                        };
-                        if !seeded {
+                    // Its initializer is the value its signals start with.
+                    if let (Some(value), Some(ty)) = (&l.value, &l.ty) {
+                        let value = updated_literal(value, &initial);
+                        if !self.seed_initializer(&l.name.text, &value, ty) {
                             self.report_non_constant_init(&l.name.text, l.span);
                         }
+                        initial.insert(l.name.text.clone(), value);
                     }
                 }
             }
@@ -1400,4 +1277,19 @@ fn is_place(expression: &ast::Expr) -> bool {
         ast::Expr::Concat { parts, .. } => parts.iter().all(is_place),
         _ => false,
     }
+}
+
+/// `value` with the base of a struct update that names another `let` (`{
+/// ..base, .x = 7 }`) replaced by what that starts as, one of `initial`.
+fn updated_literal(value: &ast::Expr, initial: &HashMap<String, ast::Expr>) -> ast::Expr {
+    let mut value = value.clone();
+    if let ast::Expr::Construct {
+        spread: Some(base), ..
+    } = &mut value
+    {
+        if let Some(known) = expr_path(base).and_then(|name| initial.get(&name)) {
+            **base = known.clone();
+        }
+    }
+    value
 }

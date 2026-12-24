@@ -580,17 +580,6 @@ impl<'a> Lowering<'a> {
         Some(self.with_metavalues(&value, explicit, span))
     }
 
-    /// The code of a character literal as the enum whose output key is
-    /// `element`, by the symbols recorded for its codes.
-    pub(super) fn element_code(&self, source: &ast::Expr, element: &str) -> Option<u64> {
-        let ast::Expr::CharLit { ch, .. } = source else {
-            return None;
-        };
-        let symbol = format!("'{ch}'");
-        (self.out.enum_syms.get(element)?.iter())
-            .find_map(|(code, name)| (*name == symbol).then_some(*code))
-    }
-
     /// A slice-assignment target `y[hi..lo]`: the base signal and the
     /// elements it names.
     pub(super) fn slice_target(&self, target: &ast::Expr) -> Option<(SignalId, ElementSpan)> {

@@ -189,7 +189,8 @@ impl<'a> Interpreter<'a> {
             reason: Reason::Unsupported,
         };
         let ty = self.instantiated_type(ty).ok_or_else(fail)?;
-        let ty = ty.as_ref();
+        let ranged = (self.environment.source()).and_then(|source| source.ranged_base(&ty));
+        let ty = ranged.as_ref().unwrap_or(ty.as_ref());
         if let Expr::Concat { parts, span } = expression {
             if let Some(value) = self.concatenation(parts, ty, depth, *span)? {
                 return Ok(value);
@@ -197,6 +198,26 @@ impl<'a> Interpreter<'a> {
         }
         if let Some(bits) = self.family_bits(expression, ty, depth)? {
             return Ok(bits);
+        }
+        if let Some(built) = self.family_construction(expression, ty, depth)? {
+            return Ok(built);
+        }
+        // A newtype over an array, from the array written as one or by its
+        // constructor.
+        let newtype = self.environment.source().and_then(|source| {
+            let (owner, base) = source.array_newtype(ty, receiver)?;
+            let array = match expression {
+                Expr::Array { .. } => expression,
+                _ => source.constructor_argument(expression, owner)?,
+            };
+            Some((owner, base, array))
+        });
+        if let Some((owner, base, array)) = newtype {
+            let value = self.declared_expression(array, &base, Some(owner), depth + 1)?;
+            return Ok(Value::Record {
+                owner,
+                fields: Arc::from([value]),
+            });
         }
         // An unsized word (`rhs: unsigned`) keeps the general path.
         if let Some((Some(index), signed)) = self
@@ -494,6 +515,54 @@ impl<'a> Interpreter<'a> {
         }
         values.extend(elements.iter().cloned());
         Ok(())
+    }
+
+    /// A vector family built by its constructor from an array literal,
+    /// `States([a, b, c])`: element `k` is at the lowest label plus `k` (#774).
+    /// `None` for any other expression.
+    fn family_construction(
+        &mut self,
+        expression: &Expr,
+        ty: &Type,
+        depth: u32,
+    ) -> Result<Option<Value>, NotConstant> {
+        let Some(source) = self.environment.source() else {
+            return Ok(None);
+        };
+        let Some((family, index, fixed)) = source.sized_family(ty) else {
+            return Ok(None);
+        };
+        let Some(Expr::Array { elems, span }) = source.constructor_argument(expression, family)
+        else {
+            return Ok(None);
+        };
+        let fail = || NotConstant {
+            span: *span,
+            reason: Reason::Unsupported,
+        };
+        let element = source.family_element(family).ok_or_else(fail)?;
+        let element_type = source.family_element_type(family).ok_or_else(fail)?;
+        let (width, left, descending) =
+            self.array_bounds(Some(&index), None, !fixed, depth + 1, *span)?;
+        if elems.len() != width as usize {
+            return Err(fail());
+        }
+        let mut values = elems
+            .iter()
+            .map(|value| self.declared_expression(value, &element_type, None, depth + 1))
+            .collect::<Result<Vec<_>, _>>()?;
+        if descending {
+            values.reverse();
+        }
+        Ok(Some(Value::Record {
+            owner: family,
+            fields: Arc::from([Value::Array {
+                element: Arc::new(Ty::named(element)),
+                values: values.into(),
+                left,
+                descending,
+            }]),
+        }))
     }
 
     /// A family's bit pattern from its element characters, MSB first.
@@ -1036,6 +1105,8 @@ impl<'a> Interpreter<'a> {
             });
         }
         let source = self.environment.source().ok_or_else(fail)?;
+        let ranged = source.ranged_base(ty);
+        let ty = ranged.as_ref().unwrap_or(ty);
         let normalized = source.normalized_type(ty).ok_or_else(fail)?;
         match normalized.as_ref() {
             Type::Indexed {
@@ -1239,6 +1310,8 @@ impl<'a> Interpreter<'a> {
                 Err(fail())
             };
         }
+        let ranged = source.ranged_base(ty);
+        let ty = ranged.as_ref().unwrap_or(ty);
         let normalized = source.normalized_type(ty).ok_or_else(fail)?;
         if let (
             Type::Indexed {
@@ -1364,6 +1437,31 @@ impl<'a> Interpreter<'a> {
         let parent = source.type_id(base, None).ok_or_else(fail)?;
         let value = self.derived_conversion(parent, value, depth + 1, span)?;
         self.derived_value(target, Arc::from([value]), depth + 1, span)
+    }
+
+    /// `Byte(200)`, `Row([1, 2])`: a literal has no type of its own, and takes
+    /// the one the newtype `target` wraps.
+    pub(super) fn wrapped_literal(
+        &mut self,
+        target: DefId,
+        argument: &Expr,
+        depth: u32,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let source = self.environment.source().ok_or_else(fail)?;
+        let structure = source.structure(target).ok_or_else(fail)?;
+        let base = (structure.base.as_ref())
+            .filter(|_| structure.fields.is_empty() && structure.params.params.is_empty())
+            .ok_or_else(fail)?;
+        let value = self.declared_expression(argument, base, Some(target), depth + 1)?;
+        Ok(Value::Record {
+            owner: target,
+            fields: Arc::from([value]),
+        })
     }
 
     fn derived_value(
@@ -1597,7 +1695,7 @@ impl<'a> Interpreter<'a> {
                 let structure = source.structure(owner).ok_or_else(fail)?;
                 let previous = spread
                     .as_deref()
-                    .map(|value| self.expression(value, None, depth + 1))
+                    .map(|value| self.declared_expression(value, written, receiver, depth + 1))
                     .transpose()?;
                 if previous.as_ref().is_some_and(|value| !matches!(value, Value::Record { owner: actual, .. } if *actual == owner)) { return Err(fail()); }
                 let mut fields = Vec::with_capacity(structure.fields.len());

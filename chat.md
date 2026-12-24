@@ -1392,3 +1392,21 @@ E-P003 at elaboration.
 `split_procedural_contributions`: processes that write separate elements of a
 resolved signal write the signal itself, each element having one driver, as in
 VHDL. Only elements that several write get contributions to resolve.
+
+### 2026-12-24 — Claude — an initializer is one constant, evaluated at elaboration
+
+`feat/initial-values`, on top of `feat/wiring-as-processes`. The initializer of
+an entity's or test's `let` was read by a dozen walks over its spelling
+(literals of arrays and structs, calls, struct updates, families), each with
+its own gaps. `seed_initializer` now evaluates the whole of it at the declared
+type with the checker's constant evaluator, as VHDL elaborates a default, and
+stores each leaf. What that does not evaluate is an E-P021, a port anywhere
+inside included, where a nested one started as 0 (#974). A call that branches or
+loops is a constant now.
+
+The evaluator learned the types this needed: ranged numbers
+(`integer<1..10>`), a literal in a newtype (`Byte(200)`), newtypes over arrays,
+and vector families built from their elements (`States([..])`).
+
+The range check of a part of a signal took bits no wider than the signal as
+signed whatever the range: `3` of `integer<0..3>` in an array was `-1`.
