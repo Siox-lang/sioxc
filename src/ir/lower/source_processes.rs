@@ -246,11 +246,6 @@ impl LoweringContext<'_> {
 /// body cannot be shared (it reads state, has effects or uses caller values).
 type SharedFunctions = std::collections::HashMap<String, Option<crate::ir::ProcessFunctionId>>;
 
-/// An expansion larger than this many arena values calls one shared copy of
-/// its function unless `#[inline]` says otherwise. Small helpers (`abs`,
-/// `word`) stay inline; arithmetic like `std::float`'s is shared.
-const SHARE_ABOVE_VALUES: usize = 32;
-
 /// Functions whose bodies may be evaluated while their arguments are constant
 /// or inlined symbolically into a caller's Process value graph.
 pub(super) fn process_functions<'a>(
@@ -15187,16 +15182,20 @@ fn selected_function_value(
         ));
         return None;
     }
-    let share = !recursive.is_empty()
-        || match function.inline {
-            ast::Inline::Always | ast::Inline::Hint => false,
-            ast::Inline::Never => true,
-            ast::Inline::Auto => context.process_ir.values.len() - first_value > SHARE_ABOVE_VALUES,
-        };
     let operands = receiver
         .into_iter()
         .chain(arguments.iter().copied())
         .collect::<Vec<_>>();
+    // Which of the others are worth making is decided on the finished design.
+    // One that expands to no more values than a call has never is.
+    let expanded = context.process_ir.values.len() - first_value;
+    let share = !recursive.is_empty()
+        || match function.inline {
+            ast::Inline::Always | ast::Inline::Hint => false,
+            ast::Inline::Never => true,
+            // The result, and the call that shows where it is from.
+            ast::Inline::Auto => expanded > operands.len() + 2,
+        };
     // Only a value the expansion built can stand for the call.
     if !share
         || (result.0 as usize) < first_value
@@ -15557,22 +15556,29 @@ fn standalone_body(
             .iter()
             .enumerate()
             .all(|(offset, value)| {
+                // A parameter is a value: `self::event` is of the signal passed.
+                let signal_state = matches!(
+                    &value.kind,
+                    ProcessValueKind::Attribute { attribute, .. } if attribute != "length"
+                );
                 recursive.contains(&(first + offset))
-                    || !matches!(
-                        value.kind,
-                        ProcessValueKind::Signal { .. }
-                            | ProcessValueKind::Storage(_)
-                            | ProcessValueKind::StorageState { .. }
-                            | ProcessValueKind::Local { .. }
-                            | ProcessValueKind::ForeignCall { .. }
-                            | ProcessValueKind::HostCall { .. }
-                            | ProcessValueKind::Call { .. }
-                            | ProcessValueKind::CheckedIndex { .. }
-                            | ProcessValueKind::Invalid
-                    ) && !crate::ir::process::any_process_value_dependency(
-                        &value.kind,
-                        |dependency| (dependency.0 as usize) < first,
-                    )
+                    || !signal_state
+                        && !matches!(
+                            value.kind,
+                            ProcessValueKind::Signal { .. }
+                                | ProcessValueKind::Storage(_)
+                                | ProcessValueKind::StorageState { .. }
+                                | ProcessValueKind::Local { .. }
+                                | ProcessValueKind::ForeignCall { .. }
+                                | ProcessValueKind::HostCall { .. }
+                                | ProcessValueKind::Call { .. }
+                                | ProcessValueKind::CheckedIndex { .. }
+                                | ProcessValueKind::Invalid
+                        )
+                        && !crate::ir::process::any_process_value_dependency(
+                            &value.kind,
+                            |dependency| (dependency.0 as usize) < first,
+                        )
             })
 }
 

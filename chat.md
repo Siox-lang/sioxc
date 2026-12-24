@@ -1506,3 +1506,15 @@ each copy.
 An `integer<0..9>` passed to a shared function did not compile ("declares
 packed width 64, but its layout requires 4"): the parameter has the whole width
 of its type and now has it in its layout too.
+
+## 2026-12-24 - Bob (function calls): the step decides which functions are worth calling
+
+`SHARE_ABOVE_VALUES` is gone. Lowering lists every call that could be one of a
+shared function, except of a body no larger than the call, and
+`src/llvm/calls.rs` compares: one copy and its calls against the expansions,
+in values computed at run time and as often as blocks compute them. A call over
+constants runs in place, where the builder folds it. A call whose argument or
+result is an aggregate built in place is never made.
+
+A function that reads an attribute of its receiver's signal (`self::event`) is
+no longer shared: a parameter is a value.

@@ -217,3 +217,52 @@ impl T {
         assert!(text.contains("calls.siox:8:"), "{name}: {text}");
     }
 }
+
+/// What a function saves decides, not how large it is: a small one called
+/// often is called, a constant is no call at all.
+#[test]
+fn the_calls_of_a_function_decide_with_its_size() {
+    let source = r#"module size;
+fn small(a: integer, s: integer) -> integer { return (a >> s) + (a << s) - (s >> a); }
+fn folded(a: integer) -> integer { return a * 3 - (a + 2) * (a - 7) + a * a; }
+#[test] entity T {}
+impl T {
+    let a: integer; let b: integer;
+    process {
+        for i in 1..2 {
+            a = i * 40; b = i;
+            await 1ns;
+            print!("{} {} {}", small(a, b), small(b, i), small(a + b, b));
+            print!("{} {}", folded(5), folded(9));
+        }
+    }
+}
+"#;
+    assert_eq!(functions_of(source, Calls::Chosen), ["small"]);
+    assert_eq!(functions_of(source, Calls::InPlace), [""; 0]);
+}
+
+/// An event is of the signal passed, and a parameter is a value: a function
+/// that reads one always runs where it is called.
+#[test]
+fn a_function_that_reads_an_event_runs_in_place() {
+    let source = r#"module event;
+use std::logic::Bit;
+trait Clocked { fn rose() -> Bool; }
+impl Clocked for Bit {
+    #[inline(never)] fn rose() -> Bool { return self::event and self::old == '0' and self == '1'; }
+}
+entity Count { clk: Bit in, n: integer out }
+impl Count { let c: integer = 0; if clk.rose() { c = c + 1; } n = c; }
+#[test] entity T {}
+impl T {
+    let clk: Bit = '0'; let n: integer;
+    let count: Count = { .clk = clk, .n = n };
+    for i in 1..6 { clk = not clk; await 1ns; }
+    assert!(n == 3, "three rising edges, not {}", n);
+}
+"#;
+    for calls in [Calls::Chosen, Calls::Called] {
+        assert!(!functions_of(source, calls).contains(&"rose".to_string()));
+    }
+}
