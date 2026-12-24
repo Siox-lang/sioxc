@@ -23,6 +23,7 @@ use crate::syntax::Module;
 use crate::testbench::TestPlan;
 use crate::types::Typed;
 
+mod bodies;
 mod cfg_calls;
 mod constants;
 mod ranges;
@@ -127,6 +128,23 @@ enum SuffixDomain {
 
 type GenericArguments = Vec<(crate::resolve::DefId, crate::types::TypeArgument)>;
 
+/// Where the bodies of called functions wait, by id, until every process has
+/// its number: they come after all of them.
+const BODIES: u32 = 1 << 29;
+
+/// The bodies built so far, and which of them a signature calls: `None` for one
+/// whose function is expanded where it is called.
+#[derive(Default)]
+struct CalledBodies {
+    /// Only a test's processes call them.
+    enabled: bool,
+    /// Each with the read of its result it returns.
+    bodies: Vec<(ProcessCfg, ProcessValueId)>,
+    /// How long the value arena was when each was complete.
+    ends: Vec<usize>,
+    known: std::collections::HashMap<String, Option<u32>>,
+}
+
 struct LoweringContext<'a> {
     /// A debug build keeps each source call a call: a debugger stops in it,
     /// even where its arguments are constants.
@@ -188,6 +206,10 @@ struct LoweringContext<'a> {
     /// Exact source contracts for operator calls that need CFG expansion.
     /// Entries are ordered by call ID and live only while lowering.
     selected_operator_calls: Vec<(ProcessValueId, FunctionInstance<'a>)>,
+    /// The bodies of functions that are called, across every process of a test.
+    called_bodies: &'a std::cell::RefCell<CalledBodies>,
+    /// The next call expands: it is the one a body is built from.
+    building_body: bool,
     /// Shared function bodies by signature, across every process lowered.
     shared_functions: &'a std::cell::RefCell<SharedFunctions>,
     /// Functions found calling themselves, with a call that does: reported
@@ -1459,6 +1481,7 @@ pub(crate) struct Procedures<'a> {
     functions: &'a crate::ir::FunctionIndex<'a>,
     shared_functions: std::cell::RefCell<SharedFunctions>,
     #[allow(clippy::type_complexity)]
+    called_bodies: std::cell::RefCell<CalledBodies>,
     recursive_calls: std::cell::RefCell<Vec<(String, crate::diag::Span, crate::diag::Span, bool)>>,
     rejected: std::cell::RefCell<Vec<crate::diag::Diagnostic>>,
     self_calls: std::cell::RefCell<std::collections::HashSet<ProcessValueId>>,
@@ -1487,6 +1510,7 @@ impl<'a> Procedures<'a> {
             suffixes: constant_suffixes(modules, functions),
             functions,
             shared_functions: Default::default(),
+            called_bodies: Default::default(),
             recursive_calls: Default::default(),
             rejected: Default::default(),
             self_calls: Default::default(),
@@ -1554,6 +1578,8 @@ impl<'a> Procedures<'a> {
             shown_calls: Vec::new(),
             selected_operator_calls: Vec::new(),
             shared_functions: &self.shared_functions,
+            called_bodies: &self.called_bodies,
+            building_body: false,
             recursive_calls: &self.recursive_calls,
             rejected: &self.rejected,
             self_calls: &self.self_calls,
@@ -1707,6 +1733,7 @@ impl<'a> Procedures<'a> {
         // from a scheduler view. Procedural entries stay before hardware entries
         // to preserve the runtime's foreground/clock dispatch order.
         let parameters = std::collections::HashMap::new();
+        self.called_bodies.borrow_mut().enabled = true;
         let mut process_ir = std::mem::take(&mut design.process_ir);
         let hardware_processes = std::mem::take(&mut process_ir.processes);
         // The hardware's locals name their processes, which move behind the
@@ -1994,6 +2021,20 @@ impl<'a> Procedures<'a> {
         for value in &mut process_ir.values[..hardware_values] {
             if let ProcessValueKind::Local { process, .. } = &mut value.kind {
                 process.0 = process.0 - PARKED + hardware_offset;
+            }
+        }
+        let first_body = process_ir.processes.len() as u32;
+        for (mut body, _) in std::mem::take(&mut *self.called_bodies.borrow_mut()).bodies {
+            body.id.0 = body.id.0 - BODIES + first_body;
+            process_ir.processes.push(body);
+        }
+        for value in &mut process_ir.values[hardware_values..] {
+            if let ProcessValueKind::Local { process, .. }
+            | ProcessValueKind::BodyCall { body: process, .. } = &mut value.kind
+            {
+                if process.0 >= BODIES {
+                    process.0 = process.0 - BODIES + first_body;
+                }
             }
         }
 
@@ -7196,7 +7237,7 @@ fn same_constant(ir: &ProcessIr, value: ProcessValueId, other: ProcessValueId) -
 /// How far lowering has filled each table that holds what it built: an
 /// expression whose lowering moved only the first, the values, left nothing
 /// behind that refers to them.
-fn lowering_marks(context: &LoweringContext<'_>) -> [usize; 14] {
+fn lowering_marks(context: &LoweringContext<'_>) -> [usize; 15] {
     let ir = &*context.process_ir;
     [
         ir.values.len(),
@@ -7213,6 +7254,7 @@ fn lowering_marks(context: &LoweringContext<'_>) -> [usize; 14] {
         context.self_formats.len(),
         context.inline_value_locals.iter().map(Vec::len).sum(),
         context.inline_value_branches.iter().map(Vec::len).sum(),
+        context.called_bodies.borrow().bodies.len(),
     ]
 }
 
@@ -7222,7 +7264,7 @@ fn lowering_marks(context: &LoweringContext<'_>) -> [usize; 14] {
 fn repeated_literal(
     value: ProcessValueId,
     earlier: &[ProcessValueId],
-    before: [usize; 14],
+    before: [usize; 15],
     context: &mut LoweringContext<'_>,
 ) -> Option<ProcessValueId> {
     let after = lowering_marks(context);
@@ -20647,6 +20689,12 @@ fn truncate_process_values(context: &mut LoweringContext<'_>, length: usize) {
     selected.truncate(selected.partition_point(|(call, _)| (call.0 as usize) < length));
     context.process_ir.values.truncate(length);
     context.process_ir.value_layouts.truncate(length);
+    let mut called = context.called_bodies.borrow_mut();
+    let bodies = called.ends.partition_point(|end| *end <= length);
+    called.ends.truncate(bodies);
+    called.bodies.truncate(bodies);
+    (called.known).retain(|_, body| body.is_none_or(|body| (body as usize) < bodies));
+    drop(called);
     // Shared bodies and recorded calls built in the removed range go too.
     // Bodies are appended as they complete, so only a tail is ever removed.
     let process_ir = &mut *context.process_ir;
@@ -21492,8 +21540,8 @@ fn source_value_width(
         | ProcessValueKind::ForeignCall { .. }
         | ProcessValueKind::HostCall { .. }
         | ProcessValueKind::Format { .. } => Some(64),
-        // Made by the native backend, of a value that has its width.
-        ProcessValueKind::SharedCall { .. } => None,
+        // Made of a value that has its width.
+        ProcessValueKind::BodyCall { .. } | ProcessValueKind::SharedCall { .. } => None,
         ProcessValueKind::Suffixed { number, .. } => match number {
             ProcessNumber::Integer(_) | ProcessNumber::Real(_) => Some(64),
         },
@@ -22296,6 +22344,8 @@ mod tests {
             shown_calls: vec![],
             selected_operator_calls: Vec::new(),
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
+            called_bodies: &Default::default(),
+            building_body: false,
             recursive_calls: &std::cell::RefCell::new(vec![]),
             rejected: &std::cell::RefCell::new(vec![]),
             self_calls: &std::cell::RefCell::new(Default::default()),
@@ -22971,6 +23021,8 @@ mod tests {
             shown_calls: vec![],
             selected_operator_calls: Vec::new(),
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
+            called_bodies: &Default::default(),
+            building_body: false,
             recursive_calls: &std::cell::RefCell::new(Vec::new()),
             rejected: &std::cell::RefCell::new(Vec::new()),
             self_calls: &std::cell::RefCell::new(std::collections::HashSet::new()),

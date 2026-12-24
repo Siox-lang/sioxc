@@ -13,6 +13,7 @@
 //! most of what was expanded, is dropped, so the analyses and the emitter only
 //! see what is run.
 
+mod bodies;
 mod merge;
 
 use super::process::{
@@ -37,6 +38,7 @@ pub(crate) fn choose_calls(
     calls: Calls,
     debug: bool,
 ) -> Result<(), SchedulerError> {
+    bodies::choose_bodies(design, calls);
     // A debugger shows each copy with the names and types of its call.
     if !debug {
         merge::merge_equal_functions(design);

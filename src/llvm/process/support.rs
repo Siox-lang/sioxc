@@ -734,6 +734,9 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                     })
             }
             ProcessValueKind::Parameter { .. } => packed_width,
+            ProcessValueKind::BodyCall { body, arguments } => {
+                body_call_supported(design, *body, arguments, &supported)
+            }
             ProcessValueKind::ForeignCall {
                 arguments,
                 float_arguments,

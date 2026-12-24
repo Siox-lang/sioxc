@@ -35,6 +35,9 @@ pub(super) fn block_is_supported(
             } => {
                 local_width(design, process.id, *local).is_some()
                     && initializer.is_none_or(|initializer| {
+                        if is_body_call(design, initializer) {
+                            return value(initializer);
+                        }
                         process
                             .locals
                             .get(local.0 as usize)
@@ -228,7 +231,10 @@ pub(super) fn block_is_supported(
                     .iter()
                     .all(|arm| process_pattern_supported(&arm.pattern))
         }
-        ProcessTerminator::Return { value: Some(_), .. } => false,
+        ProcessTerminator::Return {
+            value: Some(result),
+            ..
+        } => matches!(process.activation, ProcessActivation::Called { .. }) && value(*result),
     };
     instructions && terminator
 }
@@ -346,12 +352,16 @@ pub(in crate::llvm) fn reject_unlowered_returns(
             let Some(terminator) = block.get_terminator() else {
                 continue;
             };
-            let returns_unsupported = terminator.get_opcode() == InstructionOpcode::Return
+            let body = matches!(process.activation, ProcessActivation::Called { .. });
+            let returns_unsupported = !body
+                && terminator.get_opcode() == InstructionOpcode::Return
                 && matches!(terminator.get_operand(0), Some(Operand::Value(value))
                     if value.is_int_value()
                         && value.into_int_value().get_zero_extended_constant()
                             == Some(u64::from(PROCESS_UNSUPPORTED)));
-            if returns_unsupported {
+            // A body has no status: it ends there in no way at all.
+            let ends_nowhere = body && terminator.get_opcode() == InstructionOpcode::Unreachable;
+            if returns_unsupported || ends_nowhere {
                 let owner = owner.unwrap_or(process.entry.0);
                 let span = process
                     .blocks

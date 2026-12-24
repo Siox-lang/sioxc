@@ -29,6 +29,8 @@ pub(in crate::llvm) fn meta_free_process_values(design: &Design) -> Vec<bool> {
                         .iter()
                         .all(|signal| !design.meta_of.contains_key(&signal.0))
             }
+            // The local it initializes takes its codes.
+            ProcessValueKind::BodyCall { .. } => false,
             ProcessValueKind::Local { process, local } => {
                 local_meta_width(design, *process, *local).is_none()
             }

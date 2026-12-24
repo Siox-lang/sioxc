@@ -834,7 +834,7 @@ fn inline_call(
     }
 }
 
-fn inline_call_once(
+pub(super) fn inline_call_once(
     call: ProcessValueId,
     callee: ProcessValueId,
     arguments: &[ProcessValueId],
@@ -970,6 +970,40 @@ fn inline_call_once(
     {
         return None;
     }
+    let mut arguments = std::borrow::Cow::Borrowed(arguments);
+    let mut receiver = receiver;
+    let expand = std::mem::take(&mut context.building_body);
+    if !expand
+        && !procedure
+        && !context.frame_functions.contains(&function.span)
+        && bodies::calls_bodies(process, context)
+    {
+        // Evaluated here either way, each before a call in a later one.
+        let count = receiver.iter().len();
+        let mut operands: Vec<_> = receiver.into_iter().chain(arguments.to_vec()).collect();
+        for index in 0..operands.len() {
+            let value = normalize_value(operands[index], true, block, process, context, memo)?;
+            let later = (index + 1..operands.len()).any(|next| has_call(operands[next], context));
+            operands[index] = match later {
+                true => capture_call_argument(value, context, process, *block),
+                false => value,
+            };
+        }
+        let called = bodies::BodyCall {
+            function,
+            key,
+            operator,
+            call,
+            callee,
+            receiver,
+        };
+        if let Some(result) = bodies::call_body(&called, &operands, process, *block, context) {
+            return Some(result);
+        }
+        arguments = operands.split_off(count).into();
+        receiver = operands.pop();
+    }
+    let arguments = arguments.as_ref();
     let receiver = match receiver {
         Some(receiver) => {
             let receiver = normalize_value(receiver, true, block, process, context, memo)?;

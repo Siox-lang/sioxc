@@ -301,6 +301,14 @@ pub enum ProcessActivation {
         /// Storage objects or signals whose change wakes the process.
         sensitivity: Vec<ProcessSensitivity>,
     },
+    /// Never by the scheduler: this is the body of a function, which each
+    /// [`ProcessValueKind::BodyCall`] of it runs to its `return`.
+    Called {
+        /// The locals a call gives their values, in signature order.
+        parameters: Vec<ProcessLocalId>,
+        /// The local whose value its `return` gives.
+        result: ProcessLocalId,
+    },
 }
 
 /// The semantic simulation region of one canonical process.
@@ -1230,6 +1238,15 @@ pub enum ProcessValueKind {
         /// Whether macro-shaped lazy syntax was used.
         bang: bool,
     },
+    /// A call that runs the body of a function with control flow of its own,
+    /// each activation with its own locals. Only ever the initializer of a
+    /// local, so it runs once, where it is written.
+    BodyCall {
+        /// The body, activated as [`ProcessActivation::Called`].
+        body: ProcessId,
+        /// The values of its parameters, in order.
+        arguments: Vec<ProcessValueId>,
+    },
     /// A normalized foreign C call with its scalar ABI made explicit.
     ForeignCall {
         /// Linker-visible C symbol.
@@ -1508,6 +1525,25 @@ pub(crate) fn arena_constant_integer_with_layouts(
 }
 
 impl ProcessIr {
+    /// The body `instruction` calls, and with what: a call is only ever what
+    /// a declaration starts with, so it is made once, where it is written.
+    pub(crate) fn body_call(
+        &self,
+        instruction: &ProcessInstruction,
+    ) -> Option<(ProcessId, &[ProcessValueId])> {
+        let ProcessInstruction::Declare {
+            initializer: Some(call),
+            ..
+        } = instruction
+        else {
+            return None;
+        };
+        match &self.values.get(call.0 as usize)?.kind {
+            ProcessValueKind::BodyCall { body, arguments } => Some((*body, arguments)),
+            _ => None,
+        }
+    }
+
     /// First-seen distinct signal reads of one canonical value graph. Walk
     /// arena identities once rather than recursively expanding a shared DAG.
     /// Malformed dependencies fail closed even before Design validation.
@@ -2195,6 +2231,17 @@ impl ProcessIr {
                         )),
                     }
                 }
+                ProcessValueKind::BodyCall { body, arguments } => {
+                    let called = self.processes.get(body.0 as usize);
+                    if !called.is_some_and(|called| {
+                        matches!(&called.activation, ProcessActivation::Called { parameters, .. }
+                            if parameters.len() == arguments.len())
+                    }) {
+                        issues.push(format!(
+                            "process value {id:?} calls {body:?}, which takes no such call"
+                        ));
+                    }
+                }
                 ProcessValueKind::BitSlice { high, low, .. } if low > high => {
                     issues.push(format!(
                         "process value {:?} has slice bounds low {} above high {}",
@@ -2688,6 +2735,7 @@ fn try_for_each_process_value_dependency(
         }
         ProcessValueKind::ForeignCall { arguments, .. }
         | ProcessValueKind::HostCall { arguments, .. }
+        | ProcessValueKind::BodyCall { arguments, .. }
         | ProcessValueKind::SharedCall { arguments, .. } => {
             arguments.iter().try_for_each(|id| visit(*id))
         }
@@ -2781,6 +2829,7 @@ pub(crate) fn remap_process_value_dependencies(
         }
         ProcessValueKind::ForeignCall { arguments, .. }
         | ProcessValueKind::HostCall { arguments, .. }
+        | ProcessValueKind::BodyCall { arguments, .. }
         | ProcessValueKind::SharedCall { arguments, .. } => arguments.iter_mut().for_each(remap),
         ProcessValueKind::Format { parts } => {
             for part in parts {
@@ -2907,7 +2956,8 @@ impl ProcessIr {
             remap_process_value_dependencies(&mut value.kind, moved);
             remap_process_value_bindings(&mut value.kind, |value| Some(moved(value)));
             match &mut value.kind {
-                ProcessValueKind::Local { process, .. } => process.0 += processes,
+                ProcessValueKind::Local { process, .. }
+                | ProcessValueKind::BodyCall { body: process, .. } => process.0 += processes,
                 ProcessValueKind::Parameter { function, .. } => function.0 += functions,
                 _ => {}
             }

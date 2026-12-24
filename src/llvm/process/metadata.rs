@@ -758,12 +758,8 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         "sx_test_count",
         process_ir.tests.len() as u32,
     );
-    u32_global(
-        context,
-        module,
-        "sx_process_count",
-        process_ir.processes.len() as u32,
-    );
+    let (scheduled, _) = scheduled_processes(design);
+    u32_global(context, module, "sx_process_count", scheduled.len() as u32);
     test_name_table(context, module, design);
     process_entry_table(
         context,
@@ -773,7 +769,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         activity_values,
         debug,
     );
-    reset_range_stop(context, module);
+    reset_process_stop(context, module);
 
     let test_roots = process_ir
         .tests
@@ -796,33 +792,30 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     );
     u32_table(context, module, "sx_test_process_ids", &test_process_ids);
 
-    let roots = process_ir
-        .processes
+    let roots = scheduled
         .iter()
         .map(|process| process.root.0)
         .collect::<Vec<_>>();
-    let owners = process_ir
-        .processes
+    let owners = scheduled
         .iter()
         .map(|process| process.owner.0)
         .collect::<Vec<_>>();
-    let initial_blocks = process_ir
-        .processes
+    let initial_blocks = scheduled
         .iter()
         .map(|process| process.entry.0)
         .collect::<Vec<_>>();
-    let activations = process_ir
-        .processes
+    let activations = scheduled
         .iter()
         .map(|process| match process.activation {
             ProcessActivation::Initialization => 2,
             ProcessActivation::TimeZero => 0,
             ProcessActivation::Reactive { .. } => 1,
+            ProcessActivation::Called { .. } => unreachable!("a body is not scheduled"),
         })
         .collect::<Vec<_>>();
     let signals = design.signals.len();
     let mut waiting = vec![Vec::new(); signals + process_ir.storages.len()];
-    for (process, waiter) in process_ir.processes.iter().zip(0u32..) {
+    for (process, waiter) in scheduled.iter().zip(0u32..) {
         let ProcessActivation::Reactive { sensitivity } = &process.activation else {
             continue;
         };

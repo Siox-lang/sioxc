@@ -261,7 +261,7 @@ fn redirect(design: &mut Design) {
 }
 
 /// Drop the processes at `gone`; the others close the gaps.
-fn remove_processes(ir: &mut ProcessIr, gone: &HashSet<usize>) {
+pub(crate) fn remove_processes(ir: &mut ProcessIr, gone: &HashSet<usize>) {
     let mut moved: Vec<Option<ProcessId>> = Vec::with_capacity(ir.processes.len());
     let mut next = 0;
     for index in 0..ir.processes.len() {
@@ -277,7 +277,9 @@ fn remove_processes(ir: &mut ProcessIr, gone: &HashSet<usize>) {
         id.is_some()
     });
     for value in &mut ir.values {
-        if let ProcessValueKind::Local { process, .. } = &mut value.kind {
+        if let ProcessValueKind::Local { process, .. }
+        | ProcessValueKind::BodyCall { body: process, .. } = &mut value.kind
+        {
             if let Some(Some(id)) = moved.get(process.0 as usize) {
                 *process = *id;
             }

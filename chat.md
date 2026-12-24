@@ -1529,3 +1529,23 @@ is called, as before; that rule is now in the step too.
   next test in the program ended at its first index or division check and was
   reported as passed, whatever came after it. `sx.process.reset` clears it now
   (`tests/ranged_local_write.rs`).
+
+## 2026-12-24 - Bob (function calls): functions with loops are called
+
+A function the value graph cannot hold was expanded into every process that
+calls it. In a testbench its first call of a signature now builds a body: a
+`ProcessCfg` the scheduler never runs (`ProcessActivation::Called`, after all
+other processes), over locals that stand for its parameters. A call is a
+`ProcessValueKind::BodyCall`, only ever what a `Declare` starts with, so it
+runs once and where it is written. Native code has one internal function per
+body, its locals in its activation.
+
+- A body reads and writes nothing but its own locals, never waits and drives
+  nothing; it may assert, warn and print. Others are expanded as before, and
+  so is everything in hardware and with `-g`.
+- `src/llvm/calls/bodies.rs` puts the blocks back in place where that is less
+  code, by the sizes the value functions are judged by.
+- A failed check ends the body, and each caller leaves by the same latch.
+- `mark_known_locals` follows calls: a parameter only ever given known
+  elements keeps no codes.
+- The tables of the runtime list only the processes it runs.

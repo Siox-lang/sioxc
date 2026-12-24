@@ -266,3 +266,106 @@ impl T {
         assert!(!functions_of(source, calls).contains(&"rose".to_string()));
     }
 }
+
+const BODIES: &str = r#"module bodies;
+use std::bits::unsigned;
+
+fn weight(v: unsigned<16>, limit: integer) -> integer {
+    let n: integer = 0;
+    for i in 0..15 {
+        if v[i] == '1' { n = n + 1; }
+        if v[i] == 'X' { return 0 - i; }
+        if n > limit { return n; }
+    }
+    return n;
+}
+fn heaviest(a: unsigned<16>, b: unsigned<16>) -> integer {
+    let best: integer = 0;
+    for i in 0..1 {
+        let w: integer = 0;
+        if i == 0 { w = weight(a, 16); } else { w = weight(b, 16); }
+        if w > best { best = w; }
+    }
+    return best;
+}
+fn pick(v: unsigned<16>, from: integer) -> unsigned<8> {
+    let r: unsigned<8> = 0;
+    for i in 0..7 { r[i] = v[from + i]; }
+    return r;
+}
+fn quotients(n: integer, by: integer) -> integer {
+    let sum: integer = 0; let d: integer = by;
+    while d > 0 - 2 { sum = sum + n / d; d = d - 1; }
+    return sum;
+}
+fn outer(n: integer, by: integer) -> integer {
+    let t: integer = 1;
+    for i in 1..n { t = t + quotients(i, by) * i; }
+    return t;
+}
+fn checked(n: integer) -> integer {
+    let t: integer = 0;
+    for i in 0..n { let k: integer = i * 3; print!("k {}", k); assert!(k < 7, "k too large"); t = t + k; }
+    return t;
+}
+
+#[test] entity Values {}
+impl Values {
+    process {
+        let a: unsigned<16> = 0xF0F0; let b: unsigned<16> = 0x0001;
+        print!("{} {} {}", weight(a, 16), weight(a, 2), heaviest(a, b));
+        b[3] = 'X';
+        print!("{} {} {} {}", weight(b, 16), heaviest(b, a), pick(b, 1)[2] == 'X', pick(a, 3));
+        await 1ns;
+        b = 0xFFFF;
+        print!("{} {}", weight(b, 16), heaviest(b, a));
+    }
+    process { await 1ns; for i in 1..3 { print!("{}", weight(0xFF, i)); } }
+}
+#[test] entity Divides {}
+impl Divides { process { for i in 1..2 { print!("{}", outer(i, 3)); } print!("not reached"); } }
+#[test] entity Indexes {}
+impl Indexes { process { let a: unsigned<16> = 0xF0F0; for i in 7..12 { print!("{}", pick(a, i)); } print!("not reached"); } }
+#[test] entity Asserts {}
+impl Asserts { process { for i in 1..5 { print!("{}", checked(i)); } print!("not reached"); } }
+#[test] entity After {}
+impl After { process { print!("{} {}", checked(2), quotients(4, 0 - 2)); } }
+"#;
+
+/// A function with loops is one body that every process calls, each call with
+/// locals of its own. What fails in it, however deep, ends the test with the
+/// message and place it has where the body is expanded, and a parameter takes
+/// the codes beside its elements along.
+#[test]
+fn a_function_with_loops_is_called() {
+    let called = |calls| {
+        let (_, ir) = compile_source("ir", BODIES, Emit::LlvmIr, calls, false);
+        ir.matches("%pv.body").count()
+    };
+    assert_eq!(called(Calls::InPlace), 0);
+    assert!(called(Calls::Chosen) > 0);
+    let run = |name: &str, calls, debug| {
+        let (binary, _) = compile_source(name, BODIES, Emit::TestExecutable, calls, debug);
+        let output = Command::new(&binary).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr)
+    };
+    let expanded = run("bodies_in_place", Calls::InPlace, false);
+    for part in [
+        "8 3 8\n-3 8 true 30\n16 16\n2\n3\n4\n",
+        "division by zero\n",
+        "calls.siox:29:35",
+        "index 16 is outside declared range 15..0\n",
+        "calls.siox:24:30",
+        "k 0\nk 3\n3\nk 0\nk 3\nk 6\n9\nk 0\nk 3\nk 6\nk 9\n",
+        "k too large\n",
+        "k 0\nk 3\nk 6\n9 0\n",
+        "2 passed; 3 failed",
+    ] {
+        assert!(expanded.contains(part), "{part:?} in {expanded}");
+    }
+    assert!(!expanded.contains("not reached"), "{expanded}");
+    assert_eq!(run("bodies_chosen", Calls::Chosen, false), expanded);
+    assert_eq!(run("bodies_called", Calls::Called, false), expanded);
+    assert_eq!(run("bodies_debug", Calls::Chosen, true), expanded);
+}
