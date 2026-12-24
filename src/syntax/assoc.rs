@@ -12,7 +12,7 @@
 use crate::diag::{codes, Diagnostic, DiagnosticSink};
 use crate::syntax::ast::*;
 use crate::syntax::item_names::{module_name, ItemNames};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Replace `Self::Name` in each impl with the type the impl names, check
 /// the names against the trait, and drop the `type` items.
@@ -48,7 +48,7 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
     });
     // Each impl's types by its position, and each concrete trait impl's by
     // its type (module, name) for `IntSrc::Item`.
-    let mut impls: HashMap<(usize, usize), HashMap<String, Type>> = HashMap::new();
+    let mut impls: HashMap<(usize, usize), BTreeMap<String, Type>> = HashMap::new();
     let mut owned: Vec<Owned> = Vec::new();
     for (m, module) in modules.iter_mut().enumerate() {
         let at = module_name(module);
@@ -56,7 +56,7 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
             let Item::Impl(implementation) = item else {
                 continue;
             };
-            let mut named: HashMap<String, Type> = HashMap::new();
+            let mut named: BTreeMap<String, Type> = BTreeMap::new();
             let mut names: HashMap<String, Ident> = HashMap::new();
             implementation.items.retain(|member| match member {
                 ImplItem::Type { name, ty, .. } => {
@@ -389,7 +389,7 @@ fn associated_name(of: &(String, String), item: &str) -> String {
 }
 
 /// An impl's own types as `Self::Name`.
-fn own(named: &HashMap<String, Type>) -> HashMap<String, Type> {
+fn own(named: &BTreeMap<String, Type>) -> HashMap<String, Type> {
     named
         .iter()
         .map(|(name, ty)| (format!("Self::{name}"), ty.clone()))
