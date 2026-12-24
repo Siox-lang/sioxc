@@ -22,6 +22,8 @@ impl<'a> Checker<'a> {
                 for v in &e.variants {
                     if let Some(val) = &v.value {
                         self.check_expr(val, sym);
+                        // Discriminants have a domain and an error of their own.
+                        self.type_literals(&Ty::Error, val, LiteralSite::Typed, sym);
                     }
                 }
                 self.enum_values
