@@ -345,19 +345,14 @@ impl E {
     // A view gives each field of each element its own direction: a signal
     // per leaf.
     assert_eq!(paths("E.bus"), 4);
-    // A runtime index writes the one signal, with one driver: a process,
-    // as hardware runs, or the evaluator's driver.
+    // A runtime index writes the one signal, in one process.
     let mem = design
         .signals
         .iter()
         .position(|signal| signal.path == "E.mem");
-    let writers = design
-        .drivers
-        .iter()
-        .filter(|driver| Some(driver.target.0 as usize) == mem);
-    let processes = (design.procedural_items.iter())
+    let writers = (design.procedural_items.iter())
         .filter(|item| (item.writes.iter()).any(|signal| Some(signal.0 as usize) == mem));
-    assert_eq!(writers.count() + processes.count(), 1);
+    assert_eq!(writers.count(), 1);
 }
 
 /// An array of structs, one with a struct in it, read and written by element

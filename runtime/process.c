@@ -15,7 +15,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 23,
+    SX_PROCESS_ABI = 24,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -2013,6 +2013,9 @@ void sx_runtime_suspend_condition_for_signed(uint32_t process,
 }
 
 static int sx_design_failed(void) {
+    /* A commit runs conversions in connections, which can fail as a process
+     * does. */
+    if (sx_error) return 1;
     uint32_t index = sx_index_error();
     if (index) {
         uint32_t site = index - 1;
@@ -2289,21 +2292,20 @@ static void sx_clear_frames(void) {
     sx_frame_stack_count = 0;
 }
 
+/* What the commit runs, the wiring, has the last stack together: none of it
+ * waits with a frame in use. */
 static sx_frame_stack *sx_current_frames(void) {
-    if (sx_current_process >= sx_process_count) {
-        sx_set_error("a frame stack is used outside a process");
-        return 0;
-    }
+    const size_t own = sx_current_process < sx_process_count ? sx_current_process
+                                                             : sx_process_count;
     if (!sx_frame_stacks) {
-        sx_frame_stacks = calloc(sx_process_count ? sx_process_count : 1,
-                                 sizeof(sx_frame_stack));
+        sx_frame_stacks = calloc((size_t)sx_process_count + 1, sizeof(sx_frame_stack));
         if (!sx_frame_stacks) {
             sx_set_error("cannot allocate frame stacks");
             return 0;
         }
-        sx_frame_stack_count = sx_process_count;
+        sx_frame_stack_count = (size_t)sx_process_count + 1;
     }
-    return &sx_frame_stacks[sx_current_process];
+    return &sx_frame_stacks[own];
 }
 
 uint64_t sx_runtime_frame_push(const uint64_t *words, uint32_t count) {
@@ -2486,10 +2488,6 @@ int sx_runtime_run_test(uint32_t test) {
             }
             uint8_t status = entry(resume_blocks[process]);
             sx_current_process = UINT32_MAX;
-            if (sx_error) {
-                result = 1;
-                goto done;
-            }
             if (sx_design_failed()) {
                 result = 1;
                 goto done;

@@ -1,31 +1,20 @@
-//! Constructor binding and post-lowering driver/vector resolution.
+//! Constructor binding, and how signals that several items drive resolve.
 
 use super::element_writers::add_bits;
-use super::source_values::ElementInput;
 use super::*;
-use crate::ir::logic_planes::{every_code, Elementwise};
-use crate::ir::storage::CODE_GROUPS;
+use crate::ir::Resolution;
 
 /// What is a signal of its own outside an array of vectors or structs: a
 /// vector, or one code or number.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct CompositePart {
     /// Its lowest bit in the signal, and its bits: a vector's codes too.
     offset: u32,
     bits: u32,
     /// The elements of a vector stored with its codes.
     vector: Option<u32>,
-    /// How several drivers of it resolve, where its type says.
-    resolve: Option<PartResolve>,
-}
-
-/// The type whose `Resolve` folds the drivers of a [`CompositePart`].
-#[derive(Clone)]
-struct PartResolve {
-    element: ImplOwner,
-    /// The code of an element that nothing drives, and the part all of it.
-    code: u64,
-    neutral: Vec<u64>,
+    /// The code of what nothing drives, where its type has a `Resolve`.
+    neutral: Option<u64>,
 }
 
 impl<'a> Lowering<'a> {
@@ -158,20 +147,12 @@ impl<'a> Lowering<'a> {
                 .or_insert((site, Vec::new()));
             (all(&update.part).into_iter()).for_each(|bits| add_bits(&mut writes.1, bits));
         }
-        let companions: BTreeSet<u32> = self.out.meta_of.values().copied().collect();
         for (target, mut contexts) in clocked {
-            if companions.contains(&target) {
-                continue;
-            }
             let events: BTreeSet<u32> = contexts.keys().copied().collect();
             let declared = self.out.signals[target as usize].declaration_span;
             // The continuous writers count as one more.
             let mut continuous = None;
             for driver in written.iter().filter(|write| !write.clocked) {
-                // A contribution's stand-in: the item's own writes are read.
-                if self.standin_contexts.contains(&driver.ctx) {
-                    continue;
-                }
                 if driver.target.0 == target && !events.contains(&driver.ctx) {
                     let ctx = *continuous.get_or_insert(driver.ctx);
                     let site = driver.span.unwrap_or(declared);
@@ -217,48 +198,36 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Several sources driving a signal with no `Resolve` where one of them
-    /// is a procedural item: reported as resolution reports the others,
-    /// which never sees the item's own writes.
-    pub(super) fn report_item_conflicts(&mut self) {
-        use std::collections::{BTreeMap, BTreeSet};
-        let items: Vec<item_writes::Written> = (self.item_written().into_iter())
-            .filter(|write| !write.clocked)
-            .collect();
-        if items.is_empty() {
-            return;
-        }
-        let procedural: BTreeSet<u32> = items.iter().map(|write| write.ctx).collect();
-        let companions: BTreeSet<u32> = self.out.meta_of.values().copied().collect();
+    /// Several sources driving what has no `Resolve`: gives the signals.
+    pub(super) fn report_conflicts(&mut self) -> HashSet<u32> {
+        use std::collections::BTreeMap;
         let mut by_target: BTreeMap<u32, BTreeMap<u32, Vec<(u32, u32)>>> = BTreeMap::new();
-        let drivers = (self.hardware.drivers.iter())
-            .filter(|driver| !self.standin_contexts.contains(&driver.ctx))
-            .map(|driver| (driver.target, driver.ctx, &driver.part))
-            .chain((items.iter()).map(|write| (write.target, write.ctx, &write.part)));
-        for (target, ctx, part) in drivers {
-            let bits = (by_target.entry(target.0).or_default())
-                .entry(ctx)
+        for write in self.written().iter().filter(|write| !write.clocked) {
+            let bits = (by_target.entry(write.target.0).or_default())
+                .entry(write.ctx)
                 .or_default();
-            match part.as_slice() {
+            match write.part.as_slice() {
                 [] => add_bits(bits, (u32::MAX, 0)),
                 part => part.iter().for_each(|&part| add_bits(bits, part)),
             }
         }
+        let mut conflicts = HashSet::new();
         for (target, contexts) in by_target {
-            if contexts.len() < 2
-                || companions.contains(&target)
-                || self.resolves(target)
-                || self.composite_resolves(target)
-                || contexts.keys().all(|ctx| !procedural.contains(ctx))
-            {
+            let signal = SignalId(target);
+            let composite = self.composite_resolves(target);
+            if contexts.len() < 2 || self.resolves(target) && !composite {
                 continue;
             }
-            for (path, writers) in self.contested_elements(SignalId(target), &contexts) {
-                if writers.iter().any(|ctx| procedural.contains(ctx)) {
-                    self.report_conflicting_sources(SignalId(target), &path, &writers);
-                }
+            let contested = match composite {
+                true => self.unresolved_elements(signal, &contexts),
+                false => self.contested_elements(signal, &contexts),
+            };
+            for (path, writers) in contested {
+                self.report_conflicting_sources(signal, &path, &writers);
+                conflicts.insert(target);
             }
         }
+        conflicts
     }
 
     /// The element type whose `Resolve` folds a packed vector element-wise.
@@ -359,323 +328,162 @@ impl<'a> Lowering<'a> {
         self.sink.emit(d.help(help));
     }
 
-    pub(super) fn resolve_driver_contexts(&mut self) {
-        use std::collections::BTreeMap;
-        // target -> ctx -> ordered driver indices
-        let mut by_target: BTreeMap<u32, BTreeMap<u32, Vec<usize>>> = BTreeMap::new();
-        for (i, d) in self.hardware.drivers.iter().enumerate() {
-            by_target
-                .entry(d.target.0)
-                .or_default()
-                .entry(d.ctx)
-                .or_default()
-                .push(i);
-        }
-        // Drivers that disagree give an unknown, whatever each of them holds.
-        // What they read needs its companion now: without it, a disabled
-        // tristate output's "ZZZZ" folds as "0000".
-        for (&target, contexts) in &by_target {
-            if contexts.len() > 1 && self.element_resolve(target).is_some() {
-                self.driven_companion(SignalId(target));
-            }
-        }
-        self.discover_companions();
-        let mut replaced = Vec::new();
-        for (t, ctxs) in &by_target {
-            // Metavalue companions are an implementation plane of their parent
-            // signal. The parent's element-wise Resolve replaces their drivers
-            // together; diagnosing the temporary per-context companion drivers
-            // as an independent unresolved net would be a false conflict.
-            if self.out.meta_of.values().any(|companion| companion == t) {
-                continue;
-            }
-            if ctxs.len() < 2 {
-                continue;
-            }
-            let owner = self.sig_type.get(t).copied();
-            // The type's name, for output tables and messages only.
-            let ty = owner.map(|owner| self.type_key(owner)).unwrap_or_default();
-            let element_resolve = self.element_resolve(*t);
-            // An array of vectors in one signal resolves where its contexts
-            // write the same element, and only there.
-            let composite = self.composite_elements.contains_key(t);
-            let has_resolve = self.resolves(*t) && !composite;
-            let path = self.out.signals[*t as usize].path.clone();
-            let declaration_span = self.out.signals[*t as usize].declaration_span;
-            let mut labels: Vec<String> = ctxs
-                .keys()
-                .filter_map(|context| self.out.process_labels.get(context).cloned())
-                .collect();
-            labels.sort();
-            labels.dedup();
-            if !has_resolve {
-                let parts = (ctxs.iter())
-                    .map(|(&ctx, drivers)| {
-                        let mut bits = Vec::new();
-                        for &index in drivers {
-                            match self.hardware.drivers[index].part.as_slice() {
-                                [] => add_bits(&mut bits, (u32::MAX, 0)),
-                                part => part.iter().for_each(|&part| add_bits(&mut bits, part)),
-                            }
-                        }
-                        (ctx, bits)
-                    })
-                    .collect();
-                let contested = self.contested_elements(SignalId(*t), &parts);
-                if composite && !contested.is_empty() && self.composite_resolves(*t) {
-                    let conflicts = self.unresolved_elements(SignalId(*t), &parts);
-                    if !conflicts.is_empty() {
-                        for (path, writers) in conflicts {
-                            self.report_conflicting_sources(SignalId(*t), &path, &writers);
-                        }
-                        continue;
-                    }
-                    self.last_ctx += 1;
-                    let resolved_ctx = self.last_ctx;
-                    if let Some(owner) = ctxs
-                        .keys()
-                        .find_map(|ctx| self.hardware.context_paths.get(ctx))
-                        .cloned()
-                    {
-                        self.hardware.context_paths.insert(resolved_ctx, owner);
-                    }
-                    match self.resolve_composite_contexts(SignalId(*t), ctxs) {
-                        Ok(value) => {
-                            // What the drivers disagree on is a metavalue.
-                            self.composite_inputs.insert(*t);
-                            replaced.push((*t, value, labels, resolved_ctx));
-                        }
-                        Err(element) => {
-                            self.report_no_resolve(&self.type_key(element), &path, declaration_span)
-                        }
-                    }
-                    continue;
-                }
-                for (path, writers) in contested {
-                    self.report_conflicting_sources(SignalId(*t), &path, &writers);
-                }
-                continue;
-            }
-            // Each resolved target is an independent implicit source context.
-            // A shared synthetic context zero would merge unrelated targets
-            // (even from different test roots) into one canonical CFG.
-            self.last_ctx += 1;
-            let resolved_ctx = self.last_ctx;
-            if let Some(owner) = ctxs
-                .keys()
-                .find_map(|ctx| self.hardware.context_paths.get(ctx))
-                .cloned()
-            {
-                self.hardware.context_paths.insert(resolved_ctx, owner);
-            }
-            // A forwarded array Resolve operates per element and preserves the
-            // separate value/discriminant planes.
-            if let Some(element) = element_resolve {
-                let width = self.out.signals[*t as usize].width;
-                // Folding unrolls per element, so an operand it repeats is
-                // hoisted rather than deep-copied `width` times. Nothing
-                // between the arm and the flush creates a signal.
-                self.arm_meta_temps(resolved_ctx, declaration_span, None);
-                let folded = self.resolve_vector_contexts(ctxs, width, element);
-                let element = self.type_key(element);
-                self.flush_meta_temps();
-                if let Some((value, meta)) = folded {
-                    let explicit = source_values::ExplicitMeta {
-                        elements: width,
-                        meta,
-                    };
-                    let value = self.with_metavalues(&value, explicit, declaration_span);
-                    replaced.push((*t, value, labels, resolved_ctx));
-                } else {
-                    self.sink.emit(
-                        crate::diag::Diagnostic::error(format!(
-                            "could not instantiate element-wise `impl Resolve for {element}[]` folding `{path}`"
-                        ))
-                        .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
-                        .at(declaration_span)
-                        .help(
-                            "the element Resolve implementation must have a finite hardware form",
-                        ),
-                    );
-                }
-                continue;
-            }
-
-            if let Some(element) = self.code_resolve(*t) {
-                match self.resolve_code_contexts(SignalId(*t), ctxs, element) {
-                    Some(value) => replaced.push((*t, value, labels, resolved_ctx)),
-                    None => {
-                        self.report_no_resolve(&self.type_key(element), &path, declaration_span);
-                    }
-                }
-                continue;
-            }
-
-            // Each context: fold its drivers (later overrides) over a 'Z' base.
-            let neutral = self.neutral_code(&ty);
-            let mut contributions = Vec::new();
-            for idxs in ctxs.values() {
-                let mut acc = Expr::Const(neutral);
-                for &i in idxs {
-                    let d = &self.hardware.drivers[i];
-                    acc = match &d.cond {
-                        None => d.expr.clone(),
-                        Some(c) => {
-                            self.source_select(c, &d.expr, &acc, d.span.unwrap_or(declaration_span))
-                        }
-                    };
-                }
-                contributions.push(acc);
-            }
-            // Pairwise resolve through a compact source-derived table for a
-            // logic enum, or through the ordinary inlined impl for any other
-            // user type.
-            let mut it = contributions.into_iter();
-            let mut folded = it.next().unwrap();
-            for c in it {
-                let layout = self.out.source_layouts.get(&path);
-                let resolved = owner.and_then(|owner| {
-                    self.resolve_pair(owner, folded.clone(), c, declaration_span, layout)
-                });
-                match resolved {
-                    Some(r) => folded = r,
-                    None => {
-                        self.report_no_resolve(&ty, &path, declaration_span);
-                        break;
-                    }
-                }
-            }
-            replaced.push((*t, folded, labels, resolved_ctx));
-        }
-        for (t, expr, labels, ctx) in replaced {
-            self.hardware.drivers.retain(|d| d.target.0 != t);
-            if !labels.is_empty() {
-                self.out.resolved_process_labels.insert(t, labels);
-            }
-            self.hardware.drivers.push(Driver {
-                span: self.cur_span,
-                target: SignalId(t),
-                cond: None,
-                expr,
-                ctx,
-                part: Vec::new(),
-            });
-        }
-    }
-
-    /// Give each procedural item that writes a resolved signal beside other
-    /// drivers a signal of its own to write, its contribution, and drive the
-    /// signal from that as a concurrent assignment would: the contexts then
-    /// fold through `Resolve` as any do. Every activation of an item that
-    /// writes one continuously starts its contribution from the neutral
-    /// value: beside others, it contributes nothing where it does not write.
+    /// Resolve each signal that several items drive, as the last word on its
+    /// value: an item more, whose process reads what each of them drives. An
+    /// item that others drive the same bits beside writes a signal of its own
+    /// instead, its contribution; a connection is read where it comes from,
+    /// and those are the items returned, which need no process.
     ///
-    /// An element only one process writes holds what it wrote, as a VHDL
-    /// driver does, whether or not an activation writes it again and whoever
-    /// writes the elements beside it. The elements nothing writes have no
-    /// driver, and start and stay neutral.
-    pub(super) fn split_procedural_contributions(&mut self) {
-        use std::collections::{BTreeMap, BTreeSet};
-        let mut contexts: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-        for driver in &self.hardware.drivers {
-            (contexts.entry(driver.target.0).or_default()).insert(driver.ctx);
-        }
-        let mut writers: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    /// Every activation of an item that writes such bits continuously starts
+    /// its contribution to them from the neutral value: beside others, it
+    /// contributes nothing where it does not write. A bit only one item writes
+    /// holds what it wrote, as a VHDL driver does, whether or not an
+    /// activation writes it again and whoever writes the elements beside it.
+    /// So items that each write elements of their own write the signal itself.
+    pub(super) fn resolve_writers(&mut self, conflicts: &HashSet<u32>) -> HashSet<usize> {
+        let mut writers: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
         for (index, item) in self.out.procedural_items.iter().enumerate() {
             for signal in item.writes.iter().chain(&item.registers) {
                 writers.entry(signal.0).or_default().push(index);
             }
         }
-        for (signal, items) in writers {
-            self.release_vectors(SignalId(signal), &items);
-            if !self.resolves(signal) && !self.composite_resolves(signal) {
+        let mut absorbed = HashSet::new();
+        for (target, items) in writers {
+            let signal = SignalId(target);
+            self.release_vectors(signal, &items);
+            if conflicts.contains(&target)
+                || !self.resolves(target) && !self.composite_resolves(target)
+            {
                 continue;
             }
-            let written = SignalId(signal);
+            self.release_unwritten(signal, &items);
             let overlaps: Vec<_> = (items.iter())
-                .map(|&index| self.bits_others_write(written, index, &items))
+                .map(|&index| self.bits_others_write(signal, index, &items))
                 .collect();
-            let drivers = contexts.get(&signal).map_or(0, BTreeSet::len);
-            // Each writes elements of its own: as in VHDL they have one driver
-            // each, and there is nothing to resolve.
-            let apart = drivers == 0 && overlaps.iter().all(Option::is_none);
-            let apart = apart
-                .then(|| self.bits_written_apart(written, &items))
-                .flatten();
-            let shared = items.len() + drivers > 1 && apart.is_none();
-            // An array of codes resolves each element as its element type
-            // does, as a vector's resolved elements do.
-            let element = (self.element_resolve(signal)).or_else(|| self.code_resolve(signal));
-            let neutral = match element {
-                Some(element) => (self.logic_encoding(&self.type_key(element)))
-                    .filter(|encoding| encoding.binary_ops.contains_key("resolve"))
-                    .and_then(LogicEncoding::high_impedance_value),
-                None if shared => {
-                    let ty = self.sig_type.get(&signal).copied();
-                    let ty = ty.map(|ty| self.type_key(ty)).unwrap_or_default();
-                    Some(self.neutral_code(&ty))
-                }
-                None => None,
-            };
-            for ((n, index), overlap) in items.into_iter().enumerate().zip(overlaps) {
-                let continuous = self.out.procedural_items[index].writes.contains(&written);
-                let neutral = neutral.filter(|_| continuous);
-                // Its elements that it writes nowhere drive nothing.
-                let driven = match shared {
-                    true => self.contribution_signal(written, index, n),
-                    false => written,
-                };
-                if self.signal_composite(written).is_some() {
-                    if shared && continuous {
-                        self.release_contribution(written, driven, index, overlap);
-                    }
+            if overlaps.iter().all(Option::is_none) {
+                continue;
+            }
+            let mut driven = Vec::new();
+            for ((n, &index), overlap) in items.iter().enumerate().zip(overlaps) {
+                if let ItemBody::Copy { from, .. } = self.out.procedural_items[index].body {
+                    absorbed.insert(index);
+                    driven.push(from);
                     continue;
                 }
-                let Some(code) = neutral else {
-                    continue;
-                };
-                let parts = &self.out.procedural_items[index].parts;
-                let part = (parts.iter().find(|(signal, _)| *signal == written))
-                    .map(|(_, bits)| apart.as_ref().unwrap_or(bits).clone());
-                // An element of an array of codes is a value of its own, which
-                // starts as any other that nothing drives.
-                let released = shared || !self.code_elements.contains_key(&signal);
-                if let (Some(bits), true) = (part, released) {
-                    self.release_unwritten(written, driven, &bits, code);
-                }
-                if let Some(part) = overlap {
-                    (self.out.procedural_items[index].neutral).push(NeutralStart {
-                        signal: driven,
-                        code,
-                        part,
-                    });
+                let contribution = self.contribution_signal(signal, index, n);
+                driven.push(contribution);
+                if let Some(overlap) = overlap {
+                    self.release_contribution(signal, contribution, index, &overlap);
                 }
             }
+            let runs = (self.runs(signal, &items).into_iter())
+                .map(|(bits, writers)| (bits, writers.iter().map(|&at| driven[at]).collect()))
+                .collect();
+            self.push_resolution(Resolution { signal, runs }, &items);
+        }
+        absorbed
+    }
+
+    /// The bits `(high, low)` of `signal` that the item `index` writes.
+    fn item_bits(&self, signal: SignalId, index: usize) -> Vec<(u32, u32)> {
+        let parts = &self.out.procedural_items[index].parts;
+        match parts.iter().find(|(written, _)| *written == signal) {
+            Some((_, bits)) => bits.clone(),
+            None => vec![(self.out.signals[signal.0 as usize].width.max(1) - 1, 0)],
         }
     }
 
-    /// The bits `(high, low)` of `signal` that `items`, none of which writes
-    /// what another does, write together. `None` where some are clocked, some
-    /// are not and some bits are neither's: what nothing drives starts as the
-    /// kind of its writer says.
-    fn bits_written_apart(&self, signal: SignalId, items: &[usize]) -> Option<Vec<(u32, u32)>> {
-        let mut bits = Vec::new();
-        for &index in items {
-            let parts = &self.out.procedural_items[index].parts;
-            let (_, part) = parts.iter().find(|(written, _)| *written == signal)?;
-            part.iter().for_each(|&part| add_bits(&mut bits, part));
+    /// The bits `(high, low)` of `signal` that resolve apart from the others,
+    /// lowest first, and to which vector or value of an array of vectors or
+    /// structs they belong. The codes of a vector go with its elements.
+    fn resolved_units(&self, signal: SignalId) -> Vec<((u32, u32), usize)> {
+        let width = self.out.signals[signal.0 as usize].width;
+        if self.signal_composite(signal).is_some() {
+            let parts = self.composite_parts(signal);
+            return (parts.iter().enumerate())
+                .flat_map(|(at, part)| {
+                    let (count, bits) = match part.vector {
+                        Some(elements) => (elements, 1),
+                        None => (1, part.bits),
+                    };
+                    (0..count).map(move |unit| {
+                        let low = part.offset + unit * bits;
+                        ((low + bits - 1, low), at)
+                    })
+                })
+                .collect();
         }
-        let continuous = |&index: &usize| {
-            let item = &self.out.procedural_items[index];
-            item.writes.contains(&signal)
+        let field = match self.code_resolve(signal.0) {
+            Some(_) => self.signal_field(signal),
+            None if self.element_resolve(signal.0).is_some() => 1,
+            None => width.max(1),
         };
-        let alike = items.iter().all(continuous) || !items.iter().any(continuous);
-        let whole = [(self.out.signals[signal.0 as usize].width - 1, 0)];
-        (alike || bits == whole).then_some(bits)
+        (0..width / field)
+            .map(|at| ((at * field + field - 1, at * field), 0))
+            .collect()
+    }
+
+    /// The bits of `signal` that the same of `items` write, together, and
+    /// which of them. All of it is one where that is so everywhere.
+    fn runs(&self, signal: SignalId, items: &[usize]) -> Vec<((u32, u32), Vec<usize>)> {
+        let written: Vec<_> = (items.iter())
+            .map(|&index| self.item_bits(signal, index))
+            .collect();
+        let mut runs: Vec<((u32, u32), Vec<usize>, usize)> = Vec::new();
+        for ((high, low), of) in self.resolved_units(signal) {
+            let writers: Vec<usize> = (written.iter().enumerate())
+                .filter(|(_, bits)| bits.iter().any(|&(h, l)| l <= high && low <= h))
+                .map(|(at, _)| at)
+                .collect();
+            match runs.last_mut() {
+                Some((bits, same, at)) if *at == of && bits.0 + 1 == low && *same == writers => {
+                    bits.0 = high;
+                }
+                _ => runs.push(((high, low), writers, of)),
+            }
+        }
+        if (runs.windows(2)).all(|pair| pair[0].1 == pair[1].1) {
+            let whole = (self.out.signals[signal.0 as usize].width.max(1) - 1, 0);
+            return (runs.into_iter().take(1))
+                .map(|(_, writers, _)| (whole, writers))
+                .collect();
+        }
+        (runs.into_iter())
+            .map(|(bits, writers, _)| (bits, writers))
+            .collect()
+    }
+
+    /// Add the item that resolves a signal `items` drive, of the instance that
+    /// declares it.
+    fn push_resolution(&mut self, resolution: Resolution, items: &[usize]) {
+        let signal = resolution.signal;
+        let mut labels: Vec<String> = (items.iter())
+            .filter_map(|&index| self.out.procedural_items[index].label.clone())
+            .collect();
+        labels.sort();
+        labels.dedup();
+        let declared = &self.out.signals[signal.0 as usize];
+        let item = crate::ir::ProceduralItem {
+            path: declared.path.clone(),
+            span: declared.declaration_span,
+            label: (!labels.is_empty()).then(|| labels.join(" + ")),
+            body: ItemBody::Resolution(resolution),
+            writes: vec![signal],
+            bindings: Vec::new(),
+            instances: Vec::new(),
+            parts: Vec::new(),
+            registers: Vec::new(),
+            parameters: HashMap::new(),
+            parameter_enums: Vec::new(),
+            contributions: Vec::new(),
+            aliases: Vec::new(),
+            neutral: Vec::new(),
+        };
+        self.out.procedural_items.push(item);
     }
 
     /// Start the elements that nothing writes of each vector in `signal`, an
-    /// array of vectors or structs that `items` and its drivers write, all
+    /// array of vectors or structs that `items` write, all
     /// high impedance, as those of a vector of its own are. A vector nothing
     /// writes any of keeps its value.
     fn release_vectors(&mut self, signal: SignalId, items: &[usize]) {
@@ -687,21 +495,11 @@ impl<'a> Lowering<'a> {
             self.signal_field(signal),
         );
         let mut written = Vec::new();
-        let mut write = |part: &[(u32, u32)]| match part {
-            [] => add_bits(&mut written, (width.saturating_sub(1), 0)),
-            part => part.iter().for_each(|&bits| add_bits(&mut written, bits)),
-        };
         for &index in items {
-            let mut parts = self.out.procedural_items[index].parts.iter();
-            write(
-                parts
-                    .find(|(at, _)| *at == signal)
-                    .map_or(&[], |(_, bits)| bits),
-            );
+            let bits = self.item_bits(signal, index);
+            bits.into_iter()
+                .for_each(|bits| add_bits(&mut written, bits));
         }
-        (self.hardware.drivers.iter())
-            .filter(|driver| driver.target == signal)
-            .for_each(|driver| write(&driver.part));
         let written = |bit: u32| (written.iter()).any(|&(high, low)| (low..=high).contains(&bit));
         let mut released = Vec::new();
         for leaf in self
@@ -745,8 +543,8 @@ impl<'a> Lowering<'a> {
     }
 
     /// The bits `(high, low)` of `signal` that the procedural item `index`,
-    /// one of the `items` that write it, writes beside another item or a
-    /// driver: empty for all of it, and `None` where it writes alone.
+    /// one of the `items` that write it, writes beside another: empty for all
+    /// of it, and `None` where it writes alone.
     fn bits_others_write(
         &self,
         signal: SignalId,
@@ -754,23 +552,10 @@ impl<'a> Lowering<'a> {
         items: &[usize],
     ) -> Option<Vec<(u32, u32)>> {
         let width = self.out.signals[signal.0 as usize].width;
-        let all = |part: &[(u32, u32)]| match part {
-            [] => vec![(width.saturating_sub(1), 0)],
-            part => part.to_vec(),
-        };
-        let written = |index: usize| {
-            let parts = &self.out.procedural_items[index].parts;
-            let part = parts.iter().find(|(written, _)| *written == signal);
-            all(part.map_or(&[], |(_, bits)| bits))
-        };
-        let others = (items.iter().filter(|&&other| other != index))
-            .flat_map(|&other| written(other))
-            .chain(
-                (self.hardware.drivers.iter())
-                    .filter(|driver| driver.target == signal)
-                    .flat_map(|driver| all(&driver.part)),
-            );
-        let own = written(index);
+        let others: Vec<_> = (items.iter().filter(|&&other| other != index))
+            .flat_map(|&other| self.item_bits(signal, other))
+            .collect();
+        let own = self.item_bits(signal, index);
         let mut shared = Vec::new();
         for (high, low) in others {
             for &(own_high, own_low) in &own {
@@ -790,31 +575,29 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Start the elements of `signal` outside `written`, bits `(high, low)`,
-    /// as `code` in `driven`, the signal itself or a contribution to it:
-    /// nothing drives them there.
-    fn release_unwritten(
-        &mut self,
-        signal: SignalId,
-        driven: SignalId,
-        written: &[(u32, u32)],
-        code: u64,
-    ) {
-        let width = self.out.signals[signal.0 as usize].width;
-        let field = self.signal_field(signal);
-        let codes = vec![code; (width / field) as usize];
-        // Every element released, in the signal and in its companion.
-        let (value, companion) = if self.code_elements.contains_key(&signal.0) {
-            (crate::ir::storage::joined(&codes, field), None)
-        } else {
-            let encoding = (self.element_resolve(signal.0))
-                .and_then(|element| self.logic_encoding(&self.type_key(element)));
-            let Some(encoding) = encoding else {
-                return;
-            };
-            let (value, companion) = encoding.packed(&codes);
-            (value, Some(companion))
+    /// Start the elements of the vector `signal` that none of `items` writes
+    /// as high impedance: nothing drives them. Where a clock updates others of
+    /// them, they keep what they are declared with.
+    fn release_unwritten(&mut self, signal: SignalId, items: &[usize]) {
+        let clocked = |&index: &usize| {
+            let registers = &self.out.procedural_items[index].registers;
+            registers.contains(&signal)
         };
+        if items.iter().any(clocked) {
+            return;
+        }
+        let element = self.element_resolve(signal.0);
+        let encoding = (element.and_then(|element| self.logic_encoding(&self.type_key(element))))
+            .filter(|encoding| encoding.binary_ops.contains_key("resolve"));
+        let Some((encoding, code)) =
+            encoding.and_then(|encoding| Some((encoding, encoding.high_impedance_value()?)))
+        else {
+            return;
+        };
+        let width = self.out.signals[signal.0 as usize].width;
+        let written: Vec<_> = (items.iter())
+            .flat_map(|&index| self.item_bits(signal, index))
+            .collect();
         let mut runs = Vec::new();
         written.iter().for_each(|&bits| add_bits(&mut runs, bits));
         runs.sort_unstable();
@@ -829,15 +612,17 @@ impl<'a> Lowering<'a> {
         if from < width {
             unwritten.push((from, width - from));
         }
-        let init = &mut self.out.signals[driven.0 as usize].init;
+        if unwritten.is_empty() {
+            return;
+        }
+        // Every element released, in the signal and in its companion.
+        let (value, companion) = encoding.packed(&vec![code; width as usize]);
+        let init = &mut self.out.signals[signal.0 as usize].init;
         init.resize(init.len().max(width.div_ceil(64) as usize), 0);
         for &(low, bits) in &unwritten {
             copy_bits(&value, low, init, low, bits);
         }
-        let Some(companion) = companion else {
-            return;
-        };
-        let stored = self.driven_companion(driven);
+        let stored = self.driven_companion(signal);
         let stored = &mut self.out.signals[stored as usize];
         let words = stored.width.div_ceil(64) as usize;
         stored.init.resize(stored.init.len().max(words), 0);
@@ -854,57 +639,44 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Release what the contribution `driven` of the procedural item `index`
-    /// to `signal`, an array of vectors or structs, leaves to others: the
-    /// parts it does not write from the start, and those it writes beside
-    /// others, `overlap`, whenever it runs. A part without a `Resolve` has one
-    /// writer, and is left alone.
+    /// Release what the item `index` writes of `signal` beside others, the
+    /// bits `overlap` or all of it, whenever it runs: its `contribution` to
+    /// them is then what it writes and no more. A part of an array of vectors
+    /// or structs that has no `Resolve` has one writer, and is left alone.
     fn release_contribution(
         &mut self,
         signal: SignalId,
-        driven: SignalId,
+        contribution: SignalId,
         index: usize,
-        overlap: Option<Vec<(u32, u32)>>,
+        overlap: &[(u32, u32)],
     ) {
-        let width = self.out.signals[signal.0 as usize].width;
-        let parts = self.composite_parts(signal);
-        let whole = |part: &[(u32, u32)]| match part {
-            [] => vec![(width - 1, 0)],
-            part => part.to_vec(),
-        };
-        let written = (self.out.procedural_items[index].parts.iter())
-            .find(|(at, _)| *at == signal)
-            .map_or_else(|| whole(&[]), |(_, bits)| whole(bits));
-        let init = &mut self.out.signals[driven.0 as usize].init;
-        init.resize(init.len().max(width.div_ceil(64) as usize), 0);
-        for (part, resolve) in
-            (parts.iter()).filter_map(|part| Some((part, part.resolve.as_ref()?)))
-        {
-            let mut bits = vec![(part.offset, part.bits)];
-            for &(high, low) in &written {
-                bits = (bits.into_iter())
-                    .flat_map(|(from, count)| {
-                        let end = from + count;
-                        [
-                            (from, low.clamp(from, end)),
-                            ((high + 1).clamp(from, end), end),
-                        ]
-                    })
-                    .filter(|(from, end)| from < end)
-                    .map(|(from, end)| (from, end - from))
-                    .collect();
-            }
-            for (from, count) in bits {
-                copy_bits(&resolve.neutral, from - part.offset, init, from, count);
-            }
-        }
-        let Some(overlap) = overlap.map(|part| whole(&part)) else {
+        let item = &self.out.procedural_items[index];
+        if !item.writes.contains(&signal) {
             return;
+        }
+        if self.signal_composite(signal).is_none() {
+            let element = self.element_resolve(signal.0);
+            let ty = element
+                .or_else(|| self.code_resolve(signal.0))
+                .or_else(|| self.sig_type.get(&signal.0).copied());
+            let ty = ty.map(|ty| self.type_key(ty)).unwrap_or_default();
+            let start = NeutralStart {
+                signal: contribution,
+                code: self.neutral_code(&ty),
+                part: overlap.to_vec(),
+            };
+            self.out.procedural_items[index].neutral.push(start);
+            return;
+        }
+        let parts = self.composite_parts(signal);
+        let overlap = match overlap {
+            [] => vec![(self.out.signals[signal.0 as usize].width - 1, 0)],
+            part => part.to_vec(),
         };
         // The parts of each code together.
         let mut released: Vec<NeutralStart> = Vec::new();
         for part in &parts {
-            let Some(resolve) = &part.resolve else {
+            let Some(code) = part.neutral else {
                 continue;
             };
             let (low, high) = (part.offset, part.offset + part.bits - 1);
@@ -913,11 +685,11 @@ impl<'a> Lowering<'a> {
                 if bits.0 < bits.1 {
                     continue;
                 }
-                match (released.iter_mut()).find(|start| start.code == resolve.code) {
+                match (released.iter_mut()).find(|start| start.code == code) {
                     Some(start) => add_bits(&mut start.part, bits),
                     None => released.push(NeutralStart {
-                        signal: driven,
-                        code: resolve.code,
+                        signal: contribution,
+                        code,
                         part: vec![bits],
                     }),
                 }
@@ -941,7 +713,7 @@ impl<'a> Lowering<'a> {
             .flat_map(|position| {
                 one.iter().map(move |part| CompositePart {
                     offset: position * field + part.offset,
-                    ..part.clone()
+                    ..*part
                 })
             })
             .collect()
@@ -967,29 +739,9 @@ impl<'a> Lowering<'a> {
                 LayoutKind::Scalar { owner, .. } => (*owner, leaf.value),
                 _ => (self.element_owner(&leaf.layout), leaf.bits()),
             };
-            let resolve = (owner.map(|owner| self.free_fns.impl_owner_of(owner)))
+            let neutral = (owner.map(|owner| self.free_fns.impl_owner_of(owner)))
                 .filter(|owner| self.operator_impls("Resolve", *owner).is_some())
-                .and_then(|element| {
-                    let key = self.type_key(element);
-                    let code = self.neutral_code(&key);
-                    let neutral = match leaf.codes {
-                        true => {
-                            let codes = vec![code; leaf.value as usize];
-                            let (plane, companion) = self.logic_encoding(&key)?.packed(&codes);
-                            let mut neutral = vec![0; bits.div_ceil(64) as usize];
-                            copy_bits(&plane, 0, &mut neutral, 0, leaf.value);
-                            let rest = bits - leaf.value;
-                            copy_bits(&companion, 0, &mut neutral, leaf.value, rest);
-                            neutral
-                        }
-                        false => vec![code],
-                    };
-                    Some(PartResolve {
-                        element,
-                        code,
-                        neutral,
-                    })
-                });
+                .map(|owner| self.neutral_code(&self.type_key(owner)));
             let count = match leaf.codes {
                 true => 1,
                 false => leaf.value / bits,
@@ -998,7 +750,7 @@ impl<'a> Lowering<'a> {
                 offset: from + position * bits,
                 bits,
                 vector: leaf.codes.then_some(leaf.value),
-                resolve: resolve.clone(),
+                neutral,
             }));
         }
     }
@@ -1011,7 +763,7 @@ impl<'a> Lowering<'a> {
         };
         let mut parts = Vec::new();
         self.push_parts(element, 0, &mut parts);
-        parts.iter().any(|part| part.resolve.is_some())
+        parts.iter().any(|part| part.neutral.is_some())
     }
 
     /// The elements of `signal`, an array of vectors or structs, that more
@@ -1025,7 +777,7 @@ impl<'a> Lowering<'a> {
         let writers = (writers.iter())
             .filter_map(|(&ctx, written)| {
                 let mut bits = Vec::new();
-                for part in parts.iter().filter(|part| part.resolve.is_none()) {
+                for part in parts.iter().filter(|part| part.neutral.is_none()) {
                     for &(high, low) in written {
                         let (high, low) =
                             (high.min(part.offset + part.bits - 1), low.max(part.offset));
@@ -1040,58 +792,54 @@ impl<'a> Lowering<'a> {
         self.contested_elements(signal, &writers)
     }
 
-    /// A signal like `signal` for the procedural item `index` to write
-    /// instead, and a driver of `signal` reading it in a context of its own.
+    /// A signal like `signal` for the item `index` to write instead: what it
+    /// drives of it.
     fn contribution_signal(&mut self, signal: SignalId, index: usize, n: usize) -> SignalId {
         let id = SignalId(self.out.signals.len() as u32);
         let mut contribution = self.out.signals[signal.0 as usize].clone();
-        let path = std::mem::take(&mut contribution.path);
-        contribution.path = format!("{path}$driver{n}");
-        if let Some(layout) = self.out.source_layouts.get(&path).cloned() {
-            (self.out.source_layouts).insert(contribution.path.clone(), layout);
-        }
+        contribution.path = format!("{}$driver{n}", contribution.path);
         self.out.signals.push(contribution);
-        if let Some(ty) = self.sig_type.get(&signal.0).cloned() {
-            self.sig_type.insert(id.0, ty);
-        }
-        if let Some(element) = self.out.array_element_enums.get(&signal.0).cloned() {
-            self.out.array_element_enums.insert(id.0, element);
-        }
+        self.type_like(id, signal);
         if let Some(&companion) = self.out.meta_of.get(&signal.0) {
             let init = self.out.signals[companion as usize].init.clone();
             self.ensure_meta_companion(id, init);
         }
-        self.procedural_driven.insert(id.0);
-        let item = &self.out.procedural_items[index];
-        let (span, owner, label) = (item.span, item.path.clone(), item.label.clone());
-        let part = (item.parts.iter())
-            .find(|(written, _)| *written == signal)
-            .map(|(_, bits)| bits.clone())
-            .unwrap_or_default();
-        self.last_ctx += 1;
-        let ctx = self.last_ctx;
-        self.hardware.context_paths.insert(ctx, owner);
-        self.ctx_span.insert(ctx, span);
-        if let Some(label) = label {
-            self.out.process_labels.insert(ctx, label);
-        }
-        let expr = (self.source_values.borrow_mut()).signal(id, ProcessSignalState::Current, span);
-        self.standin_contexts.insert(ctx);
-        self.hardware.drivers.push(Driver {
-            span: Some(span),
-            target: signal,
-            cond: None,
-            expr,
-            ctx,
-            part,
-        });
-        self.out.procedural_items[index]
-            .contributions
-            .push((signal, id));
+        (self.out.procedural_items[index].contributions).push((signal, id));
         id
     }
 
-    fn report_no_resolve(&mut self, ty: &str, path: &str, span: crate::diag::Span) {
+    /// Give the added signal `id` the type of `like`, which decides how its
+    /// drivers resolve and how it is laid out.
+    pub(super) fn type_like(&mut self, id: SignalId, like: SignalId) {
+        let (path, from) = (
+            self.out.signals[id.0 as usize].path.clone(),
+            &self.out.signals[like.0 as usize].path,
+        );
+        if let Some(layout) = self.out.source_layouts.get(from).cloned() {
+            self.out.source_layouts.entry(path).or_insert(layout);
+        }
+        if let Some(ty) = self.sig_type.get(&like.0).copied() {
+            self.sig_type.insert(id.0, ty);
+        }
+        if let Some(element) = self.out.array_element_enums.get(&like.0).cloned() {
+            self.out.array_element_enums.insert(id.0, element);
+        }
+        if let Some(elements) = self.code_elements.get(&like.0).copied() {
+            self.code_elements.insert(id.0, elements);
+        }
+        if let Some(elements) = self.composite_elements.get(&like.0).cloned() {
+            self.composite_elements.insert(id.0, elements);
+        }
+    }
+
+    /// Report a signal whose type has a `Resolve` that no process can fold.
+    pub(super) fn report_no_resolve(&mut self, signal: SignalId) {
+        let owner = (self.element_resolve(signal.0))
+            .or_else(|| self.code_resolve(signal.0))
+            .or_else(|| self.sig_type.get(&signal.0).copied());
+        let ty = owner.map(|owner| self.type_key(owner)).unwrap_or_default();
+        let declared = &self.out.signals[signal.0 as usize];
+        let (path, span) = (declared.path.clone(), declared.declaration_span);
         self.sink.emit(
             crate::diag::Diagnostic::error(format!(
                 "could not inline `impl Resolve for {ty}` folding `{path}`"
@@ -1108,514 +856,6 @@ impl<'a> Lowering<'a> {
             .and_then(LogicEncoding::high_impedance_value)
             .or_else(|| self.out.new_defaults.get(ty).copied())
             .unwrap_or(0)
-    }
-
-    /// Two drivers of `ty` resolved: through a compact source-derived table for
-    /// a logic enum, or through the inlined impl for any other type.
-    fn resolve_pair(
-        &self,
-        ty: ImplOwner,
-        left: Expr,
-        right: Expr,
-        span: crate::diag::Span,
-        layout: Option<&SourceLayout>,
-    ) -> Option<Expr> {
-        let table = self
-            .logic_encoding(&self.type_key(ty))
-            .and_then(|encoding| encoding.binary_ops.get("resolve"));
-        match table {
-            Some(table) => {
-                let mut arena = self.source_values.borrow_mut();
-                Some(arena.binary_table(&left, &right, table, span))
-            }
-            None => self.inline_resolve(ty, left, right, span, layout),
-        }
-    }
-
-    /// The value of an array of codes that several contexts drive. Each element
-    /// resolves among the contexts that write it, as a signal of its own does:
-    /// one that a single context writes takes what it writes.
-    fn resolve_code_contexts(
-        &self,
-        signal: SignalId,
-        contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
-        element: ImplOwner,
-    ) -> Option<Expr> {
-        let span = self.out.signals[signal.0 as usize].declaration_span;
-        let field = self.signal_field(signal);
-        let count = self.out.signals[signal.0 as usize].width / field;
-        let drivers = |indices: &[usize]| -> Vec<&Driver> {
-            (indices.iter())
-                .map(|&index| &self.hardware.drivers[index])
-                .collect()
-        };
-        let writers = |position: u32| -> Vec<u32> {
-            let (hi, lo) = ElementSpan::one(position, field).bits();
-            let writes = |driver: &&Driver| {
-                driver.part.is_empty() || driver.part.iter().any(|&(h, l)| l <= lo && hi <= h)
-            };
-            (contexts.iter())
-                .filter(|(_, indices)| drivers(indices).iter().any(writes))
-                .map(|(&context, _)| context)
-                .collect()
-        };
-        // From the first element to the last, as they are joined: the elements
-        // the same contexts write, together.
-        let mut parts: Vec<(ElementSpan, Vec<u32>)> = Vec::new();
-        for position in (0..count).rev() {
-            let writers = writers(position);
-            match parts.last_mut() {
-                Some((part, same)) if *same == writers && writers.len() < 2 => {
-                    part.right = position;
-                }
-                _ => parts.push((ElementSpan::one(position, field), writers)),
-            }
-        }
-        let neutral = Expr::Const(self.neutral_code(&self.type_key(element)));
-        let layout = self.named_source_layout(element, span);
-        let mut joined: Option<Expr> = None;
-        for (part, writers) in parts {
-            let (hi, lo) = part.bits();
-            let value = match writers.as_slice() {
-                [] | [_] => {
-                    let drivers = writers
-                        .first()
-                        .map_or(Vec::new(), |at| drivers(&contexts[at]));
-                    let whole = (drivers.iter()).fold(self.held(signal), |before, driver| {
-                        self.driven(driver, driver.expr.clone(), &before, span)
-                    });
-                    let mut arena = self.source_values.borrow_mut();
-                    arena.raw_slice(&whole, hi, lo, span)
-                }
-                writers => {
-                    let mut seen = HashMap::new();
-                    let mut resolved = None;
-                    for context in writers {
-                        let contribution = (drivers(&contexts[context]).iter())
-                            .filter(|driver| {
-                                let part = &driver.part;
-                                part.is_empty() || part.iter().any(|&(h, l)| l <= lo && hi <= h)
-                            })
-                            .fold(neutral.clone(), |before, driver| {
-                                let written = self.contribution(
-                                    &driver.expr,
-                                    (hi, lo),
-                                    &[lo],
-                                    &neutral,
-                                    span,
-                                    &mut seen,
-                                );
-                                self.driven(driver, written, &before, span)
-                            });
-                        resolved = Some(match resolved {
-                            None => contribution,
-                            Some(left) => self.resolve_pair(
-                                element,
-                                left,
-                                contribution,
-                                span,
-                                layout.as_ref(),
-                            )?,
-                        });
-                    }
-                    resolved?
-                }
-            };
-            joined = Some(match joined {
-                None => value,
-                Some(higher) => self.join_elements(&higher, &value, part.width(), span),
-            });
-        }
-        joined
-    }
-
-    /// The value of an array of vectors or structs in one signal that several
-    /// contexts drive. Each part of each element resolves among the contexts
-    /// that write it, as a signal of its own does: one that a single context
-    /// writes takes what it writes. The type whose `Resolve` has no hardware
-    /// form otherwise.
-    fn resolve_composite_contexts(
-        &self,
-        signal: SignalId,
-        contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
-    ) -> Result<Expr, ImplOwner> {
-        let span = self.out.signals[signal.0 as usize].declaration_span;
-        let (width, field) = (
-            self.out.signals[signal.0 as usize].width,
-            self.signal_field(signal),
-        );
-        let parts = self.composite_parts(signal);
-        let drivers = |indices: &[usize]| -> Vec<&Driver> {
-            (indices.iter())
-                .map(|&index| &self.hardware.drivers[index])
-                .collect()
-        };
-        let writes = |driver: &Driver, (hi, lo): (u32, u32)| {
-            driver.part.is_empty() || driver.part.iter().any(|&(h, l)| l <= hi && lo <= h)
-        };
-        // From the last part to the first, as they are joined: those the same
-        // single context writes, together. Each has the padding above it.
-        let mut runs: Vec<((u32, u32), &CompositePart, Vec<u32>)> = Vec::new();
-        let mut hi = width - 1;
-        for part in parts.iter().rev() {
-            let bits = (part.offset + part.bits - 1, part.offset);
-            let writers: Vec<u32> = (contexts.iter())
-                .filter(|(_, indices)| drivers(indices).iter().any(|driver| writes(driver, bits)))
-                .map(|(&context, _)| context)
-                .collect();
-            let top = std::mem::replace(&mut hi, part.offset.saturating_sub(1));
-            match runs.last_mut() {
-                Some((run, _, same)) if *same == writers && writers.len() < 2 => run.1 = bits.1,
-                _ => runs.push(((top, bits.1), part, writers)),
-            }
-        }
-        let mut joined: Option<Expr> = None;
-        for ((hi, lo), part, writers) in runs {
-            let value = match (writers.as_slice(), &part.resolve) {
-                (writers @ [_, _, ..], Some(resolve)) => {
-                    let bits = (lo + part.bits - 1, lo);
-                    // Where a write of some of its element starts.
-                    let element = lo / field * field;
-                    let starts: Vec<u32> = (parts.iter())
-                        .map(|part| part.offset)
-                        .filter(|at| (element..element + field).contains(at))
-                        .collect();
-                    let neutral = words_const(resolve.neutral.clone());
-                    let mut seen = HashMap::new();
-                    let driven: Vec<Expr> = (writers.iter())
-                        .map(|context| {
-                            (drivers(&contexts[context]).iter())
-                                .filter(|driver| writes(driver, bits))
-                                .fold(neutral.clone(), |before, driver| {
-                                    let written = self.contribution(
-                                        &driver.expr,
-                                        bits,
-                                        &starts,
-                                        &neutral,
-                                        span,
-                                        &mut seen,
-                                    );
-                                    self.driven(driver, written, &before, span)
-                                })
-                        })
-                        .collect();
-                    let codes = match part.vector {
-                        // Stored with its codes, it is its value plane and then
-                        // its companion: the codes, as they are resolved.
-                        Some(elements) => self
-                            .resolve_planes(&driven, elements, resolve.element, span)
-                            .map(|(_, codes)| codes),
-                        None => {
-                            let layout = self.named_source_layout(resolve.element, span);
-                            let mut driven = driven.into_iter();
-                            let first = driven.next();
-                            driven.fold(first, |left, right| {
-                                self.resolve_pair(
-                                    resolve.element,
-                                    left?,
-                                    right,
-                                    span,
-                                    layout.as_ref(),
-                                )
-                            })
-                        }
-                    };
-                    let codes = codes.ok_or(resolve.element)?;
-                    let mut arena = self.source_values.borrow_mut();
-                    let codes = arena.raw_slice(&codes, part.bits - 1, 0, span);
-                    arena.at_width(&codes, hi - lo + 1, span)
-                }
-                (writers, _) => {
-                    let drivers = (writers.first()).map_or(Vec::new(), |at| drivers(&contexts[at]));
-                    let whole = (drivers.iter()).fold(self.held(signal), |before, driver| {
-                        self.driven(driver, driver.expr.clone(), &before, span)
-                    });
-                    let mut arena = self.source_values.borrow_mut();
-                    arena.raw_slice(&whole, hi, lo, span)
-                }
-            };
-            joined = Some(match joined {
-                None => value,
-                Some(higher) => self.join_elements(&higher, &value, hi - lo + 1, span),
-            });
-        }
-        Ok(joined.unwrap_or_else(|| self.held(signal)))
-    }
-
-    /// `value` where `driver` applies, else `before`.
-    fn driven(&self, driver: &Driver, value: Expr, before: &Expr, span: crate::diag::Span) -> Expr {
-        match &driver.cond {
-            None => value,
-            Some(condition) => {
-                self.source_select(condition, &value, before, driver.span.unwrap_or(span))
-            }
-        }
-    }
-
-    /// The bits `hi..=lo` that a driver's value gives a vector in an element,
-    /// whose parts start at `starts`: `neutral` where the writes it is made of
-    /// leave what the signal held.
-    fn contribution(
-        &self,
-        value: &Expr,
-        (hi, lo): (u32, u32),
-        starts: &[u32],
-        neutral: &Expr,
-        span: crate::diag::Span,
-        seen: &mut HashMap<ProcessValueId, Expr>,
-    ) -> Expr {
-        let Expr::Canonical { value: id, .. } = value else {
-            return (self.source_values.borrow_mut()).raw_slice(value, hi, lo, span);
-        };
-        if let Some(known) = seen.get(id) {
-            return known.clone();
-        }
-        let arena = self.source_values.borrow();
-        let held = arena.holds.contains(id);
-        let fixed = arena.slice_merges.get(id).cloned();
-        let dynamic = arena.dynamic_merges.get(id).cloned();
-        let choice = match &arena.ir.values[id.0 as usize].kind {
-            ProcessValueKind::Select {
-                condition,
-                then_value,
-                else_value,
-            } => Some([*condition, *then_value, *else_value].map(|id| arena.reference(id))),
-            _ => None,
-        };
-        drop(arena);
-        let mut below =
-            |value: &Expr| self.contribution(value, (hi, lo), starts, neutral, span, seen);
-        let part = if held {
-            neutral.clone()
-        } else if let Some(merge) = fixed.filter(|merge| merge.hi < lo || hi < merge.lo) {
-            below(&merge.base)
-        } else if let Some(merge) = dynamic {
-            // It hits where it starts at a part of the element, itself
-            // among them, that holds these bits.
-            let mut part = below(&merge.base);
-            for &start in starts {
-                if lo < start || start + merge.region_width <= hi {
-                    continue;
-                }
-                let at = Expr::Const(u64::from(start));
-                let hit = self.source_binary(BinOp::Eq, &merge.position, &at, span);
-                let written = (self.source_values.borrow_mut()).raw_slice(
-                    &merge.value,
-                    hi - start,
-                    lo - start,
-                    span,
-                );
-                part = self.source_select(&hit, &written, &part, span);
-            }
-            part
-        } else if let Some([condition, then_value, else_value]) = choice {
-            let (then_value, else_value) = (below(&then_value), below(&else_value));
-            self.source_select(&condition, &then_value, &else_value, span)
-        } else {
-            self.source_values
-                .borrow_mut()
-                .raw_slice(value, hi, lo, span)
-        };
-        seen.insert(*id, part.clone());
-        part
-    }
-
-    /// Fold the drivers contributing to one signal through its type's `Resolve`
-    /// impl, per element, rather than as one whole-vector expression.
-    pub(super) fn resolve_vector_contexts(
-        &self,
-        contexts: &std::collections::BTreeMap<u32, Vec<usize>>,
-        width: u32,
-        element: ImplOwner,
-    ) -> Option<(Expr, Expr)> {
-        let encoding = self.logic_encoding(&self.type_key(element))?;
-        let z = encoding.high_impedance_value()?;
-        let span = self.meta_temps.borrow().anchor;
-        let mut contributions = Vec::new();
-        for indices in contexts.values() {
-            let codes = vec![z; width as usize];
-            let mut meta = source_values::ExplicitMeta::of(&codes).meta;
-            for &index in indices {
-                let driver = &self.hardware.drivers[index];
-                let next_meta = {
-                    let mut temps = self.meta_temps.borrow_mut();
-                    let outer = temps.cond.clone();
-                    let outer_guard = temps.guard;
-                    let outer_element = temps.element.replace(self.type_key(element));
-                    self.set_meta_guard(&mut temps, driver.cond.clone());
-                    let metadata = self.codes(&driver.expr, width, &mut temps);
-                    temps.cond = outer;
-                    temps.guard = outer_guard;
-                    temps.element = outer_element;
-                    metadata
-                };
-                meta = match &driver.cond {
-                    None => next_meta,
-                    Some(condition) => {
-                        let span = driver.span.unwrap_or(span);
-                        self.source_select(condition, &next_meta, &meta, span)
-                    }
-                };
-            }
-            contributions.push(meta);
-        }
-
-        self.resolve_planes(&contributions, width, element, span)
-    }
-
-    /// The value and companion planes of a vector of `width` elements of
-    /// `element` that `contributions`, each the codes one context drives,
-    /// resolve to.
-    pub(super) fn resolve_planes(
-        &self,
-        contributions: &[Expr],
-        width: u32,
-        element: ImplOwner,
-        span: crate::diag::Span,
-    ) -> Option<(Expr, Expr)> {
-        let encoding = self.enum_encoding(element.0)?;
-        let table = encoding.binary_ops.get("resolve");
-        if let Some(resolved) =
-            table.and_then(|table| self.resolve_groups(contributions, width, encoding, table, span))
-        {
-            return Some(resolved);
-        }
-        // One element at a time: through the impl where there is no table,
-        // one lookup per element where the table fits no plan.
-        let mut value = Expr::Const(0);
-        let mut meta = Expr::Const(0);
-        // Resolve one element all the way across the contexts before packing
-        // it back into the two vector planes. Repacking after every pair and
-        // slicing that expression apart for the next context duplicated the
-        // whole accumulated vector once per element and grew exponentially.
-        for index in 0..width {
-            let mut incoming = contributions.iter();
-            let first = incoming.next()?;
-            let mut result =
-                (self.source_values.borrow_mut()).code_element(first, (width, index), span);
-            for codes in incoming {
-                let right =
-                    (self.source_values.borrow_mut()).code_element(codes, (width, index), span);
-                result = match table {
-                    Some(table) => self
-                        .source_values
-                        .borrow_mut()
-                        .binary_table(&result, &right, table, span),
-                    None => self.inline_resolve(element, result, right, span, None)?,
-                };
-            }
-            let arena = &mut *self.source_values.borrow_mut();
-            let value_bit = arena.value_bit(&result, encoding, span);
-            let shifted = arena.binary(BinOp::Shl, &value_bit, &Expr::Const(index as u64), span);
-            value = arena.binary(BinOp::Or, &value, &shifted, span);
-            let placed = arena.companion_place(&result, CODE_GROUPS, 1, width, index, span);
-            meta = arena.binary(BinOp::Or, &meta, &placed, span);
-        }
-        Some((value, meta))
-    }
-
-    /// What `contributions`, each the codes of `width` elements one context
-    /// drives, resolve to through `table`, as one truth table over the groups
-    /// of their codes: every element at once, one context after another.
-    /// `None` when the encoding fits no plan.
-    fn resolve_groups(
-        &self,
-        contributions: &[Expr],
-        width: u32,
-        encoding: &LogicEncoding,
-        table: &HashMap<(u64, u64), u64>,
-        span: crate::diag::Span,
-    ) -> Option<(Expr, Expr)> {
-        let input = |codes: &Expr| ElementInput(codes.clone());
-        let whole = |codes: &Expr| Elementwise::input(input(codes), every_code(encoding));
-        let mut contributions = contributions.iter();
-        let mut codes = contributions.next()?.clone();
-        // What the contexts so far resolve to: a further one reads it as the
-        // codes it can hold.
-        let mut resolved = whole(&codes);
-        let arena = &mut *self.source_values.borrow_mut();
-        for next in contributions {
-            let both = [&resolved, &whole(next)];
-            let expression = Elementwise::binary(table, both, [&codes, next].map(input), encoding);
-            let inputs: Vec<(Expr, Expr)> = (expression.inputs())
-                .map(|input| arena.stored_of(&input.0, width, span))
-                .collect();
-            codes = arena.elementwise_planes(&expression, &inputs, width, encoding, span)?;
-            resolved = expression;
-        }
-        let (plane, meta) = arena.stored_of(&codes, width, span);
-        let value = arena.number_plane(&plane, &meta, width, encoding, span);
-        Some((value, codes))
-    }
-
-    /// Inline `impl Resolve for <ty>` over two already-lowered expressions.
-    pub(super) fn inline_resolve(
-        &self,
-        ty: ImplOwner,
-        a: Expr,
-        b: Expr,
-        span: crate::diag::Span,
-        layout: Option<&SourceLayout>,
-    ) -> Option<Expr> {
-        let fns = self.operator_impls("Resolve", ty)?;
-        let (f, _, _) = fns.first()?;
-        f.body.as_ref()?;
-        let mut env: HashMap<String, Val> = HashMap::new();
-        env.insert("self".to_string(), Val::Scalar(a));
-        if let Some(p) = f.params.iter().find(|p| !p.is_self) {
-            if let Some(n) = &p.name {
-                env.insert(n.text.clone(), Val::Scalar(b));
-            }
-        }
-        let layout = layout
-            .cloned()
-            .or_else(|| self.named_source_layout(ty, span));
-        let parameters: HashMap<String, SourceLayout> = env
-            .keys()
-            .filter_map(|name| Some((name.clone(), layout.clone()?)))
-            .collect();
-        let width = layout.as_ref().and_then(SourceLayout::packed_width);
-        let mut saved_types = Vec::new();
-        let mut saved_widths = Vec::new();
-        for name in env.keys() {
-            saved_types.push((
-                name.clone(),
-                self.param_types.borrow_mut().insert(name.clone(), ty),
-            ));
-            if let Some(w) = width.filter(|&w| w > 0) {
-                saved_widths.push((
-                    name.clone(),
-                    self.param_widths.borrow_mut().insert(name.clone(), w),
-                ));
-            }
-        }
-        let inspection = super::source_bindings::SourceCallInspection {
-            result: self.source_function_return_layout(f, &parameters),
-            parameters: parameters.clone(),
-        };
-        let _shapes = self.source_shape_scope(
-            parameters,
-            f.ret
-                .as_ref()
-                .map(|ty| self.source_layout(ty, &self.cur_env)),
-        );
-        let out = self.inline_source_function(f, span, &mut env, Some(&inspection));
-        for (name, prev) in saved_types.into_iter().rev() {
-            match prev {
-                Some(v) => self.param_types.borrow_mut().insert(name, v),
-                None => self.param_types.borrow_mut().remove(&name),
-            };
-        }
-        for (name, prev) in saved_widths.into_iter().rev() {
-            match prev {
-                Some(w) => self.param_widths.borrow_mut().insert(name, w),
-                None => self.param_widths.borrow_mut().remove(&name),
-            };
-        }
-        match out? {
-            Val::Scalar(e) => Some(e),
-            _ => None,
-        }
     }
 }
 

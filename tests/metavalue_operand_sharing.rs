@@ -12,7 +12,7 @@
 //! helper does not load.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
-use siox::ir::{Design, Expr, ProcessValueKind};
+use siox::ir::{Design, ProcessValueKind};
 
 fn lower_nested(width: usize) -> Design {
     let pad = "0".repeat(width - 8);
@@ -71,8 +71,8 @@ fn nested_metavalue_operands_are_shared_not_duplicated() {
     );
 }
 
-/// Several drivers of an array of `Logic` fold element by element through
-/// std's `Resolve` table, which stays a lookup; a bitwise expression's
+/// Several drivers of a `Logic` fold through std's `Resolve` table, which
+/// stays a lookup that every such signal shares; a bitwise expression's
 /// tables, and a vector's `Resolve` over its groups, become gates and leave
 /// none.
 #[test]
@@ -80,8 +80,8 @@ fn std_logic_tables_finish_as_interned_lookups() {
     assert!(lower_nested(8).lookup_tables.is_empty());
     assert!(lower_resolved(8).lookup_tables.is_empty());
     let source = "module m;\n\
-                  entity E { a: [Logic; 4] in, b: [Logic; 4] in, y: [Logic; 4] out }\n\
-                  impl E { y = a; y = b; }\n";
+                  entity E { a: Logic in, b: Logic in, y: Logic out, z: Logic out }\n\
+                  impl E { y = a; y = b; z = b; z = a; }\n";
     let compilation =
         Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
             SourceInput::memory("/virtual/resolved_array.siox", source),
@@ -93,22 +93,16 @@ fn std_logic_tables_finish_as_interned_lookups() {
         compilation.render_diagnostics()
     );
     let design = compilation.design.expect("digital IR");
-    assert!(
-        !design.lookup_tables.is_empty(),
-        "std-derived logic tables were not interned in the finished design"
+    assert_eq!(
+        design.lookup_tables.len(),
+        1,
+        "two signals of one type share the table they resolve through"
     );
 
     let ir = design.to_ir_string();
     assert!(
         ir.lines().any(|line| line.starts_with("lookup#")),
         "the normalized IR did not define its shared lookup tables:\n{ir}"
-    );
-    assert!(
-        design
-            .drivers
-            .iter()
-            .all(|driver| matches!(driver.expr, Expr::Canonical { .. })),
-        "derived writes must retain canonical value IDs"
     );
     assert!(
         design

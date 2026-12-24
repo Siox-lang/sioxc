@@ -525,3 +525,57 @@ fn what_a_called_function_writes_reaches_its_arguments() {
     assert_eq!(run("written_called", Calls::Called, false), debug);
     assert_eq!(run("written_in_place", Calls::InPlace, false), debug);
 }
+
+/// A connection that is a call has its value in the update of what it reads,
+/// also when the function loops, recurses or fails: the commit runs it, not a
+/// process.
+#[test]
+fn a_connection_calls_a_function_with_loops() {
+    let source = r#"module calls;
+use std::bits::unsigned;
+fn ones(v: unsigned<2>) -> integer { let n: integer = 0; for i in 0..1 { if v[i] == '1' { n = n + 1; } } return n; }
+fn deep(n: integer) -> integer { let t: integer = 0; for i in 1..2 { if n != 0 { t = t + deep(n - 1); } } return t + 1; }
+fn check(n: integer) -> integer { let t: integer = 0; for i in 1..4 { t = t + n; assert!(t < 9, "t is large"); } return t; }
+entity Part { a: integer in, y: integer out }
+impl Part { y = a * 2; }
+#[test] entity Values {}
+impl Values {
+    let b: unsigned<8> = 0; let n: integer = 3; let y: integer; let z: integer;
+    let p: Part = { .a = ones(b[1..0]), .y = y };
+    let q: Part = { .a = deep(n), .y = z };
+    process { b = 7; await 1ns; print!("{} {}", y, z); b = 12; n = 5; await 1ns; print!("{} {}", y, z); }
+}
+#[test] entity Fails {}
+impl Fails {
+    let n: integer = 2; let y: integer; let p: Part = { .a = check(n), .y = y };
+    process { await 1ns; print!("y {}", y); n = 3; await 1ns; print!("not reached"); }
+}
+#[test] entity Endless {}
+impl Endless {
+    let n: integer = 1; let y: integer; let p: Part = { .a = deep(n), .y = y };
+    process { await 1ns; print!("y {}", y); n = -1; await 1ns; print!("not reached"); }
+}
+"#;
+    for (name, calls, debug) in [
+        ("wire_chosen", Calls::Chosen, false),
+        ("wire_called", Calls::Called, false),
+        ("wire_in_place", Calls::InPlace, false),
+        ("wire_debug", Calls::Chosen, true),
+    ] {
+        let (binary, _) = compile_source(name, source, Emit::TestExecutable, calls, debug);
+        let output = Command::new(&binary).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr);
+        for part in [
+            "4 30\n0 126\n",
+            "y 16\n",
+            "t is large\n",
+            "y 6\n",
+            "too deep",
+            "1 passed; 2 failed",
+        ] {
+            assert!(text.contains(part), "{name}: {part:?} in {text}");
+        }
+        assert!(!text.contains("not reached"), "{name}: {text}");
+    }
+}

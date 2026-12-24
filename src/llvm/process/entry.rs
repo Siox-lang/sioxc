@@ -359,8 +359,6 @@ pub(super) fn process_entry<'ctx>(
             cache.deferred = Some(Deferred::new(effect_values));
         }
         cache.planes = Some(planes);
-        // Hardware lowering writes each plane of a vector out in the IR.
-        cache.plain_planes = !matches!(process.region, siox::ir::ProcessRegion::Procedural);
         cache.debug = debug;
         cache.debug_root = Some(process.root.0);
         if !dominators.is_empty() {
@@ -605,11 +603,10 @@ pub(super) fn process_entry<'ctx>(
                         } else {
                             width
                         };
-                        // A procedural write of a signal with a companion
+                        // A write of a signal with a companion
                         // keeps the lowest bit of each code in the value, as
                         // a place's write does: an `X` there is not a `1`.
-                        let coded = design.meta_of.contains_key(&signal.0)
-                            && matches!(process.region, siox::ir::ProcessRegion::Procedural);
+                        let coded = design.meta_of.contains_key(&signal.0);
                         // So is an aggregate: a struct is laid out by its
                         // declaration.
                         let aggregate =
@@ -663,7 +660,6 @@ pub(super) fn process_entry<'ctx>(
                             module,
                             &builder,
                             design,
-                            process.id,
                             signal,
                             *target,
                             assigned,
@@ -708,7 +704,6 @@ pub(super) fn process_entry<'ctx>(
                                 module,
                                 &builder,
                                 design,
-                                process.id,
                                 *signal,
                                 *target,
                                 assigned,
@@ -721,7 +716,6 @@ pub(super) fn process_entry<'ctx>(
                                 module,
                                 &builder,
                                 design,
-                                process.id,
                                 signals,
                                 *target,
                                 assigned,

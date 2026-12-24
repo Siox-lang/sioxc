@@ -19,7 +19,6 @@ mod merge;
 use super::process::{
     arithmetic_can_fail, body_ignores_parameter_metadata, failing_call, meta_free_process_values,
 };
-use crate::ir::derive::SchedulerError;
 use crate::ir::process::{
     for_each_process_value_dependency, process_instruction_values, process_terminator_values,
     remap_process_value_bindings, remap_process_value_dependencies, remap_process_values,
@@ -33,11 +32,7 @@ use siox::ir::{
 /// keep only the values that are then read. A debugger steps into a function
 /// as it is written and shows what it was given, so with `debug` a function
 /// of some size is called however often it is, and what is only shown is kept.
-pub(crate) fn choose_calls(
-    design: &mut Design,
-    calls: Calls,
-    debug: bool,
-) -> Result<(), SchedulerError> {
+pub(crate) fn choose_calls(design: &mut Design, calls: Calls, debug: bool) {
     bodies::choose_bodies(design, calls);
     // A debugger shows each copy with the names and types of its call.
     if !debug {
@@ -88,8 +83,6 @@ pub(crate) fn choose_calls(
     let read = read(ir, &made, debug);
     keep(design, read, &made, &recursive);
     mark_failing(design);
-    // The scheduler's view names values by number.
-    crate::ir::derive_scheduler_forms(design)
 }
 
 /// Leave in `made` the calls of the functions that are less code called.

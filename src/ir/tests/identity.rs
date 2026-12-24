@@ -135,20 +135,6 @@ fn renamed_trait_hook_keeps_its_operator_without_granting_it_to_a_namesake() {
     }
 }
 
-/// These historical fixtures inspect small normalized expression bodies;
-/// production compiler products and dedicated projection tests retain IDs.
-fn lower(
-    modules: &[Module],
-    resolved: &Resolved,
-    typed: &crate::types::Typed,
-    hierarchy: &Hierarchy,
-    sink: &mut DiagnosticSink,
-) -> Design {
-    let mut design = crate::ir::lower(modules, resolved, typed, hierarchy, sink);
-    expand_fixture_expressions(&mut design);
-    design
-}
-
 #[test]
 /// Entities with the same leaf name in different modules lower their own
 /// resolved bodies rather than one shadowing the other.

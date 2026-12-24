@@ -378,10 +378,16 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
         );
     }
     let (input, output) = (find("dut.a"), find("dut.y"));
-    let drivers = (design.drivers.iter())
-        .filter(|driver| driver.target.0 as usize == output)
+    let resolutions = (design.procedural_items.iter())
+        .filter(|item| match &item.body {
+            siox::ir::ItemBody::Resolution(resolution) => resolution.signal.0 as usize == output,
+            _ => false,
+        })
         .count();
-    assert_eq!(drivers, 1, "one resolution of the contributions expected");
+    assert_eq!(
+        resolutions, 1,
+        "one resolution of the contributions expected"
+    );
     let values = &design.process_ir.values;
     let writes = |process: &siox::ir::ProcessCfg, signal: siox::ir::SignalId| {
         (process.blocks.iter())
@@ -399,12 +405,6 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
     while let Some(signal) = pending.pop() {
         if !seen.insert(signal) {
             continue;
-        }
-        for driver in (design.drivers.iter()).filter(|driver| driver.target == signal) {
-            let siox::ir::Expr::Canonical { reads, .. } = &driver.expr else {
-                panic!("derived driver must retain canonical reads");
-            };
-            pending.extend(reads.iter().copied());
         }
         for process in (design.process_ir.processes.iter()).filter(|p| writes(p, signal)) {
             if let siox::ir::ProcessActivation::Reactive { sensitivity } = &process.activation {

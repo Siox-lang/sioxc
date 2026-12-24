@@ -241,7 +241,6 @@ pub(super) fn stage_signal_codes<'ctx>(
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
-    owner: ProcessId,
     signal: SignalId,
     target: ProcessValueId,
     assigned: ProcessValueId,
@@ -257,7 +256,6 @@ pub(super) fn stage_signal_codes<'ctx>(
         module,
         builder,
         design,
-        Some(owner),
         StaticPlaceRoot::Signal(signal),
         target,
         assigned,
@@ -272,8 +270,7 @@ pub(super) fn stage_signal_codes<'ctx>(
 }
 
 /// Stage the codes of `assigned`, written whole to the aggregate `signals`
-/// with `target` by the procedural process `owner`, into each leaf's
-/// companion: the leaf's elements of the codes of the whole, which are where
+/// with `target`, into each leaf's companion: the leaf's elements of the codes of the whole, which are where
 /// its bits are in the value.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage_group_codes<'ctx>(
@@ -281,19 +278,15 @@ pub(super) fn stage_group_codes<'ctx>(
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
-    owner: ProcessId,
     signals: &[SignalId],
     target: ProcessValueId,
     assigned: ProcessValueId,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<()> {
-    let procedural = (design.process_ir.processes.get(owner.0 as usize))
-        .is_some_and(|process| matches!(process.region, siox::ir::ProcessRegion::Procedural));
-    if !procedural
-        || !signals
-            .iter()
-            .any(|signal| design.meta_of.contains_key(&signal.0))
+    if !signals
+        .iter()
+        .any(|signal| design.meta_of.contains_key(&signal.0))
     {
         return Some(());
     }
@@ -926,7 +919,6 @@ pub(super) fn emit_place_assignment<'ctx>(
             module,
             builder,
             design,
-            Some(owner),
             place.root,
             target,
             assigned,
@@ -992,7 +984,6 @@ pub(super) fn emit_place_assignment<'ctx>(
         module,
         builder,
         design,
-        Some(owner),
         place.root,
         target,
         assigned,
@@ -1076,7 +1067,6 @@ pub(super) fn emit_schedule_call<'ctx>(
                 module,
                 builder,
                 design,
-                None,
                 place.root,
                 target,
                 value,

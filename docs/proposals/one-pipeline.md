@@ -137,7 +137,8 @@ debugger suites green.
 3. **The default.** The switch flips. The evaluator stays for one release, for
    comparison.
 4. **Removal.** The evaluator's hardware paths go, and with them the
-   fallbacks between the two lowerings.
+   fallbacks between the two lowerings. Done: `05a68312` is the last commit
+   that has its code, `6f96a75b` the last where it runs.
 
 ## Risks
 

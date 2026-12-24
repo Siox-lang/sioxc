@@ -1658,3 +1658,58 @@ array, or a place another argument reads too, and a recursion that writes.
 A procedure without a result, called as a statement, runs its body too
 (`run_procedure_body`). Bodies are found by layouts without their spans
 (`shape`): each `let` writes its type anew.
+
+## 2026-12-24 - Bob (wiring): connections and resolution are processes from the start
+
+Lowering made a list of `Driver`s for whole-signal connections and resolved
+signals, and `ir/derive.rs` turned it into processes. Nothing else came from
+it: `event_blocks` was never filled. `source_processes/wiring.rs` now builds
+those processes itself, from `ItemBody::Copy` and `ItemBody::Resolution`, and
+the lints read `ItemFacts`, which every item has. Gone are `Design::drivers`,
+`event_blocks`, `processes()`, `ir/derive.rs`, `element_loops` and
+`element_order`. A vector resolves in one step on its planes
+(`ProcessBinaryOp::Resolve`), a scalar through a table, a type's own `Resolve`
+by its body.
+
+The evaluator (the expression side of `Lowering`: `calls.rs`,
+`expressions.rs`, `values.rs`, `writes.rs`, `source_operators.rs`,
+`source_array_ops.rs`, `source_values/reconstruct.rs` and more) has no caller
+after this. It goes in the next commit. For the RTL conversion
+(`docs/proposals/one-pipeline.md`): `6f96a75b` is the last commit where it
+runs, driver list included; this one, "Build connections and resolved signals
+as processes", is the last that still has its code.
+
+## 2026-12-24 - Bob (wiring): the evaluator is gone
+
+Only a removal: code that nothing called since `05a68312`, the tests that had
+only that code as their subject, and the `Lowering` tables that were filled and
+never read. `05a68312` is the last commit that has the code, `6f96a75b` the
+last where it runs; the RTL conversion can take it from there.
+
+## 2026-12-24 - Bob (wiring): connections take no delta cycle
+
+A port connected to a part of a signal or a conversion of it (`.a = b[3..0]`,
+`.a = signed<8>(b)`) got its value a delta after the signal, so a clock
+through `.clk = ck[3]` came later than the data it samples. VHDL has a port
+association in the update of the signal itself (NVC: `SOURCE_PORT` in
+`rt/model.c`). `sx_process_commit` now runs those processes, whole connections
+that are not shared and resolutions (`ProcessRegion::Wiring`) after it
+published the signals, each after those that write what it reads
+(`ir/wiring.rs` for the order, `llvm/emit/wiring.rs` for the code). The wires
+to run come from the commit's list of changes. `sx_settle` does the same.
+
+An expression, `.a = b + 1`, is a process and keeps its delta, as in VHDL. A
+loop of wiring runs as processes do, so the delta limit catches it. The new
+activation code 4, "run by the commit", raises the process ABI (24).
+
+All wires share one piece of code; what differs between them is in tables
+(`sx.wiring.*`). A new thing the commit must know of a wire goes there.
+
+## 2026-12-24 - Bob (function calls): merged with the wiring
+
+A connection that is one call (`.a = f(b)`) is wiring, so the commit runs it,
+outside any process. That is no matter for a called body, but the frame stack
+(recursion that waits, drives or writes, and all of it with `-g`) belonged to
+the current process and refused: wires now have the last stack together, since
+none waits with a frame in use. The scheduler's view, which `choose_calls`
+derived again, is gone, so it returns nothing.

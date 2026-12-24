@@ -79,7 +79,7 @@ fn a_design_compiles_to_identical_output_every_time() {
     assert!(first.contains("mvx"), "{first}");
     assert!(first.contains("inner.o.lo"), "{first}");
     assert!(first.contains("never read"), "{first}");
-    assert!(first.contains("driver T.d.bus.req = %v"), "{first}");
+    assert!(first.contains("[T::<hardware:T.d.bus.req>]"), "{first}");
     assert!(first.contains("[T::<hardware:T.tb_pick.o.lo>]"), "{first}");
     assert!(first.contains("Number(Integer([3]))"), "{first}");
     for run in 1..20 {

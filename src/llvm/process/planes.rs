@@ -248,14 +248,18 @@ fn elementwise(
         }
         ProcessValueKind::Binary {
             operation:
-                operation @ (ProcessBinaryOp::And | ProcessBinaryOp::Or | ProcessBinaryOp::Xor),
+                operation @ (ProcessBinaryOp::And
+                | ProcessBinaryOp::Or
+                | ProcessBinaryOp::Xor
+                | ProcessBinaryOp::Resolve),
             left,
             right,
         } => {
             let table = encoding.binary_ops.get(match operation {
                 ProcessBinaryOp::And => "and",
                 ProcessBinaryOp::Or => "or",
-                _ => "xor",
+                ProcessBinaryOp::Xor => "xor",
+                _ => "resolve",
             })?;
             // Each in its own layout, zero-extended to the result's: a
             // narrower one reads as leading '0's (#322).
