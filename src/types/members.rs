@@ -342,6 +342,9 @@ impl<'a> Checker<'a> {
             for (argument, parameter) in args.iter().zip(method.parameters()) {
                 if let Some(ty) = &parameter.ty {
                     let wanted = self.ast_ty_for_method(ty, &recv, method);
+                    if wanted != Ty::Error {
+                        self.type_literals(&wanted, argument, LiteralSite::Typed, sym);
+                    }
                     if !self.site_assignable(&wanted, argument, sym) {
                         self.error(
                             codes::TYPE_MISMATCH,
@@ -427,6 +430,7 @@ impl<'a> Checker<'a> {
             if !vec_method {
                 match (field.text.as_str(), args) {
                     ("push", [value]) => {
+                        self.type_literals(elem, value, LiteralSite::Typed, sym);
                         if !self.assignable(elem, value, sym) {
                             self.error(
                                 codes::TYPE_MISMATCH,
@@ -925,6 +929,9 @@ impl<'a> Checker<'a> {
                 continue;
             };
             let expected = self.ast_ty_for_method(declared, owner_ty, method);
+            if expected != Ty::Error {
+                self.type_literals(&expected, argument, LiteralSite::Typed, sym);
+            }
             if self.check_struct_literal_for_ty(&expected, argument, sym)
                 || matches!(expected, Ty::Error)
                 || self.assignable(&expected, argument, sym)

@@ -125,6 +125,7 @@ impl<'a> Checker<'a> {
             slice_constants: HashMap::new(),
             packed_slices: HashSet::new(),
             literal_elements: Default::default(),
+            oversized_literals: HashMap::new(),
             conflicting_attr_reads: HashSet::new(),
             conflicting_expr_types: HashSet::new(),
             promotions: HashMap::new(),

@@ -186,13 +186,17 @@ impl<'a> Checker<'a> {
         let found = self
             .index_contracts(&base_ty, "index_assign")
             .iter()
-            .any(|implementation| {
+            .find_map(|implementation| {
                 let expected_index = self.index_contract_type(implementation, &base_ty, 0);
                 let expected_value = self.index_contract_type(implementation, &base_ty, 1);
-                self.assignable(&expected_index, index, sym)
-                    && self.assignable(&expected_value, value, sym)
+                (self.assignable(&expected_index, index, sym)
+                    && self.assignable(&expected_value, value, sym))
+                .then_some((expected_index, expected_value))
             });
-        if !found {
+        if let Some((expected_index, expected_value)) = found {
+            self.type_literals(&expected_index, index, LiteralSite::Typed, sym);
+            self.type_literals(&expected_value, value, LiteralSite::Typed, sym);
+        } else {
             self.error(
                 codes::TYPE_MISMATCH,
                 *span,
@@ -276,6 +280,8 @@ impl<'a> Checker<'a> {
             }
             return;
         };
+        // Metadata has an error of its own for a value past its domain.
+        self.type_literals(&Ty::Error, value, LiteralSite::Typed, &HashMap::new());
         if matches!(value, Expr::Path(path)
             if path.is_boolean_literal() && self.resolved.resolved(path.span).is_none())
         {
@@ -444,6 +450,7 @@ impl<'a> Checker<'a> {
         self.check_value_range(t, value);
         self.record_constructor_format(t, value);
         let lhs = self.ast_ty(t);
+        self.type_literals(&lhs, value, LiteralSite::Typed, sym);
         // `read<T>` constructs either one `T`, a fixed array of `T`, or a
         // string. Its dynamic/context-sized result deliberately has no
         // standalone `Ty`, so validate it against the declared destination
@@ -600,6 +607,7 @@ impl<'a> Checker<'a> {
         sym: &HashMap<String, Ty>,
     ) {
         let lhs = self.type_of(target, sym);
+        self.type_literals(&lhs, value, LiteralSite::Typed, sym);
         if self.check_struct_literal_for_ty(&lhs, value, sym) {
             return;
         }
@@ -783,6 +791,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 for argument in &occurrences {
+                    self.type_literals(expected, argument, LiteralSite::Inferred, sym);
                     let actual = self.type_of(argument, sym);
                     let matches = if Self::is_contextual_literal(argument) {
                         self.assignable(expected, argument, sym)
