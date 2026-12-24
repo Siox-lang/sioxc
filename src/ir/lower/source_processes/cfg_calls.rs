@@ -1121,6 +1121,8 @@ pub(super) fn inline_call_once(
     let receiver = match receiver {
         Some(receiver) => {
             let receiver = normalize_value(receiver, true, block, process, context, memo)?;
+            let ty = process_value_type(receiver, context);
+            let receiver = string_receiver(ty, receiver, process, context);
             Some(capture_call_argument(receiver, context, process, *block))
         }
         None => None,

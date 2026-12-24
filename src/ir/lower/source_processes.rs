@@ -15151,6 +15151,8 @@ fn inline_process_call(
     let (function, receiver) = match callee.as_ref() {
         ast::Expr::Field { base, field, .. } => {
             let receiver = value_ref(base, process, context);
+            let ty = context.typed.expr_type(ast::expr_span(base)).cloned();
+            let receiver = string_receiver(ty, receiver, process, context);
             let selected = context
                 .typed
                 .specialized_calls()
@@ -18267,15 +18269,6 @@ fn inline_value_statements(
             ) {
                 return None;
             }
-            // `return "abc";` of a `-> String`.
-            let text = return_type
-                .as_ref()
-                .filter(|ty| is_runtime_string_ty(ty, context))
-                .filter(|_| needs_string(value, process, context));
-            let value = match text {
-                Some(ty) => runtime_array_copy(value, Some(ty), context),
-                None => value,
-            };
             Some((value, span))
         }
         Stmt::Let(declaration) => {
@@ -18310,12 +18303,7 @@ fn inline_value_statements(
             }
             // A runtime-array declaration materializes a handle even if the
             // body expands as values rather than a statement CFG.
-            // Fixed text becomes one where a `String` is declared.
-            let text = declared
-                .as_ref()
-                .is_some_and(|ty| is_runtime_string_ty(ty, context))
-                && needs_string(value, process, context);
-            let value = if text || runtime_array_element(declared.as_ref()).is_some() {
+            let value = if runtime_array_element(declared.as_ref()).is_some() {
                 runtime_array_copy(value, declared.as_ref(), context)
             } else {
                 value
@@ -18367,6 +18355,24 @@ fn inline_value_statements(
     }
 }
 
+/// A method's receiver as the `String` its type `ty` says it is, where a body
+/// returned fixed text for it: `String::from("four").len()`.
+fn string_receiver(
+    ty: Option<crate::types::Ty>,
+    receiver: ProcessValueId,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    match ty {
+        Some(ty)
+            if is_runtime_string_ty(&ty, context) && needs_string(receiver, process, context) =>
+        {
+            runtime_array_copy(receiver, Some(&ty), context)
+        }
+        _ => receiver,
+    }
+}
+
 /// Whether `value` is fixed text, to be made a runtime string where one is
 /// declared. The empty literal is one already: the handle 0.
 fn needs_string(
@@ -18374,10 +18380,11 @@ fn needs_string(
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
 ) -> bool {
-    let empty = matches!(
-        &context.process_ir.values[value.0 as usize].kind,
-        ProcessValueKind::String(text) if text.is_empty()
-    );
+    let mut kind = &context.process_ir.values[value.0 as usize].kind;
+    while let ProcessValueKind::InlineCall { operand, .. } = kind {
+        kind = &context.process_ir.values[operand.0 as usize].kind;
+    }
+    let empty = matches!(kind, ProcessValueKind::String(text) if text.is_empty());
     !empty && !process_value_is_runtime_string(value, process, context)
 }
 
