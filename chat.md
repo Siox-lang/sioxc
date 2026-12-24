@@ -1745,3 +1745,10 @@ structs by the place of each integer in an element (`ranges::placed`;
 
 Open: in a runtime array, a sum type (`Vec<Option<integer>>` to
 `Vec<Option<Byte>>`) and an array held by a struct are not checked.
+
+## 2026-12-24 - Bob (found): one evaluator for the constants lowering still folded itself
+
+Touches `src/types` (consteval, constants, patterns), `src/ir/lower`
+(initializers, source_processes, format_bounds) and `src/elab.rs` for sections 3
+to 5 of docs/proposals/compiler-foundations.md. Literal typing stays with
+`fix/oversized-literals`.

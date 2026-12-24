@@ -531,7 +531,12 @@ impl<'a> Checker<'a> {
                     self.check_delay_context(*span);
                 }
             }
-            Stmt::If(i) => self.check_if(i, dirs, sym, ranged, expected_return),
+            Stmt::If(i) => {
+                if !self.in_testbench.get() && !self.in_fn_body.get() && !self.in_process.get() {
+                    self.check_folds(&i.cond, constants::Use::Condition);
+                }
+                self.check_if(i, dirs, sym, ranged, expected_return)
+            }
             Stmt::Match(m) => {
                 self.check_match_exhaustive(m, sym);
                 self.check_unreachable_arms(&m.arms);
@@ -574,6 +579,10 @@ impl<'a> Checker<'a> {
                     Expr::Range { lo, hi, .. } => {
                         self.check_index_value(lo, sym, "range bound");
                         self.check_index_value(hi, sym, "range bound");
+                        if !self.in_testbench.get() && !self.in_fn_body.get() {
+                            self.check_folds(lo, constants::Use::Loop);
+                            self.check_folds(hi, constants::Use::Loop);
+                        }
                         Ty::Integer
                     }
                     // `check_expr` already reports that a partial range needs

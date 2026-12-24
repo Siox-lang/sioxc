@@ -29,11 +29,6 @@ impl<'a> Lowering<'a> {
         self.resolved.lang("default_logic")
     }
 
-    /// [`Self::char_disc_of`] in the default logic type.
-    pub(super) fn default_logic_disc(&self, ch: char) -> Option<u64> {
-        self.char_disc_of(ch, (self.default_logic()?, None))
-    }
-
     /// A char literal's value in enum `en` — its position in that enum's own
     /// declaration (VHDL `T'pos`), from shared enum facts. Char variants are keyed
     /// with quotes (`'g'`). `None` if `en` has no such variant.
@@ -92,21 +87,6 @@ impl<'a> Lowering<'a> {
         )
     }
 
-    /// The code of the variant an `Enum::Variant` path names.
-    pub(super) fn enum_variant_path(&self, path: &ast::Path) -> Option<u64> {
-        let (owner, variant) = self.free_fns.declarations().enum_variant(path)?;
-        self.code_of(owner, self.free_fns.enum_value(owner, variant)?)
-    }
-
-    /// The logic enum a string literal's characters name: the element of the
-    /// vector it is stored into, as the type checker found it, else std's
-    /// default.
-    fn literal_element(&self, span: crate::diag::Span) -> Option<DefId> {
-        (self.literal_elements.get(&span).copied())
-            .filter(|element| self.encoded_enum_owners.contains(element))
-            .or_else(|| self.default_logic())
-    }
-
     /// A logic string (`"1X0Z"`) of `element` as the words of its value bits
     /// and, where it spells a metavalue, its elements' codes, lowest first.
     pub(super) fn logic_string_words(
@@ -140,34 +120,6 @@ impl<'a> Lowering<'a> {
             metavalue |= encoding.is_some_and(|encoding| !encoding.binary.contains(code));
         }
         (value, metavalue.then_some(codes))
-    }
-
-    /// A bit string (`x"AB"`, `"1X0Z"`) as the words of its value bits, element
-    /// *i* at bit *i*, and, where it spells a metavalue, its elements' codes,
-    /// the lowest first. `None` for any other expression.
-    pub(super) fn bit_string_words(&self, e: &ast::Expr) -> Option<(Vec<u64>, Option<Vec<u64>>)> {
-        let words = |bits: usize| vec![0u64; bits.div_ceil(64).max(1)];
-        match e {
-            ast::Expr::StrLit { text, span } => {
-                Some(self.logic_string_words(text, self.literal_element(*span)))
-            }
-            ast::Expr::BitStrLit { base, digits, .. } => {
-                // `_` is a separator, not a digit: it contributes no bits and
-                // must not shift the ones after it.
-                let digits = crate::syntax::radix_digits(digits);
-                let bits = crate::syntax::bits_per_digit(*base) as usize;
-                let mut value = words(digits.clone().count() * bits);
-                for (index, ch) in digits.rev().enumerate() {
-                    let digit = ch.to_digit(crate::syntax::radix_of(*base)).unwrap_or(0);
-                    for bit in 0..bits {
-                        let pos = index * bits + bit;
-                        value[pos / 64] |= u64::from(digit >> bit & 1) << (pos % 64);
-                    }
-                }
-                Some((value, None))
-            }
-            _ => None,
-        }
     }
 
     /// `value` with a companion of its own.

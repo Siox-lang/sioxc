@@ -156,8 +156,10 @@ impl<'a> Checker<'a> {
     ) {
         match index {
             Expr::Range { lo, hi, .. } => {
-                self.check_index_value(lo, sym, "range bound");
-                self.check_index_value(hi, sym, "range bound");
+                for bound in [lo, hi] {
+                    self.check_index_value(bound, sym, "range bound");
+                    self.check_folds(bound, constants::Use::Slice);
+                }
             }
             Expr::PartialRange { lo, hi, .. } => {
                 if let Some(lo) = lo {

@@ -1134,13 +1134,8 @@ impl<'a> Checker<'a> {
                 text, suffix, span, ..
             } => {
                 // A fraction of an integer suffix is a value only when its
-                // scale makes it whole (`1.5ns` is 1500000 fs); `1.5fs` has
+                // unit makes it whole (`1.5ns` is 1500000 fs); `1.5fs` has
                 // none, and read as 0 in hardware (#612).
-                let whole = suffix_scale(&suffix.text).is_some_and(|scale| {
-                    text.replace('_', "")
-                        .parse::<f64>()
-                        .is_ok_and(|value| (value * scale as f64).fract() == 0.0)
-                });
                 let integer_input = self
                     .suffix_types
                     .get(&suffix.text)
@@ -1149,7 +1144,10 @@ impl<'a> Checker<'a> {
                         _ => None,
                     })
                     .is_some_and(|implementation| self.suffix_requires_integer(implementation));
-                if text.contains('.') && integer_input && !whole {
+                if text.contains('.')
+                    && integer_input
+                    && consteval::evaluate_value(e, &self.constant_environment(), None, 0).is_err()
+                {
                     self.error_with_help(
                         codes::TYPE_MISMATCH,
                         *span,

@@ -1077,17 +1077,6 @@ impl<'a> FunctionIndex<'a> {
             .flatten()
     }
 
-    pub(crate) fn enum_owner_id(&self, path: &ast::Path) -> Option<DefId> {
-        self.resolved
-            .resolved(path.span)
-            .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Enum))
-            .or_else(|| {
-                let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
-                let id = self.resolved.resolved(owner.span)?;
-                (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Enum)).then_some(id)
-            })
-    }
-
     /// Stable table key for a struct declaration.
     pub fn struct_decl_key(&self, name: &ast::Ident) -> String {
         self.resolved

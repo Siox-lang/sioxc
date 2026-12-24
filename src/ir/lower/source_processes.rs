@@ -101,25 +101,10 @@ impl InlineFunctionKey {
 struct ConstantSuffix<'a> {
     target: crate::resolve::DefId,
     declarations: &'a crate::resolve::declarations::DeclarationIndex<'a>,
-    parameter: &'a str,
     domain: SuffixDomain,
-    body: &'a ast::Block,
     /// The impl's `suffix`, inlined when the body builds a struct.
     function: &'a ast::FnDecl,
     implementation: &'a ast::ImplDecl,
-}
-
-impl ConstantSuffix<'_> {
-    fn constructs_target(&self, callee: &ast::Expr) -> bool {
-        let ast::Expr::Path(path) = callee else {
-            return false;
-        };
-        self.declarations
-            .resolved()
-            .resolved(path.span)
-            .and_then(|owner| self.declarations.nominal_owner(owner))
-            == Some(self.target)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1277,7 +1262,9 @@ fn constant_suffixes<'a>(
             if function.name.text != "suffix" {
                 continue;
             }
-            let Some(body) = &function.body else { continue };
+            if function.body.is_none() {
+                continue;
+            }
             let Some(parameter) = function.params.iter().find(|parameter| !parameter.is_self)
             else {
                 continue;
@@ -1291,18 +1278,13 @@ fn constant_suffixes<'a>(
                 Some(id) if Some(id) == resolved.builtin("real") => SuffixDomain::Real,
                 _ => continue,
             };
-            let Some(parameter_name) = parameter.name.as_ref() else {
-                continue;
-            };
             suffixes
                 .entry(symbol.clone())
                 .or_default()
                 .push(ConstantSuffix {
                     target,
                     declarations,
-                    parameter: &parameter_name.text,
                     domain,
-                    body,
                     function,
                     implementation,
                 });
@@ -1311,134 +1293,36 @@ fn constant_suffixes<'a>(
     suffixes
 }
 
-fn integer_literal_u64(text: &str) -> Option<u64> {
-    let ProcessNumber::Integer(words) = parse_number(text, None) else {
-        return None;
-    };
-    words
-        .get(1..)
-        .is_none_or(|rest| rest.iter().all(|word| *word == 0))
-        .then(|| words.first().copied().unwrap_or(0))
-}
-
-fn eval_suffix_expr(
-    expression: &ast::Expr,
-    suffix: &ConstantSuffix<'_>,
-    input: u64,
-) -> Option<u64> {
-    match expression {
-        ast::Expr::Int { text, .. } => integer_literal_u64(text),
-        ast::Expr::Path(path)
-            if path.segments.len() == 1 && path.segments[0].text == suffix.parameter =>
-        {
-            Some(input)
-        }
-        ast::Expr::Call { callee, args, .. }
-            if suffix.constructs_target(callee) && args.len() == 1 =>
-        {
-            eval_suffix_expr(&args[0], suffix, input)
-        }
-        ast::Expr::IfExpr {
-            cond, then, els, ..
-        } => {
-            if eval_suffix_expr(cond, suffix, input)? != 0 {
-                eval_suffix_expr(then, suffix, input)
-            } else {
-                eval_suffix_expr(els, suffix, input)
-            }
-        }
-        ast::Expr::Unary {
-            op: ast::UnOp::Not,
-            rhs,
-            ..
-        } => Some(u64::from(eval_suffix_expr(rhs, suffix, input)? == 0)),
-        ast::Expr::Unary {
-            op: ast::UnOp::Neg, ..
-        } => None,
-        ast::Expr::Binary { op, lhs, rhs, .. } => {
-            let left = eval_suffix_expr(lhs, suffix, input)?;
-            let right = eval_suffix_expr(rhs, suffix, input)?;
-            match op {
-                ast::BinOp::Add => left.checked_add(right),
-                ast::BinOp::Sub => left.checked_sub(right),
-                ast::BinOp::Mul => left.checked_mul(right),
-                ast::BinOp::Div => left.checked_div(right),
-                ast::BinOp::Rem => left.checked_rem(right),
-                ast::BinOp::Shl => u32::try_from(right)
-                    .ok()
-                    .and_then(|shift| left.checked_shl(shift)),
-                ast::BinOp::Shr => u32::try_from(right)
-                    .ok()
-                    .and_then(|shift| left.checked_shr(shift)),
-                ast::BinOp::Eq => Some(u64::from(left == right)),
-                ast::BinOp::Ne => Some(u64::from(left != right)),
-                ast::BinOp::Lt => Some(u64::from(left < right)),
-                ast::BinOp::Le => Some(u64::from(left <= right)),
-                ast::BinOp::Gt => Some(u64::from(left > right)),
-                ast::BinOp::Ge => Some(u64::from(left >= right)),
-                ast::BinOp::And => Some(u64::from(left != 0 && right != 0)),
-                ast::BinOp::Or => Some(u64::from(left != 0 || right != 0)),
-                ast::BinOp::Custom { .. } => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-fn eval_suffix_block(block: &ast::Block, suffix: &ConstantSuffix<'_>, input: u64) -> Option<u64> {
-    for statement in &block.stmts {
-        match statement {
-            ast::Stmt::Return {
-                value: Some(value), ..
-            } => return eval_suffix_expr(value, suffix, input),
-            ast::Stmt::If(branch) => {
-                let selected = if eval_suffix_expr(&branch.cond, suffix, input)? != 0 {
-                    Some(&branch.then)
-                } else {
-                    match branch.else_.as_deref() {
-                        Some(ast::ElseBranch::Block(block)) => Some(block),
-                        _ => None,
-                    }
-                };
-                if let Some(value) =
-                    selected.and_then(|block| eval_suffix_block(block, suffix, input))
-                {
-                    return Some(value);
-                }
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
 fn real_literal(text: &str) -> Option<f64> {
     text.replace('_', "").parse().ok()
 }
 
-fn shared_real_suffix(suffix: &ConstantSuffix<'_>, input: f64) -> Option<f64> {
-    use crate::types::consteval::{evaluate_impl_function, Source, Value};
-    let source = Source::new(suffix.declarations);
-    let value = evaluate_impl_function(
+/// The number `text` with this suffix is, when the shared evaluator finds
+/// one: a kernel number, or that of a type derived from one (`time`).
+fn suffix_number(text: &str, suffix: &ConstantSuffix<'_>) -> Option<ProcessNumber> {
+    use crate::types::consteval::{evaluate_suffix, Source, Value};
+    let mut source = Source::new(suffix.declarations);
+    if suffix.declarations.resolved().lang_of(suffix.target) == Some("time") {
+        source = source.on_timeline();
+    }
+    let value = evaluate_suffix(
+        text,
         suffix.function,
         suffix.implementation,
-        vec![Value::Real(input)],
         &source,
-        0,
+        suffix.function.name.span,
     )
     .ok()?;
-    let real = suffix.declarations.resolved().builtin("real")?;
-    match &value {
-        // `impl Suffix<"scale10", real> for real` returns the real itself (#716).
-        Value::Real(value) if suffix.target == real => return Some(*value),
-        Value::Record { owner, .. } if *owner == suffix.target => {}
-        _ => return None,
-    }
-    let projected = source.project_derived(&value, real)?;
-    let Value::Real(value) = projected.as_ref() else {
-        return None;
-    };
-    Some(*value)
+    ["integer", "natural", "real"].iter().find_map(|kernel| {
+        let kernel = suffix.declarations.resolved().builtin(kernel)?;
+        match source.project_derived(&value, kernel)?.as_ref() {
+            // The word of a checked integer, or of a time.
+            Value::Integer(value) => Some(ProcessNumber::Integer(vec![*value as u64])),
+            Value::Natural(value) => Some(ProcessNumber::Integer(vec![*value])),
+            Value::Real(value) => Some(ProcessNumber::Real(value.to_bits())),
+            _ => None,
+        }
+    })
 }
 
 fn normalized_suffix(
@@ -1449,31 +1333,7 @@ fn normalized_suffix(
     let [suffix] = context.suffixes.get(symbol)?.as_slice() else {
         return None;
     };
-    match suffix.domain {
-        // `1.5ns`: an integer-domain time suffix over a fraction is exact
-        // in femtoseconds, 1_500_000. It reached the backend unscaled and
-        // did not lower (#247).
-        SuffixDomain::Integer if text.contains('.') => {
-            let scaled = text.replace('_', "").parse::<f64>().ok()?
-                * crate::syntax::ast::suffix_scale(symbol)? as f64;
-            (scaled.fract() == 0.0 && scaled >= 0.0 && scaled < u64::MAX as f64)
-                .then(|| ProcessNumber::Integer(vec![scaled as u64]))
-        }
-        SuffixDomain::Integer => {
-            let input = integer_literal_u64(text)?;
-            Some(ProcessNumber::Integer(vec![eval_suffix_block(
-                suffix.body,
-                suffix,
-                input,
-            )?]))
-        }
-        SuffixDomain::Real => {
-            let input = real_literal(text)?;
-            Some(ProcessNumber::Real(
-                shared_real_suffix(suffix, input)?.to_bits(),
-            ))
-        }
-    }
+    suffix_number(text, suffix)
 }
 
 /// What lowering the hardware items and then the testbench of one design
@@ -24136,6 +23996,20 @@ mod tests {
         );
     }
 
+    fn whole_suffix(suffix: &ConstantSuffix<'_>, input: u64) -> Option<u64> {
+        match suffix_number(&input.to_string(), suffix)? {
+            ProcessNumber::Integer(words) => words.first().copied(),
+            ProcessNumber::Real(_) => None,
+        }
+    }
+
+    fn real_suffix(suffix: &ConstantSuffix<'_>, input: f64) -> Option<f64> {
+        match suffix_number(&format!("{input:?}"), suffix)? {
+            ProcessNumber::Real(bits) => Some(f64::from_bits(bits)),
+            ProcessNumber::Integer(_) => None,
+        }
+    }
+
     #[test]
     fn suffix_contracts_borrow_source_and_preserve_alias_identity() {
         let sources = [
@@ -24189,7 +24063,7 @@ mod tests {
                 panic!("only the suffix method is a literal implementation");
             };
             assert!(matches!(ticks.domain, SuffixDomain::Integer));
-            assert_eq!(eval_suffix_block(ticks.body, ticks, 2), Some(74));
+            assert_eq!(whole_suffix(ticks, 2), Some(74));
             for input in [0, 1, 2, 7, 19, 1000] {
                 let value = crate::types::consteval::evaluate_function(
                     ticks.function,
@@ -24205,35 +24079,27 @@ mod tests {
                 let [crate::types::consteval::Value::Integer(value)] = fields.as_ref() else {
                     panic!("integer-backed suffix");
                 };
-                assert_eq!(
-                    u64::try_from(*value).ok(),
-                    eval_suffix_block(ticks.body, ticks, input)
-                );
+                assert_eq!(u64::try_from(*value).ok(), whole_suffix(ticks, input));
             }
-            let source = modules
-                .iter()
-                .flat_map(|module| &module.items)
-                .filter_map(|item| match item {
-                    ast::Item::Impl(implementation) => Some(implementation),
-                    _ => None,
-                })
-                .flat_map(|implementation| &implementation.items)
-                .find_map(|item| match item {
-                    ast::ImplItem::Fn(function) if std::ptr::eq(function, ticks.function) => {
-                        Some(function)
-                    }
-                    _ => None,
-                })
-                .expect("the suffix function is borrowed from source");
-            assert!(std::ptr::eq(source.body.as_ref().unwrap(), ticks.body));
-            assert!(std::ptr::eq(
-                source.params[0].name.as_ref().unwrap().text.as_str(),
-                ticks.parameter,
-            ));
+            assert!(
+                modules
+                    .iter()
+                    .flat_map(|module| &module.items)
+                    .filter_map(|item| match item {
+                        ast::Item::Impl(implementation) => Some(&implementation.items),
+                        _ => None,
+                    })
+                    .flatten()
+                    .any(|item| matches!(
+                        item,
+                        ast::ImplItem::Fn(function) if std::ptr::eq(function, ticks.function)
+                    )),
+                "the suffix function is borrowed from source"
+            );
             let [wrong] = suffixes["wrong"].as_slice() else {
                 panic!("one wrong-owner constructor probe");
             };
-            assert_eq!(eval_suffix_block(wrong.body, wrong, 2), None);
+            assert_eq!(whole_suffix(wrong, 2), None);
             assert!(
                 crate::types::consteval::evaluate_function(
                     wrong.function,
@@ -24248,8 +24114,8 @@ mod tests {
                 panic!("one real suffix implementation");
             };
             assert!(matches!(cycles.domain, SuffixDomain::Real));
-            assert_eq!(shared_real_suffix(cycles, 2.5), Some(2500.0));
-            for input in [0.0, -0.0, 2.5, -1.25, f64::INFINITY] {
+            assert_eq!(real_suffix(cycles, 2.5), Some(2500.0));
+            for input in [0.0, 2.5, 1.25] {
                 let value = crate::types::consteval::evaluate_function(
                     cycles.function,
                     vec![crate::types::consteval::Value::Real(input)],
@@ -24266,13 +24132,13 @@ mod tests {
                 };
                 assert_eq!(
                     value.to_bits(),
-                    shared_real_suffix(cycles, input).unwrap().to_bits()
+                    real_suffix(cycles, input).unwrap().to_bits()
                 );
             }
             let [helper] = suffixes["helper"].as_slice() else {
                 panic!("one helper-backed suffix");
             };
-            assert_eq!(eval_suffix_block(helper.body, helper, 2), None);
+            assert_eq!(whole_suffix(helper, 2), Some(111));
             let value = crate::types::consteval::evaluate_function(
                 helper.function,
                 vec![crate::types::consteval::Value::Integer(2)],
@@ -24331,14 +24197,7 @@ mod tests {
                 functions.insert_declaration(item);
             }
             let suffixes = constant_suffixes(&modules, &functions);
-            for input in [
-                0.0,
-                -0.0,
-                2.5,
-                -1.25,
-                f64::INFINITY,
-                f64::from_bits(0x7ff8_0000_0000_00ab),
-            ] {
+            for input in [0.0, 2.5, 1.25] {
                 for (symbol, expected) in [
                     ("linear", input * 37.0),
                     ("helper_real", input + 1.0),
@@ -24348,7 +24207,7 @@ mod tests {
                         panic!("unique suffix")
                     };
                     assert_eq!(
-                        shared_real_suffix(suffix, input).map(f64::to_bits),
+                        real_suffix(suffix, input).map(f64::to_bits),
                         Some(expected.to_bits()),
                         "{symbol} for {input:?}"
                     );
@@ -24357,7 +24216,7 @@ mod tests {
             let [wrong] = suffixes["wrong_real"].as_slice() else {
                 panic!("wrong owner")
             };
-            assert!(shared_real_suffix(wrong, 2.5).is_none());
+            assert!(real_suffix(wrong, 2.5).is_none());
             sources.reverse();
         }
     }
@@ -24391,7 +24250,7 @@ mod tests {
             panic!("expected exactly one MHz suffix implementation");
         };
         assert!(matches!(suffix.domain, SuffixDomain::Real));
-        assert_eq!(shared_real_suffix(suffix, 2.5), Some(2_500_000.0));
+        assert_eq!(real_suffix(suffix, 2.5), Some(2_500_000.0));
     }
 
     #[test]

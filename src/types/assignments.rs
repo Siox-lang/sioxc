@@ -15,19 +15,6 @@ fn is_place(target: &Expr) -> bool {
     }
 }
 
-/// Metadata integers use the kernel integer domain, not wider analysis results.
-struct MetadataIntegers<'a, 's>(consteval::Source<'a, 's>);
-
-impl consteval::Environment for MetadataIntegers<'_, '_> {
-    fn domain(&self) -> consteval::IntegerDomain {
-        consteval::IntegerDomain::NativeWord
-    }
-
-    fn source(&self) -> Option<consteval::Source<'_, '_>> {
-        Some(self.0)
-    }
-}
-
 impl<'a> Checker<'a> {
     pub(super) fn attr_identity(&self, attr: &Attr) -> Option<DefId> {
         self.resolved
@@ -298,9 +285,9 @@ impl<'a> Checker<'a> {
                 matches!(value, Expr::Int { .. })
             }
             Some(AttrValueTy::Integer) => {
-                let source =
-                    consteval::Source::new(&self.declarations).with_enums(&self.enum_values);
-                match consteval::evaluate(value, &MetadataIntegers(source), 0) {
+                // Metadata integers use the kernel's 64 bits.
+                let evaluated = consteval::evaluate(value, &self.native_environment(), 0);
+                match evaluated {
                     Ok(integer) => {
                         self.metadata_constants.insert(
                             expr_span(value),

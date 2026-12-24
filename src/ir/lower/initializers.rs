@@ -419,68 +419,15 @@ impl<'a> Lowering<'a> {
         );
     }
 
-    /// The value a type's `impl Default` returns, `e` of the enum `target` or a
-    /// `Char`: a literal, an enum variant or integer arithmetic.
-    fn const_init_value(&self, e: &ast::Expr, target: Option<DefId>, is_char: bool) -> Option<u64> {
-        match e {
-            ast::Expr::Call { .. } if self.file_exists(e).is_some() => {
-                self.file_exists(e).map(u64::from)
-            }
-            // `let s: Mode = Mode();`: a scalar's default construction is a
-            // constant, as a struct's and an array's already were (#703).
-            ast::Expr::Call { callee, args, .. } if self.is_default_construction(e) => {
-                match self.lower_new(callee, args)? {
-                    Val::Scalar(Expr::Const(value)) => Some(value),
-                    _ => None,
-                }
-            }
-            // --- literals: a value read as bits ---
-            ast::Expr::Int { text, .. } if text.contains('.') => {
-                text.replace('_', "").parse::<f64>().ok().map(f64::to_bits)
-            }
-            // A character reads by its position in the target enum (VHDL
-            // `T'pos`), else std's default logic type. No value table here.
-            // A `Char` target reads it through the Unicode table (its code
-            // point), as `typed_char_literal` does for an operand. Only the
-            // enum paths were tried here, and `Char` is a kernel type with no
-            // variants, so `let c: Char = 'A';` folded to nothing — and once
-            // a non-constant initializer became an error, that turned into
-            // "the initializer for `c` is not a constant" on an obviously
-            // constant character.
-            ast::Expr::CharLit { ch, .. } if is_char => Some(*ch as u32 as u64),
-            ast::Expr::CharLit { ch, .. } => target
-                .and_then(|en| self.char_disc_of(*ch, (en, None)))
-                .or_else(|| self.default_logic_disc(*ch)),
-            // --- enum variants: a name resolved to its discriminant ---
-            // Includes `Bool`'s `true`/`false` (desugared to `Bool::true` etc.).
-            ast::Expr::Path(p) if p.segments.len() >= 2 => self.enum_variant_path(p),
-            // A bit string's value bits (`let v: unsigned<8> = x"AB"`, `"1X10"`);
-            // its metavalues are carried separately. Only a packed vector's
-            // reaches here: a `[Char]` flattens.
-            ast::Expr::BitStrLit { .. } | ast::Expr::StrLit { .. } => {
-                self.bit_string_words(e)?.0.first().copied()
-            }
-            // --- integer / const-fn arithmetic ---
-            // A newtype constructor is value-transparent, so `let b: Byte =
-            // Byte(200);` seeds 200. `eval_const_fns` has no rule for a call,
-            // so the signal kept its default and read 0.
-            ast::Expr::Call { callee, args, .. }
-                if (match callee.as_ref() {
-                    ast::Expr::Path(path) => self.free_fns.struct_path_id(path),
-                    _ => None,
-                })
-                .and_then(|owner| self.free_fns.declarations().structure(owner))
-                .is_some_and(|s| s.fields.is_empty() && s.base.is_some()) =>
-            {
-                self.const_init_value(args.first()?, target, is_char)
-            }
-            _ => {
-                let number = eval_const_fns(e, &self.cur_env, &self.free_fns, 0)? as u64;
-                match target.filter(|owner| self.free_fns.enum_members(*owner).is_some()) {
-                    Some(owner) => self.code_of(owner, number),
-                    None => Some(number),
-                }
-            }
+    /// The word `ty`'s own default is stored as, from the shared evaluator.
+    fn evaluated_default(&self, ty: &ast::Type) -> Option<u64> {
+        let scope = HashMap::new();
+        let value = eval_default_value(ty, &scope, &self.free_fns).ok()?;
+        let mut layout = self.source_layout(ty, &scope);
+        match self.materialize_constant(&value, &mut layout, true)? {
+            Val::Scalar(Expr::Const(word)) => Some(word),
+            Val::Scalar(Expr::Real(value)) => Some(value.to_bits()),
+            _ => None,
         }
     }
 
@@ -491,29 +438,14 @@ impl<'a> Lowering<'a> {
         let mut out = HashMap::new();
         // Trait impls land in `op_impls` keyed by (trait, type); `impl Default for T`
         // has a `default()` whose constant body is `T`'s uninitialized default.
-        for (tr, owner_ty, fns) in self.op_impls.iter() {
+        for (tr, _, fns) in self.op_impls.iter() {
             if tr != "Default" {
                 continue;
             }
-            for (f, _, implementation) in fns {
-                if f.name.text != "default" {
-                    continue;
-                }
-                let Some(owner) = self.source_default_owner(&implementation.target) else {
-                    continue;
-                };
-                if let Some(body) = &f.body {
-                    for st in &body.stmts {
-                        if let ast::Stmt::Return { value: Some(e), .. } = st {
-                            let is_char = self.resolved.builtin("Char") == Some(owner)
-                                || struct_derives_kernel(owner_ty.0, "Char", &self.free_fns);
-                            // A character literal reads against the type's own variants.
-                            if let Some(v) = self.const_init_value(e, Some(owner_ty.0), is_char) {
-                                out.insert(owner, v);
-                            }
-                        }
-                    }
-                }
+            for (_, _, implementation) in fns {
+                let owner = self.source_default_owner(&implementation.target);
+                let value = self.evaluated_default(&implementation.target);
+                out.extend(owner.zip(value));
             }
         }
         out
@@ -532,12 +464,5 @@ impl<'a> Lowering<'a> {
             head = base;
         }
         self.free_fns.declarations().scalar_type_id(head)
-    }
-
-    pub(super) fn source_type_default(&self, owner: DefId) -> Option<u64> {
-        self.explicit_defaults
-            .get(&owner)
-            .copied()
-            .or_else(|| self.code_of(owner, self.free_fns.first_enum_value(owner)?))
     }
 }

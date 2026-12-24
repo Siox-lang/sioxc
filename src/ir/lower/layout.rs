@@ -584,11 +584,6 @@ impl<'a> Lowering<'a> {
         crate::types::is_signed_word(self.free_fns.resolved(), family)
     }
 
-    /// Whether an operand type is an array family.
-    pub(super) fn is_family(&self, ty: ImplOwner) -> bool {
-        self.family_of(ty).is_some()
-    }
-
     /// The element enum of the array family an operand type is: the type of
     /// one of its bits.
     pub(super) fn family_element(&self, ty: ImplOwner) -> Option<ImplOwner> {
@@ -596,17 +591,6 @@ impl<'a> Lowering<'a> {
             self.free_fns.family_element_enum(self.family_of(ty)?)?,
             None,
         ))
-    }
-
-    /// A kernel builtin as an operand type (`integer`, `real`, `Char`).
-    pub(super) fn kernel(&self, name: &str) -> Option<ImplOwner> {
-        Some((self.resolved.builtin(name)?, None))
-    }
-
-    /// Whether an operand type is the kernel builtin `name`, by identity: a
-    /// user type spelled like it is not.
-    pub(super) fn is_kernel(&self, ty: Option<ImplOwner>, name: &str) -> bool {
-        ty.is_some() && ty == self.kernel(name)
     }
 
     /// The struct declaration an operand type names (not through a view).

@@ -90,20 +90,6 @@ fn enum_member_queries_borrow_original_facts_without_name_or_order_capture() {
         assert!(lowering.enum_members("absent::Code").is_none());
         assert!(lowering.enum_variant("left::Code", "Missing").is_none());
         assert!(lowering.enum_variant("Alias", "Last").is_none());
-        for declaration in modules.iter().flat_map(|module| &module.items) {
-            let ast::Item::Const(declaration) = declaration else {
-                continue;
-            };
-            let ast::Expr::Path(path) = &declaration.value else {
-                panic!("expected a variant path")
-            };
-            let expected = if declaration.name.text == "LEFT" {
-                7
-            } else {
-                11
-            };
-            assert_eq!(lowering.enum_variant_path(path), Some(expected));
-        }
         let constants = constant_values::EnumConstants::new(&lowering);
         assert_eq!(
             constants.owner("left::Code"),

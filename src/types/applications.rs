@@ -154,6 +154,7 @@ impl TypeArgument {
 
 struct BoundConstants<'c, 'a> {
     checker: &'c Checker<'a>,
+    domain: consteval::IntegerDomain,
 }
 
 pub(super) struct ArgumentBindings {
@@ -162,6 +163,10 @@ pub(super) struct ArgumentBindings {
 }
 
 impl consteval::Environment for BoundConstants<'_, '_> {
+    fn domain(&self) -> consteval::IntegerDomain {
+        self.domain
+    }
+
     fn source(&self) -> Option<consteval::Source<'_, '_>> {
         Some(
             consteval::Source::new(&self.checker.declarations)
@@ -312,7 +317,18 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn constant_environment(&self) -> impl consteval::Environment + '_ {
-        BoundConstants { checker: self }
+        BoundConstants {
+            checker: self,
+            domain: consteval::IntegerDomain::Analysis,
+        }
+    }
+
+    /// The same in the kernel's 64 bits, as lowering evaluates a constant.
+    pub(super) fn native_environment(&self) -> impl consteval::Environment + '_ {
+        BoundConstants {
+            checker: self,
+            domain: consteval::IntegerDomain::NativeWord,
+        }
     }
 
     pub(super) fn nominal_type(&self, owner: DefId, args: Option<&[GenericArg]>) -> Ty {

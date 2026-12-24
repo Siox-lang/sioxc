@@ -29,6 +29,7 @@ pub use applications::{ConstantArgument, TypeArgument};
 mod ast_types;
 mod calls;
 mod collect;
+mod constants;
 pub(crate) mod consteval;
 pub(crate) mod conversion_heads;
 pub(crate) mod enum_values;
@@ -423,6 +424,7 @@ pub fn check<'a>(
     checker.collect(modules);
     checker.check_struct_field_cycles();
     checker.check_source_layouts(modules);
+    checker.check_type_constants(modules);
     checker.check_type_attr_cycles();
     checker.collect_aggregate_extern_fns(modules);
     for m in modules {

@@ -1757,6 +1757,23 @@ impl<'a> Interpreter<'a> {
         let environment = self.environment;
         let source = environment.source().ok_or_else(fail)?;
         let selected = source.suffix_function(symbol).ok_or_else(fail)?;
+        self.selected_suffix(text, selected, depth, span)
+    }
+
+    /// [`Self::suffix_literal`] of the implementation its caller selected.
+    pub(super) fn selected_suffix(
+        &mut self,
+        text: &str,
+        selected: SelectedFunction<'a>,
+        depth: u32,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let environment = self.environment;
+        let source = environment.source().ok_or_else(fail)?;
         let input = selected
             .function
             .params

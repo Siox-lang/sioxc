@@ -171,10 +171,16 @@ impl<'a> Checker<'a> {
             return;
         }
         let Some(value) = &l.value else { return };
+        if l.ty
+            .as_ref()
+            .is_some_and(|ty| self.ast_ty(ty) == Ty::Integer)
+        {
+            self.check_folds(value, constants::Use::Initial);
+        }
         // An instance's connection block, a struct/array literal and a
         // constant expression are all fine; anything that reads a signal is
         // not, because there is no time at which a reset value could sample it.
-        if !matches!(value, Expr::IfExpr { .. } | Expr::Match { .. }) {
+        if !matches!(value, Expr::IfExpr { .. } | Expr::Match { .. }) || self.is_constant(value) {
             return;
         }
         self.error_with_help(
@@ -194,6 +200,9 @@ impl<'a> Checker<'a> {
             Pattern::Bounds { lo, hi, .. } => {
                 for bound in [lo, hi].into_iter().flatten() {
                     self.check_expr(bound, sym);
+                    if *ty == Ty::Integer {
+                        self.check_folds(bound, constants::Use::Pattern);
+                    }
                     if !matches!(ty, Ty::Error) && !self.assignable(ty, bound, sym) {
                         self.error(
                             codes::TYPE_MISMATCH,
