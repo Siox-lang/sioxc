@@ -35,6 +35,8 @@ use crate::syntax::Module;
 pub mod attributes;
 pub(crate) mod declarations;
 mod families;
+#[path = "library/resolved.rs"]
+mod library;
 
 /// Materialize alias applications/constructors after resolution and before metadata
 /// attachment/type checking. Copied paths retain their definition-site IDs;

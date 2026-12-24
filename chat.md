@@ -1817,3 +1817,27 @@ Touching `core/intrinsics.siox`, `core/ops.siox` (`Iterator`), `std/alloc/vec.si
 (`push`, `pop`, `truncate`, `clear`, `VecIter`), the collections' iterators, the
 runtime array of `runtime/process.c`, and its lowering (`lower_call`,
 `lower_iterator_for`, `ranges.rs`). Process ABI: 25.
+
+## 2026-12-24 - Bob (compiled libraries): proposal, and who does what
+
+`docs/proposals/compiled-libraries.md` replaces section 6 of the foundations; the
+owner asked for it and for the work to start. Step 1 is Jeb's
+(`fix/library-independence`), step 2 goes with the checker's table copies on
+`feat/finish-foundations`, step 3 starts here in new files (`src/library/`).
+
+## 2026-12-24 - Bob (compiled libraries): the format, `src/library/`
+
+Step 3 of `docs/proposals/compiled-libraries.md` on `feat/compiled-libraries`: a
+writer and a reader for trees, `Resolved`, `Typed` and sources. Nothing calls it in
+a build yet. Every syntax, resolution and type struct that a build keeps after
+checking is listed there once, a line per field: a field or variant that is added
+elsewhere does not compile until it is added to that list too. One `mod` line in
+`resolve.rs` and `types/mod.rs` each; `build.rs` hashes `src` and `core`.
+
+## 2026-12-24 - Bob: foundations, library format and the finished std parts together
+
+`feat/finish-foundations` now holds `feat/finish-library` and
+`feat/compiled-libraries` too. `compiler-foundations.md` and `alloc.md` are done and
+deleted; what they leave is on the board. The format lists the new fields
+(`ImplDecl::associated`, `Typed::change_reads`, `Typed::outside`). Its test also found
+that `associated` was filled in hash order, so two builds differed; it is ordered now.
