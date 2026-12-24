@@ -94,9 +94,15 @@ impl<'a> Lowering<'a> {
                 _ => contested.push((hi, lo, here)),
             }
         }
-        (contested.into_iter())
-            .map(|(hi, lo, contexts)| (self.element_name(signal, hi, lo), contexts))
-            .collect()
+        // A vector in an element has its codes apart from its value: once.
+        let mut named: Vec<(String, BTreeSet<u32>)> = Vec::new();
+        for (hi, lo, contexts) in contested {
+            let element = (self.element_name(signal, hi, lo), contexts);
+            if !named.contains(&element) {
+                named.push(element);
+            }
+        }
+        named
     }
 
     /// What the source calls the elements of `signal` in the bits `hi..=lo`.

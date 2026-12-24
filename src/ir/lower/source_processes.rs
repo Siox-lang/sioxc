@@ -2652,7 +2652,7 @@ fn push_laid_out(
     id
 }
 
-/// The vectors and arrays of codes in `place`, a value of `layout`, that hold
+/// The vectors, arrays of codes and single ones in `place`, a value of `layout`, that hold
 /// the bits `part` of it as it is stored: all of one, or a slice for each run
 /// of its elements; in an array of vectors or structs, those of each element.
 /// Each is a place of its own in `ir`, as a write of it there would name it.
@@ -2747,14 +2747,18 @@ fn places_holding(
                 places.push(push_laid_out(ir, span, kind, shape));
             }
         }
+        LayoutKind::Scalar { .. } => places.push(place),
         _ => return None,
     }
     Some(places)
 }
 
-/// The type of a vector or an array of codes of `layout`, from the layout
+/// The type of a vector, an array of codes or a single one of `layout`, from the layout
 /// alone. An array of vectors or a struct needs none to be a place.
 fn codes_type(layout: &SourceLayout) -> Option<crate::types::Ty> {
+    if let LayoutKind::Scalar { owner, .. } = &layout.kind {
+        return owner.map(crate::types::Ty::named);
+    }
     let LayoutKind::Packed {
         width,
         field,
@@ -2857,8 +2861,13 @@ fn start_neutral(
             for target in places.unwrap_or_default() {
                 let ProcessValue { ty, bit_width, .. } = ir.values[target.0 as usize].clone();
                 let layout = ir.value_layouts[target.0 as usize].clone();
-                let Some(kind) = (layout.as_ref()).and_then(|layout| symbols(layout, bit_width))
-                else {
+                let kind = layout.as_ref().and_then(|layout| match &layout.kind {
+                    LayoutKind::Scalar { .. } => {
+                        Some(ProcessValueKind::Number(ProcessNumber::Integer(vec![code])))
+                    }
+                    _ => symbols(layout, bit_width),
+                });
+                let Some(kind) = kind else {
                     continue;
                 };
                 let shape = (ty, layout.as_ref(), bit_width);

@@ -1346,3 +1346,10 @@ the bits and their codes alone (`stage_vector_part`). The bits of such a vector
 that nothing writes read 0 beside other drivers or an enum field; they are `Z`,
 as on main (`release_vectors`). And elements of a `[Logic; N]` that nothing
 writes read `Z` where one process wrote others; they keep `U`, as on main.
+
+An element of an array of structs that several processes write resolves by part
+now (`composite_parts` in resolution.rs): a vector, one code, an element of a
+nested array, each through its own type's `Resolve`, where only a struct of
+vectors of one type did and any other got E-P014. A part without a `Resolve`
+still gets it. `item_facts` knows a write at an unknown index by its part of
+every element (`Place::every`), up to 1024 places, not as the whole array.

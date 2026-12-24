@@ -367,6 +367,7 @@ impl T {{
         conflict.contains("E-P014") && conflict.contains("r[1]"),
         "{conflict}"
     );
+    assert_eq!(conflict.matches("E-P014").count(), 1, "{conflict}");
     runs(
         "fields_apart",
         &source("r[1].on = true;"),

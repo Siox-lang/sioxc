@@ -1674,3 +1674,129 @@ impl T {
         ["B 1ZZ1 0 | 1ZZ1 0 | U1U", "B 1ZZ1 0 | 1ZZ1 0 | U1U",]
     );
 }
+
+/// What several processes write of an element resolves by its own type: a
+/// vector, one code, an element of an array of codes or of vectors, beside an
+/// enum field that one process writes. A tri-state line in an array of buses.
+#[test]
+fn every_kind_of_shared_field_resolves() {
+    let printed = run(
+        "shared_kinds",
+        r#"module t;
+use std::logic::Logic;
+use std::bits::unsigned;
+enum K { A, B }
+struct M { pub k: K, pub l: Logic, pub b: unsigned<2>, pub ls: [Logic; 2], pub vs: [unsigned<2>; 2] }
+entity C { en: Logic in, e2: Logic in, i: integer<0..1> in, r: [M; 2] out }
+impl C {
+    process { if en == '1' { r[1].l = '1'; r[1].b = 1; r[1].ls[0] = '1'; r[1].vs[1] = 2; r[0].l = '0'; } r[1].k = K::B; }
+    process { if e2 == '1' { r[1].l = '0'; r[1].b = 3; r[1].ls[0] = '1'; r[1].ls[1] = '0'; r[1].vs[1] = 1; r[i].vs[0] = 3; } }
+    r[0].b = 2;
+}
+struct W { pub l: Logic, pub d: unsigned<2> }
+entity Tri { en: Logic in, v: Logic in, w: [W; 2] out }
+impl Tri { w[0].l = if en == '1' { v } else { 'Z' }; w[0].l = if en == '0' { '1' } else { 'Z' }; w[1].l = 'H'; w[1].l = v; w[1].d = 2; }
+#[test] entity T {}
+impl T {
+    let en: Logic = '0'; let e2: Logic = '0'; let i: integer<0..1> = 0; let r: [M; 2]; let c: C = { .en = en, .e2 = e2, .i = i, .r = r };
+    let w: [W; 2]; let v: Logic = '0'; let t: Tri = { .en = en, .v = v, .w = w };
+    process {
+        for n in 0..5 {
+            await 1ns;
+            for e in 0..1 { print!("| {} r{} {:?} l {} b {}{} ls {}{} vs {}{} {}{}", n, e, r[e].k, r[e].l, r[e].b[1], r[e].b[0], r[e].ls[0], r[e].ls[1], r[e].vs[0][1], r[e].vs[0][0], r[e].vs[1][1], r[e].vs[1][0]); }
+            print!("| {} w {} {} {}{}", n, w[0].l, w[1].l, w[1].d[1], w[1].d[0]);
+            en = if n == 0 or n == 2 { '1' } else { '0' }; e2 = if n == 1 or n == 2 { '1' } else { '0' }; i = if n == 2 { 1 } else { 0 }; v = if n == 2 { '1' } else { '0' };
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "0 r0 A l U b 10 ls UU vs 00 00",
+            "0 r1 B l Z b ZZ ls ZU vs 00 ZZ",
+            "0 w 1 0 10",
+            "1 r0 A l 0 b 10 ls UU vs 00 00",
+            "1 r1 B l 1 b 01 ls 1U vs 00 10",
+            "1 w 0 0 10",
+            "2 r0 A l 0 b 10 ls UU vs 11 00",
+            "2 r1 B l 0 b 11 ls 10 vs 00 01",
+            "2 w 1 0 10",
+            "3 r0 A l 0 b 10 ls UU vs 11 00",
+            "3 r1 B l X b X1 ls 10 vs 11 XX",
+            "3 w 1 1 10",
+            "4 r0 A l 0 b 10 ls UU vs 11 00",
+            "4 r1 B l Z b ZZ ls Z0 vs 11 ZZ",
+            "4 w 1 0 10",
+            "5 r0 A l 0 b 10 ls UU vs 11 00",
+            "5 r1 B l Z b ZZ ls Z0 vs 11 ZZ",
+            "5 w 1 0 10",
+        ]
+    );
+}
+
+/// The same in a struct in a struct, with a user's own `Resolve`, at unknown
+/// indices, and beside a field a clocked process writes.
+#[test]
+fn nested_and_user_resolved_fields_resolve() {
+    let printed = run(
+        "shared_nested",
+        r#"module t;
+use std::logic::Logic;
+use std::logic::Bit;
+use std::bits::unsigned;
+use std::ops::Resolve;
+enum Lvl { Off, Weak, Strong }
+impl Resolve for Lvl { fn resolve(other: Self) -> Self { return if self == Lvl::Strong or other == Lvl::Strong { Lvl::Strong } else if self == Lvl::Weak or other == Lvl::Weak { Lvl::Weak } else { Lvl::Off }; } }
+struct In { pub l: Logic, pub v: Lvl, pub d: [unsigned<2>; 2] }
+struct M { pub id: unsigned<3>, pub n: In, pub ok: Bool }
+entity C { clk: Bit in, en: Logic in, e2: Logic in, i: integer<0..2> in, j: integer<0..1> in, r: [M; 3] out }
+impl C {
+    process { if clk.rising() { r[1].id = 6; r[2].id = 5; } }
+    process { if e2 == '1' { r[1].n.l = '1'; r[i].n.v = Lvl::Strong; r[i].n.d[j] = 1; } r[0].ok = true; }
+    process { r[1].n.d[1] = if en == '1' { "10" } else { "ZZ" }; r[2].ok = true; r[0].n.l = 'L'; }
+    r[1].n.v = Lvl::Weak; r[1].n.l = en;
+    r[0].n.l = if en == '1' { '1' } else { 'Z' };
+}
+#[test] entity T {}
+impl T {
+    let clk: Bit = '0'; let en: Logic = '0'; let e2: Logic = '0'; let i: integer<0..2> = 0; let j: integer<0..1> = 0; let r: [M; 3];
+    let c: C = { .clk = clk, .en = en, .e2 = e2, .i = i, .j = j, .r = r };
+    process {
+        for n in 0..6 {
+            await 1ns; clk = '1'; await 1ns; clk = '0'; await 1ns;
+            for e in 0..2 { print!("| {} r{} id {}{}{} l {} v {:?} d {}{} {}{} ok {}", n, e, r[e].id[2], r[e].id[1], r[e].id[0], r[e].n.l, r[e].n.v, r[e].n.d[0][1], r[e].n.d[0][0], r[e].n.d[1][1], r[e].n.d[1][0], r[e].ok); }
+            en = if n == 0 or n == 3 { '1' } else { '0' }; e2 = if n == 1 or n == 3 or n == 4 { '1' } else { '0' }; i = if n == 5 { 2 } else { 1 }; j = if n == 3 { 1 } else { 0 };
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "0 r0 id 000 l L v Off d 00 00 ok true",
+            "0 r1 id 110 l 0 v Weak d 00 ZZ ok false",
+            "0 r2 id 101 l U v Off d 00 00 ok true",
+            "1 r0 id 000 l 1 v Off d 00 00 ok true",
+            "1 r1 id 110 l 1 v Weak d 00 10 ok false",
+            "1 r2 id 101 l U v Off d 00 00 ok true",
+            "2 r0 id 000 l L v Off d 00 00 ok true",
+            "2 r1 id 110 l X v Strong d 01 ZZ ok false",
+            "2 r2 id 101 l U v Off d 00 00 ok true",
+            "3 r0 id 000 l L v Off d 00 00 ok true",
+            "3 r1 id 110 l 0 v Weak d 01 ZZ ok false",
+            "3 r2 id 101 l U v Off d 00 00 ok true",
+            "4 r0 id 000 l 1 v Off d 00 00 ok true",
+            "4 r1 id 110 l 1 v Strong d 01 XX ok false",
+            "4 r2 id 101 l U v Off d 00 00 ok true",
+            "5 r0 id 000 l L v Off d 00 00 ok true",
+            "5 r1 id 110 l X v Strong d 01 ZZ ok false",
+            "5 r2 id 101 l U v Off d 00 00 ok true",
+            "6 r0 id 000 l L v Off d 00 00 ok true",
+            "6 r1 id 110 l 0 v Weak d 01 ZZ ok false",
+            "6 r2 id 101 l U v Off d 00 00 ok true",
+        ]
+    );
+}

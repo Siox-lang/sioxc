@@ -266,10 +266,26 @@ struct Place<'a> {
     /// The lowest bit and the elements of the vector it is part of, where
     /// that keeps its codes above its value plane.
     vector: Option<(u32, u32)>,
+    /// Where an index in an array of vectors or structs is not known, `within`
+    /// is in its first element, and the same of each of the others.
+    every: Option<Every>,
     /// How many leaves each element takes, where the place is some element
     /// of an array of separate signals: the same part of every one.
     each: usize,
 }
+
+/// The elements a place takes one of, not known which.
+struct Every {
+    /// The outermost array indexed so, `(offset, width)`.
+    array: (u32, u32),
+    /// The bits from an element to the next and how many there are, of each
+    /// array indexed so.
+    steps: Vec<(u32, u32)>,
+}
+
+/// The most places a write at an unknown index is told apart as; one that
+/// may be at more takes all of its array.
+const PLACES: u64 = 1024;
 
 /// The block every path from each block reaches, if one does.
 fn joins(process: &ProcessCfg) -> Vec<Option<u32>> {
@@ -1088,7 +1104,7 @@ impl<'a> Walk<'a> {
             }
             let reads = union(&reads, &self.index_reads(place, state));
             let (parts, exact) = match self.place(place, state) {
-                Some(found) => (self.parts(&found), found.exact),
+                Some(found) => (self.written(&found), found.exact),
                 // Not a place this knows: any of what it names.
                 None => {
                     let signals = self.ir.signal_reads(place).unwrap_or_default();
@@ -1119,8 +1135,56 @@ impl<'a> Walk<'a> {
         signal_high(self.design, signal)
     }
 
-    /// The bits a place takes of each signal it names.
+    /// The bits a write of a place may take of each signal it names: where
+    /// it is some element of an array, the same of every one.
+    fn written(&self, place: &Place<'_>) -> Vec<Part> {
+        let (Some(every), Some((_, width))) = (&place.every, place.within) else {
+            return self.parts(place);
+        };
+        let first = self.parts_within(place);
+        let mut steps = every.steps.clone();
+        // Whole elements side by side are all of their array.
+        let mut run = width;
+        while let (Some(&(step, count)), None) = (steps.last(), place.vector) {
+            if step != run {
+                break;
+            }
+            run = step * count;
+            steps.pop();
+        }
+        let places = (steps.iter()).try_fold(first.len() as u64, |places, &(_, count)| {
+            places.checked_mul(u64::from(count))
+        });
+        if places.is_none_or(|places| places > PLACES) {
+            return self.parts(place);
+        }
+        let mut parts: Vec<Part> = (first.into_iter())
+            .map(|(signal, high, low)| (signal, high + run - width, low))
+            .collect();
+        for (step, count) in steps {
+            parts = (0..count)
+                .flat_map(|at| {
+                    (parts.iter()).map(move |&(signal, high, low)| {
+                        (signal, high + at * step, low + at * step)
+                    })
+                })
+                .collect();
+        }
+        parts
+    }
+
+    /// The bits a place takes of each signal it names, or more.
     fn parts(&self, place: &Place<'_>) -> Vec<Part> {
+        match (&place.every, place.leaves.as_slice()) {
+            (Some(every), [signal]) => {
+                let (offset, width) = every.array;
+                vec![(signal.0, offset + width - 1, offset)]
+            }
+            _ => self.parts_within(place),
+        }
+    }
+
+    fn parts_within(&self, place: &Place<'_>) -> Vec<Part> {
         match (place.within, place.leaves.as_slice()) {
             (Some((offset, width)), [signal]) if width > 0 => {
                 let mut parts = vec![(signal.0, offset + width - 1, offset)];
@@ -1238,6 +1302,7 @@ impl<'a> Walk<'a> {
                 exact: true,
                 stored: false,
                 vector: None,
+                every: None,
                 each: 0,
             }),
             ProcessValueKind::Index { base, index } => {
@@ -1261,12 +1326,22 @@ impl<'a> Walk<'a> {
                     } if found.leaves.len() == 1 => {
                         let composite = base.composite_element().is_some();
                         let vector = self.vector_of(&found);
-                        let Some(position) = index.and_then(|index| range.bit_position(index))
-                        else {
-                            return any(found);
-                        };
                         let end = self.high(found.leaves[0].0) + 1;
                         let (offset, width) = (found.within).unwrap_or((0, end));
+                        let position = index.and_then(|index| range.bit_position(index));
+                        let position = match position {
+                            Some(position) => position,
+                            // Some element: the same part of each.
+                            None if composite && width > 0 => {
+                                let array = (offset, width);
+                                let steps = Vec::new();
+                                let every = found.every.get_or_insert(Every { array, steps });
+                                every.steps.push((*field, width / field));
+                                found.exact = false;
+                                0
+                            }
+                            None => return any(found),
+                        };
                         let offset = offset + position * field;
                         let Some(width) = (offset + field).min(offset + width).checked_sub(offset)
                         else {
