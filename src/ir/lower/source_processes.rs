@@ -2035,6 +2035,7 @@ impl<'a> Procedures<'a> {
                 root: test.root,
                 qualified_name: test.qualified_name.clone(),
                 span: test.span,
+                directives: test.directives,
                 processes: test_processes,
             });
         }
@@ -5012,6 +5013,7 @@ fn lower_call(
                     span,
                 };
                 let value = value_ref(&call, process, context);
+                let value = runtime_call_arguments(value, process, context, block);
                 cfg_calls::frame_copy(value, process, context, block);
                 return Some(block);
             }
@@ -5067,6 +5069,35 @@ fn lower_call(
             Some(block)
         }
     }
+}
+
+/// A call of the simulation runtime for its effect (`fs::write(path, text);`)
+/// with each argument computed in an instruction of its own before it: one
+/// that fails stops the process there, and the effect does not happen.
+fn runtime_call_arguments(
+    value: ProcessValueId,
+    process: &mut ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    block: ProcessBlockId,
+) -> ProcessValueId {
+    let mut node = context.process_ir.values[value.0 as usize].clone();
+    let ProcessValueKind::ForeignCall {
+        arguments,
+        runtime: true,
+        ..
+    } = &mut node.kind
+    else {
+        return value;
+    };
+    for argument in arguments {
+        if !matches!(
+            context.process_ir.values[argument.0 as usize].kind,
+            ProcessValueKind::Local { .. } | ProcessValueKind::Number(_)
+        ) {
+            *argument = cfg_calls::frame_copy(*argument, process, context, block);
+        }
+    }
+    push_value(node.span, node.ty, node.bit_width, node.kind, context)
 }
 
 /// Inline a side-effecting, no-return Siox call into the caller's Process CFG.
@@ -13463,6 +13494,56 @@ fn lower_process_foreign_call(
         return None;
     }
 
+    if let Some(symbol) = context.functions.runtime_symbol(function) {
+        let name = symbol.to_owned();
+        let string = crate::types::Ty::Array {
+            elem: Box::new(crate::types::Ty::Char),
+            len: 0,
+            family: None,
+            low: 0,
+        };
+        // Each argument is a word: a `String` its handle.
+        let arguments = args
+            .iter()
+            .zip(&parameters)
+            .map(|(argument, parameter)| {
+                let text = parameter.ty.as_ref().is_some_and(|ty| {
+                    context.functions.type_head_id(ty) == context.resolved.lang("String")
+                });
+                let ty = text.then_some(&string);
+                let value = value_ref_with_type(argument, process, context, ty);
+                match text {
+                    true => runtime_array_copy(value, ty, context),
+                    false => value,
+                }
+            })
+            .collect::<Vec<_>>();
+        let ty = return_type
+            .cloned()
+            .or_else(|| process_declared_type(function.ret.as_ref()?, context))
+            .or(Some(crate::types::Ty::Integer));
+        let kind = ProcessValueKind::ForeignCall {
+            name,
+            float_arguments: vec![false; arguments.len()],
+            integer_arguments: vec![false; arguments.len()],
+            arguments,
+            float_result: false,
+            integer_result: true,
+            void_result: function.ret.is_none(),
+            c_arguments: Vec::new(),
+            c_result: None,
+            pointer_arguments: Vec::new(),
+            aggregate_result: false,
+            runtime: true,
+        };
+        let layout = ty
+            .as_ref()
+            .and_then(|ty| process_layout_for_type(ty, *span, context));
+        let call = push_value(*span, ty, Some(64), kind, context);
+        context.process_ir.value_layouts[call.0 as usize] = layout;
+        return Some(call);
+    }
+
     // Whether the declared type is the kernel builtin `name`, by resolution
     // through any aliases (`std::ffi::c_double`): a user type spelled like
     // the kernel is not it.
@@ -13549,6 +13630,7 @@ fn lower_process_foreign_call(
         c_result,
         pointer_arguments,
         aggregate_result,
+        runtime: false,
     };
     // A struct result is the whole aggregate, laid out by its type.
     let layout = aggregate_result
@@ -24434,6 +24516,7 @@ mod tests {
                     root: crate::elab::InstanceId(0),
                     qualified_name: "tests::Broken".to_string(),
                     span,
+                    directives: Default::default(),
                     processes: vec![ProcessId(0)],
                 }],
                 values: Vec::new(),

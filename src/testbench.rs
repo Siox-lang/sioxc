@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diag::{DiagnosticSink, FileId, Span};
 use crate::elab::{Hierarchy, InstanceId};
-use crate::resolve::{DefId, Resolved};
+use crate::resolve::{DefId, Resolved, TestDirectives};
 use crate::syntax::ast::Item;
 use crate::syntax::ast::{Expr, ImplItem, Stmt, Type, UnOp};
 use crate::syntax::Module;
@@ -25,6 +25,8 @@ pub struct TestCase {
     pub qualified_name: String,
     /// Entity declaration span for selection diagnostics and tooling.
     pub span: Span,
+    /// `#[should_fail]` and `#[ignore]`.
+    pub directives: TestDirectives,
 }
 
 /// The canonical native-test input shared by elaboration and Process lowering.
@@ -57,6 +59,7 @@ struct DiscoveredTest {
     qualified_name: String,
     /// Declaration span, for diagnostics.
     span: Span,
+    directives: TestDirectives,
     module_file: FileId,
 }
 
@@ -101,6 +104,7 @@ pub fn elaborate_selected(
                 root,
                 qualified_name: test.qualified_name.clone(),
                 span: test.span,
+                directives: test.directives,
             })
         })
         .collect();
@@ -163,6 +167,7 @@ fn discover(modules: &[Module], resolved: &Resolved) -> Vec<DiscoveredTest> {
                     .qualified_name(id)
                     .unwrap_or_else(|| entity.name.text.clone()),
                 span: entity.span,
+                directives: TestDirectives::of(resolved, &entity.attrs),
                 module_file,
             })
         })

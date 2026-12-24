@@ -1726,3 +1726,12 @@ pub(crate) fn duration_suffix_scale(s: &str) -> Option<u128> {
         _ => return None,
     })
 }
+
+/// The directives of a test entity: `#[test]` makes it one, `#[should_fail]`
+/// has it pass by failing and `#[ignore]` leaves it out of an ordinary run.
+pub const TEST_DIRECTIVES: [&str; 3] = ["test", "should_fail", "ignore"];
+
+/// Whether `name` is one of the [`TEST_DIRECTIVES`].
+pub fn is_test_directive(name: &str) -> bool {
+    TEST_DIRECTIVES.contains(&name)
+}

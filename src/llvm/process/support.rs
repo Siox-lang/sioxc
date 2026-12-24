@@ -150,6 +150,21 @@ pub(super) fn test_name_table<'ctx>(
     global.set_constant(true);
 }
 
+/// Emit `sx_source_directory`, what a relative path of a test's file is
+/// relative to. An object without tests has none, and stays the same
+/// wherever it is built.
+pub(super) fn source_directory<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    design: &Design,
+) {
+    let directory = match design.process_ir.tests.is_empty() {
+        true => Default::default(),
+        false => design.base_dir.to_string_lossy(),
+    };
+    public_string(context, module, "sx_source_directory", &directory);
+}
+
 /// Compute which arena nodes the direct scalar emitter can lower. Values are
 /// dependency ordered, so this stays iterative and cannot overflow the Rust
 /// stack on a large generated expression graph.

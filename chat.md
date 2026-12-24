@@ -1745,3 +1745,12 @@ structs by the place of each integer in an element (`ranges::placed`;
 
 Open: in a runtime array, a sum type (`Vec<Option<integer>>` to
 `Vec<Option<Byte>>`) and an array held by a struct are not checked.
+
+## 2026-12-24 - Bob (test environment): starting
+
+On `feat/finish-harness`: `now()`, `assert_eq!`/`assert_ne!`, `matches!`,
+`unreachable!`, `todo!`, `fs::write`/`append`, `std::env::arg`,
+`#[should_fail]`/`#[ignore]`, `write!` on a `String`. Touches
+`core/macros.siox`, `std/{sim,fs,env}.siox`, `runtime/`, the macro expander and
+the runtime-call part of the process lowerer. The process ABI becomes 25,
+shared with the runtime array work.

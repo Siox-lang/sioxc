@@ -81,6 +81,13 @@ impl Neg<time> for time {
     fn neg() -> time { return time(0 - integer(self)); }
 }
 
+// The time of the current simulation cycle, as VHDL's `now`: it advances with
+// an `await`, and stays the same over the delta cycles at one time. Testbench
+// only.
+extern "runtime" {
+    pub fn now() -> time;
+}
+
 pub struct frequency(real);
 
 impl Eq<frequency> for frequency {

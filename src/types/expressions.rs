@@ -755,6 +755,7 @@ impl<'a> Checker<'a> {
                                 id,
                                 expr_span(callee),
                                 crate::syntax::pretty::expr_string(callee),
+                                self.in_initializer.get(),
                             ));
                         }
                     }
@@ -766,8 +767,10 @@ impl<'a> Checker<'a> {
                         .filter(|id| self.resolved.kind_of(*id) == Some(DefKind::Fn));
                     let aggregate =
                         callee_id.is_some_and(|id| self.aggregate_extern_fns.contains(&id));
-                    let void =
-                        callee_id.is_some_and(|id| self.void_extern_fns.contains(&id)) || aggregate;
+                    let runtime = callee_id.is_some_and(|id| self.runtime_fns.contains(&id));
+                    let void = callee_id.is_some_and(|id| self.void_extern_fns.contains(&id))
+                        || aggregate
+                        || runtime;
                     match (callee_id, self.current_fn.get()) {
                         (Some(id), Some(current)) if self.in_fn_body.get() => {
                             if void {
@@ -783,23 +786,27 @@ impl<'a> Checker<'a> {
                         }
                         // A signal initializer runs at elaboration, where a
                         // function's `read` is compile-time file I/O.
+                        // It cannot ask the simulator there either.
                         (Some(id), _)
-                            if !void
-                                && !self.in_testbench.get()
-                                && !self.in_fn_body.get()
-                                && !self.in_initializer.get() =>
+                            if !void && !self.in_testbench.get() && !self.in_fn_body.get() =>
                         {
                             self.hardware_fn_calls.borrow_mut().push((
                                 id,
                                 expr_span(callee),
                                 crate::syntax::pretty::expr_string(callee),
+                                self.in_initializer.get(),
                             ));
                         }
                         _ => {}
                     }
                     if void && !self.in_testbench.get() && !self.in_fn_body.get() {
                         let name = crate::syntax::pretty::expr_string(callee);
-                        let (message, help) = if aggregate {
+                        let (message, help) = if runtime {
+                            (
+                                format!("`{name}` is only available in a testbench"),
+                                "the simulator answers it, which hardware does not have; call it from a `#[test]` entity",
+                            )
+                        } else if aggregate {
                             (
                                 format!("`{name}` passes a struct or array to or from C, so it can only be called in a testbench"),
                                 "hardware holds a struct or array as separate signals; pass C scalars instead",
@@ -1297,12 +1304,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `function` itself calls an `extern "runtime"` function.
+    fn asks_simulator(&self, function: DefId) -> bool {
+        self.fn_callees
+            .borrow()
+            .get(&function)
+            .is_some_and(|callees| callees.iter().any(|id| self.runtime_fns.contains(id)))
+    }
+
     /// Report each call from hardware to a function that reaches, through
     /// any chain of calls, an operation only a testbench can run. It used to
     /// fail in lowering, with no word of which call was at fault.
     pub(super) fn check_hardware_fn_calls(&mut self) {
         let calls = std::mem::take(&mut *self.hardware_fn_calls.borrow_mut());
-        for (id, span, name) in calls {
+        for (id, span, name, initializer) in calls {
             let mut seen = HashSet::new();
             let mut stack = vec![id];
             let mut found = None;
@@ -1310,7 +1325,9 @@ impl<'a> Checker<'a> {
                 if !seen.insert(next) {
                     continue;
                 }
-                if let Some(operation) = self.testbench_only_fns.borrow().get(&next) {
+                if initializer && !self.asks_simulator(next) {
+                    // Elaboration runs what the function does.
+                } else if let Some(operation) = self.testbench_only_fns.borrow().get(&next) {
                     found = Some(operation.clone());
                     break;
                 }
