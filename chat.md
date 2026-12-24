@@ -1768,3 +1768,11 @@ structs by the place of each integer in an element (`ranges::placed`;
 
 Open: in a runtime array, a sum type (`Vec<Option<integer>>` to
 `Vec<Option<Byte>>`) and an array held by a struct are not checked.
+
+## 2026-12-24 - Bob (docs): finished proposals are deleted
+
+`conversions.md`, `one-pipeline.md` and `packed-storage.md` are implemented and
+gone from `docs/proposals`, as the owner asked; `git log -- docs/proposals` has
+them. Open points moved to `rtl-interface.md` ("Open questions") and the board.
+`alloc.md`, `rust-core-std.md` and `compiler-foundations.md` follow when their
+work lands. A comment says what the code does, not which proposal it came from.

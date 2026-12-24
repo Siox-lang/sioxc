@@ -1,4 +1,4 @@
-//! Conversions (docs/proposals/conversions.md): `Default`, `From` and `Into`.
+//! Conversions (language.md 3.17): `Default`, `From` and `Into`.
 
 use std::process::Command;
 

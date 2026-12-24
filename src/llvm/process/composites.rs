@@ -1,5 +1,5 @@
 //! Elements of arrays of vectors and structs, each in a field of one packed
-//! value (step 6 of `docs/proposals/packed-storage.md`).
+//! value.
 //!
 //! An element holds its leaves side by side as `storage::stored_leaves` lays
 //! them out: a vector its value plane and then its companion, anything else

@@ -1,5 +1,5 @@
-//! Plain arrays of enums inside hardware, whatever field an element takes
-//! (`docs/proposals/packed-storage.md`): an enum of 3 values takes 2 bits, one
+//! Plain arrays of enums inside hardware, whatever field an element takes:
+//! an enum of 3 values takes 2 bits, one
 //! of 5 and `Logic` take 4, one of 17 takes 8. Every case says what each
 //! element of its output is in terms of the elements of its inputs, so no case
 //! depends on how the arrays are stored.

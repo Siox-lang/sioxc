@@ -1,4 +1,4 @@
-//! A value's stored code is the compiler's own (`docs/proposals/packed-storage.md`).
+//! A value's stored code is the compiler's own.
 //! What a design can see stays what its source declares: the number an explicit
 //! conversion gives, the symbol that prints, and the numbers C code exchanges.
 //!

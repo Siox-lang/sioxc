@@ -1,6 +1,6 @@
 //! An array of vectors or structs is one signal, each element in a field of
 //! it: a vector's value plane, then its companion, and a struct's fields in
-//! turn (`docs/proposals/packed-storage.md`, step 6). Its elements still read,
+//! turn. Its elements still read,
 //! write, hold, resolve and connect as signals of their own, in either engine,
 //! and the debugger and waves show them as digits. Each expected line is
 //! worked out here from the elements, never from another form of the same
