@@ -2721,6 +2721,13 @@ fn host_call_value<'ctx>(
                 ],
             )
         }
+        ProcessHostValueOp::ArrayInRange => (
+            "sx_runtime_array_in_range",
+            i64.fn_type(&[i64.into(); 4], false),
+            (arguments.iter())
+                .map(|argument| scalar_argument(*argument, cache))
+                .collect::<Option<_>>()?,
+        ),
         ProcessHostValueOp::FramePop => {
             let restored = emit_frame_pop(context, module, builder, width)?;
             emit_host_read_check(context, module, builder, value.span)?;
@@ -2821,6 +2828,7 @@ fn host_call_value<'ctx>(
             | ProcessHostValueOp::ReadSymbols
             | ProcessHostValueOp::ArrayCopy
             | ProcessHostValueOp::ArraySlice
+            | ProcessHostValueOp::ArrayInRange
     ) {
         emit_host_read_check(context, module, builder, value.span)?;
     }

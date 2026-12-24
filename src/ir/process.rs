@@ -582,6 +582,10 @@ pub enum ProcessHostValueOp {
     /// `xs[left..right]` of a runtime string or array, as a new one: the
     /// handle and the inclusive bounds; a descending range reverses.
     ArraySlice,
+    /// A runtime array whose elements lie in a range, or a failure: the
+    /// handle, which is the result, the range's bounds, and how many levels
+    /// of runtime arrays it holds, whose elements are the ones checked.
+    ArrayInRange,
     /// A runtime array's text, `[a, b]`, as a runtime string: the handle,
     /// how each element reads (0 signed, 1 unsigned, 2 `real`, 3 `Char`, 4 a
     /// runtime string, 5 `Bool`), its width in bits, and 1 for `{:?}`.
@@ -2287,7 +2291,7 @@ impl ProcessIr {
                         ProcessHostValueOp::ArrayStore
                         | ProcessHostValueOp::ArrayFrom
                         | ProcessHostValueOp::ArraySlice => 3,
-                        ProcessHostValueOp::ArrayText => 4,
+                        ProcessHostValueOp::ArrayInRange | ProcessHostValueOp::ArrayText => 4,
                     } =>
                 {
                     issues.push(format!(

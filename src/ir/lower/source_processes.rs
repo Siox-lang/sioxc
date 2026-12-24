@@ -5175,7 +5175,12 @@ fn inline_process_procedure_call(
         *value = converted;
         let written = function_writes_parameter(function, parameter) || owned;
         if !written {
-            *value = ranges::declared(*value, parameter.and_then(|p| p.ty.as_ref()), context);
+            *value = ranges::declared(
+                *value,
+                parameter.and_then(|p| p.ty.as_ref()),
+                process,
+                context,
+            );
         }
         *value = capture_parameter_argument(*value, written, context, process, block);
     }
@@ -5771,7 +5776,7 @@ fn assign_construct_fields(
                 }
             }
         }
-        let value = ranges::laid_out(value, &field_layout, context);
+        let value = ranges::laid_out(value, &field_layout, process, context);
         let semantics = process_place_assignment(place, context.process_ir)?;
         process.blocks[block.0 as usize]
             .instructions
@@ -13559,6 +13564,7 @@ fn lower_process_host_call(
         | ProcessHostValueOp::ArrayStore
         | ProcessHostValueOp::ArrayCopy
         | ProcessHostValueOp::ArraySlice
+        | ProcessHostValueOp::ArrayInRange
         | ProcessHostValueOp::ArrayPush
         | ProcessHostValueOp::ReadSymbols
         | ProcessHostValueOp::ArrayFrom
@@ -14399,6 +14405,7 @@ fn runtime_array_copy(
                 | ProcessHostValueOp::ReadSymbols
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
+                | ProcessHostValueOp::ArrayInRange
                 | ProcessHostValueOp::ArrayFrom,
             ..
         }
@@ -14654,6 +14661,7 @@ fn process_value_is_runtime_string(
                 | ProcessHostValueOp::ReadArray
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
+                | ProcessHostValueOp::ArrayInRange
                 | ProcessHostValueOp::ArrayPush
                 | ProcessHostValueOp::ReadSymbols
                 | ProcessHostValueOp::ArrayFrom
@@ -15214,7 +15222,7 @@ fn inline_selected_function(
     let mut arguments = arguments.to_vec();
     let declared = (function.params.iter()).filter(|parameter| !parameter.is_self);
     for (argument, parameter) in arguments.iter_mut().zip(declared) {
-        *argument = ranges::declared(*argument, parameter.ty.as_ref(), context);
+        *argument = ranges::declared(*argument, parameter.ty.as_ref(), process, context);
     }
     let result = selected_function_value(
         selected,
@@ -15225,7 +15233,12 @@ fn inline_selected_function(
         context,
         return_type,
     )?;
-    Some(ranges::declared(result, function.ret.as_ref(), context))
+    Some(ranges::declared(
+        result,
+        function.ret.as_ref(),
+        process,
+        context,
+    ))
 }
 
 /// The body of `selected` over arguments its parameters take, and the call of
@@ -17756,7 +17769,7 @@ fn inline_value_statements(
             } else {
                 value
             };
-            let value = ranges::declared(value, declaration.ty.as_ref(), context);
+            let value = ranges::declared(value, declaration.ty.as_ref(), process, context);
             let definition = context.resolved.declared(declaration.name.span)?;
             context.value_bindings.last_mut()?.insert(definition, value);
             let layout = process_binding_layout(

@@ -1003,7 +1003,7 @@ fn inline_call_once(
         let argument = if written {
             argument
         } else {
-            ranges::declared(argument, parameter.ty.as_ref(), context)
+            ranges::declared(argument, parameter.ty.as_ref(), process, context)
         };
         let argument = if framed {
             frame_arguments.push(argument);

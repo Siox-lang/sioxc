@@ -209,3 +209,66 @@ fn an_array_signal_is_copied_into_another_range() {
         "{outside}"
     );
 }
+
+/// A whole value of a type without the range is checked where it is assigned
+/// or passed: a runtime array, one in another, and a struct (#975).
+#[test]
+fn a_whole_value_is_checked_against_the_ranges_of_its_place() {
+    let declarations = "fn first(v: Vec<Byte>) -> integer { return v[0]; }\n\
+                        fn field(p: Pair<Byte>) -> integer { return p.a; }\n\
+                        fn element(a: [Byte; 2]) -> integer { return a[0]; }\n\
+                        fn result(a: Vec<integer>) -> Vec<Byte> { return a; }\n";
+    let run = |name: &str, body: &str| {
+        run_source(
+            name,
+            format!(
+                "{DECLARATIONS}{declarations}#[test] entity T {{}}\nimpl T {{ process {{ \
+                 let x: integer = 300; let y: integer = 7; let i: Vec<integer> = [y, x]; \
+                 let q: Pair<integer> = Pair<integer> {{ .a = x, .n = x }}; {body} }} }}\n"
+            ),
+        )
+    };
+    for (name, body) in [
+        (
+            "whole_vec",
+            "let b: Vec<Byte> = [2]; b = i; let r: integer = b[0];",
+        ),
+        (
+            "whole_vec_let",
+            "let b: Vec<Byte> = i; let r: integer = b[0];",
+        ),
+        (
+            "whole_nested",
+            "let o: Vec<Vec<integer>> = [i]; let b: Vec<Vec<Byte>> = o; let r: integer = b[0][0];",
+        ),
+        (
+            "whole_struct",
+            "let b: Pair<Byte> = q; let r: integer = b.a;",
+        ),
+        ("vec_argument", "let r: integer = first(i);"),
+        ("struct_argument", "let r: integer = field(q);"),
+        (
+            "array_argument",
+            "let a: [integer; 2] = [x, 1]; let r: integer = element(a);",
+        ),
+        ("vec_result", "let r: integer = result(i)[0];"),
+        (
+            "vec_field",
+            "let p: Parts = Parts { .v = i, .o = None }; let r: integer = p.v[0];",
+        ),
+    ] {
+        let output = run(name, &format!("{body} print!(\"reached {{}}\", r);"));
+        assert!(
+            output.contains("value 300 is outside declared range 0..255")
+                && !output.lines().any(|line| line.starts_with("reached")),
+            "{name}: {output}"
+        );
+    }
+    let output = run(
+        "whole_inside",
+        "i[1] = y + 1; q.a = y; let b: Vec<Byte> = i; i[0] = x; let p: Pair<Byte> = q; \
+         let e: Vec<Byte> = []; e = b; b[0] = 1; \
+         print!(\"{} {} {} {} {} {}\", first(e), field(q), element([y, 2]), p.n, e[1], i[0]);",
+    );
+    assert!(output.contains("\n7 7 7 300 8 300\n"), "{output}");
+}

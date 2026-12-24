@@ -525,6 +525,7 @@ pub(super) fn emit_source_locations<'ctx>(
                         | ProcessHostValueOp::ArrayStore
                         | ProcessHostValueOp::ArrayCopy
                         | ProcessHostValueOp::ArraySlice
+                        | ProcessHostValueOp::ArrayInRange
                         | ProcessHostValueOp::ArrayPush
                         | ProcessHostValueOp::ReadSymbols
                         | ProcessHostValueOp::ArrayFrom

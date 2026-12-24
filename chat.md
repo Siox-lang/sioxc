@@ -1567,3 +1567,16 @@ own. `process_state` is the one list of what a process keeps.
 The strings of a table are written once each, and signals of one enum share
 their list of waveform symbols. The process ABI is 23: `sx_wave_signal_symbols`
 gives the list of each signal.
+
+## 2026-12-24 - Bob (ranges): whole values are checked too (#975)
+
+A `Vec<integer>` assigned or passed to a `Vec<Byte>`, and a `Pair<integer>` to
+a `Pair<Byte>`, went unchecked: only the elements and fields written one by one
+were. A runtime array is tested by `sx_runtime_array_in_range`
+(`ProcessHostValueOp::ArrayInRange`), a struct field by field. Parameters of
+any type are checked, not only integers. A value whose own ranges already fit
+(`ranges::own_layout`) is not tested, so a `push` does not read the array again.
+
+Open: a recursive value call does not check the arguments it passes itself, and
+neither a sum type copied whole (`Option<integer>` to `Option<Byte>`) nor a
+runtime array of structs (`Vec<Pair<integer>>` to `Vec<Pair<Byte>>`) is checked.

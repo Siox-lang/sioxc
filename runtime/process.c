@@ -618,6 +618,26 @@ uint64_t sx_runtime_array_slice(uint64_t handle, uint64_t left, uint64_t right) 
     return sx_runtime_string_register(bytes, values, length, "<string>");
 }
 
+/* `handle`, each of whose integers must lie in `low..high`; the integers of
+ * the arrays it holds, `depth` levels down. */
+uint64_t sx_runtime_array_in_range(uint64_t handle, uint64_t low, uint64_t high,
+                                   uint64_t depth) {
+    if (!handle) return 0;
+    sx_runtime_string *string = sx_runtime_array_for(handle);
+    if (!string || !string->elements) return handle;
+    for (size_t element = 0; element < string->length; ++element) {
+        uint64_t value = string->elements[element * string->element_words];
+        if (depth) {
+            sx_runtime_array_in_range(value, low, high, depth - 1);
+        } else if ((int64_t)value < (int64_t)low || (int64_t)value > (int64_t)high) {
+            sx_set_error("value %lld is outside declared range %lld..%lld",
+                         (long long)value, (long long)low, (long long)high);
+            break;
+        }
+    }
+    return handle;
+}
+
 /* A runtime array from a fixed array's packed bits: `count` elements of
  * `width` bits each, element 0 in the lowest bits. */
 uint64_t sx_runtime_array_from(const uint64_t *words, uint64_t count,
