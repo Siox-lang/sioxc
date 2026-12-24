@@ -84,8 +84,38 @@ fn own_layout(
             operation: ProcessHostValueOp::StringIndex,
             arguments,
         } => element_layout(arguments[0], process, context),
+        // What a function returns was checked where it returns it.
+        ProcessValueKind::Call { callee, .. } => {
+            let declared = match context.process_ir.values[callee.0 as usize].kind {
+                ProcessValueKind::Definition(definition) => context
+                    .functions
+                    .get_definition(definition)
+                    .filter(|function| {
+                        function.body.is_some() && function.generics.params.is_empty()
+                    })
+                    .and_then(|function| function.ret.as_ref()),
+                _ => None,
+            };
+            let span = context.process_ir.values[value.0 as usize].span;
+            declared
+                .and_then(|declared| declared_layout(declared, span, context))
+                .or_else(|| operand_source_layout(value, process, context))
+        }
         _ => operand_source_layout(value, process, context),
     }
+}
+
+/// The layout of the written type `declared`, with the ranges it declares.
+fn declared_layout(
+    declared: &ast::Type,
+    span: crate::diag::Span,
+    context: &LoweringContext<'_>,
+) -> Option<SourceLayout> {
+    let ty = process_declared_type(declared, context)
+        .filter(|ty| !matches!(ty, crate::types::Ty::Error))?;
+    let mut layout = process_layout_for_type(&ty, span, context)?;
+    apply_process_declared_ranges(&mut layout, declared, context, &mut Default::default())?;
+    Some(layout)
 }
 
 /// Whether every value of layout `own` is one of `wanted`: each range
@@ -242,6 +272,14 @@ pub(super) fn laid_out(
             arguments[0] = elements;
         }
         (ProcessValueKind::InlineCall { operand, .. }, _) => part(operand, layout, context),
+        // What was done with its elements changed none of their integers.
+        (
+            ProcessValueKind::HostCall {
+                operation: ProcessHostValueOp::ArrayWalk,
+                arguments,
+            },
+            _,
+        ) => part(&mut arguments[0], layout, context),
         // Another array: each element, unless its own type has the range.
         (_, LayoutKind::Array { range: Some(_), .. }) => {
             if own_layout(value, process, context).is_some_and(|own| in_ranges(&own, layout)) {
@@ -416,12 +454,8 @@ pub(super) fn declared(
     context: &mut LoweringContext<'_>,
 ) -> ProcessValueId {
     let layout = ty.and_then(|declared| {
-        let ty = process_declared_type(declared, context)
-            .filter(|ty| !matches!(ty, crate::types::Ty::Error))?;
         let span = context.process_ir.values[value.0 as usize].span;
-        let mut layout = process_layout_for_type(&ty, span, context)?;
-        apply_process_declared_ranges(&mut layout, declared, context, &mut Default::default())?;
-        Some(layout)
+        declared_layout(declared, span, context)
     });
     match layout {
         Some(layout) => laid_out(value, &layout, process, context),

@@ -278,7 +278,7 @@ pub(super) fn owned_elements(
 }
 
 /// Whether `value` shares no runtime array with a variable.
-fn unshared(value: ProcessValueId, process: &ProcessCfg, context: &LoweringContext<'_>) -> bool {
+pub(super) fn unshared(value: ProcessValueId, context: &LoweringContext<'_>) -> bool {
     match &context.process_ir.values[value.0 as usize].kind {
         ProcessValueKind::Number(_) | ProcessValueKind::Default => true,
         ProcessValueKind::HostCall { operation, .. } => !matches!(
@@ -288,15 +288,17 @@ fn unshared(value: ProcessValueId, process: &ProcessCfg, context: &LoweringConte
                 | ProcessHostValueOp::ArrayPush
                 | ProcessHostValueOp::ArrayResize
         ),
-        ProcessValueKind::InlineCall { operand, .. } => unshared(*operand, process, context),
+        ProcessValueKind::InlineCall { operand, .. } => unshared(*operand, context),
         ProcessValueKind::Construct {
             fields,
             spread: None,
             ..
-        } => (fields.iter().filter_map(|field| field.value))
-            .all(|field| unshared(field, process, context)),
-        _ => operand_source_layout(value, process, context)
-            .is_some_and(|layout| !holds_stores(&layout)),
+        } => (fields.iter().filter_map(|field| field.value)).all(|field| unshared(field, context)),
+        ProcessValueKind::Array(elements) => {
+            (elements.iter()).all(|element| unshared(*element, context))
+        }
+        _ => process_value_source_layout(value, context.process_ir)
+            .is_some_and(|layout| !holds_stores(layout)),
     }
 }
 
@@ -311,7 +313,7 @@ pub(super) fn own(
     let holds = operand_source_layout(value, process, context)
         .filter(|layout| holds_stores(layout) && !is_store(layout));
     match holds {
-        Some(layout) if !unshared(value, process, context) => {
+        Some(layout) if !unshared(value, context) => {
             let span = context.process_ir.values[value.0 as usize].span;
             let copy = cfg_calls::frame_copy(value, process, context, block);
             copy_store_fields(copy, &layout, span, process, block, context);
@@ -344,7 +346,7 @@ pub(super) fn own_result(
     let Some(layout) = operand_source_layout(operand, process, context) else {
         return operand;
     };
-    if !holds_stores(&layout) || unshared(operand, process, context) {
+    if !holds_stores(&layout) || unshared(operand, context) {
         return operand;
     }
     if !is_store(&layout) {

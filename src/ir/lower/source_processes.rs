@@ -4140,6 +4140,7 @@ fn lower_statement_inner(
                     give_construct_result_layout(target, value, context);
                     // `-> Logic[]`: the result has the shape the body returns.
                     adopt_returned_layout(target, value, process, context);
+                    let value = ranges::written(target, value, process, context);
                     process.blocks[block.0 as usize].instructions.push(
                         ProcessInstruction::Assign {
                             semantics: ProcessAssignment::ImmediateLocal,
@@ -14820,7 +14821,7 @@ fn runtime_array_copy(
                 context,
             );
             // Its arrays are copies already.
-            let stored = if handle_width.is_some() {
+            let stored = if handle_width.is_some() || elements::unshared(source, context) {
                 made
             } else {
                 elements::owned(made, &element, context)
