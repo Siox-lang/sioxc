@@ -698,7 +698,13 @@ signed main(void) {
 extern void sx_reset(void);
 extern unsigned long long sx_read_word(unsigned, unsigned);
 extern unsigned char sx_process_commit(void);
-extern unsigned char sx_process_changed(unsigned);
+extern unsigned sx_process_change_count;
+extern unsigned sx_process_changes[];
+static int changed(unsigned source) {
+    for (unsigned i = 0; i < sx_process_change_count; i++)
+        if (sx_process_changes[i] == source) return 1;
+    return 0;
+}
 typedef unsigned char (*sx_process_entry)(unsigned resume_block);
 extern sx_process_entry const sx_process_entries[];
 extern const unsigned sx_process_initial_blocks[];
@@ -706,11 +712,11 @@ signed main(void) {
     sx_reset();
     if (sx_process_entries[0](sx_process_initial_blocks[0]) != 0) return 1;
     if (sx_read_word(0, 0) != 0 || sx_read_word(0, 1) != 0) return 2;
-    if (sx_process_commit() != 1 || sx_process_changed(0) != 1 || sx_process_changed(99) != 0) return 3;
+    if (sx_process_commit() != 1 || !changed(0) || changed(99)) return 3;
     if (sx_read_word(0, 0) != 0x0123456789abcdefULL || sx_read_word(0, 1) != 1) return 4;
     if (sx_process_entries[1](sx_process_initial_blocks[1]) != 2) return 5;
     if (sx_process_entries[0](sx_process_initial_blocks[0]) != 0) return 6;
-    if (sx_process_commit() != 0 || sx_process_changed(0) != 0) return 7;
+    if (sx_process_commit() != 0 || changed(0)) return 7;
     if (sx_process_entries[1](sx_process_initial_blocks[1]) != 3) return 8;
     if (sx_process_entries[2](sx_process_initial_blocks[2]) != 255) return 9;
     if (sx_process_commit() != 0) return 10;
@@ -942,8 +948,13 @@ signed main(void) {
 extern void sx_reset(void);
 extern unsigned long long sx_read(unsigned);
 extern unsigned char sx_process_commit(void);
-extern unsigned char sx_process_changed(unsigned);
-extern unsigned char sx_process_storage_changed(unsigned);
+extern unsigned sx_process_change_count;
+extern unsigned sx_process_changes[];
+static int changed(unsigned source) {
+    for (unsigned i = 0; i < sx_process_change_count; i++)
+        if (sx_process_changes[i] == source) return 1;
+    return 0;
+}
 typedef unsigned char (*sx_process_entry)(unsigned resume_block);
 extern sx_process_entry const sx_process_entries[];
 extern const unsigned sx_process_initial_blocks[];
@@ -951,15 +962,14 @@ signed main(void) {
     sx_reset();
     if (sx_read(0) != 0) return 1;
     if (sx_process_commit() != 1 || sx_read(0) != 3) return 2;
-    if (sx_process_changed(0) != 1 || sx_process_storage_changed(0) != 0 ||
-        sx_process_storage_changed(99) != 0) return 3;
+    if (!changed(0) || changed(1)) return 3;
 
     if (sx_process_entries[0](sx_process_initial_blocks[0]) != 2) return 4;
     if (sx_read(0) != 3) return 5;
     if (sx_process_commit() != 1 || sx_read(0) != 6) return 6;
-    if (sx_process_changed(0) != 1 || sx_process_storage_changed(0) != 1) return 7;
+    if (!changed(0) || !changed(1)) return 7;
     if (sx_process_commit() != 0) return 8;
-    if (sx_process_changed(0) != 0 || sx_process_storage_changed(0) != 0) return 9;
+    if (changed(0) || changed(1)) return 9;
 
     sx_reset();
     if (sx_process_commit() != 1 || sx_read(0) != 3) return 10;

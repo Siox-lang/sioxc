@@ -30,6 +30,9 @@ pub(crate) const LLVM_MAX_INT_BITS: u32 = 1 << 23;
 /// group boundaries, keeping the scheduler overhead small.
 const COMB_PROCESSES_PER_HELPER: usize = 4;
 
+/// How many signals a commit skips at once when none of them was written.
+const COMMIT_BLOCK: u32 = 64;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg(test)]
 enum CachedIntOp {
@@ -1364,16 +1367,16 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
 
     // --- direct Process IR staging ---------------------------------------
 
-    /// Allocate one byte per signal for pending-write and committed-change
-    /// flags. A sentinel byte keeps empty designs legal without inventing an
-    /// observable signal.
+    /// Allocate one byte per signal for pending-write flags, and the list of
+    /// what a commit changed. A sentinel byte keeps empty designs legal
+    /// without inventing an observable signal.
     fn process_staging_globals(&self) {
         let bytes = self.ctx.i8_type().array_type(self.n.max(1));
-        for name in ["sx.process.valid", "sx.process.changed"] {
-            let global = self.module.add_global(bytes, None, name);
-            global.set_initializer(&bytes.const_zero());
-            global.set_linkage(Linkage::Internal);
-        }
+        let global = self.module.add_global(bytes, None, "sx.process.valid");
+        global.set_initializer(&bytes.const_zero());
+        global.set_linkage(Linkage::Internal);
+        let sources = self.n + self.design.process_ir.storages.len() as u32;
+        super::process::declare_changes(self.ctx, &self.module, sources);
         let values = self.ctx.i64_type().array_type(self.n.max(1));
         let global = self
             .module
@@ -1388,15 +1391,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
 
     /// Address one process-staging flag by its compile-time signal id.
     fn process_flag_ptr(&self, name: &str, signal: u32) -> PointerValue<'ctx> {
-        let signal = self.design.stored(SignalId(signal)).0;
-        self.process_flag_ptr_at(
-            name,
-            self.ctx.i32_type().const_int(u64::from(signal), false),
-        )
+        self.process_flag_ptr_at(name, self.design.stored(SignalId(signal)).0)
     }
 
-    /// Address a process-staging flag by an in-range runtime signal id.
-    fn process_flag_ptr_at(&self, name: &str, signal: IntValue<'ctx>) -> PointerValue<'ctx> {
+    /// Address the flag at `index` itself, also where no signal is stored.
+    fn process_flag_ptr_at(&self, name: &str, index: u32) -> PointerValue<'ctx> {
+        let index = self.ctx.i32_type().const_int(u64::from(index), false);
         let byte = self.ctx.i8_type();
         let bytes = byte.array_type(self.n.max(1));
         let global = self
@@ -1408,7 +1408,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .build_in_bounds_gep(
                     bytes,
                     global.as_pointer_value(),
-                    &[self.ctx.i32_type().const_zero(), signal],
+                    &[self.ctx.i32_type().const_zero(), index],
                     "process.flag",
                 )
                 .unwrap()
@@ -1717,11 +1717,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         // signal; nothing changed until a staged write says so. Copying and
         // clearing whole planes once replaces per-signal stores, which made
         // the commit about half of a simulation's run time.
-        for (to, from) in [
-            ("old", Some("cur")),
-            ("event", None),
-            ("sx.process.changed", None),
-        ] {
+        for (to, from) in [("old", Some("cur")), ("event", None)] {
             let to = self.module.get_global(to).expect("state plane");
             let size = to.get_value_type().size_of().expect("sized state plane");
             match from {
@@ -1738,274 +1734,259 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 }
             }
         }
-        let mut any_changed = self.ctx.bool_type().const_zero();
-        for signal in self.stored_signals() {
-            let id = SignalId(signal);
-            let valid_ptr = self.process_flag_ptr("sx.process.valid", signal);
-            let valid = self
+        let change_count = self
+            .module
+            .get_global("sx_process_change_count")
+            .expect("declared change list")
+            .as_pointer_value();
+        let word = self.ctx.i32_type();
+        self.builder
+            .build_store(change_count, word.const_zero())
+            .unwrap();
+        // One test of its flags together skips a block that nothing wrote:
+        // few signals of a large design are written in one delta cycle.
+        let signals: Vec<u32> = self.stored_signals().collect();
+        for block in signals.chunk_by(|a, b| a / COMMIT_BLOCK == b / COMMIT_BLOCK) {
+            let first = block[0] / COMMIT_BLOCK * COMMIT_BLOCK;
+            let flags = self
+                .ctx
+                .custom_width_int_type(
+                    std::num::NonZeroU32::new(8 * COMMIT_BLOCK.min(self.n - first))
+                        .expect("a block has signals"),
+                )
+                .expect("a block of flags is a legal integer");
+            let written = self
                 .builder
-                .build_load(byte, valid_ptr, "process.valid")
+                .build_load(
+                    flags,
+                    self.process_flag_ptr_at("sx.process.valid", first),
+                    "process.block.flags",
+                )
                 .unwrap()
                 .into_int_value();
-            let valid = self
+            written
+                .as_instruction()
+                .expect("a load of flags")
+                .set_alignment(1)
+                .unwrap();
+            let written = self
                 .builder
                 .build_int_compare(
                     IntPredicate::NE,
-                    valid,
-                    byte.const_zero(),
-                    "process.has_write",
+                    written,
+                    flags.const_zero(),
+                    "process.block.written",
                 )
                 .unwrap();
-            // Only a staged write has anything to commit.
-            let skipped = self.builder.get_insert_block().unwrap();
-            let write = self.ctx.append_basic_block(commit, "process.write");
-            let done = self.ctx.append_basic_block(commit, "process.next.signal");
+            let commit_block = self.ctx.append_basic_block(commit, "process.block");
+            let next_block = self.ctx.append_basic_block(commit, "process.next.block");
             self.builder
-                .build_conditional_branch(valid, write, done)
+                .build_conditional_branch(written, commit_block, next_block)
                 .unwrap();
-            self.builder.position_at_end(write);
-            let valid = self.ctx.bool_type().const_all_ones();
-            let previous = self.load("cur", id);
-            let next = self.load("pending", id);
-            let changed = self
-                .builder
-                .build_int_compare(IntPredicate::NE, previous, next, "process.changed")
-                .unwrap();
-
-            if let Some((left, right)) = self.design.signals[signal as usize].range {
-                let checked = self
-                    .builder
-                    .build_load(
-                        self.ctx.i64_type(),
-                        self.process_range_value_ptr(signal),
-                        "process.range.checked",
-                    )
-                    .unwrap()
-                    .into_int_value();
-                let below = self
-                    .builder
-                    .build_int_compare(
-                        IntPredicate::SLT,
-                        checked,
-                        self.ctx.i64_type().const_int(left.min(right) as u64, true),
-                        "process.range.below",
-                    )
-                    .unwrap();
-                let above = self
-                    .builder
-                    .build_int_compare(
-                        IntPredicate::SGT,
-                        checked,
-                        self.ctx.i64_type().const_int(left.max(right) as u64, true),
-                        "process.range.above",
-                    )
-                    .unwrap();
-                let violation = self
-                    .builder
-                    .build_or(below, above, "process.range.violation")
-                    .unwrap();
-                let empty = self
-                    .builder
-                    .build_int_compare(
-                        IntPredicate::EQ,
-                        self.builder
-                            .build_load(
-                                self.ctx.i32_type(),
-                                self.range_error_ptr(),
-                                "process.range.previous",
-                            )
-                            .unwrap()
-                            .into_int_value(),
-                        self.ctx.i32_type().const_zero(),
-                        "process.range.empty",
-                    )
-                    .unwrap();
-                let record = self
-                    .builder
-                    .build_and(
-                        valid,
-                        self.builder
-                            .build_and(empty, violation, "process.range.new")
-                            .unwrap(),
-                        "process.range.record",
-                    )
-                    .unwrap();
-                let select = |yes, no, name| {
-                    self.builder
-                        .build_select(record, yes, no, name)
-                        .unwrap()
-                        .into_int_value()
-                };
-                let previous_error = self
-                    .builder
-                    .build_load(
-                        self.ctx.i32_type(),
-                        self.range_error_ptr(),
-                        "process.range.error.previous",
-                    )
-                    .unwrap()
-                    .into_int_value();
-                self.builder
-                    .build_store(
-                        self.range_error_ptr(),
-                        select(
-                            self.ctx.i32_type().const_int(u64::from(signal) + 1, false),
-                            previous_error,
-                            "process.range.error.next",
-                        ),
-                    )
-                    .unwrap();
-                let previous_value = self
-                    .builder
-                    .build_load(
-                        self.ctx.i64_type(),
-                        self.range_value_ptr(),
-                        "process.range.value.previous",
-                    )
-                    .unwrap()
-                    .into_int_value();
-                self.builder
-                    .build_store(
-                        self.range_value_ptr(),
-                        select(checked, previous_value, "process.range.value.next"),
-                    )
-                    .unwrap();
-                let site = self
-                    .builder
-                    .build_load(
-                        self.ctx.i32_type(),
-                        self.process_range_site_ptr(signal),
-                        "process.range.site.staged",
-                    )
-                    .unwrap()
-                    .into_int_value();
-                let previous_site = self
-                    .builder
-                    .build_load(
-                        self.ctx.i32_type(),
-                        self.range_site_ptr(),
-                        "process.range.site.previous",
-                    )
-                    .unwrap()
-                    .into_int_value();
-                self.builder
-                    .build_store(
-                        self.range_site_ptr(),
-                        select(site, previous_site, "process.range.site.next"),
-                    )
-                    .unwrap();
+            self.builder.position_at_end(commit_block);
+            for &signal in block {
+                self.commit_signal(commit, signal);
             }
-
-            // Event is one bit regardless of the signal's packed width.
-            self.store("cur", id, next);
-            self.store("event", id, self.zext(changed));
-            self.builder
-                .build_store(
-                    self.process_flag_ptr("sx.process.changed", signal),
-                    self.builder
-                        .build_int_z_extend(changed, byte, "process.changed.byte")
-                        .unwrap(),
-                )
-                .unwrap();
-            self.builder
-                .build_store(valid_ptr, byte.const_zero())
-                .unwrap();
-            let written = self.builder.get_insert_block().unwrap();
-            self.builder.build_unconditional_branch(done).unwrap();
-            self.builder.position_at_end(done);
-            let phi = self
-                .builder
-                .build_phi(self.ctx.bool_type(), "process.changed.any")
-                .unwrap();
-            phi.add_incoming(&[
-                (&changed, written),
-                (&self.ctx.bool_type().const_zero(), skipped),
-            ]);
-            any_changed = self
-                .builder
-                .build_or(
-                    any_changed,
-                    phi.as_basic_value().into_int_value(),
-                    "process.any_changed",
-                )
-                .unwrap();
+            self.builder.build_unconditional_branch(next_block).unwrap();
+            self.builder.position_at_end(next_block);
         }
-        let storage_changed = self
-            .builder
+        self.builder
             .build_call(
                 self.module
                     .get_function("sx.process.commit.storage")
                     .expect("process storage commit declaration"),
                 &[],
-                "process.storage.changed",
+                "",
             )
-            .unwrap()
-            .try_as_basic_value();
-        let storage_changed = match storage_changed {
-            inkwell::values::ValueKind::Basic(value) => value.into_int_value(),
-            _ => unreachable!("process storage commit returns i1"),
-        };
-        any_changed = self
+            .unwrap();
+        let count = self
             .builder
-            .build_or(any_changed, storage_changed, "process.any_state_changed")
+            .build_load(word, change_count, "process.change.total")
+            .unwrap()
+            .into_int_value();
+        let any_changed = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                count,
+                word.const_zero(),
+                "process.any_state_changed",
+            )
             .unwrap();
         let result = self
             .builder
             .build_int_z_extend(any_changed, byte, "process.commit.result")
             .unwrap();
         self.builder.build_return(Some(&result)).unwrap();
+    }
 
-        // uint8_t sx_process_changed(uint32_t signal)
-        let changed = self.module.add_function(
-            "sx_process_changed",
-            byte.fn_type(&[self.ctx.i32_type().into()], false),
-            None,
-        );
-        self.builder
-            .position_at_end(self.ctx.append_basic_block(changed, "entry"));
-        let signal = changed
-            .get_first_param()
-            .expect("changed query has a signal id")
+    /// Publish what was staged for one signal, and record whether it changed.
+    fn commit_signal(&self, commit: FunctionValue<'ctx>, signal: u32) {
+        let byte = self.ctx.i8_type();
+        let id = SignalId(signal);
+        let valid_ptr = self.process_flag_ptr("sx.process.valid", signal);
+        let valid = self
+            .builder
+            .build_load(byte, valid_ptr, "process.valid")
+            .unwrap()
             .into_int_value();
-        let in_range = self
+        let valid = self
             .builder
             .build_int_compare(
-                IntPredicate::ULT,
-                signal,
-                self.ctx.i32_type().const_int(u64::from(self.n), false),
-                "process.changed.in_range",
+                IntPredicate::NE,
+                valid,
+                byte.const_zero(),
+                "process.has_write",
             )
             .unwrap();
-        let safe = self
+        // Only a staged write has anything to commit.
+        let write = self.ctx.append_basic_block(commit, "process.write");
+        let done = self.ctx.append_basic_block(commit, "process.next.signal");
+        self.builder
+            .build_conditional_branch(valid, write, done)
+            .unwrap();
+        self.builder.position_at_end(write);
+        let valid = self.ctx.bool_type().const_all_ones();
+        let previous = self.load("cur", id);
+        let next = self.load("pending", id);
+        let changed = self
             .builder
-            .build_select(
-                in_range,
-                signal,
-                self.ctx.i32_type().const_zero(),
-                "process.changed.safe_id",
-            )
-            .unwrap()
-            .into_int_value();
-        let loaded = self
-            .builder
-            .build_load(
-                byte,
-                self.process_flag_ptr_at("sx.process.changed", safe),
-                "process.changed.value",
-            )
-            .unwrap()
-            .into_int_value();
-        let result = self
-            .builder
-            .build_select(
-                in_range,
-                loaded,
-                byte.const_zero(),
-                "process.changed.result",
-            )
-            .unwrap()
-            .into_int_value();
-        self.builder.build_return(Some(&result)).unwrap();
+            .build_int_compare(IntPredicate::NE, previous, next, "process.changed")
+            .unwrap();
+
+        if let Some((left, right)) = self.design.signals[signal as usize].range {
+            let checked = self
+                .builder
+                .build_load(
+                    self.ctx.i64_type(),
+                    self.process_range_value_ptr(signal),
+                    "process.range.checked",
+                )
+                .unwrap()
+                .into_int_value();
+            let below = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::SLT,
+                    checked,
+                    self.ctx.i64_type().const_int(left.min(right) as u64, true),
+                    "process.range.below",
+                )
+                .unwrap();
+            let above = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::SGT,
+                    checked,
+                    self.ctx.i64_type().const_int(left.max(right) as u64, true),
+                    "process.range.above",
+                )
+                .unwrap();
+            let violation = self
+                .builder
+                .build_or(below, above, "process.range.violation")
+                .unwrap();
+            let empty = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::EQ,
+                    self.builder
+                        .build_load(
+                            self.ctx.i32_type(),
+                            self.range_error_ptr(),
+                            "process.range.previous",
+                        )
+                        .unwrap()
+                        .into_int_value(),
+                    self.ctx.i32_type().const_zero(),
+                    "process.range.empty",
+                )
+                .unwrap();
+            let record = self
+                .builder
+                .build_and(
+                    valid,
+                    self.builder
+                        .build_and(empty, violation, "process.range.new")
+                        .unwrap(),
+                    "process.range.record",
+                )
+                .unwrap();
+            let select = |yes, no, name| {
+                self.builder
+                    .build_select(record, yes, no, name)
+                    .unwrap()
+                    .into_int_value()
+            };
+            let previous_error = self
+                .builder
+                .build_load(
+                    self.ctx.i32_type(),
+                    self.range_error_ptr(),
+                    "process.range.error.previous",
+                )
+                .unwrap()
+                .into_int_value();
+            self.builder
+                .build_store(
+                    self.range_error_ptr(),
+                    select(
+                        self.ctx.i32_type().const_int(u64::from(signal) + 1, false),
+                        previous_error,
+                        "process.range.error.next",
+                    ),
+                )
+                .unwrap();
+            let previous_value = self
+                .builder
+                .build_load(
+                    self.ctx.i64_type(),
+                    self.range_value_ptr(),
+                    "process.range.value.previous",
+                )
+                .unwrap()
+                .into_int_value();
+            self.builder
+                .build_store(
+                    self.range_value_ptr(),
+                    select(checked, previous_value, "process.range.value.next"),
+                )
+                .unwrap();
+            let site = self
+                .builder
+                .build_load(
+                    self.ctx.i32_type(),
+                    self.process_range_site_ptr(signal),
+                    "process.range.site.staged",
+                )
+                .unwrap()
+                .into_int_value();
+            let previous_site = self
+                .builder
+                .build_load(
+                    self.ctx.i32_type(),
+                    self.range_site_ptr(),
+                    "process.range.site.previous",
+                )
+                .unwrap()
+                .into_int_value();
+            self.builder
+                .build_store(
+                    self.range_site_ptr(),
+                    select(site, previous_site, "process.range.site.next"),
+                )
+                .unwrap();
+        }
+
+        // Event is one bit regardless of the signal's packed width.
+        self.store("cur", id, next);
+        self.store("event", id, self.zext(changed));
+        super::process::record_change(self.ctx, &self.module, &self.builder, signal, changed);
+        self.builder
+            .build_store(valid_ptr, byte.const_zero())
+            .unwrap();
+        self.builder.build_unconditional_branch(done).unwrap();
+        self.builder.position_at_end(done);
     }
 
     // --- accessors: sx_set / sx_read / sx_reset ---------------------------
@@ -2065,12 +2046,6 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.builder
                 .build_store(
                     self.process_flag_ptr("sx.process.valid", id),
-                    i8.const_zero(),
-                )
-                .unwrap();
-            self.builder
-                .build_store(
-                    self.process_flag_ptr("sx.process.changed", id),
                     i8.const_zero(),
                 )
                 .unwrap();

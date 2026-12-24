@@ -1353,3 +1353,17 @@ nested array, each through its own type's `Resolve`, where only a struct of
 vectors of one type did and any other got E-P014. A part without a `Resolve`
 still gets it. `item_facts` knows a write at an unknown index by its part of
 every element (`Place::every`), up to 1024 places, not as the whole array.
+
+### 2026-12-24 — Claude — a delta cycle wakes only what waits for a change
+
+`feat/wake-waiting`, on top of `feat/share-port-signals`. After every commit the
+runtime went through the sensitivity list of every process, and the commit
+through every signal. As in NVC, a commit now lists what it changed
+(`sx_process_changes`, signals and then storages), and the object has the
+processes that wait for each (`sx_process_waiters`), so only those are visited.
+The runtime keeps its ready, waiting and settling processes in bit sets and
+runs them in the order of their ids, as before. A commit skips a block of 64
+signals that nothing wrote with one test.
+
+The process ABI is 20: `sx_process_changed`, `sx_process_storage_changed` and
+the `sx_process_sensitivity_*` tables are gone.

@@ -123,7 +123,7 @@ pub(in crate::llvm) fn declare_state<'ctx>(
     );
     module.add_function(
         "sx.process.commit.storage",
-        context.bool_type().fn_type(&[], false),
+        context.void_type().fn_type(&[], false),
         Some(Linkage::Internal),
     );
 }

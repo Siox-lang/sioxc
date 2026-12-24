@@ -233,7 +233,8 @@ extern void     sx_set(uint32_t id, uint64_t v);
 extern uint64_t sx_read(uint32_t id);
 extern void     sx_settle(void);
 extern uint8_t  sx_process_commit(void);
-extern uint8_t  sx_process_changed(uint32_t id);
+extern uint32_t sx_process_change_count;
+extern uint32_t sx_process_changes[];
 extern const uint32_t sx_process_abi_version;
 extern const uint32_t sx_process_count;
 typedef uint8_t (*sx_process_entry)(uint32_t resume_block);
@@ -247,8 +248,14 @@ static void tick(void) {
     sx_set(CLK, 1); sx_settle();
 }
 
+static int changed(uint32_t source) {
+    for (uint32_t i = 0; i < sx_process_change_count; i++)
+        if (sx_process_changes[i] == source) return 1;
+    return 0;
+}
+
 int main(void) {
-    if (sx_process_abi_version != 19 || sx_process_count == 0) return 5;
+    if (sx_process_abi_version != 20 || sx_process_count == 0) return 5;
     if (!sx_process_entries[0]) return 6;
     sx_reset();
     sx_set(V, 7);
@@ -256,7 +263,7 @@ int main(void) {
     for (uint32_t p = 0; p < sx_process_count; p++)
         if (sx_process_entries[p](sx_process_initial_blocks[p]) != 0) return 7;
     if (sx_read(N) != 0) return 8; /* staged writes are not immediately visible */
-    if (sx_process_commit() != 1 || sx_process_changed(N) != 1) return 9;
+    if (sx_process_commit() != 1 || !changed(N)) return 9;
     if (sx_read(N) != 7) return 10;
 
     sx_reset();
