@@ -10,6 +10,20 @@ pub struct String {}
 
 attr lang for String = "String";
 
+// `String::from("abc")` and `String("abc")`: growable text from fixed text,
+// or from another `String`, as in Rust.
+impl<N: integer> From<[Char; N]> for String {
+    static fn from(text: [Char; N]) -> String {
+        let s: String = text;
+        return s;
+    }
+}
+impl From<String> for String {
+    static fn from(text: String) -> String {
+        return text;
+    }
+}
+
 impl String {
     // The number of characters.
     pub fn len() -> integer {
