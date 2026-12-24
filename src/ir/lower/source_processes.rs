@@ -23158,6 +23158,7 @@ mod tests {
                let i: integer = 9;\n\
                let observed: Bool;\n\
                let wrapped: Wrap = Wrap(12);\n\
+               let wide: std::logic::Word<65> = 18446744073709551616 + 1;\n\
                let concat_high: Bool = false;\n\
                let concat_low: Bool = false;\n\
                let cells: [Cell; 2] = [Cell::Low, Cell::High];\n\
@@ -23173,7 +23174,6 @@ mod tests {
                    Mode::On => { print!(\"on\"); }\n\
                  }\n\
                  assert!(wrapped == Wrap(12), \"constructor without assignment context\");\n\
-                 let wide: std::logic::Word<65> = 18446744073709551616 + 1;\n\
                  print!(\"before loop\");\n\
                  for k in 0..i { print!(\"loop {}\", k); }\n\
                  i = 7;\n\
