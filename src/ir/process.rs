@@ -309,6 +309,30 @@ pub enum ProcessRegion {
     Wiring,
 }
 
+/// The blocks `terminator` may go to.
+pub(crate) fn successors(terminator: &ProcessTerminator) -> Vec<ProcessBlockId> {
+    match terminator {
+        ProcessTerminator::Goto(next) => vec![*next],
+        ProcessTerminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => vec![*then_block, *else_block],
+        ProcessTerminator::Match { arms, fallback, .. } => {
+            arms.iter().map(|arm| arm.block).chain(*fallback).collect()
+        }
+        ProcessTerminator::For { body, exit, .. } => vec![*body, *exit],
+        ProcessTerminator::Suspend {
+            operation, resume, ..
+        } => std::iter::once(*resume)
+            .chain(operation.timeout())
+            .collect(),
+        ProcessTerminator::Return { .. }
+        | ProcessTerminator::Stop { .. }
+        | ProcessTerminator::Finish { .. } => Vec::new(),
+    }
+}
+
 /// One value whose committed change activates a reactive process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProcessSensitivity {
@@ -1534,7 +1558,10 @@ impl ProcessIr {
             let Some(value) = self.values.get(id.0 as usize).filter(|_| seen.insert(id)) else {
                 continue;
             };
-            if let ProcessValueKind::Storage(storage) = value.kind {
+            // `s::event` and `s::old` change with `s`.
+            if let ProcessValueKind::Storage(storage)
+            | ProcessValueKind::StorageState { storage, .. } = value.kind
+            {
                 if !storages.contains(&storage) {
                     storages.push(storage);
                 }

@@ -1552,13 +1552,13 @@ fn emits_runtime_discovery_metadata() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(llvm.contains("@sx_process_abi_version = constant i32 22"));
+    assert!(llvm.contains("@sx_process_abi_version = constant i32 24"));
     assert!(llvm.contains("define i8 @sx_process_commit()"));
     assert!(llvm.contains("@sx_process_change_count = global i32 0"));
     assert!(llvm.contains("@sx_process_changes = global [1 x i32]"));
-    assert!(llvm.contains("define internal void @sx.process.stage.0(i1"));
-    // Built for every signal, kept only where a process calls it.
-    assert!(!llvm.contains("@sx.process.stage.masked.0"));
+    assert!(llvm.contains("define internal void @sx.process.stage.i1(i32 %0, i1"));
+    // Built for every width, kept only where a process calls it.
+    assert!(!llvm.contains("@sx.process.stage.masked."));
     assert!(llvm.contains("@sx_test_count = constant i32 1"));
     assert!(llvm.contains("@sx_process_count = constant i32 2"));
     assert!(llvm.contains("@sx.test.name.0 = private constant [16 x i8] c\"examples::Smoke\\00\""));

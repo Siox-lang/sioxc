@@ -1494,6 +1494,80 @@ after the call (`element_for_c`).
 
 `print!("{}", t == u)` of tuples printed `1`; it is a `Bool`.
 
+## 2026-12-24 - Bob: calls shared by a tuple comparison go with their attempt
+
+`draw() == (a, a) and draw() == (b, b)` crashed the compiler, and a third one
+made it take memory without end (42 GB, then the kernel stopped the session).
+`truncate_process_values` dropped the values of an abandoned attempt but not
+the entries of `shared_calls` naming them, so a comparison could read itself.
+A cache that holds value ids must be cut there.
+
+Run `sioxc` on probes under a memory limit, not only what it builds.
+
+## 2026-12-24 - Bob (waits): a condition is tested when what it reads changes
+
+A process at `await <condition>` was woken by every change of the design and
+tested its condition each time. 200 processes waiting beside a running clock
+spent 97% of a run on it (11.2 s, now 0.32 s). As VHDL's `wait until` does, a
+wait now has a sensitivity of its own: `src/ir/sensitivity.rs` collects what is
+read from where the condition is tested to the next suspension, and
+`sx_condition_offsets`/`_processes`/`_blocks` list the waits under each source.
+What a reactive process is sensitive to comes from the same module.
+
+A condition that calls the host or C may change with anything and is still
+tested after every change. A condition that prints does so less often. The
+process ABI is 22.
+
+## 2026-12-24 - Bob (ranges): type arguments keep their range (#975)
+
+`Vec<Byte>` and `Option<Byte>` took any integer. The checked type of an
+argument has no range, so it is restored from the declaration, as for struct
+fields (`apply_process_declared_ranges`), and values stored into a runtime
+array are checked against its element's (`ranges::stored`, `stored_part`).
+Assigning a whole `[integer; N]` to a `[Byte; N]` checks each element.
+
+`Holder { .o = None }` and `.o = Some(3)` did not lower: the literal a call
+makes now takes the field's layout, as one written there does.
+
+Open: a whole `Vec<integer>` assigned to a `Vec<Byte>` is not checked, nor is
+an argument of a recursive value call.
+
+## 2026-12-24 - Bob (one body for equal instances): a signal's state is found through tables
+
+Every signal had its own stage helper, and its own lines in the commit, the
+reset and the word readers. That was most of the LLVM IR of a design with many
+instances: 64 registers made 81884 lines, of which 15% were processes.
+
+`emit.rs` now writes such code once for each *shape* (how a signal is held, and
+whether it has a range) and looks up the rest in constant tables
+(`sx.signal.place` or `sx.signal.offset`, `.width`, `.shape`, `.low`, `.high`).
+A `Slot` is a signal known when the code is written, or one of a shape whose
+id is a value. The commit is one loop over blocks of 64 flags. The stage
+helpers are one per width and take the signal's id first:
+`sx.process.stage.i8(i32 signal, i8 value)`. The reset copies one constant
+image.
+
+`sx_set`, `sx_read`, `sx_set_word` and `sx_settle` still have code for each
+signal; a test executable does not contain them.
+
+## 2026-12-24 - Bob (one body for equal instances): equal hardware processes share a body
+
+`src/llvm/process/shared.rs` compares the hardware processes on the Process IR,
+with their values and signals numbered in the order they are first reached.
+Equal ones have one function, `sx.process.body.N`, which gets the signals that
+differ as `i32` ids. `sx.process.N` of each is a call of it. Constants, widths,
+ranges, companions and the places failures are reported at are part of the
+comparison. Processes that wait or have a delayed write do not share, and a
+`-g` build shares nothing.
+
+Code for a process must therefore get a signal's id from `signal_operand`, and
+the place of a local from `state_slot`, never as a constant or a global of its
+own. `process_state` is the one list of what a process keeps.
+
+The strings of a table are written once each, and signals of one enum share
+their list of waveform symbols. The process ABI is 23: `sx_wave_signal_symbols`
+gives the list of each signal.
+
 ## 2026-12-24 - Bob (wiring): connections and resolution are processes from the start
 
 Lowering made a list of `Driver`s for whole-signal connections and resolved
@@ -1535,4 +1609,7 @@ to run come from the commit's list of changes. `sx_settle` does the same.
 
 An expression, `.a = b + 1`, is a process and keeps its delta, as in VHDL. A
 loop of wiring runs as processes do, so the delta limit catches it. The new
-activation code 4, "run by the commit", raises the process ABI.
+activation code 4, "run by the commit", raises the process ABI (24).
+
+All wires share one piece of code; what differs between them is in tables
+(`sx.wiring.*`). A new thing the commit must know of a wire goes there.

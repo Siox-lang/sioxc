@@ -34,6 +34,7 @@ extern const uint32_t sx_wave_scope_parents[];
 extern const char *const sx_wave_scope_names[];
 extern const uint32_t sx_wave_signal_scopes[];
 extern const char *const sx_wave_signal_names[];
+extern const uint32_t sx_wave_signal_symbols[];
 extern const uint32_t sx_wave_symbol_offsets[];
 extern const uint64_t sx_wave_symbol_values[];
 extern const char *const sx_wave_symbol_texts[];
@@ -334,8 +335,9 @@ static uint64_t sx_wave_discriminant(uint32_t descriptor, uint32_t element) {
 }
 
 static const char *sx_wave_symbol(uint32_t descriptor, uint64_t value) {
-    uint32_t begin = sx_wave_symbol_offsets[descriptor];
-    uint32_t end = sx_wave_symbol_offsets[descriptor + 1];
+    uint32_t symbols = sx_wave_signal_symbols[descriptor];
+    uint32_t begin = sx_wave_symbol_offsets[symbols];
+    uint32_t end = sx_wave_symbol_offsets[symbols + 1];
     for (uint32_t symbol = begin; symbol < end; ++symbol)
         if (sx_wave_symbol_values[symbol] == value)
             return sx_wave_symbol_texts[symbol];

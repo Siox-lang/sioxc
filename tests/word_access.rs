@@ -365,7 +365,7 @@ fn a_run_time_element_write_stages_only_its_word() {
             .lines()
             .filter_map(|line| line.split("call void @sx.process.stage.").nth(1))
             .filter(|callee| !callee.starts_with("word."))
-            .map(|callee| callee.split('(').next().unwrap_or_default())
+            .map(|callee| callee.split(',').next().unwrap_or_default())
             .collect::<Vec<_>>();
         let staged = wholes.len();
         wholes.sort_unstable();

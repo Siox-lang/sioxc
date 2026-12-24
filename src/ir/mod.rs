@@ -40,6 +40,7 @@ mod ports;
 pub(crate) mod process;
 pub(crate) mod query;
 mod reduce;
+pub(crate) mod sensitivity;
 pub(crate) mod storage;
 #[cfg_attr(not(feature = "llvm"), allow(dead_code))]
 pub(crate) mod wiring;
