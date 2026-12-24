@@ -114,7 +114,9 @@ runs plain code, so on the customer's own computer it is in memory somewhere.
 
 Ideas to choose from when this is taken up:
 
-- a key per customer, a licence check, and a watermark that shows whose copy leaked;
+- machine code made harder to follow;
+- a key per customer, never one built into the compiler or the runtime, where
+  everybody has it; a licence check, and a watermark that shows whose copy leaked;
 - a protected block as a program of its own behind one small interface (port values
   in, port values and the time of the next event out), so that the vendor chooses
   where it runs:
