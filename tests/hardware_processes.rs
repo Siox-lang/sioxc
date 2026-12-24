@@ -185,6 +185,41 @@ impl T {
     );
 }
 
+/// The same for each field of a struct, written whole or in part.
+#[test]
+fn a_process_holds_the_struct_it_wrote_under_a_condition() {
+    runs(
+        "struct_holds",
+        "module struct_holds;
+use std::bits::unsigned;
+use std::logic::{Bit, Logic};
+struct Beat { pub data: unsigned<8>, pub last: Logic }
+entity Latch { en: Bit in, d: unsigned<8> in, whole: Beat out, field: Beat out }
+impl Latch {
+    process { if en == '1' { whole = Beat { .data = d, .last = d[0] }; } }
+    process { if en == '1' { field.data[3..0] = d[3..0]; field.last = d[0]; } }
+}
+#[test]
+entity T {}
+impl T {
+    let en: Bit = '0'; let d: unsigned<8> = 0;
+    let whole: Beat; let field: Beat;
+    let l: Latch = { .en = en, .d = d, .whole = whole, .field = field };
+    await 1ns;
+    en = '1'; d = 9;
+    await 1ns;
+    print!(\"on {} {} {} {}\", whole.data, whole.last, field.data[3..0], field.last);
+    en = '0';
+    await 1ns;
+    d = 4;
+    await 1ns;
+    print!(\"off {} {} {} {}\", whole.data, whole.last, field.data[3..0], field.last);
+}
+",
+        &["on 9 '1' 9 '1'", "off 9 '1' 9 '1'"],
+    );
+}
+
 /// Every element an index may select has the process for its driver, which
 /// holds the ones written before; an element it writes nowhere stays `Z`.
 #[test]
