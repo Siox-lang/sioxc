@@ -64,8 +64,8 @@ pub(super) struct Request {
     generation: u32,
 }
 
-#[derive(Default)]
-struct State<'ctx> {
+#[derive(Clone, Default)]
+pub(super) struct State<'ctx> {
     /// Bumped when the cache is cleared: requests from before are stale.
     generation: u32,
     /// The values being built, innermost last.
@@ -83,6 +83,7 @@ struct State<'ctx> {
     loose: Vec<usize>,
 }
 
+#[derive(Clone)]
 struct Frame<'ctx> {
     node: ProcessValueId,
     active: Option<IntValue<'ctx>>,
@@ -91,6 +92,7 @@ struct Frame<'ctx> {
     reused: bool,
 }
 
+#[derive(Clone)]
 struct Instance<'ctx> {
     /// The activity it was built under.
     active: Option<IntValue<'ctx>>,
@@ -109,6 +111,7 @@ struct Instance<'ctx> {
     replayable: bool,
 }
 
+#[derive(Clone)]
 struct Record<'ctx> {
     check: Check<'ctx>,
     /// The conditions from the instance's activity to the check's, or the
@@ -390,6 +393,19 @@ impl<'ctx> ProcessValueCache<'ctx, '_> {
             .is_some_and(|instance| state.instances[*instance].always)
     }
 
+    /// The builds so far, for [`Self::restore_checks`] once a branch from
+    /// here has latched its own: they hold in that branch only.
+    pub(super) fn checks(&self) -> Option<State<'ctx>> {
+        Some(self.deferred.as_ref()?.state.borrow().clone())
+    }
+
+    /// Go back to the builds of `checks`.
+    pub(super) fn restore_checks(&mut self, checks: Option<State<'ctx>>) {
+        if let (Some(deferred), Some(checks)) = (&self.deferred, checks) {
+            deferred.state.replace(checks);
+        }
+    }
+
     /// Drop what builds recorded without latching it: they were removed.
     pub(super) fn discard_checks(&mut self) {
         if let Some(deferred) = &self.deferred {
@@ -463,6 +479,29 @@ fn latch<'ctx>(
             record_arithmetic_failure(context, module, builder, failed, [site, kind], active)
         }
     }
+}
+
+/// Leave the process if a check has failed since the last test, with what
+/// `cache` holds back latched first. An effect outside the process calls it
+/// between building its arguments and running, so none is given a stand-in;
+/// where nothing latched since, it emits nothing. A shared function has no
+/// failing exit and no such effect: what calls it tests.
+pub(super) fn stop_on_failure<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    flush_checks(context, module, builder, design, cache)?;
+    if latches_emitted() == cache.tested {
+        return Some(());
+    }
+    if let Some(failed) = failing_exit(builder) {
+        exit_on_latched_failure(context, module, builder, failed)?;
+    }
+    cache.tested = latches_emitted();
+    Some(())
 }
 
 /// Latch the checks of the values built or reused since the last call, each

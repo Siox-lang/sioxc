@@ -185,10 +185,15 @@ pub(super) fn emit_process_format<'ctx>(
     // (`print!("[{}]", format!(..))` lost its `[`). Evaluate those first;
     // the message then reads them from the cache. A later one's guarded
     // effect clears the cache, so each is put back: all dominate the message.
+    // What can fail or has an effect before one stays before it.
     let mut built = Vec::new();
-    for part in format {
-        if let ProcessFormatPart::Value { value, .. } = part {
-            if builds_format(design, *value) {
+    let formats = |part: &ProcessFormatPart| matches!(part, ProcessFormatPart::Value { value, .. } if builds_format(design, *value));
+    let last = format.iter().rposition(formats).map_or(0, |last| last + 1);
+    for part in &format[..last] {
+        if let ProcessFormatPart::Value { value, kind, .. } = part {
+            let one =
+                !matches!(kind, ProcessDisplayKind::String) || dynamic_string_value(design, *value);
+            if formats(part) || one && cache.activity_sensitive[value.0 as usize] {
                 let emitted = process_value(
                     context,
                     module,
@@ -697,6 +702,7 @@ pub(super) fn emit_runtime_instruction<'ctx>(
                 Some(Linkage::External),
             )
         });
+        stop_on_failure(context, module, builder, design, cache)?;
         builder.build_call(runtime, &[message.into()], "").ok()?;
         return Some(());
     }
@@ -724,6 +730,7 @@ pub(super) fn emit_runtime_instruction<'ctx>(
                 Some(Linkage::External),
             )
         });
+        stop_on_failure(context, module, builder, design, cache)?;
         builder.build_call(runtime, &[seed.into()], "").ok()?;
         return Some(());
     }
@@ -755,6 +762,8 @@ pub(super) fn emit_runtime_instruction<'ctx>(
     if let Some(message) = literal_message {
         debug::literal_value(module, builder, design, *message, index_sites, cache)?;
     }
+    // A condition that failed is no answer: nothing is reported on it.
+    stop_on_failure(context, module, builder, design, cache)?;
     // A check that holds costs its compare and a branch. The report is
     // built only when it fails, on a cold path: an assert's never comes
     // back, so what follows has one predecessor and keeps what it knew.
@@ -773,6 +782,7 @@ pub(super) fn emit_runtime_instruction<'ctx>(
     builder.position_at_end(report);
     // What the report computes does not dominate the continuation.
     let dominating = cache.dominating_values();
+    let checks = cache.checks();
     let message = match format {
         Some(format) => runtime_message(
             context,
@@ -802,6 +812,7 @@ pub(super) fn emit_runtime_instruction<'ctx>(
             )
         }
     };
+    stop_on_failure(context, module, builder, design, cache)?;
     let i8 = context.i8_type();
     let i32 = context.i32_type();
     // The check failed: the runtime reports it.
@@ -853,6 +864,7 @@ pub(super) fn emit_runtime_instruction<'ctx>(
         }
     }
     cache.retain_dominating(&dominating);
+    cache.restore_checks(checks);
     builder.position_at_end(continuation);
     Some(())
 }

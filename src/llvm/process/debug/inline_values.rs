@@ -2125,8 +2125,11 @@ pub(in crate::llvm::process) fn active_value<'ctx>(
         .ok()?;
     let dominating = cache.dominating_values();
     let saved = cache.source_results.clone();
+    // What the arm tests is tested in the arm only.
+    let tested = cache.tested;
     builder.position_at_end(execute);
     let returned = emit(builder, cache)?;
+    cache.tested = tested;
     let exit = builder.get_insert_block()?;
     let executed = std::mem::take(&mut cache.source_results);
     builder.build_unconditional_branch(join).ok()?;
@@ -2994,6 +2997,8 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
         .ok()?;
     let dominating = cache.dominating_values();
     let saved = cache.source_results.clone();
+    // What an arm tests is tested in that arm only.
+    let tested = cache.tested;
     let mut results = Vec::with_capacity(2);
     let mut calls = Vec::with_capacity(2);
     for (arm, ((block, id), span)) in [(then_block, arms[0]), (else_block, arms[1])]
@@ -3003,6 +3008,7 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
     {
         builder.position_at_end(block);
         let value = emit(builder, arm, id, cache)?;
+        cache.tested = tested;
         capture_result(
             module, builder, design, id, value, span, layout, None, cache,
         );

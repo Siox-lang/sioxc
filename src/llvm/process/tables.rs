@@ -130,8 +130,16 @@ pub(super) fn private_u32_table<'ctx>(
     global.as_pointer_value()
 }
 
-/// Record the source read before leaving an entry on a host failure. The
-/// legacy reset helper has no entry failure block; its caller checks the error.
+/// The block the function being written leaves by when a check has failed.
+pub(super) fn failing_exit<'ctx>(
+    builder: &Builder<'ctx>,
+) -> Option<inkwell::basic_block::BasicBlock<'ctx>> {
+    let function = builder.get_insert_block()?.get_parent()?;
+    (function.get_basic_block_iter()).find(|block| block.get_name() == RUNTIME_FAILED)
+}
+
+/// Record the source read before leaving an entry on a host failure. A
+/// shared function has no failure block; its caller checks the error.
 pub(super) fn emit_host_read_check<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -161,11 +169,7 @@ pub(super) fn emit_host_read_check<'ctx>(
         )
         .ok()?;
     let function = builder.get_insert_block()?.get_parent()?;
-    let Some(failed) = function
-        .get_basic_blocks()
-        .into_iter()
-        .find(|block| block.get_name().to_bytes() == b"runtime.failed")
-    else {
+    let Some(failed) = failing_exit(builder) else {
         return Some(());
     };
     let error = module.get_function("sx_runtime_error").unwrap_or_else(|| {
