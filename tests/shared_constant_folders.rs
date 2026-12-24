@@ -1,6 +1,6 @@
 //! What lowering computed by its own rules is the shared evaluator's now: a
 //! literal's suffix, a type's `Default`, a width solved from an argument, and
-//! packed words in a constant function (compiler-foundations section 3).
+//! packed words in a constant function.
 
 #![cfg(feature = "llvm")]
 

@@ -2,7 +2,7 @@
 //! tuple and generic-struct constants and constants built by a `for` loop
 //! fold in the shared evaluator, so elaboration places the generate branch
 //! a constant selects and the native run prints the value the testbench
-//! computes (compiler-foundations §3).
+//! computes.
 
 #![cfg(feature = "llvm")]
 

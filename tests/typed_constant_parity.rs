@@ -1,6 +1,6 @@
 //! One constant, one meaning: the checker, elaboration, IR lowering and the
 //! native executable must agree on a constant's value and on the width,
-//! labels and direction it gives a type (compiler-foundations §3).
+//! labels and direction it gives a type.
 
 #![cfg(feature = "llvm")]
 

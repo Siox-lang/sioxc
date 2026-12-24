@@ -1,7 +1,7 @@
 //! One constant folder: the checker, elaboration and IR lowering fold every
 //! constant form through the shared evaluator, so a generate branch, an IR
 //! constant and the native run agree on the same expression
-//! (compiler-foundations §3).
+//!.
 
 #![cfg(feature = "llvm")]
 

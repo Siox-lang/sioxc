@@ -1,7 +1,6 @@
 //! One value is constant or not wherever a constant is read: a width, a range's
 //! bound, a generic argument, a generate `if` and `for`, a pattern's bound, a
-//! signal's initial value and a declared constant (compiler-foundations
-//! section 3).
+//! signal's initial value and a declared constant.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
