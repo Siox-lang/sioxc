@@ -1492,23 +1492,65 @@ impl<'a> Procedures<'a> {
         }
     }
 
+    /// What one process of the instance at `root_path` is lowered with.
+    fn context<'c>(
+        &'c self,
+        design: &'c Design,
+        process_ir: &'c mut ProcessIr,
+        root_path: &'c str,
+        parameters: &'c std::collections::HashMap<String, i64>,
+    ) -> LoweringContext<'c> {
+        LoweringContext {
+            keep_calls: self.keep_calls,
+            modules: self.modules,
+            resolved: self.resolved,
+            typed: self.typed,
+            design,
+            hierarchy: self.hierarchy,
+            root_path,
+            aliases: &[],
+            parameter_enums: &[],
+            process_ir,
+            suffixes: &self.suffixes,
+            constant_stack: std::collections::HashSet::new(),
+            functions: self.functions,
+            parameters,
+            value_bindings: Vec::new(),
+            constant_lets: Default::default(),
+            generic_arguments: Vec::new(),
+            qualified_arguments: Vec::new(),
+            family_locals: std::collections::HashMap::new(),
+            shared_calls: std::collections::HashMap::new(),
+            self_formats: Vec::new(),
+            widening: std::collections::HashSet::new(),
+            inline_self_values: Vec::new(),
+            inline_return_types: Vec::new(),
+            inline_return_blocks: Vec::new(),
+            inline_functions: std::collections::HashSet::new(),
+            inline_scope: None,
+            inline_value_locals: Vec::new(),
+            inline_value_branches: Vec::new(),
+            cfg_call_cache: Vec::new(),
+            shown_calls: Vec::new(),
+            selected_operator_calls: Vec::new(),
+            shared_functions: &self.shared_functions,
+            recursive_calls: &self.recursive_calls,
+            rejected: &self.rejected,
+            self_calls: &self.self_calls,
+            notes: &self.notes,
+            frames: Vec::new(),
+            frame_functions: Default::default(),
+        }
+    }
+
     /// Lower each hardware item of `design` to a process in `process_ir`, an
     /// arena of their own: every process and concurrent statement, simulated
     /// as a CFG that runs whenever a signal it reads changes. Gives the item
     /// each process is of, in order. What an item writes is not known before
     /// this, so its writes are not resolved yet (`finish_items`).
     pub(crate) fn lower_items(&self, design: &Design, process_ir: &mut ProcessIr) -> Vec<usize> {
-        let (modules, resolved, typed, hierarchy, keep_calls) = (
-            self.modules,
-            self.resolved,
-            self.typed,
-            self.hierarchy,
-            self.keep_calls,
-        );
-        let (suffixes, functions) = (&self.suffixes, self.functions);
-        let (shared_functions, recursive_calls) = (&self.shared_functions, &self.recursive_calls);
-        let (rejected, self_calls) = (&self.rejected, &self.self_calls);
-        let notes = &self.notes;
+        let (modules, resolved, hierarchy) = (self.modules, self.resolved, self.hierarchy);
+        let functions = self.functions;
         // The codes hardware lowering gave each enum: a constant is stored alike.
         functions.set_enum_codes(
             (functions.declarations().enumerations())
@@ -1593,46 +1635,9 @@ impl<'a> Procedures<'a> {
             let id = ProcessId(process_ir.processes.len() as u32);
             let mut process = {
                 let mut context = LoweringContext {
-                    keep_calls,
-                    modules,
-                    resolved,
-                    typed,
-                    design,
-                    hierarchy,
-                    root_path: &item.path,
                     aliases: &item.aliases,
                     parameter_enums: &item.parameter_enums,
-                    process_ir: &mut *process_ir,
-                    suffixes,
-                    constant_stack: std::collections::HashSet::new(),
-                    functions,
-                    parameters: &item.parameters,
-                    value_bindings: Vec::new(),
-                    constant_lets: Default::default(),
-                    qualified_arguments: Vec::new(),
-                    generic_arguments: Vec::new(),
-                    family_locals: std::collections::HashMap::new(),
-                    shared_calls: std::collections::HashMap::new(),
-                    self_formats: Vec::new(),
-
-                    widening: std::collections::HashSet::new(),
-                    inline_self_values: Vec::new(),
-                    inline_return_types: Vec::new(),
-                    inline_return_blocks: Vec::new(),
-                    inline_functions: std::collections::HashSet::new(),
-                    inline_scope: None,
-                    inline_value_locals: Vec::new(),
-                    inline_value_branches: Vec::new(),
-                    cfg_call_cache: Vec::new(),
-                    shown_calls: Vec::new(),
-                    selected_operator_calls: Vec::new(),
-                    shared_functions,
-                    recursive_calls,
-                    rejected,
-                    self_calls,
-                    notes,
-                    frames: Vec::new(),
-                    frame_functions: Default::default(),
+                    ..self.context(design, &mut *process_ir, &item.path, &item.parameters)
                 };
                 let mut process = lower_process(
                     id,
@@ -1675,17 +1680,8 @@ impl<'a> Procedures<'a> {
         design: &mut Design,
         sink: &mut crate::diag::DiagnosticSink,
     ) -> Result<(), String> {
-        let (modules, resolved, typed, hierarchy, keep_calls) = (
-            self.modules,
-            self.resolved,
-            self.typed,
-            self.hierarchy,
-            self.keep_calls,
-        );
-        let (suffixes, functions) = (&self.suffixes, self.functions);
-        let (shared_functions, recursive_calls) = (&self.shared_functions, &self.recursive_calls);
-        let (rejected, self_calls) = (&self.rejected, &self.self_calls);
-        let notes = &self.notes;
+        let (modules, resolved, hierarchy) = (self.modules, self.resolved, self.hierarchy);
+        let functions = self.functions;
         // Hardware CFGs already exist from source hardware lowering. Retain their
         // arena and ownership; lowering stimulus must never reconstruct hardware
         // from a scheduler view. Procedural entries stay before hardware entries
@@ -1714,7 +1710,7 @@ impl<'a> Procedures<'a> {
                 &DeclaredTypes {
                     resolved,
                     functions,
-                    typed,
+                    typed: self.typed,
                     parameters: &parameters,
                     arguments: &[],
                 },
@@ -1731,6 +1727,7 @@ impl<'a> Procedures<'a> {
             // hoist a later initializer across an earlier statement/await. DUT
             // instance declarations are not Process storage and stay outside this
             // legacy ordering rule.
+            let wired = (design.test_connections.iter()).any(|item| item.path == root_path);
             let mut saw_legacy_statement = false;
             let mut ordered_initializers = std::collections::HashSet::new();
             for item in &items {
@@ -1790,48 +1787,7 @@ impl<'a> Procedures<'a> {
                 })
                 .collect::<Vec<_>>();
             {
-                let mut context = LoweringContext {
-                    keep_calls,
-                    modules,
-                    resolved,
-                    typed,
-                    design,
-                    hierarchy,
-                    root_path: &root_path,
-                    aliases: &[],
-                    parameter_enums: &[],
-                    process_ir: &mut process_ir,
-                    suffixes,
-                    constant_stack: std::collections::HashSet::new(),
-                    functions,
-                    parameters: &parameters,
-                    value_bindings: Vec::new(),
-                    constant_lets: Default::default(),
-                    generic_arguments: Vec::new(),
-                    qualified_arguments: Vec::new(),
-                    family_locals: std::collections::HashMap::new(),
-                    shared_calls: std::collections::HashMap::new(),
-                    self_formats: Vec::new(),
-
-                    widening: std::collections::HashSet::new(),
-                    inline_self_values: Vec::new(),
-                    inline_return_types: Vec::new(),
-                    inline_return_blocks: Vec::new(),
-                    inline_functions: std::collections::HashSet::new(),
-                    inline_scope: None,
-                    inline_value_locals: Vec::new(),
-                    inline_value_branches: Vec::new(),
-                    cfg_call_cache: Vec::new(),
-                    shown_calls: Vec::new(),
-                    selected_operator_calls: Vec::new(),
-                    shared_functions,
-                    recursive_calls,
-                    rejected,
-                    self_calls,
-                    notes,
-                    frames: Vec::new(),
-                    frame_functions: Default::default(),
-                };
+                let mut context = self.context(design, &mut process_ir, &root_path, &parameters);
                 let mut block = ProcessBlockId(0);
                 for declaration in initializers {
                     block = lower_ordered_storage_initializer(
@@ -1851,6 +1807,28 @@ impl<'a> Procedures<'a> {
                 process_ir.processes.push(initializer_process);
             }
 
+            // The computed connections of its instances: concurrent
+            // assignments, as an entity's are.
+            for item in (design.test_connections.iter()).filter(|item| item.path == root_path) {
+                let id = ProcessId(process_ir.processes.len() as u32);
+                let mut process = lower_process(
+                    id,
+                    test.root,
+                    Some(format!("{root_path}::<connection:{}>", id.0)),
+                    item.span,
+                    ProcessActivation::Reactive {
+                        sensitivity: Vec::new(),
+                    },
+                    item.connection.as_slice(),
+                    &mut self.context(design, &mut process_ir, &root_path, &item.parameters),
+                );
+                process.activation = ProcessActivation::Reactive {
+                    sensitivity: procedural_sensitivity(&process, &process_ir, design),
+                };
+                process_ir.processes.push(process);
+                test_processes.push(id);
+            }
+
             for item in &items {
                 match item {
                     ImplItem::Process(process) => {
@@ -1868,48 +1846,8 @@ impl<'a> Procedures<'a> {
                             &process_ir,
                         );
                         let lowered = {
-                            let mut context = LoweringContext {
-                                keep_calls,
-                                modules,
-                                resolved,
-                                typed,
-                                design,
-                                hierarchy,
-                                root_path: &root_path,
-                                aliases: &[],
-                                parameter_enums: &[],
-                                process_ir: &mut process_ir,
-                                suffixes,
-                                constant_stack: std::collections::HashSet::new(),
-                                functions,
-                                parameters: &parameters,
-                                value_bindings: Vec::new(),
-                                constant_lets: Default::default(),
-                                qualified_arguments: Vec::new(),
-                                generic_arguments: Vec::new(),
-                                family_locals: std::collections::HashMap::new(),
-                                shared_calls: std::collections::HashMap::new(),
-                                self_formats: Vec::new(),
-
-                                widening: std::collections::HashSet::new(),
-                                inline_self_values: Vec::new(),
-                                inline_return_types: Vec::new(),
-                                inline_return_blocks: Vec::new(),
-                                inline_functions: std::collections::HashSet::new(),
-                                inline_scope: None,
-                                inline_value_locals: Vec::new(),
-                                inline_value_branches: Vec::new(),
-                                cfg_call_cache: Vec::new(),
-                                shown_calls: Vec::new(),
-                                selected_operator_calls: Vec::new(),
-                                shared_functions,
-                                recursive_calls,
-                                rejected,
-                                self_calls,
-                                notes,
-                                frames: Vec::new(),
-                                frame_functions: Default::default(),
-                            };
+                            let mut context =
+                                self.context(design, &mut process_ir, &root_path, &parameters);
                             lower_process(
                                 id,
                                 test.root,
@@ -1941,48 +1879,8 @@ impl<'a> Procedures<'a> {
                             &process_ir,
                         );
                         let lowered = {
-                            let mut context = LoweringContext {
-                                keep_calls,
-                                modules,
-                                resolved,
-                                typed,
-                                design,
-                                hierarchy,
-                                root_path: &root_path,
-                                aliases: &[],
-                                parameter_enums: &[],
-                                process_ir: &mut process_ir,
-                                suffixes,
-                                constant_stack: std::collections::HashSet::new(),
-                                functions,
-                                parameters: &parameters,
-                                value_bindings: Vec::new(),
-                                constant_lets: Default::default(),
-                                qualified_arguments: Vec::new(),
-                                generic_arguments: Vec::new(),
-                                family_locals: std::collections::HashMap::new(),
-                                shared_calls: std::collections::HashMap::new(),
-                                self_formats: Vec::new(),
-
-                                widening: std::collections::HashSet::new(),
-                                inline_self_values: Vec::new(),
-                                inline_return_types: Vec::new(),
-                                inline_return_blocks: Vec::new(),
-                                inline_functions: std::collections::HashSet::new(),
-                                inline_scope: None,
-                                inline_value_locals: Vec::new(),
-                                inline_value_branches: Vec::new(),
-                                cfg_call_cache: Vec::new(),
-                                shown_calls: Vec::new(),
-                                selected_operator_calls: Vec::new(),
-                                shared_functions,
-                                recursive_calls,
-                                rejected,
-                                self_calls,
-                                notes,
-                                frames: Vec::new(),
-                                frame_functions: Default::default(),
-                            };
+                            let mut context =
+                                self.context(design, &mut process_ir, &root_path, &parameters);
                             lower_process(
                                 id,
                                 test.root,
@@ -1998,7 +1896,9 @@ impl<'a> Procedures<'a> {
                     }
                     ImplItem::Stmt(_) => legacy_items.push(*item),
                     ImplItem::Let(declaration)
-                        if instance_has_runtime_connections(declaration, resolved) =>
+                        if saw_legacy_statement
+                            && wired
+                            && declaration_is_entity(declaration, resolved) =>
                     {
                         legacy_items.push(*item);
                     }
@@ -2033,48 +1933,8 @@ impl<'a> Procedures<'a> {
                     })
                     .unwrap_or(test.span);
                 let lowered = {
-                    let mut context = LoweringContext {
-                        keep_calls,
-                        modules,
-                        resolved,
-                        typed,
-                        design,
-                        hierarchy,
-                        root_path: &root_path,
-                        aliases: &[],
-                        parameter_enums: &[],
-                        process_ir: &mut process_ir,
-                        suffixes,
-                        constant_stack: std::collections::HashSet::new(),
-                        functions,
-                        parameters: &parameters,
-                        value_bindings: Vec::new(),
-                        constant_lets: Default::default(),
-                        qualified_arguments: Vec::new(),
-                        generic_arguments: Vec::new(),
-                        family_locals: std::collections::HashMap::new(),
-                        shared_calls: std::collections::HashMap::new(),
-                        self_formats: Vec::new(),
-
-                        widening: std::collections::HashSet::new(),
-                        inline_self_values: Vec::new(),
-                        inline_return_types: Vec::new(),
-                        inline_return_blocks: Vec::new(),
-                        inline_functions: std::collections::HashSet::new(),
-                        inline_scope: None,
-                        inline_value_locals: Vec::new(),
-                        inline_value_branches: Vec::new(),
-                        cfg_call_cache: Vec::new(),
-                        shown_calls: Vec::new(),
-                        selected_operator_calls: Vec::new(),
-                        shared_functions,
-                        recursive_calls,
-                        rejected,
-                        self_calls,
-                        notes,
-                        frames: Vec::new(),
-                        frame_functions: Default::default(),
-                    };
+                    let mut context =
+                        self.context(design, &mut process_ir, &root_path, &parameters);
                     lower_legacy_process(
                         id,
                         test.root,
@@ -2172,12 +2032,12 @@ impl<'a> Procedures<'a> {
         // Backends look calls up by value (`ProcessIr::call_of`).
         process_ir.calls.sort_unstable_by_key(|call| call.value.0);
         // A debugger steps through a testbench as it is written.
-        if !keep_calls {
+        if !self.keep_calls {
             crate::ir::reduce_processes(&mut process_ir);
         }
         design.process_ir = process_ir;
         crate::ir::share_connected_signals(design);
-        if !keep_calls {
+        if !self.keep_calls {
             crate::ir::mark_known_locals(design);
         }
         crate::ir::companions::settle_procedural_companions(design);
@@ -3348,7 +3208,7 @@ fn lower_legacy_process(
             }
             ImplItem::Stmt(statement) => lower_statement(statement, context, &mut process, block),
             ImplItem::Let(declaration) if declaration_is_entity(declaration, context.resolved) => {
-                lower_ordered_instance_connections(declaration, context, &mut process, block)
+                Some(settle_after_instance(declaration.span, &mut process, block))
             }
             ImplItem::Let(declaration) => {
                 lower_ordered_storage_initializer(declaration, context, &mut process, block)
@@ -3394,7 +3254,7 @@ fn instance_array_statements(
         }
         Stmt::Assign {
             target,
-            value: ast::Expr::Construct { args, .. },
+            value: ast::Expr::Construct { ty: None, args, .. },
             span,
             ..
         } if expr_path_root(target).is_some_and(|root| arrays.contains(&root)) => args
@@ -3459,110 +3319,6 @@ fn declaration_is_entity(declaration: &ast::LetDecl, resolved: &Resolved) -> boo
         .is_some_and(|definition| resolved.entity_id(definition).is_some())
 }
 
-/// Whether a connection expression is independent of testbench runtime
-/// storage. Those values already enter the canonical hardware driver graph;
-/// only the remaining expressions belong in the source-ordered test process.
-fn process_connection_is_static(expression: &ast::Expr, resolved: &Resolved) -> bool {
-    match expression {
-        ast::Expr::Int { .. }
-        | ast::Expr::SuffixLit { .. }
-        | ast::Expr::BitStrLit { .. }
-        | ast::Expr::CharLit { .. }
-        | ast::Expr::StrLit { .. } => true,
-        ast::Expr::Path(path) => resolved
-            .resolved(path.span)
-            .and_then(|definition| resolved.kind_of(definition))
-            .is_some_and(|kind| {
-                matches!(
-                    kind,
-                    crate::resolve::DefKind::Const
-                        | crate::resolve::DefKind::EnumVariant
-                        | crate::resolve::DefKind::Param
-                )
-            }),
-        ast::Expr::Field { base, .. } | ast::Expr::SysAttr { base, .. } => {
-            process_connection_is_static(base, resolved)
-        }
-        ast::Expr::Index { base, index, .. } => {
-            process_connection_is_static(base, resolved)
-                && process_connection_is_static(index, resolved)
-        }
-        ast::Expr::Range { lo, hi, .. } => {
-            process_connection_is_static(lo, resolved) && process_connection_is_static(hi, resolved)
-        }
-        ast::Expr::PartialRange { lo, hi, .. } => {
-            lo.as_deref()
-                .is_none_or(|bound| process_connection_is_static(bound, resolved))
-                && hi
-                    .as_deref()
-                    .is_none_or(|bound| process_connection_is_static(bound, resolved))
-        }
-        ast::Expr::Unary { rhs, .. } => process_connection_is_static(rhs, resolved),
-        ast::Expr::Binary { lhs, rhs, .. } => {
-            process_connection_is_static(lhs, resolved)
-                && process_connection_is_static(rhs, resolved)
-        }
-        ast::Expr::IfExpr {
-            cond, then, els, ..
-        } => {
-            process_connection_is_static(cond, resolved)
-                && process_connection_is_static(then, resolved)
-                && process_connection_is_static(els, resolved)
-        }
-        ast::Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            process_connection_is_static(scrutinee, resolved)
-                && arms.iter().all(|arm| {
-                    arm.value_expr()
-                        .is_some_and(|value| process_connection_is_static(value, resolved))
-                })
-        }
-        ast::Expr::Concat { parts, .. } | ast::Expr::Tuple { elems: parts, .. } => parts
-            .iter()
-            .all(|part| process_connection_is_static(part, resolved)),
-        ast::Expr::Array { elems, .. } => elems
-            .iter()
-            .all(|element| process_connection_is_static(element, resolved)),
-        ast::Expr::Construct {
-            args, spread: None, ..
-        } => args.iter().all(|field| {
-            field
-                .value
-                .as_ref()
-                .is_some_and(|value| process_connection_is_static(value, resolved))
-        }),
-        ast::Expr::Call { .. }
-        | ast::Expr::Construct {
-            spread: Some(_), ..
-        } => false,
-    }
-}
-
-fn instance_has_runtime_connections(declaration: &ast::LetDecl, resolved: &Resolved) -> bool {
-    if !declaration_is_entity(declaration, resolved) {
-        return false;
-    }
-    declaration
-        .value
-        .as_ref()
-        .is_some_and(|value| instance_value_has_runtime_connections(value, resolved))
-}
-
-fn instance_value_has_runtime_connections(value: &ast::Expr, resolved: &Resolved) -> bool {
-    let values = match value {
-        ast::Expr::Construct { args, .. } => args
-            .iter()
-            .filter_map(|argument| argument.value.as_ref())
-            .collect::<Vec<_>>(),
-        ast::Expr::Concat { parts, .. } => parts.iter().collect(),
-        _ => return false,
-    };
-    values.into_iter().any(|value| {
-        !process_connection_is_place(value) && !process_connection_is_static(value, resolved)
-    })
-}
-
 fn process_connection_is_place(expression: &ast::Expr) -> bool {
     match expression {
         ast::Expr::Path(_) => true,
@@ -3577,190 +3333,13 @@ fn process_connection_is_place(expression: &ast::Expr) -> bool {
     }
 }
 
-/// Execute value-carrying DUT connections at the declaration's source-order
-/// position. Plain names remain persistent storage bindings and static values
-/// are canonical hardware drivers; this path covers expressions such as
-/// `.a = source + 1` that depend on current testbench state.
-fn lower_ordered_instance_connections(
-    declaration: &ast::LetDecl,
-    context: &mut LoweringContext<'_>,
-    process: &mut ProcessCfg,
-    block: ProcessBlockId,
-) -> Option<ProcessBlockId> {
-    let Some(value) = declaration.value.as_ref() else {
-        return Some(block);
-    };
-    lower_instance_value_connections(
-        &declaration.name.text,
-        value,
-        declaration.span,
-        context,
-        process,
-        block,
-    )
-}
-
-fn lower_instance_value_connections(
-    name: &str,
-    value: &ast::Expr,
+/// Building an instance wires it, by processes of their own: what a statement
+/// after it reads has settled.
+fn settle_after_instance(
     span: crate::diag::Span,
-    context: &mut LoweringContext<'_>,
     process: &mut ProcessCfg,
     block: ProcessBlockId,
-) -> Option<ProcessBlockId> {
-    let Some(child) = context
-        .hierarchy
-        .instance(process.owner)
-        .children
-        .iter()
-        .map(|child| context.hierarchy.instance(*child))
-        .find(|child| child.name == name)
-    else {
-        if instance_value_has_runtime_connections(value, context.resolved) {
-            // shortcut: dynamic constructor destinations need routing before their calls can execute.
-            context.rejected.borrow_mut().push(
-                crate::diag::Diagnostic::error(format!(
-                    "cannot bind run-time connections to structural instance `{name}`"
-                ))
-                .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
-                .at(span),
-            );
-        }
-        return Some(block);
-    };
-    let pairs = match value {
-        ast::Expr::Construct { args, .. } => args
-            .iter()
-            .enumerate()
-            .filter_map(|(index, argument)| {
-                let value = argument.value.as_ref()?;
-                let port = argument
-                    .field
-                    .as_ref()
-                    .map(|field| field.text.clone())
-                    .or_else(|| {
-                        child
-                            .connections
-                            .get(index)
-                            .map(|connection| connection.port.clone())
-                    })?;
-                Some((port, value))
-            })
-            .collect::<Vec<_>>(),
-        ast::Expr::Concat { parts, .. } => parts
-            .iter()
-            .enumerate()
-            .filter_map(|(index, value)| Some((child.connections.get(index)?.port.clone(), value)))
-            .collect(),
-        _ => return Some(block),
-    };
-    let mut wrote = false;
-    for (port, value) in pairs {
-        if process_connection_is_place(value)
-            || process_connection_is_static(value, context.resolved)
-        {
-            continue;
-        }
-        let path = format!("{}.{}.{}", context.root_path, name, port);
-        if !matches!(
-            port_direction(
-                context.modules,
-                context.resolved,
-                child.entity_id,
-                &port,
-                "",
-                &path,
-                context.design,
-            ),
-            Some(LayoutDirection::In | LayoutDirection::InOut)
-        ) {
-            continue;
-        }
-        // A composite port has no signal at its root: an array literal with
-        // runtime elements (`.a = [x, 2, 3]`) writes each element to its
-        // leaf, `a[i]` or a newtype's `a.0[i]`, in the layout's order. It
-        // used to be dropped, and the port read zero.
-        let root = context
-            .design
-            .signals
-            .iter()
-            .any(|signal| signal.path == path);
-        let leaves: Vec<(String, &ast::Expr)> = match value {
-            ast::Expr::Array { elems, .. } if !root => {
-                let Some(layout) = context.design.source_layouts.get(&path) else {
-                    continue;
-                };
-                let (array, layout) = match layout.newtype_field() {
-                    Some(field) => (format!("{path}.0"), field),
-                    None => (path.clone(), layout),
-                };
-                let Some(range) = layout.index_range() else {
-                    continue;
-                };
-                crate::ir::lower_helpers::loop_range(range.left, range.right)
-                    .into_iter()
-                    .zip(elems)
-                    .map(|(label, element)| (format!("{array}[{label}]"), element))
-                    .collect()
-            }
-            _ => vec![(path.clone(), value)],
-        };
-        for (leaf, value) in leaves {
-            let Some((index, signal)) = context
-                .design
-                .signals
-                .iter()
-                .enumerate()
-                .find(|(_, signal)| signal.path == leaf)
-            else {
-                continue;
-            };
-            let Ok(index) = u32::try_from(index) else {
-                continue;
-            };
-            let signal_id = SignalId(index);
-            if is_representation_signal(context.design, signal_id.0) {
-                continue;
-            }
-            let target_type = context
-                .design
-                .source_layouts
-                .get(&signal.path)
-                .and_then(|layout| process_type_from_layout(layout, context.functions))
-                .or_else(|| {
-                    context
-                        .typed
-                        .expr_type(ast::expr_span(value))
-                        .filter(|ty| !matches!(ty, crate::types::Ty::Error))
-                        .cloned()
-                });
-            let width = context.design.signal_width(signal_id);
-            let target = push_value(
-                span,
-                target_type.clone(),
-                width,
-                ProcessValueKind::Signal {
-                    signals: vec![signal_id],
-                    state: ProcessSignalState::Current,
-                },
-                context,
-            );
-            let assigned = value_ref_with_type(value, process, context, target_type.as_ref());
-            process.blocks[block.0 as usize]
-                .instructions
-                .push(ProcessInstruction::Assign {
-                    semantics: ProcessAssignment::StagedSignal,
-                    driver_context: Some(process.id.0),
-                    target,
-                    value: assigned,
-                    span: ast::expr_span(value),
-                });
-            wrote = true;
-        }
-    }
-    if !wrote {
-        return Some(block);
-    }
+) -> ProcessBlockId {
     let resume = process.push_block();
     process.blocks[block.0 as usize].terminator = ProcessTerminator::Suspend {
         operation: ProcessSuspendOp::Settle,
@@ -3768,7 +3347,7 @@ fn lower_instance_value_connections(
         resume,
         span,
     };
-    Some(resume)
+    resume
 }
 
 fn lower_ordered_storage_initializer(
@@ -3951,13 +3530,27 @@ fn lower_statement_inner(
         Stmt::Use(_) => Some(block),
         Stmt::Assign {
             target,
-            value: value @ ast::Expr::Construct { ty: Some(ty), .. },
+            value: ast::Expr::Construct {
+                ty: Some(ty), args, ..
+            },
             span,
             ..
         } if context.functions.entity_type_id(ty).is_some() => {
-            // Construction connects an elaborated instance, not a packed data value.
+            // Construction connects an elaborated instance, not a packed data
+            // value: its connections are processes of their own.
             let name = crate::syntax::pretty::expr_string(target);
-            lower_instance_value_connections(&name, value, *span, context, process, block)
+            let mut built = (context.hierarchy.instance(process.owner).children.iter())
+                .map(|child| context.hierarchy.instance(*child));
+            if !built.any(|child| child.name == name) && !args.is_empty() {
+                context.rejected.borrow_mut().push(
+                    crate::diag::Diagnostic::error(format!(
+                        "cannot bind run-time connections to structural instance `{name}`"
+                    ))
+                    .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
+                    .at(*span),
+                );
+            }
+            Some(settle_after_instance(*span, process, block))
         }
         // The checker rejects a generate-built process in a testbench.
         Stmt::Process(_) => None,
@@ -22334,7 +21927,7 @@ fn instance_at(
 }
 
 /// Every signal a procedural CFG reads, as a hardware process is sensitive
-/// to: the values its instructions and branches use, written places aside.
+/// to, and every storage of a test: the values its instructions and branches use, written places aside.
 fn procedural_sensitivity(
     process: &ProcessCfg,
     ir: &ProcessIr,
@@ -22393,7 +21986,9 @@ fn procedural_sensitivity(
             _ => {}
         }
     }
-    let mut sensitivity = Vec::new();
+    let mut sensitivity: Vec<_> = (ir.storage_reads(&roots).into_iter())
+        .map(ProcessSensitivity::Storage)
+        .collect();
     for root in roots {
         for signal in ir.signal_reads(root).unwrap_or_default() {
             // An `X` that takes a `0`'s place changes the companion alone.

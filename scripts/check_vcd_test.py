@@ -90,7 +90,7 @@ class EntityAliasWaveforms(unittest.TestCase):
         check_profile("entity_aliases_test", self.wave("AliasTest", (7, 7, 7)))
 
     def test_ordered_connections(self):
-        check_profile("entity_alias_connections_test", self.wave("AliasOrder", (13, 13, 17)))
+        check_profile("entity_alias_connections_test", self.wave("AliasOrder", (17, 17, 17)))
 
     def test_wrong_element_value_is_rejected(self):
         with self.assertRaises(AssertionError):

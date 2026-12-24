@@ -1410,3 +1410,17 @@ and vector families built from their elements (`States([..])`).
 
 The range check of a part of a signal took bits no wider than the signal as
 signed whatever the range: `3` of `integer<0..3>` in an array was `-1`.
+
+### 2026-12-24 — Claude — a test wires its instances as an entity does
+
+`feat/test-wiring`, on top of `feat/initial-values`. A computed connection of
+an instance in a test (`.a = x + 1`) was written once, by the test's own
+process, where a plain name (`.a = x`) follows. It is an assignment by a
+process of its own now (`Design::test_connections`, through
+`Lowering::connect`), woken by the storages and signals it reads: wiring is
+concurrent, as language.md has it and as in VHDL. The adapter that wrote them
+is gone, and with it the literals it dropped (#972). An output may drive a
+slice or an element of a test's storage.
+
+A test that relied on a connection keeping its first value sees the new one.
+The corpus had one, `entity_alias_connections_test`.

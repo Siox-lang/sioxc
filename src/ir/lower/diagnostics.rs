@@ -979,7 +979,13 @@ impl<'a> Lowering<'a> {
             after: None,
             span,
         };
-        self.push_item(span, Some(assignment), None, Vec::new(), Vec::new());
+        match self.test_wiring {
+            true => {
+                let item = self.item(span, Some(assignment), None, Vec::new(), Vec::new());
+                self.out.test_connections.push(item);
+            }
+            false => self.push_item(span, Some(assignment), None, Vec::new(), Vec::new()),
+        }
         self.cur_ctx = saved;
     }
 
@@ -991,9 +997,22 @@ impl<'a> Lowering<'a> {
         bindings: Vec<(String, i64)>,
         instances: Vec<(String, String)>,
     ) {
+        let item = self.item(span, connection, label, bindings, instances);
+        self.out.procedural_items.push(item);
+        self.item_contexts.push(self.cur_ctx);
+    }
+
+    fn item(
+        &self,
+        span: crate::diag::Span,
+        connection: Option<ast::Stmt>,
+        label: Option<String>,
+        bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
+    ) -> crate::ir::ProceduralItem {
         let path = self.cur_instance_path.clone();
         let aliases = self.port_aliases.get(&path).cloned().unwrap_or_default();
-        self.out.procedural_items.push(crate::ir::ProceduralItem {
+        crate::ir::ProceduralItem {
             path,
             span,
             connection,
@@ -1011,7 +1030,6 @@ impl<'a> Lowering<'a> {
             contributions: Vec::new(),
             aliases,
             neutral: Vec::new(),
-        });
-        self.item_contexts.push(self.cur_ctx);
+        }
     }
 }

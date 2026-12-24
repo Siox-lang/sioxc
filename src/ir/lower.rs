@@ -522,6 +522,9 @@ struct Lowering<'a> {
     built_children: HashMap<String, std::collections::HashSet<String>>,
     /// Dotted path of the body currently being lowered.
     cur_instance_path: String,
+    /// Whether the connections found now read what a test declares
+    /// (`Design::test_connections`).
+    test_wiring: bool,
     /// The receiver signal bound to `self` while inlining a method body, so a
     /// `self::event`/`self::old` sysattr in the body resolves to the receiver's
     /// signal (the `ClockLike` edge methods are defined this way in std).

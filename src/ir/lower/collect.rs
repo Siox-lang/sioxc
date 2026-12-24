@@ -85,6 +85,7 @@ impl<'a> Lowering<'a> {
             instance_array_facts: HashMap::new(),
             built_children: HashMap::new(),
             cur_instance_path: String::new(),
+            test_wiring: false,
             self_signal: std::cell::Cell::new(None),
             self_part: std::cell::Cell::new(None),
             param_types: std::cell::RefCell::new(HashMap::new()),
@@ -595,17 +596,13 @@ impl<'a> Lowering<'a> {
                     let unwrap = inner.is_some();
                     let written = &value;
                     let value = inner.unwrap_or(&value);
-                    // A testbench place binds persistent storage
-                    // to the port. A value that depends only on
-                    // compile-time data is instead a canonical
-                    // combinational driver. Keep expressions that
-                    // read testbench storage with the stimulus
-                    // adapter until Process IR owns that dataflow;
-                    // attempting ordinary hardware lowering on
-                    // `a + 1` here would report the testbench local
-                    // `a` as an unknown hardware signal.
-                    let tbname = expr_path(value);
-                    if connection_value_is_static(value, self.resolved) {
+                    // A place binds the test's storage to the port. Any other
+                    // value is an assignment to the port, simulated as an
+                    // entity's connection is: lowered with the test where it
+                    // reads what the test declares.
+                    if connection_value_is_static(value, self.resolved)
+                        || !connection_is_place(value)
+                    {
                         let mut leaves: Vec<_> = (sub_ports.iter())
                             .filter(|(name, _)| {
                                 (name.strip_prefix(&port)).is_some_and(|rest| {
@@ -618,41 +615,23 @@ impl<'a> Lowering<'a> {
                         // The connection is an assignment of the test's.
                         let path = std::mem::replace(&mut self.cur_instance_path, name.into());
                         let outer = std::mem::replace(&mut self.cur_env, env.clone());
+                        self.test_wiring = !connection_value_is_static(value, self.resolved);
+                        let span = ast::expr_span(written);
+                        let place = body::port_place(&instance_name, &port, span);
                         let output = |leaf: &(_, _, _)| leaf.2 == Some(ast::Direction::Out);
-                        if leaves.iter().any(output) {
-                            self.connect_view(&instance_name, &port, &leaves, value);
-                        } else if !leaves.is_empty() {
-                            let span = ast::expr_span(written);
-                            let place = body::port_place(&instance_name, &port, span);
-                            self.connect(place, written.clone(), span);
+                        match leaves.iter().any(output) {
+                            true if matches!(value, ast::Expr::Index { .. }) => {
+                                self.connect(value.clone(), place, span)
+                            }
+                            true => self.connect_view(&instance_name, &port, &leaves, value),
+                            false if leaves.is_empty() => {}
+                            false => self.connect(place, written.clone(), span),
                         }
+                        self.test_wiring = false;
                         (self.cur_instance_path, self.cur_env) = (path, outer);
                         continue;
                     }
-                    // A testbench output into a slice has no storage
-                    // write to make: it read as lowering left
-                    // incomplete when the test ran.
-                    if let ast::Expr::Index { index, .. } = &value {
-                        if matches!(
-                            index.as_ref(),
-                            ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                        ) {
-                            if let Some(&(_, Some(ast::Direction::Out))) = sub_ports.get(&port) {
-                                self.sink.emit(
-                                                crate::diag::Diagnostic::error(format!(
-                                                    "output `{port}` cannot drive a slice of a testbench signal"
-                                                ))
-                                                .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
-                                                .at(ast::expr_span(value))
-                                                .help(
-                                                    "connect a whole signal of the port's width and \
-                                                     slice it where it is read",
-                                                ),
-                                            );
-                            }
-                            continue;
-                        }
-                    }
+                    let tbname = expr_path(value);
                     let Some(tbname) = tbname else {
                         continue;
                     };
@@ -1101,10 +1080,20 @@ impl<'a> Lowering<'a> {
     }
 }
 
-/// Whether a testbench connection can enter the hardware driver graph without
-/// reading testbench-owned runtime storage. This is deliberately conservative:
-/// calls and aggregate construction remain with the Process adapter until
-/// their purity and value shape are explicit in canonical IR.
+/// Whether a connection names a place of the test's: a slice or computed index
+/// (`x[3..0]`, `x[i]`) is a value.
+fn connection_is_place(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Path(_) => true,
+        ast::Expr::Index { index, .. } if !matches!(index.as_ref(), ast::Expr::Int { .. }) => false,
+        ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } => connection_is_place(base),
+        _ => false,
+    }
+}
+
+/// Whether a test's connection reads nothing the test declares, so that it can
+/// be lowered with the hardware. This is deliberately conservative: a call or a
+/// struct update is lowered with the test.
 fn connection_value_is_static(expression: &ast::Expr, resolved: &Resolved) -> bool {
     match expression {
         ast::Expr::Int { .. }

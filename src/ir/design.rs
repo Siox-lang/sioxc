@@ -106,6 +106,10 @@ pub struct Design {
     /// unroll (a bound that is not constant): Process lowering simulates
     /// each as a procedural CFG instead of a driver graph.
     pub procedural_items: Vec<ProceduralItem>,
+    /// The computed connections of the tests' instances (`.a = x + 1`), which
+    /// read what a test declares: simulated as every other connection, but
+    /// lowered with the tests.
+    pub test_connections: Vec<ProceduralItem>,
     /// A generic root was lowered without values for its parameters (`check`
     /// analysing a library on its own). Its scheduler view is incomplete by
     /// construction, so a projection failure there is not an error.

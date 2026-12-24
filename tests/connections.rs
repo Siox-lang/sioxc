@@ -255,3 +255,86 @@ impl T {{ let n: integer = {a}; let f: [integer<{low}..3>; 2]; let t: E = {{ .n 
     let out = run("outside", &source(0, 5, 2));
     assert!(out.contains("left its range 0..3 (it was 5)"), "{out}");
 }
+
+/// Literals with values of the run, nested and of a struct, on an instance of
+/// a test (#972).
+#[test]
+fn literals_of_running_values_connect_in_a_test() {
+    let out = run(
+        "literals",
+        r#"module literals;
+pub struct Pt { pub x: integer, pub y: integer }
+entity Dut { m: [[integer; 2]; 2] in, p: Pt in, sum_m: integer out, sum_p: integer out }
+impl Dut { sum_m = m[0][0] + m[0][1] + m[1][0] + m[1][1]; sum_p = p.x + p.y; }
+#[test] entity Tb {}
+impl Tb {
+    let x: integer = 10; let sum_m: integer; let sum_p: integer;
+    let dut: Dut = Dut { .m = [[x, 20], [30, x + 5]], .p = Pt { .x = x + 1, .y = x + 2 }, .sum_m = sum_m, .sum_p = sum_p };
+    process { await 1ns; print!("{} {}", sum_m, sum_p); x = 11; await 1ns; print!("{} {}", sum_m, sum_p); }
+}
+"#,
+    );
+    assert!(out.contains("75 23\n77 25"), "{out}");
+}
+
+/// A connection in a test is concurrent, as in VHDL: it follows what the test
+/// changes, through another instance too, and each part of a storage an output
+/// is connected to is its own.
+#[test]
+fn a_test_connection_follows_the_test() {
+    let out = run(
+        "follow",
+        r#"module follow;
+use std::bits::unsigned;
+entity Add { a: unsigned<8> in, y: unsigned<8> out }
+impl Add { y = a + 1; }
+entity Low { a: unsigned<4> in, y: unsigned<4> out }
+impl Low { y = a; }
+#[test] entity T {}
+impl T {
+    let x: unsigned<8> = 0x15; let i: integer = 0; let v: [unsigned<8>; 2] = [40, 50];
+    let y: unsigned<8>; let z: unsigned<8>; let w: unsigned<8>; let p: unsigned<8>;
+    let first: Add = { .a = x + 1, .y = y };
+    let second: Add = { .a = y + 1, .y = z };
+    let high: Low = { .a = x[7..4], .y = w[3..0] };
+    let low: Low = { .a = x[3..0], .y = w[7..4] };
+    let picked: Add = { .a = v[i], .y = p };
+    process {
+        await 1ns; print!("{} {} {} {}", y, z, w, p);
+        x = 0x2A; i = 1;
+        await 1ns; print!("{} {} {} {}", y, z, w, p);
+        v[1] = 60;
+        await 1ns; print!("{} {} {} {}", y, z, w, p);
+    }
+}
+"#,
+    );
+    assert!(
+        out.contains("23 25 81 41\n44 46 162 51\n44 46 162 61"),
+        "{out}"
+    );
+}
+
+/// The slots a test's loop builds, each connection with its own label.
+#[test]
+fn a_test_wires_an_array_of_instances() {
+    let out = run(
+        "slots",
+        r#"module slots;
+entity Add { a: integer in, y: integer out }
+impl Add { y = a + 1; }
+#[test] entity T {}
+impl T {
+    let x: integer = 5; let y: [integer; 3];
+    let stage: [Add; 3];
+    for k in 0..2 { stage[k] = Add { .a = x * k, .y = y[k] }; }
+    process {
+        await 1ns; print!("{} {} {}", y[0], y[1], y[2]);
+        x = 7;
+        await 1ns; print!("{} {} {}", y[0], y[1], y[2]);
+    }
+}
+"#,
+    );
+    assert!(out.contains("1 6 11\n1 8 15"), "{out}");
+}
