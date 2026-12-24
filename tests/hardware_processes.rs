@@ -364,6 +364,48 @@ impl T {
     );
 }
 
+/// Two processes that write the same field of an element of an array of
+/// structs, whose type has no `Resolve`, conflict as they would on a signal
+/// of that type; two that write a field each do not.
+#[test]
+fn processes_that_share_an_unresolved_field_conflict() {
+    let source = |second: &str| {
+        format!(
+            "module fields;
+enum K {{ A, B }}
+struct M {{ pub k: K, pub on: Bool }}
+entity C {{ en: Bit in, r: [M; 2] out }}
+impl C {{
+    process {{ if en == '1' {{ r[1].k = K::B; }} }}
+    process {{ {second} }}
+}}
+#[test]
+entity T {{}}
+impl T {{
+    let en: Bit = '1';
+    let r: [M; 2];
+    let c: C = {{ .en = en, .r = r }};
+    await 1ns;
+    print!(\"{{:?}}\", r[1]);
+}}
+"
+        )
+    };
+    if !have_clang() {
+        return;
+    }
+    let conflict = run("fields_shared", &source("r[1].k = K::A;"), true, None);
+    assert!(
+        conflict.contains("E-P014") && conflict.contains("r[1]"),
+        "{conflict}"
+    );
+    runs(
+        "fields_apart",
+        &source("r[1].on = true;"),
+        &["M { k: B, on: true }"],
+    );
+}
+
 /// Every element an index may select has the process for its driver, which
 /// holds the ones written before; an element it writes nowhere stays `Z`.
 #[test]

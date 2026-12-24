@@ -240,7 +240,7 @@ impl<'a> Lowering<'a> {
             if contexts.len() < 2
                 || companions.contains(&target)
                 || self.resolves(target)
-                || self.composite_elements.contains_key(&target)
+                || self.composite_resolve(target).is_some()
                 || contexts.keys().all(|ctx| !deferred.contains(ctx))
             {
                 continue;
