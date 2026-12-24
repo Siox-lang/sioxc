@@ -729,7 +729,8 @@ pub(super) fn emit_source_locations<'ctx>(
 /// All lists use offset + flattened-value tables, avoiding generated symbols
 /// whose shape changes per test. Process sensitivity kinds are encoded as
 /// `0 = signal` and `1 = persistent storage`; process activation is `0 = once
-/// at time zero`, `1 = reactive`, `2 = reset initialization`. The counts make the sentinel elements of
+/// at time zero`, `1 = reactive`, `2 = reset initialization`, `4 =
+/// wiring`, which the commit runs. The counts make the sentinel elements of
 /// logically empty arrays unobservable.
 pub(in crate::llvm) fn emit_metadata<'ctx>(
     context: &'ctx Context,
@@ -737,9 +738,11 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     design: &Design,
     sources: Option<&siox::diag::SourceMap>,
     facts: &HardwareValueFacts,
+    wiring: &siox::ir::wiring::WiringOrder,
     debug: Option<&DebugInfo<'ctx, '_>>,
 ) {
     let process_ir = &design.process_ir;
+    let wired: std::collections::HashSet<_> = wiring.all().collect();
     let supported_values = &facts.supported;
     let activity_values = &facts.activity_sensitive;
     emit_state_helpers(context, module, design, supported_values, activity_values);
@@ -814,6 +817,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         .processes
         .iter()
         .map(|process| match process.activation {
+            _ if wired.contains(&process.id) => 4,
             ProcessActivation::Initialization => 2,
             ProcessActivation::TimeZero => 0,
             ProcessActivation::Reactive { .. } => 1,
@@ -825,6 +829,9 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         let ProcessActivation::Reactive { sensitivity } = &process.activation else {
             continue;
         };
+        if wired.contains(&process.id) {
+            continue;
+        }
         for item in sensitivity {
             let source = match item {
                 ProcessSensitivity::Signal(signal) => design.stored(*signal).0 as usize,

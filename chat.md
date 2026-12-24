@@ -1520,3 +1520,19 @@ Only a removal: code that nothing called since `05a68312`, the tests that had
 only that code as their subject, and the `Lowering` tables that were filled and
 never read. `05a68312` is the last commit that has the code, `6f96a75b` the
 last where it runs; the RTL conversion can take it from there.
+
+## 2026-12-24 - Bob (wiring): connections take no delta cycle
+
+A port connected to a part of a signal or a conversion of it (`.a = b[3..0]`,
+`.a = signed<8>(b)`) got its value a delta after the signal, so a clock
+through `.clk = ck[3]` came later than the data it samples. VHDL has a port
+association in the update of the signal itself (NVC: `SOURCE_PORT` in
+`rt/model.c`). `sx_process_commit` now runs those processes, whole connections
+that are not shared and resolutions (`ProcessRegion::Wiring`) after it
+published the signals, each after those that write what it reads
+(`ir/wiring.rs` for the order, `llvm/emit/wiring.rs` for the code). The wires
+to run come from the commit's list of changes. `sx_settle` does the same.
+
+An expression, `.a = b + 1`, is a process and keeps its delta, as in VHDL. A
+loop of wiring runs as processes do, so the delta limit catches it. The new
+activation code 4, "run by the commit", raises the process ABI.

@@ -1592,7 +1592,7 @@ impl<'a> Procedures<'a> {
         for (index, item) in design.procedural_items.iter().enumerate() {
             let connection = match &item.body {
                 ItemBody::Source => None,
-                ItemBody::Connection(statement) => Some(vec![statement.as_ref().clone()]),
+                ItemBody::Connection { assignment, .. } => Some(vec![assignment.as_ref().clone()]),
                 // Lowered once it is known what else drives them.
                 ItemBody::Copy { .. } | ItemBody::Resolution(_) => continue,
             };
@@ -1690,6 +1690,9 @@ impl<'a> Procedures<'a> {
                 process
             };
             process.root = root;
+            if matches!(item.body, ItemBody::Connection { wiring: true, .. }) {
+                process.region = ProcessRegion::Wiring;
+            }
             process_ir.processes.push(process);
             lowered.push(index);
         }
@@ -1842,7 +1845,11 @@ impl<'a> Procedures<'a> {
             // The computed connections of its instances: concurrent
             // assignments, as an entity's are.
             for item in (design.test_connections.iter()).filter(|item| item.path == root_path) {
-                let ItemBody::Connection(connection) = &item.body else {
+                let ItemBody::Connection {
+                    assignment: connection,
+                    wiring,
+                } = &item.body
+                else {
                     continue;
                 };
                 let id = ProcessId(process_ir.processes.len() as u32);
@@ -1860,6 +1867,9 @@ impl<'a> Procedures<'a> {
                 process.activation = ProcessActivation::Reactive {
                     sensitivity: procedural_sensitivity(&process, &process_ir, design),
                 };
+                if *wiring {
+                    process.region = ProcessRegion::Wiring;
+                }
                 process_ir.processes.push(process);
                 test_processes.push(id);
             }

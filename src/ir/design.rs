@@ -55,10 +55,16 @@ pub struct ProceduralItem {
 pub enum ItemBody {
     /// The `process { .. }` or the concurrent statement at the item's span.
     Source,
-    /// The assignment a port connection is (`.a = x + 1`), which no statement
-    /// writes: from what the port is connected to to the port, or from an
-    /// output to its place.
-    Connection(Box<crate::syntax::ast::Stmt>),
+    /// A port connection that is not of a whole port to a whole signal.
+    Connection {
+        /// The assignment it is, which no statement writes: from what the
+        /// port is connected to to the port, or from an output to its place.
+        assignment: Box<crate::syntax::ast::Stmt>,
+        /// Whether it takes no delta cycle, as VHDL has it: it selects parts
+        /// or converts (`.a = x[3..0]`, `.a = signed<8>(x)`). One that
+        /// computes (`.a = x + 1`) is a process of its own.
+        wiring: bool,
+    },
     /// A whole port connected to a whole signal: `to` has the value of `from`.
     Copy {
         /// What is written.

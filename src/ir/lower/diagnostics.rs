@@ -731,25 +731,53 @@ impl<'a> Lowering<'a> {
         }
         let saved = self.cur_ctx;
         self.next_ctx_at(span);
-        let assignment = ast::Stmt::Assign {
-            label: None,
-            target,
-            value,
-            after: None,
-            span,
+        let wiring = self.is_net(&target) && self.is_net(&value);
+        let body = ItemBody::Connection {
+            assignment: Box::new(ast::Stmt::Assign {
+                label: None,
+                target,
+                value,
+                after: None,
+                span,
+            }),
+            wiring,
         };
         match self.test_wiring {
             true => {
-                let body = ItemBody::Connection(Box::new(assignment));
                 let item = self.item(span, body, None, Vec::new(), Vec::new());
                 self.out.test_connections.push(item);
             }
-            false => {
-                let body = ItemBody::Connection(Box::new(assignment));
-                self.push_item(span, body, None, Vec::new(), Vec::new());
-            }
+            false => self.push_item(span, body, None, Vec::new(), Vec::new()),
         }
         self.cur_ctx = saved;
+    }
+
+    /// Whether a connection with `side` is of a net, as VHDL has it: a
+    /// constant, a name with indices that do not change, or a conversion of
+    /// one, which is any function of one argument (IEEE 1076, 6.5.7.1).
+    fn is_net(&self, side: &ast::Expr) -> bool {
+        match side {
+            ast::Expr::Path(_) => true,
+            ast::Expr::Field { base, .. } => self.is_net(base),
+            ast::Expr::Index { base, index, .. } => {
+                let fixed = |bound: &ast::Expr| self.eval_const(bound, &self.cur_env).is_some();
+                self.is_net(base)
+                    && match index.as_ref() {
+                        ast::Expr::Range { lo, hi, .. } => fixed(lo) && fixed(hi),
+                        ast::Expr::PartialRange { lo, hi, .. } => {
+                            [lo, hi].into_iter().flatten().all(|bound| fixed(bound))
+                        }
+                        index => fixed(index),
+                    }
+            }
+            ast::Expr::Call { callee, args, .. } => match (callee.as_ref(), args.as_slice()) {
+                // `f(x)`, and `signed<8>(x)`, whose `<8>` is an index here.
+                (ast::Expr::Path(_) | ast::Expr::Index { .. }, [argument]) => self.is_net(argument),
+                (ast::Expr::Field { base, .. }, []) => self.is_net(base),
+                _ => false,
+            },
+            constant => super::collect::connection_value_is_static(constant, self.resolved),
+        }
     }
 
     /// Connect a whole port to a whole signal: `to` has the value of `from`,

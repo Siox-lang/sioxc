@@ -603,7 +603,7 @@ fn testbench_value_connections_become_processes() {
             let written = item.writes.first();
             written.is_some_and(|signal| design.signals[signal.0 as usize].path == port)
         });
-        item.is_some_and(|item| matches!(item.body, ItemBody::Connection(_)))
+        item.is_some_and(|item| matches!(item.body, ItemBody::Connection { .. }))
     };
     assert!(
         connected("T.dut.input"),

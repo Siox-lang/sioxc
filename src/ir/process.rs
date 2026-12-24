@@ -304,7 +304,8 @@ pub enum ProcessRegion {
     /// Behavior: a process, a concurrent statement, a computed connection.
     Procedural,
     /// What VHDL has in a net rather than in a process: a port that is
-    /// connected to a signal, or the resolution of several drivers.
+    /// connected to a signal, a part of one or a conversion of it, or the
+    /// resolution of several drivers. It takes no delta cycle.
     Wiring,
 }
 

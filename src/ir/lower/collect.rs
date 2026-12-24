@@ -892,7 +892,7 @@ fn connection_is_place(expression: &ast::Expr) -> bool {
 /// Whether a test's connection reads nothing the test declares, so that it can
 /// be lowered with the hardware. This is deliberately conservative: a call or a
 /// struct update is lowered with the test.
-fn connection_value_is_static(expression: &ast::Expr, resolved: &Resolved) -> bool {
+pub(super) fn connection_value_is_static(expression: &ast::Expr, resolved: &Resolved) -> bool {
     match expression {
         ast::Expr::Int { .. }
         | ast::Expr::SuffixLit { .. }

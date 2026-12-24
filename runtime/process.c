@@ -15,7 +15,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 21,
+    SX_PROCESS_ABI = 22,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -2007,6 +2007,9 @@ void sx_runtime_suspend_condition_for_signed(uint32_t process,
 }
 
 static int sx_design_failed(void) {
+    /* A commit runs conversions in connections, which can fail as a process
+     * does. */
+    if (sx_error) return 1;
     uint32_t index = sx_index_error();
     if (index) {
         uint32_t site = index - 1;
@@ -2474,10 +2477,6 @@ int sx_runtime_run_test(uint32_t test) {
             }
             uint8_t status = entry(resume_blocks[process]);
             sx_current_process = UINT32_MAX;
-            if (sx_error) {
-                result = 1;
-                goto done;
-            }
             if (sx_design_failed()) {
                 result = 1;
                 goto done;

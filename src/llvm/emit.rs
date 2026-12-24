@@ -13,6 +13,8 @@ use inkwell::IntPredicate;
 
 use siox::ir::{Design, SignalId};
 
+mod wiring;
+
 /// LLVM's `IntegerType::MAX_INT_BITS` (from `llvm/IR/DerivedTypes.h`).
 /// This is a backend capability, not a siox language/container limit.
 pub(crate) const LLVM_MAX_INT_BITS: u32 = 1 << 23;
@@ -237,8 +239,10 @@ pub(crate) fn build_module_guarded<'ctx>(
         design,
         sources,
         &cg.canonical,
+        &cg.wiring,
         debug_info.as_ref(),
     );
+    cg.emit_wiring();
     if !test_executable {
         cg.settle();
     }
@@ -310,6 +314,8 @@ struct Codegen<'ctx, 'd> {
     design: &'d Design,
     n: u32,
     canonical: super::process::HardwareValueFacts,
+    /// The processes a commit runs itself.
+    pub(super) wiring: siox::ir::wiring::WiringOrder,
     debug: RefCell<Option<super::process::DebugInfo<'ctx, 'd>>>,
     /// The signal-state layout: one field per signal, each an integer sized to
     /// the signal's width (`i8`/`i16`/`i32`/`i64`), packed. A `Bit` or `Logic`
@@ -442,6 +448,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             design,
             n: design.signals.len() as u32,
             canonical: super::process::HardwareValueFacts::new(design),
+            wiring: design.wiring_order(),
             debug: RefCell::new(None),
             #[cfg(not(feature = "bitpack"))]
             state_ty,
@@ -906,7 +913,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let global = self.module.add_global(bytes, None, "sx.process.valid");
         global.set_initializer(&bytes.const_zero());
         global.set_linkage(Linkage::Internal);
-        let sources = self.n + self.design.process_ir.storages.len() as u32;
+        // A signal that wiring writes beside others may change twice.
+        let wired = (self.wiring.all())
+            .map(|id| &self.design.process_ir.processes[id.0 as usize])
+            .map(|process| self.design.written_signals(process).len() as u32);
+        let sources = self.n + self.design.process_ir.storages.len() as u32 + wired.sum::<u32>();
+        self.declare_wiring();
         super::process::declare_changes(self.ctx, &self.module, sources);
         let values = self.ctx.i64_type().array_type(self.n.max(1));
         let global = self
@@ -1276,7 +1288,10 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .unwrap();
         // One test of its flags together skips a block that nothing wrote:
         // few signals of a large design are written in one delta cycle.
-        let signals: Vec<u32> = self.stored_signals().collect();
+        let wired = self.wired_signals();
+        let signals: Vec<u32> = (self.stored_signals())
+            .filter(|signal| !wired.contains(signal))
+            .collect();
         for block in signals.chunk_by(|a, b| a / COMMIT_BLOCK == b / COMMIT_BLOCK) {
             let first = block[0] / COMMIT_BLOCK * COMMIT_BLOCK;
             let flags = self
@@ -1316,20 +1331,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .unwrap();
             self.builder.position_at_end(commit_block);
             for &signal in block {
-                self.commit_signal(commit, signal);
+                self.commit_signal(commit, signal, None);
             }
             self.builder.build_unconditional_branch(next_block).unwrap();
             self.builder.position_at_end(next_block);
         }
-        self.builder
-            .build_call(
-                self.module
-                    .get_function("sx.process.commit.storage")
-                    .expect("process storage commit declaration"),
-                &[],
-                "",
-            )
-            .unwrap();
+        self.commit_storages_and_wiring();
         let count = self
             .builder
             .build_load(word, change_count, "process.change.total")
@@ -1352,7 +1359,14 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     }
 
     /// Publish what was staged for one signal, and record whether it changed.
-    fn commit_signal(&self, commit: FunctionValue<'ctx>, signal: u32) {
+    /// Wiring gives in `woken` whether that is an event, of which the signal
+    /// may have had one in this commit.
+    pub(super) fn commit_signal(
+        &self,
+        commit: FunctionValue<'ctx>,
+        signal: u32,
+        woken: Option<IntValue<'ctx>>,
+    ) {
         let byte = self.ctx.i8_type();
         let id = SignalId(signal);
         let valid_ptr = self.process_flag_ptr("sx.process.valid", signal);
@@ -1511,7 +1525,15 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
 
         // Event is one bit regardless of the signal's packed width.
         self.store("cur", id, next);
-        self.store("event", id, self.zext(changed));
+        let event = match woken {
+            None => self.zext(changed),
+            Some(woken) => {
+                let event = self.builder.build_and(changed, woken, "event").unwrap();
+                let before = self.fit(self.load("event", id), self.i64t());
+                (self.builder.build_or(before, self.zext(event), "event")).unwrap()
+            }
+        };
+        self.store("event", id, event);
         super::process::record_change(self.ctx, &self.module, &self.builder, signal, changed);
         self.builder
             .build_store(valid_ptr, byte.const_zero())
@@ -1685,6 +1707,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 "",
             )
             .unwrap();
+        self.reset_wiring(f.get_first_param().expect("reset root").into_int_value());
         self.builder.build_return(None).unwrap();
 
         // void sx_reset(void): reset every process-storage root for external
@@ -2436,6 +2459,9 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .unwrap();
             self.store("event", id, self.zext(changed));
             super::process::record_change(self.ctx, &self.module, &self.builder, signal, changed);
+        }
+        if let Some(wiring) = self.module.get_function("sx.process.wiring") {
+            self.builder.build_call(wiring, &[], "").unwrap();
         }
         let first = self
             .builder

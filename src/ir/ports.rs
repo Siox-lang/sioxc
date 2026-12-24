@@ -13,7 +13,8 @@
 //! where [`Design::stored`] says.
 //!
 //! A connection that converts, selects a part or computes keeps its process,
-//! as does a port whose own range must be checked.
+//! as does a port whose own range must be checked. See `wiring` for when
+//! those run.
 
 use std::collections::{HashMap, HashSet};
 
@@ -118,7 +119,7 @@ fn source(copies: &HashMap<u32, u32>, signal: u32) -> Option<u32> {
 }
 
 /// Count a write of each signal the place `target` names.
-fn count_written(ir: &ProcessIr, target: ProcessValueId, writes: &mut [u32]) {
+pub(super) fn count_written(ir: &ProcessIr, target: ProcessValueId, writes: &mut [u32]) {
     match &ir.values[target.0 as usize].kind {
         ProcessValueKind::Signal { signals, .. } => {
             for signal in signals {
