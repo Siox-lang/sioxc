@@ -4133,6 +4133,18 @@ fn lower_statement_inner(
                 if let (Some(target), Some(value)) = (target, value) {
                     let ty = context.inline_return_types.last().cloned().flatten();
                     let value = value_ref_with_type(value, process, context, ty.as_ref());
+                    // `return [x]` of a `Vec<T>` makes one, as a `let` does.
+                    let literal = matches!(
+                        context.process_ir.values[value.0 as usize].kind,
+                        ProcessValueKind::Array(_)
+                    );
+                    let handle = context.process_ir.values[target.0 as usize].bit_width == Some(64);
+                    let value = if literal && handle && runtime_array_element(ty.as_ref()).is_some()
+                    {
+                        runtime_array_copy(value, ty.as_ref(), context)
+                    } else {
+                        value
+                    };
                     // `return P { .. }` of `-> P<integer>`: the literal (or
                     // an inlined constructor's) names the generic struct
                     // without its arguments and has no width; it takes the

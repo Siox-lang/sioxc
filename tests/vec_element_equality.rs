@@ -1,6 +1,7 @@
 //! `Vec<T>` asks for `T: Eq` where elements are compared (`contains`, `dedup`,
 //! `==`) and nowhere else, however deep the elements are: `Vec<T>` has `Eq`
 //! when `T` has it, as in Rust.
+#![cfg(feature = "llvm")]
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;

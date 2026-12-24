@@ -280,6 +280,23 @@ pub(super) fn laid_out(
             },
             _,
         ) => part(&mut arguments[0], layout, context),
+        // `if c { return [x]; } return v;`: a literal is no runtime array yet.
+        (
+            ProcessValueKind::Select {
+                then_value,
+                else_value,
+                ..
+            },
+            LayoutKind::Array { range: None, .. },
+        ) => {
+            part(then_value, layout, context);
+            part(else_value, layout, context);
+        }
+        (ProcessValueKind::Match { arms, .. }, LayoutKind::Array { range: None, .. }) => {
+            for arm in arms {
+                part(&mut arm.value, layout, context);
+            }
+        }
         // Another array: each element, unless its own type has the range.
         (_, LayoutKind::Array { range: Some(_), .. }) => {
             if own_layout(value, process, context).is_some_and(|own| in_ranges(&own, layout)) {
