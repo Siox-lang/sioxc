@@ -3521,6 +3521,10 @@ impl<'a> Resolver<'a> {
     /// The field names a member of an implementation of `target` sees
     /// through its receiver: a struct's own and its derivation bases'.
     fn receiver_fields(&self, target: &Type) -> Vec<String> {
+        // `impl Stream Sink`: the fields are the backing struct's (#960).
+        if let Type::View { target, .. } = target {
+            return self.receiver_fields(target);
+        }
         let mut names = Vec::new();
         let mut current = type_head_path(target).and_then(|path| {
             self.out

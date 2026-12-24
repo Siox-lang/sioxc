@@ -817,6 +817,7 @@ impl Compiler {
         );
         crate::syntax::blocks::flatten(&mut result.modules, &mut result.diagnostics);
         crate::syntax::assoc::substitute(&mut result.modules, &mut result.diagnostics);
+        crate::syntax::assoc::own_constants(&mut result.modules);
         crate::syntax::methods::self_paths(&mut result.modules);
         crate::syntax::try_op::lower(&mut result.modules, &mut result.diagnostics);
         crate::syntax::sum::lower(
@@ -1700,10 +1701,12 @@ fn declared_path(source: &str) -> Option<Vec<String>> {
 /// every path starting at `from` starts at `to` instead, the `module` line,
 /// `use` paths and qualified paths. Returns the tokens with `from`'s later
 /// segments dropped, the renamed tokens' new text by span, and the mounted
-/// source text. A file that declares a binding or item named like its root
-/// (`struct uart`, `let uart`) keeps its qualified paths, which mean that
-/// binding (`uart::make()`, `uart::length`); only `module` and `use` paths
-/// are renamed there (#911).
+/// source text. A file that declares a type named like its root (`struct
+/// uart`) keeps its qualified paths, which mean that type (`uart::make()`);
+/// only `module` and `use` paths are renamed there (#911). A value of that
+/// name (a field, a parameter, `let uart`) shadows attribute reads alone
+/// (`uart::length`): what is called, qualifies more, or is declared in the
+/// file is the module's (`uart::helper()`, #952).
 fn mount(
     source: &str,
     tokens: Vec<Token>,
@@ -1717,23 +1720,45 @@ fn mount(
     let kind = |k: usize| code.get(k).map(|&i| &tokens[i].kind);
     let is_root =
         |k: usize| kind(k) == Some(&TokenKind::Ident) && text(&tokens[code[k]]) == from[0];
+    let before = |k: usize| k.checked_sub(1).and_then(kind);
     let shadowed = (0..code.len()).any(|k| {
         is_root(k)
-            && (k.checked_sub(1).and_then(kind).is_some_and(|before| {
-                matches!(
-                    before,
+            && matches!(
+                before(k),
+                Some(
                     TokenKind::Struct
                         | TokenKind::Enum
                         | TokenKind::Entity
                         | TokenKind::Trait
                         | TokenKind::Type
-                        | TokenKind::Fn
-                        | TokenKind::Let
-                        | TokenKind::Const
-                        | TokenKind::Static
                 )
-            }) || kind(k + 1) == Some(&TokenKind::Colon))
+            )
     });
+    let bound = (0..code.len()).any(|k| {
+        is_root(k)
+            && (matches!(
+                before(k),
+                Some(TokenKind::Fn | TokenKind::Let | TokenKind::Const | TokenKind::Static)
+            ) || kind(k + 1) == Some(&TokenKind::Colon))
+    });
+    let declared: HashSet<&str> = (0..code.len())
+        .filter(|&k| {
+            matches!(
+                before(k),
+                Some(TokenKind::Const | TokenKind::Static | TokenKind::Fn | TokenKind::Enum)
+            )
+        })
+        .map(|k| text(&tokens[code[k]]))
+        .collect();
+    // Whether `root::name` names the module's `name`, at `name`'s token.
+    let member = |k: usize| {
+        !shadowed
+            && (!bound
+                || matches!(kind(k + 1), Some(TokenKind::LParen | TokenKind::ColonColon))
+                || code
+                    .get(k)
+                    .is_some_and(|&i| declared.contains(text(&tokens[i]))))
+    };
     let mut renamed = HashMap::new();
     let mut dropped = HashSet::new();
     let mut out = String::with_capacity(source.len());
@@ -1742,7 +1767,7 @@ fn mount(
         if !is_root(k) {
             continue;
         }
-        let before = k.checked_sub(1).and_then(kind);
+        let before = before(k);
         if matches!(before, Some(TokenKind::ColonColon | TokenKind::Dot)) {
             continue;
         }
@@ -1753,7 +1778,9 @@ fn mount(
                 && text(&tokens[code[k + 2 * j]]) == segment
         });
         let declaring = matches!(before, Some(TokenKind::Module | TokenKind::Use));
-        if !whole || !(declaring || !shadowed && kind(last + 1) == Some(&TokenKind::ColonColon)) {
+        if !whole
+            || !(declaring || kind(last + 1) == Some(&TokenKind::ColonColon) && member(last + 2))
+        {
             continue;
         }
         let head = &tokens[code[k]];

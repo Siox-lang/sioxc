@@ -967,10 +967,24 @@ fn pub_kw(is_pub: bool) -> &'static str {
 /// printing it raw closed the literal early and produced source that no
 /// longer parsed. This is the exact inverse of the parser's `unescape`.
 fn escape_str(text: &str) -> String {
+    escape(text, '"')
+}
+
+/// A character literal, quoted: `'\n'`, `'\''`. Printed as it is, a newline
+/// or a quote did not parse back (#978).
+fn char_literal(ch: char) -> String {
+    format!("'{}'", escape(ch.encode_utf8(&mut [0; 4]), '\''))
+}
+
+/// `text` as it is written between a pair of `quote`s.
+fn escape(text: &str, quote: char) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '"' => out.push_str("\\\""),
+            _ if c == quote => {
+                out.push('\\');
+                out.push(quote);
+            }
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
@@ -1158,7 +1172,7 @@ fn pattern(p: &Pattern) -> String {
                 hi.as_deref().map(expr_string).unwrap_or_default()
             ),
         },
-        Pattern::CharLit { ch, .. } => format!("'{ch}'"),
+        Pattern::CharLit { ch, .. } => char_literal(*ch),
         Pattern::Tuple { elems, .. } => {
             format!(
                 "({})",
@@ -1325,7 +1339,7 @@ fn expr_inner(e: &Expr) -> (String, u8) {
         Expr::Int { text, .. } => (text.clone(), u8::MAX),
         Expr::SuffixLit { text, suffix, .. } => (format!("{text}{}", suffix.text), u8::MAX),
         Expr::BitStrLit { base, digits, .. } => (format!("{base}\"{digits}\""), u8::MAX),
-        Expr::CharLit { ch, .. } => (format!("'{ch}'"), u8::MAX),
+        Expr::CharLit { ch, .. } => (char_literal(*ch), u8::MAX),
         Expr::StrLit { text, .. } => (format!("\"{}\"", escape_str(text)), u8::MAX),
         Expr::Path(p) => (path(p), u8::MAX),
         Expr::Field { base, field, .. } => (
