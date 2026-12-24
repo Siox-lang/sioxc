@@ -220,6 +220,23 @@ pub(super) fn local_width(
                 .flatten()
             })
         })
+        // One that nothing reads, a call's result that is dropped, is what
+        // it is declared with.
+        .or_else(|| {
+            let process = design.process_ir.processes.get(process.0 as usize)?;
+            (process.blocks.iter())
+                .flat_map(|block| &block.instructions)
+                .find_map(|instruction| match instruction {
+                    ProcessInstruction::Declare {
+                        local: declared,
+                        initializer: Some(value),
+                        ..
+                    } if *declared == local.id => {
+                        design.process_ir.values.get(value.0 as usize)?.bit_width
+                    }
+                    _ => None,
+                })
+        })
         .filter(|width| *width != 0 && *width <= super::super::emit::LLVM_MAX_INT_BITS)
 }
 

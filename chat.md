@@ -1450,3 +1450,7 @@ as a check of its own (`Check::Called`), under the activity that selects it.
 A guarded call would be rebuilt on every path that reaches it, which has no
 end for std's wide floats (#538). A check that is constantly false is no
 longer emitted.
+
+A result nothing reads (`abs(-3);`, a `c_int`) lost its width in this step: its
+local had it from a value that is now dropped, and the call did not lower. Such
+a local is as wide as what it is declared with.
