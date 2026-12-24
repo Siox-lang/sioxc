@@ -1782,20 +1782,24 @@ fn bind_format_pattern(
     let Some(range) = actual.index_range() else {
         return;
     };
+    let sized = matches!(written.as_ref(), ast::Type::Indexed { .. });
     let representation = match (written.as_ref(), &actual.kind) {
         (ast::Type::Indexed { .. }, LayoutKind::Array { .. } | LayoutKind::Packed { .. }) => {
             written
         }
-        (ast::Type::Generic { base, .. }, LayoutKind::Packed { family, .. }) => {
-            let Some(owner) = declarations.scalar_type_id(base) else {
-                return;
-            };
-            if context.functions.nominal_type_key(owner).as_deref() != Some(family.as_str()) {
-                return;
-            }
+        (ast::Type::Generic { base, .. }, LayoutKind::Packed { owner: family, .. }) => {
             let Some(representation) = declarations.array_representation(&written) else {
                 return;
             };
+            // A value of `struct Tag<W: integer>(unsigned<W>)` is laid out as
+            // the `unsigned` it holds, under that family's name (#973).
+            let held = match representation.as_ref() {
+                ast::Type::Indexed { base, .. } => declarations.scalar_type_id(base),
+                _ => None,
+            };
+            if family.is_none() || ![declarations.scalar_type_id(base), held].contains(family) {
+                return;
+            }
             std::borrow::Cow::Owned(representation.into_owned())
         }
         _ => return,
@@ -1806,8 +1810,9 @@ fn bind_format_pattern(
     else {
         return;
     };
-    if matches!(index.as_ref(), ast::Expr::Path(_)) {
-        // The ordinary width binder already reads a single parameter.
+    if sized && matches!(index.as_ref(), ast::Expr::Path(_)) {
+        // The ordinary width binder already reads a single parameter, but
+        // not one behind a newtype (`Tag<W>` of `unsigned<W>`).
         return;
     }
     let Some(inferred) = format_bounds::infer(index, range, parameters, context) else {
