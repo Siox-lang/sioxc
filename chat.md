@@ -348,3 +348,1008 @@ deliberately invalid migration tests and shared foundations checkouts intact.
 PR #873 passed the frontend and default backend on GitHub but failed when
 its GDB step compiled the old corpus. Pin its corpus checkout to the tested
 revision from siox-tests #49. Leave the shared main and foundations trees alone.
+
+### 2026-12-16 — Claude — fold constant conditions in merged hardware ifs
+
+Working in `src/ir/lower/calls.rs` (`inline_merged_if`) on
+`fix/fold-constant-merged-if`. An `if` without a `return` in an inlined
+operator body lowered both arms and selected between them even when its
+condition was a compile-time constant. `signed`'s `>>` has eleven
+`if self::length > k` doublings, so every shift built 4103-element vectors.
+In test builds that is unrolled per element: one `signed<8>` `a >> b` made
+116k LLVM instructions, and `tests/operator_literals.rs`'s `signed<65>` case
+compiled in 42 s / 4.5 GB.
+
+### 2026-12-16 — Claude — whole-plane metavalue companions for wide vectors
+
+Same branch, `src/ir/lower/metavalue.rs` (`logical_meta`) and
+`src/ir/lower/source_values/` (new `planes.rs`, `unknown_elements`). From 32
+elements, a logic operator's companion and arithmetic's unknown test work on
+the four discriminant bit planes at once, std's truth tables turned into
+sums of products, instead of tens of nodes per element. The `signed<65>`
+shift test now compiles in 8.9 s / 183 MB in release (27.6 s / 617 MB with
+the constant-if fold alone).
+
+### 2026-12-16 — Claude — process constant ifs, debug logic copies, plane widths
+
+Same branch. Touching `src/ir/lower/source_processes.rs` (`lower_if`,
+`lower_statements`), `src/ir/lower/source_values/planes.rs`,
+`src/llvm/process/debug/logic.rs` (`copy_logic_fields`) and
+`src/llvm/process/slices.rs` (`packed_meta_unknown`).
+`float_sqrt_test`'s testbench held 769k LLVM instructions. Process `if`s on
+constants lowered both branches, and `float`'s `sqrt` keeps a 256-bit and a
+128-bit root behind format conditions that never hold for binary32. Process
+`lower_if` now builds only the branch a constant takes. A plain-arithmetic
+integer `let` that nothing after it may write is recorded as a constant
+that only `if` conditions read, so `if f + f + 6 > 62` folds too. Debug builds copied each inspected logic value
+into its debugger buffer element by element at every statement: one
+function per layout now. The "any unknown element" test in the backend
+checks whole words from four elements up, and bit planes keep one width so
+the LLVM value cache stops re-emitting them. `float_sqrt_test`: 2.99 s →
+2.0 s release, 72 s → 4.1 s with `-g`.
+
+### 2026-12-17 — Claude — value width reuse and debug select hoisting
+
+Same branch. Touching `src/llvm/process/value_types.rs` (`process_value_at`,
+new `exact_width`), `src/llvm/process/binary.rs` (operand widths, constant
+shifts), `src/llvm/process/state.rs` (`process_meta_operand_unknown`) and
+`src/llvm/process/debug/inline_values.rs` (`selected_value`). An unrolled
+loop's state was read one bit wider by every later step, and every new width
+rebuilt its whole tree: quadratic in the steps. A value is now reused at
+another width when an exact-width bound shows the bits are the same; signed
+`+ - *` no longer ask for an extra operand bit they never read; constant
+shifts skip the range check; `==`'s unknown test uses the whole-word form;
+a debug select builds an arm both arms read once, before the branch (it
+doubled per link: 2047 joins in `pow2`). `math_sqrt_test` 1.87 s → 0.21 s
+release, 3.9 s → 0.69 s with `-g`; corpus 2.5M → about 1M instructions.
+
+### 2026-12-17 — Claude — test executables without the object ABI
+
+Same branch. Touching `src/llvm/emit.rs` (`build_test_module`, unused
+internal functions removed), `src/llvm/aot.rs` (`emit_test_object`),
+`src/driver/build.rs`, `src/ir/functions.rs` (`nominal_id_key`),
+`src/ir/lower/source_processes.rs` (`LoweringContext`), `calls.rs`,
+`values.rs` and `src/llvm/process/debug/logic.rs`. A `--test` executable no
+longer holds `sx_settle`, `sx_comb_*`, `sx_set`, `sx_read`, `sx_set_word` or
+`sx_reset`, which its runtime never calls; plain objects keep them all.
+Nominal keys, sized newtype bases and array families are looked up in maps
+instead of scanning every definition. A function result under 64 bits is
+sliced to its width, not `and`ed: `'Z'`, `'W'`, `'-'`, `'H'` and `'L'` were
+lost on return. `not` over 64 bits uses a whole-word mask. `-g` logic
+copiers are keyed by shape, not declaring span.
+
+### 2026-12-17 — Claude — bitwise expressions as one table
+
+Same branch. New `src/ir/logic_planes.rs`, used by both engines through
+`src/ir/lower/source_values/planes.rs` and the new
+`src/llvm/process/planes.rs`; touching `metavalue.rs`, `metadata.rs`,
+`reconstruct.rs`, `passes.rs` and `src/llvm/process/{logic,slices,state,
+value_types}.rs`. A bitwise operator rebuilt every element's 4-bit code and
+looked it up in std's 81-cell table, once per operator. A whole bitwise
+expression over at most two values is now one table, worked out from std's
+own tables, and only the codes it tells apart are built; past two values a
+part of it becomes an input. No operator is named, so a user's operator costs
+what std's does. Machine instructions at 8 and 256 bits: hardware `not` 210 →
+32 and 6,902 → 499; testbench `xor` 5,905 → 48 and 217,393 → 793.
+
+### 2026-12-17 — Claude — functions of constants, operators in operator bodies
+
+Same branch. Touching `src/ir/functions.rs` (`runs_on_integers`),
+`lower_helpers/builders.rs` (`eval_const_exact`), `lower/calls.rs`,
+`expressions.rs`, `operators.rs`, `collect.rs`, `values.rs`,
+`source_operators.rs`, `source_array_ops.rs` and `source_processes.rs`. The
+by-name lowering of `xor`, `nand`, `nor` and `xnor` is gone. It hid two bugs,
+both fixed: a call with only constant arguments ran on plain integers, so
+`x or 1` of an `unsigned<8>` 4 was 1 in both engines, and a custom operator
+inside another operator's body had no hardware form (E-P017). Still open: a
+hardware initial value that calls such a function (`let d: unsigned<8> =
+f(4)`) folds on plain integers, as there is no evaluator for lowered values.
+`and` and `or` are right there now, a result that wraps is not, and `not` of
+a vector, which silently gave 0, is refused (E-P021) unless its operand is 0
+or 1.
+
+### 2026-12-17 — Claude — packed storage, steps 1 and 2 (feat/packed-storage)
+
+On top of `fix/fold-constant-merged-if`. Owner's request: elements stored in
+1, 2, 4, 8… bit fields packed into whole registers, mapped back to enum
+values only on readout; plan in `docs/proposals/packed-storage.md`. Touching
+`src/ir/lower.rs`, `lower/collect.rs`, `lower/metavalue.rs`, the conversions
+in `lower/calls.rs` and `lower/source_processes.rs`, `src/ir/design.rs` and
+the companion readers in `src/llvm/process`. Step 1 adds `src/ir/storage.rs`,
+the one place that says how wide a field is and which code a variant has.
+Step 2 gives logic enums codes of the compiler's own choice: the two binary
+values are 0 and 1 and every unknown one has the top bit.
+
+Done and green. The codes come from a type's own `impl LogicEncoding`, so no
+type is named. Two things to know: `Design::enum_syms` is keyed by stored
+code, with `Design::enum_number`/`enum_code` for the source's number; and a
+growable array of a character enum now holds those codes too (it held
+positions among the symbols, which a `for` loop read as values).
+A hardware literal now spells its own vector's elements: the type checker
+records them (`Typed::literal_elements`) and `bit_string_words` reads them,
+where every string was decoded as std's `ULogic`. A clocked partial write still
+loses the unknowns it writes over (on main too); see step 4 of the proposal.
+
+### 2026-12-17 — Claude — packed storage, step 3, first part (feat/packed-storage)
+
+Elements of one packed signal now have writers, an order, held values and
+events of their own, as elements that are separate signals do. Touching
+`src/ir/design.rs` (`part` on `Driver` and `NextUpdate`: the bits a write
+covers, empty for all), `src/ir/lower/` (`body.rs`, `control.rs`, `writes.rs`,
+`source_places.rs`, `values.rs`, `resolution.rs`, `diagnostics.rs`,
+`source_values.rs`), `src/elab.rs` (an element of a vector family has the
+element's type in a port connection), and two new passes,
+`element_writers.rs` and `element_order.rs`. No layout changes yet: arrays of
+`Bool`, `Bit` and enums still have a signal per element, and take the packed
+form next.
+
+Three behaviours change for existing vectors. One over an unresolved element
+(`struct W([Bool])`) keeps the elements a path does not write, where it reset
+them to the initial value. Two processes may clock separate elements of one
+vector (`v[3..0]` and `v[7..4]`), which was E-P014; `[Logic; 8]` always allowed
+it. And the W-P010 loop warning no longer fires on a carry chain through the
+elements of an `unsigned`. E-P014 names the element both write (`E.v[4]`).
+
+Found on the way, on main too and fixed in the next entry: a clocked slice
+write, `v[3..0] = a;`, stores `'0'` for an `'X'` in `a`.
+
+### 2026-12-17 — Claude — unknowns in partial writes (feat/packed-storage)
+
+A write of part of a vector lost the unknowns of its source, and of the
+elements it left alone, when they came from a signal that had no `$meta`
+companion yet at that point: 10 of 16 forms, continuous and clocked, such as
+`y[3..0] = a;` with `a` an input. The companion of a partial write was built
+while lowering it. It is now derived in `propagate_metavalues`, from
+`slice_merges` and the new `dynamic_merges`, when every companion is known.
+`discover_companions` also runs before drivers are resolved.
+
+So `Driver::meta` and `NextUpdate::meta` are gone. A value that has unknowns of
+its own carries them itself: `with_metavalues(value, meta)`.
+
+### 2026-12-17 — Claude — arrays of one-bit elements in one register (feat/packed-storage)
+
+`[Bit; N]`, `[Bool; N]` and arrays of any two-valued enum are one packed signal
+now, not a signal per element. `SourceLayout::array` decides it; such a layout
+is `LayoutKind::Packed` with an empty `family`. Code that matches
+`LayoutKind::Array` no longer sees them, and `array_of` does not either where it
+means separate signals: use `separate_elements`. To take one apart per element,
+as constants and the debugger do, there is `SourceLayout::spread`.
+
+Two older bugs of packed vectors went with it:
+- A slice against the declared direction (`y[7..4] = a[0..3]` on a `W<8>`) read
+  and wrote its elements reversed. `packed_elements` and `slice_write` keep the
+  written order.
+- A process loop bounded by a port's range (`for k in a::low..a::high`) kept only
+  its last write to a vector.
+
+A port or constant with another range connects by position now, as an assignment
+does; it used to match labels. Waveforms still show each element; the table
+`sx_wave_signal_fields` says which bit of its signal one is.
+
+### 2026-12-17 — Claude — every value enum stored by its count (feat/packed-storage)
+
+An enum's signals, variables and elements hold an index by its count of variants,
+whatever numbers the source gives them: `enum Two { A = 0, B = 200 }` takes one
+bit and 200 is in a table. This is the owner's model, for value enums; one whose
+variants carry data keeps its layout, with its tag such an enum.
+
+`store_logic_codes` is `store_codes` and covers every enum, so
+`Design::enum_numbers` can have an entry for any. Read a variant's number through
+`enum_number`, and write one through `enum_code`; a `== 20` beside an enum too.
+
+Enum numbers may be negative now (`Q = -5`), which #166 rejected because the
+width came from the largest. `integer(Enum::Variant)` folds in the checker, the
+elaborator and lowering, so it can size an array or an entity.
+
+### 2026-12-17 — Claude — arrays of every value enum in one register (feat/packed-storage)
+
+`WIDEST_PACKED_FIELD` is 64: `[Logic; N]`, `[State; N]` and the like are one
+packed signal, each element in a field of 1, 2, 4, 8, ... bits. `width` of such
+a `LayoutKind::Packed` is its bits, and `SourceLayout::length` its elements. Use
+`ElementSpan` for which bits an element has. Its elements are whole codes
+(`Lowering::code_elements`), so it has no companion, while a vector of the same
+elements does: assigning one to the other converts.
+
+New is `src/ir/element_loops.rs`, which turns element loops of hardware
+processes into operations on words, in builds without debug information. Partial
+writes now build on the write before them (`SourceValues::link`), and each value
+and companion is computed once.
+
+### 2026-12-18 — Claude — vectors with their codes grouped, step 4 (feat/grouped-vectors)
+
+Working in `src/ir/storage.rs`, `src/ir/lower/**`, `src/ir/logic_planes/**`,
+`src/llvm/process/**` and `runtime/**` (wip/group-hw, wip/group-tb, merged here).
+A vector of a logic enum keeps one code per element, its bits grouped: the value
+plane is bit 0 of every code, and the companion is the other bits, a group of N
+for each. Where those bits are is in `storage.rs` (`companion_width`,
+`companion_parts`, `group_parts`, `code_words`) and `LogicEncoding::packed`:
+read and write a companion through them, never as 4 bits per element. The
+runtime gets the layout from `sx_companion_*`; the process ABI is 17.
+
+`GROUPED` switches the layout and is false until every test passes with it.
+Hardware processes compile with `plain_planes`: their IR holds stored planes.
+
+### 2026-12-18 — Claude — grouped vectors are the layout (feat/grouped-vectors)
+
+`GROUPED` is true: every vector keeps its codes grouped, and the whole suite,
+the corpus with and without bitpack, the UI, JSON and gdb scripts pass with it.
+The 4-bit-per-element companion is no longer used; its paths stay behind the
+switch until they are taken out. An operator on a vector takes the tables of its
+element enum (`MetaTemps::element`, `Lowering::element_encoding`); std's default
+logic type only where nothing names an element. A clocked update binds none of
+its operands to a temporary signal, which it would read an edge late.
+
+### 2026-12-18 — Claude — wide vectors read and written a word at a time, step 5 (wip/step5)
+
+Step 5 of `docs/proposals/packed-storage.md`. A whole-value `and`, `not` or copy
+of an `i1024` already becomes SIMD in LLVM, so it stays as it is. What changes is
+an element at a run-time position: today it shifts the whole integer, 200
+instructions to write one bit of 1,024. It is to read or change the one 64-bit
+word that holds the element. Hardware reads a signal through `sx_read_word`, so
+that word comes from the signal's memory. Touches `src/llvm/process/state.rs`
+(`extract_dynamic_region`, `insert_dynamic_region`, `signal_value`),
+`binary.rs`, `writes.rs` and `values.rs`; no change to the runtime ABI.
+
+### 2026-12-18 — Claude — step 5: what the word paths are (wip/step5)
+
+The word paths live in `src/llvm/process/words.rs`: `process_bits` (a slice of a
+word or less of a wide value), `sparse_chain` (a bitwise chain that places an
+element by `v << i`), `read_window`/`write_window` (used by
+`extract_dynamic_aligned`/`insert_dynamic_aligned` in `state.rs`). Values up to
+128 bits keep their shifts. `emit.rs` also changed: a wide signal's word in
+`sx_read_word` and `sx_set_word` is a lane of its words, and the internal
+`sx.process.read.part[.old]` reads a word of one part of a signal (a group of a
+companion) so that LLVM loads that part alone: lanes of one load are copied
+whole to the stack once two are read. Keep `%sx.state` packed and free of
+variable offsets: GlobalOpt splits it into one global a signal only then, and
+the grouped `not` of 1,024 elements went from 58 to 149 instructions without
+that. `writes.rs` and `signal_value` did not change.
+
+### 2026-12-18 — Claude — arrays of vectors and structs in one signal, step 6 (wip/step6)
+
+Step 6 of `docs/proposals/packed-storage.md`. An array of vectors or structs is
+to be one packed signal, as an array of enums is since step 3. Each element sits
+in a field of 1, 2, 4, ... 64 bits or whole words. A vector element's field holds
+its grouped codes, lowest group first, so `[unsigned<8>; 4]` whose elements can
+hold unknowns has four 32-bit fields. A struct element has its fields side by side
+in its field. It touches `SourceLayout::array` (`src/ir/layout.rs`), lowering of
+element reads and writes (`src/ir/lower/**`), element writers and order, both
+engines (`src/llvm/process/**`), waveforms and the debugger (`runtime/**`,
+`src/llvm/debug*`). It overlaps step 5 (wip/step5) in
+`src/llvm/process/{state,binary,writes,values}.rs`.
+
+### 2026-12-18 — Claude — step 6: arrays of vectors done, structs next (wip/step6)
+
+An array of vectors is one packed signal now (`PACKED_VECTORS`), each element in
+a field of its value plane and grouped companion; arrays of structs still have a
+signal per leaf (`PACKED_STRUCTS = false`) until the next commit. What else
+changed with it: `PROCESS_ABI_VERSION` is 18 (wave field descriptors,
+`sx_runtime_read_array_fields`); contested elements resolve per element and
+leaf (`resolve_composite_contexts`, `resolve_planes` in `resolution.rs`); a
+file read into such an array takes the elements' bits side by side
+(`storage::file_segments`); the debugger's `$logic` views read codes out of the
+fields (`debug/logic.rs`, `shows_logic`). Tests: `tests/packed_composites.rs`.
+Note for anyone running the suite through `scripts/guarded-run.sh`: it does not
+forward `RUST_MIN_STACK`; use `env RUST_MIN_STACK=8388608 cargo test ...` inside
+the job, or `logic_vector_conversions` overflows the default 2 MB test stack.
+
+### 2026-12-18 — Claude — step 6: arrays of structs in fields (wip/step6)
+
+`PACKED_STRUCTS` is on: an array of structs is one packed signal, each element's
+fields side by side in its field; a struct with a view or a field direction,
+and a generate scope's record (`Entity#label`), keep a signal per leaf
+(`storage::kept_apart`). Touches hardware lowering of field places after an
+index (`composites.rs`, `writes.rs`, `source_bindings.rs`, `source_places.rs`
+for procedures on an element, `calls.rs` for function locals,
+`initializers.rs` for constant tables), the metavalue arena (a leaf read that
+keeps no codes has no companion: `leaf_plain` in `source_values.rs`), and the
+testbench engine (field places, `composite_part`; storage bindings to
+separate signals, `stored_binding_leaf` in `bindings.rs` and `flags.rs`;
+delayed writes into elements, `CompositeWrite` in `process/composites.rs`,
+wired through `schedule_sites`, `emit_schedule_call` and
+`emit_scheduled_apply`). A scheduled write without codes into a storage with
+a companion now keeps the companion (`write_scheduled_place_masked`).
+Correction to the entry above: `logic_vector_conversions` passes on the default
+stack again since 71ad5ee3 (`host_call_value` out of line); do not raise
+`RUST_MIN_STACK` for it.
+
+### 2026-12-18 — Claude — remove the old storage layouts (wip/one-layout)
+
+The grouped companion and packed arrays of vectors and structs are on for good,
+so their switches go: `GROUPED`, `PACKED_VECTORS` and `PACKED_STRUCTS` in
+`src/ir/storage.rs`, with every branch, helper and test that only the 4-bit
+companion used. Touches `src/ir/{storage,logic_planes,passes,design}.rs`,
+`src/ir/lower/{metavalue,resolution,writes}.rs`, `src/ir/lower/source_values/**`,
+`src/llvm/process/{mod,values,logic,metadata}.rs` and `debug/inline_values.rs`,
+`runtime/{process.h,wave.c}` (the companion layout the runtime reads; that
+bumps `PROCESS_ABI_VERSION`), the tests that skip under the grouped layout,
+and comments that still describe nibbles. I leave
+`src/ir/lower/initializers.rs` and the testbench's constant-table seeding to
+wip/const-tables. For that merge: `storage::code_words(codes)`,
+`ExplicitMeta::of(codes)`, `stored_of(codes, ..)` and `code_element(codes, ..)`
+lost the binary codes, encoding or value plane they no longer read, and
+`GROUP_BITS` is gone (it was 1).
+
+### 2026-12-18 — Claude — constant tables of structs and an index bound (wip/const-tables)
+
+Three fixes on top of step 6. (1) A constant table of structs whose vector
+fields hold metavalues is seeded with every leaf's codes, companion included,
+through `src/ir/storage.rs` (`src/ir/lower/composites.rs`, where hardware seeds
+a table; the testbench engine kept them already). (2) A table of structs with an
+array field kept that array's codes, but nothing found them there, so hardware
+read it clean: `storage::companion_spans` says where an element keeps codes, an
+array's in a field among them. (3) A testbench index into an array by an
+`integer<0..2>` variable that fails "index 2 is outside declared range 0..2".
+Built on wip/one-layout (137c18e1), which removed `GROUPED` and
+`PACKED_STRUCTS`.
+
+### 2026-12-18 — Claude — three gaps of arrays in one signal (wip/composite-gaps)
+
+Three fixes on top of wip/const-tables. (1) A testbench `[integer<0..3>; 2]`
+that fails native codegen ("declares packed width Some(64), but its layout
+requires 2"): testbench lowering in `src/ir/lower/source_processes.rs`. (2)
+Hardware `TABLE[i].v`, a field of a constant table at a run-time index
+(E-P017): `src/ir/lower/**`. (3) The debugger's `$logic` view and waveforms
+of an array in a field of a struct element: `src/llvm/process/composites.rs`
+and `debug/logic.rs`, through `storage::companion_spans`.
+
+### 2026-12-18 — Claude — whole-array operator tables, whole-vector resolution, no `$metatmp` (wip/op-tables)
+
+Three costs of the machine-code audit, on top of step 6 (461145e6). (1) An
+operator on a packed array of a logic enum (`[Logic; N]`, nested arrays,
+arrays of vectors) applies the element enum's table to every element at once,
+on code bits interleaved at the field's stride, where it inlined std's scalar
+operator per element: `src/ir/logic_planes.rs`,
+`src/ir/lower/source_array_ops.rs`, `src/ir/lower/source_values/planes.rs`.
+(2) Several drivers of a vector resolve through `Resolve`'s table over the
+groups, not element by element: `src/ir/lower/resolution.rs`. (3) Combinational
+companions keep their operands as shared arena values, as clocked updates do,
+instead of `$metatmp` signals: `src/ir/lower/metavalue.rs`, `src/ir/passes.rs`.
+I keep away from `src/llvm/process/{words,state}.rs` (wip/std-words) and
+`src/ir/lower/{composites,initializers}.rs` (wip/composite-gaps).
+
+Done (2026-12-19), four commits on wip/op-tables, not pushed: array tables
+(b67b0152), resolution over the groups (e004e988), operand planes read in
+the arena (06dac0d0), and comparison companions as arena values that
+reconstruction takes up before the comparison (`reconstruction_order` in
+`src/ir/lower/source_values/reconstruct.rs`). `$metatmp` in the 22 audited
+programs: 260 -> 0, and none in the corpus. Still open: the testbench engine inlines array operators
+per element (`inline_process_array_binary_operator`), and an array of vectors
+with literal operands that are spread keeps the per-element path.
+### 2026-12-18 — Claude — bit methods, element writes, wide shifts (wip/std-words)
+
+Three patterns of the machine-code audit, on top of 461145e6. (1) std's
+`count_ones`, `leading_zeros`, `trailing_zeros` (and the ones' counts) in
+`std/bits.siox` as log-step algorithms instead of a loop per bit, same results
+for metavalues. (2) A write of an element at a run-time position into a whole
+signal: `src/llvm/process/{state,words,writes}.rs` and the staging code in
+`src/llvm/emit.rs`. (3) Variable shifts of 65-192-bit values in
+`src/llvm/process/**`, and maybe the widths of `std/float.siox`'s
+intermediates. I keep out of `src/ir/lower/{metavalue,resolution,logic_planes}.rs`
+(wip/op-tables) and composites/initializers (wip/composite-gaps).
+
+### 2026-12-19 — Claude — outcome: element writes, float helpers, bit methods (wip/std-words)
+
+Done on wip/std-words (not pushed). (1) An element written at a run-time
+position into a signal of whole words (>128 bits, multiple of 64) is staged
+as the value it was made from and then its changed words, through
+`sx.process.stage.word.N` (`src/llvm/emit.rs`, `src/llvm/process/words.rs`):
+`y = a; y[i] = v` at 1,024 elements 255 -> 118 instructions (a copy is 72).
+(2) `std/float.siox`: `low_bits` as a remainder and the sign flips of `-` and
+`neg` as a choice keep the hardware intermediates near 64 bits (binary32 `-`
+2090 -> 936, `*` 1657 -> 1236). Variable shifts of 65-209 bits are no dearer
+than a word-wise form in LLVM 23, so the compiler keeps them. (3) The bit
+methods are not changed: std can tell `'1'` from `'H'` and `'U'` only by
+comparing each element, and the compiler merges such a loop into word
+operations (`src/ir/element_loops.rs`) only when it writes a signal, where a
+mask of the `'1'`s costs 13 instructions at 64 bits. A log-step count over a
+local mask costs what the loop does. Left for whoever takes it: merging element
+loops whose result feeds an expression, and one masked write of the grouped
+companion for an element write of a signal up to two words (40 instructions
+over a copy at 8 elements, IR lowering).
+### 2026-12-18 — Claude — copies between frames, more table reads (wip/composite-gaps)
+
+Two more on wip/composite-gaps. (1) A whole array copied between a storage and
+a local whose element frames differ (`let v: [integer<0..3>; 2] = u` gave 11
+and 0) converts element by element, in both directions: Process IR lowering
+in `src/ir/lower/source_processes.rs` and `src/llvm/process/**`. (2) Hardware
+`TABLE[1].arr[1]` and a whole `TABLE[i]` (E-P017): `src/ir/lower/**`.
+
+### 2026-12-18 — Claude — four open gaps and table reads as lookups (wip/composite-gaps)
+
+Five more on wip/composite-gaps, one commit each. (1) Hardware `o = s[k]` of
+an array of ranged integers into `integer<0..3>` (E-P003) and (3) `t.ps[j].a`
+of a block local in a hardware process (E-P017): `src/ir/lower/**`. (2)
+`v == [3, 2]` against an array literal: `src/ir/lower/source_processes.rs`
+and `src/llvm/process/**`. (4) A signal of vectors seeded from a constant
+with metavalues reads them clean: seeding in `src/ir/lower/initializers.rs`
+and `composites.rs`. (5) A constant table at a run-time index lowered as a
+select per entry, to be one lookup. Not touching operators over arrays,
+resolution, `$metatmp`, std bit methods, element writes or wide shifts.
+
+### 2026-12-19 — Claude — testbench array tables, masked element writes, spread literals (wip/op-tables)
+
+Three more on wip/op-tables. (1) The testbench engine applies an array
+operator through the element enum's table over all elements at once, from the
+same `LogicEncoding` as hardware: `src/ir/lower/source_processes.rs` and the
+array-operator helpers. (2) An element write at a run-time position on a
+signal of up to two words becomes one masked write of the grouped companion,
+where it wrote each plane apart: the write lowering in `src/ir/lower/**`. The
+std-words agent's word-wise path for signals over 128 bits,
+`src/llvm/process/words.rs`, stays as it is, and I do not touch
+`src/llvm/process/{words,state}.rs`. (3) Arrays of vectors with a spread
+literal operand (`masked`, `flipped`, `literal_meta`) take the table path
+where that is general.
+(4) The compile time of `logic_planes::cover` (`src/ir/logic_planes.rs`):
+a cheaper minimization, the tables it gives the same or smaller.
+(2, also) `src/llvm/process/binary.rs`: a shift by a run-time amount whose own
+bits cannot reach the shifted width (a position zero-extended from an index)
+shifts at that width with no range check. Nothing else in that file changes.
+
+Done (2026-12-19), on wip/op-tables, not pushed: testbench array tables
+(9a7b9c6d); run-time element writes as one masked write of the codes,
+and shifts by a bounded run-time amount without a range check (f069daee);
+IR-value bounds on the array tables (95f9a5a7); `cover` weighs prime
+implicants only (2cb5eb6f, emitted LLVM unchanged over the corpus); and a
+literal operand of an array of vectors stored with its codes for the table
+(`src/ir/lower/source_array_ops.rs`). Found, not fixed: a testbench
+`m and ["1111", "1XZ0"]` on `[unsigned<4>; 2]` fails to compile ("process
+value is invalid"), already before this branch.
+
+### 2026-12-19 — Claude — testbench literal operands, ranged integer initial values (wip/op-tables)
+
+Two bugs on wip/op-tables. (1) A testbench `m and ["1111", "1XZ0"]` on
+`[unsigned<4>; 2]` fails to compile ("process value is invalid"): the
+root cause, for every operator and literal shape that takes that path. (2)
+An `integer<2..5> in` port starts at 0 and fails its own range check at
+time 0: the initial value of a ranged integer (port, signal, local, struct
+field) in both engines and both layouts. The IR-arena agent rewrites the
+arena constructors in `src/ir/lower/{source_values,source_processes}.rs` and
+`canonical.rs`; my edits there stay minimal and are named here when made.
+
+### 2026-12-19 — Claude — element loops into expressions, bit methods, unsigned sums (wip/std-words)
+
+Next on wip/std-words: (1) the compile time of `leading_zeros`/`trailing_zeros`
+at 64 bits (over 10 minutes), wherever it goes; (2) `src/ir/element_loops.rs`
+merging element loops whose result feeds an expression, then std's
+`count_ones`/`leading_zeros`/`trailing_zeros` log-step over that mask;
+(3) hardware's `integer(m + m)` of an `unsigned<8>` not wrapping, and the two
+engines' disagreement on arithmetic over metavalues, with differential tests.
+Still away from `src/ir/lower/{metavalue,resolution,logic_planes}.rs` and
+composites/constant tables where I can.
+### 2026-12-19 — Claude — testbench code overhead (wip/tb-overhead)
+
+The seven testbench findings of the machine-code audit, on top of 924e55b4,
+one commit each. Shared files: `src/llvm/process/{instructions,writes,flags,
+state,entry,functions,binary,words,values}.rs` and the debug info in
+`src/llvm/process/debug*`; the runtime declarations' attributes (no change to
+`runtime/*.c` planned); for statement-bodied functions
+`src/ir/lower/{cfg_calls,source_processes}.rs`. (1) An assert's constant
+message joined at compile time and its failure path cold; (2) `.old`
+snapshots only for storages whose change something observes; (3) locals no
+`await` crosses in allocas, runtime declarations with the attributes their C
+allows; (4) statement-bodied functions shared when they neither read state nor
+suspend; (5) calls with constant arguments inlined; (6) adjacent constant
+print parts merged; (7) a run-time index into a local array at index width.
+I keep away from the index and arith error latches in `state.rs`, the resume
+switch in `entry.rs`, the signal read cache in `value_types.rs` and `emit.rs`
+(wip/llvm-overhead), and from `inline_process_array_binary_operator`
+(wip/op-tables).
+
+### 2026-12-19 — Claude — testbench overhead: shared files beyond the plan (wip/tb-overhead)
+
+- `runtime/process.c` and `runtime/process.h`: two new entry points,
+  `sx_runtime_format_unsigned_word` and `sx_runtime_format_signed_word`, an
+  integer of at most one word by value (the print item). Nothing else in the
+  runtime changes.
+- `src/llvm/aot.rs`: one unit test's design now reads its storage's
+  `::event`, since only an observed storage keeps a snapshot and a changed
+  flag.
+### 2026-12-19 — Claude — process overhead that reaches machine code (wip/llvm-overhead)
+
+Six costs of the LLVM audit of hardware processes, on top of 924e55b4, one
+commit each. (1) The one-case resume switch and an unused `runtime.failed`
+block: `src/llvm/process/entry.rs`. (2) Masks after slot loads: the slot
+loads in `src/llvm/emit.rs` (`load`, both layouts) get the facts LLVM lost.
+(3) One valid flag per staged group, a signal with its companions:
+`process_staging` and the commit loop in `src/llvm/emit.rs`, the stage calls
+in `src/llvm/process/**`. (4) Index and arithmetic latches as a cold branch,
+and the runtime's per-activation failure check: `src/llvm/process/state.rs`,
+`entry.rs`, `runtime/process.c` (with `PROCESS_ABI_VERSION` if the contract
+changes). (5) Sensitivity of clocked processes from their event conditions:
+`src/ir/lower/hardware.rs` (and an IR helper beside it), and `::event` in a
+process read as a change. (6) The signal read cache handed down through
+dominating blocks: `src/llvm/process/{value_types,state}.rs`. I keep out of
+`src/ir/element_loops.rs`, `src/ir/lower/{composites,initializers}.rs` and
+the testbench engine's array operators.
+
+Scope added the same day: (7) a value holding a check is built once per
+block whatever selections reach it, its checks latched once per statement
+under the activity folded down the value graph: new
+`src/llvm/process/checks.rs`, the cache lookups in `value_types.rs`, the
+latch and narrowing sites in `values.rs`, `binary.rs`, `aggregate_logic.rs`,
+and flushes in `entry.rs` and `functions.rs`. (8) `DominatedValues` keyed
+cheaply. (9) Per-signal helpers in `src/llvm/emit.rs` built on first use, and
+one wave symbol string per distinct symbol in `metadata.rs`. Also the casts
+and dead loads the module audit found in what processes hand to LLVM
+(`read_word_accessor` in `emit.rs`). Each `emit.rs` change is named in its
+commit.
+
+### 2026-12-19 — Claude — integration of the overhead branches (wip/integrate2)
+
+`wip/integrate2` merges wip/ir-arena's base (wip/integrate plus
+wip/composite-gaps), wip/op-tables, wip/std-words (b71ac9e0),
+wip/tb-overhead (a720df6c) and wip/llvm-overhead (07993d43). The one code
+conflict, `process_value_supported_in_layout` in
+`src/llvm/process/support.rs`, keeps std-words' memo (`InLayout`) and moves
+composite-gaps' frame check into `InLayout::answer`. With llvm-overhead's
+failure exit made only where something branches to it, the testbench assert
+bound counts that exit's `ret` (8 -> 9). The agents of those branches were
+stopped by a usage limit with work uncommitted in their own worktrees.
+
+### 2026-12-19 — Claude — testbench loops and locals (wip/integrate2)
+
+For the `bit_methods_test` testbench regression after std's log-step bit
+methods (825 -> 4,154 machine instructions):
+
+- `src/llvm/process/activation_locals.rs`: after emission, without `-g`, a
+  process local or `for` loop state whose global only plain loads and stores
+  touch, and which no activation reads before writing, becomes an `alloca`
+  of its process function; the reset's stores to it go. State an `await`
+  crosses stays a global.
+- `entry.rs`/`loops.rs`: a `Goto` into a loop header that has no
+  instructions goes straight to the loop's start (entering) or next element
+  (back edge), not through the header's test of its `active` flag; a header
+  nothing reaches any more is deleted. A range loop with constant bounds
+  steps one way instead of choosing per step. LLVM now counts and unrolls
+  such loops.
+- `source_processes.rs`: a function of integers called on constants is
+  evaluated while lowering (`constant_call`), as width positions already
+  are: `clog2(8)` in a testbench was a recursive call per activation. A
+  debug build (`-g`) keeps such calls, so a debugger still stops in them.
+- `std/bits.siox`: the step loops run `0..clog2(x::length)`, not `0..31`.
+
+One `count_ones` on `unsigned<8>` in a testbench: 558 -> 200 instructions;
+`bit_methods_test` 4,154 -> 2,337. Corpus (244 test programs, default
+layout): testbench 61,084 -> 52,546 (-14%), hardware 36,504 -> 35,129.
+
+### 2026-12-19 — Claude — the operator branch's two open bugs (wip/integrate2)
+
+Taking over the two bugs wip/op-tables noted and left open (its agent is
+stopped by a usage limit; the branch holds no fix for them):
+
+- A testbench `m and ["1111", "1XZ0"]` on `[unsigned<4>; 2]` did not lower:
+  the right literal kept the checker's `[[Char; 4]; 2]`. In
+  `source_processes.rs` a string or array literal on the right of a vector
+  or array takes the left's type, as a character literal already did. The
+  same rule fixes `u == "1010"` on `unsigned<4>`, which compared characters
+  and was false in a testbench (true in hardware). `narrow_to_type` leaves a
+  text literal unresized, and `llvm/process/{values,support}.rs` emit a
+  vector's text literal with metavalues (`"10X0"`) as an operand through its
+  layout, which already read its codes.
+- An `integer<2..5> in` port started at 0 and failed its own range check:
+  `ir::range_start` is the start of a range without zero (its value nearest
+  zero), used for signals, storage and locals without an initializer and for
+  hardware defaults; the reset's staging of a bound port also latches the
+  value the commit checks, which it checked as zero.
+
+Tests: `tests/range_start.rs`, and one in `tests/operator_literals.rs`.
+
+### 2026-12-19 — Claude — text literals under every bit operator (feat/enum-backend, #988)
+
+Checker (`src/types/operators.rs`, `expressions.rs`): a literal that
+coerces to an operator's owner is looked up as the owner, so `u and
+"1100"`, `u or "1100"` and `u xor "1100"` are accepted as `u + "0001"` and
+`u and 12` were; an array literal on the right of a custom operator is the
+left's array (`m xor ["1100", "0011"]`, as `m and [...]`). Both engines
+already lowered them once accepted. Test in `tests/operator_literals.rs`.
+
+### 2026-12-20 — Claude — one pipeline, step 1: the reduction (feat/one-pipeline)
+
+Starting `docs/proposals/one-pipeline.md` step 1 on `feat/one-pipeline`,
+branched from `feat/enum-backend` (#988). Touches: `src/ir/reduce.rs`
+(new), the end of `ir::lower::source_processes::lower` (calls it unless
+`-g`), and `--test` with `--emit ir` / `--emit llvm-ir` (`driver.rs`,
+`compiler.rs`, `llvm/emit.rs`) to see a testbench's IR. Hardware is not
+changed.
+
+What the pass does, per procedural process, by a forward dataflow over
+its blocks: a local is read as the number or value last written to it
+(never across an `await`, a call that may write it, or a write to what
+the value reads); a loop over a constant range with no `await` is
+unrolled (4,096 iterations a loop, 65,536 instructions a process);
+decided branches and `match`es become jumps; writes nobody reads are
+dropped; jumps chain. Index checks: a loop's variable lies in its range,
+a branch bounds what it compares, and a check that passed holds until
+what it checked changes, so later reads of that index go unchecked. A
+ranged local's declared range is *not* trusted at a read: a write out of
+it latches and the process goes on (`r: integer<0..7> = 8` then `x[r]`
+still fails on the index).
+
+Bugs the full suite found, fixed before commit, each with a test in
+`tests/reduction.rs`: a `String`'s type length (0) was read as its length,
+so std's `replace` looped until memory ran out (a length is now known only
+for a literal or a nonzero array type); a struct or vector value was
+forwarded into an operand's place the emitter cannot build it in ("direct
+Process IR lowering is incomplete"), so only scalar locals forward now; and
+an unrolled loop's copies shared an effectful call's value, which the
+emitter built once, so a loop with an effect stays a loop.
+
+Step 2 on the same branch (owner's direction, 2026-12-20: simulate as GHDL
+and NVC do, and leave turning a design into a circuit to a later RTL
+conversion): the unroller leaves the simulation pass, which keeps loops
+for LLVM. It stays in the history of `afc9e644` for the RTL side. Over the
+corpus, IR before LLVM's passes falls from 177,686 to 173,457 and grows in
+no file; machine code falls from 87,678 to 87,192. LLVM does not unroll
+std's bit loops: `count_ones` on an `unsigned<8>` is 191 machine
+instructions, as before the pass (46 with the unroller).
+
+Step 3: a write that takes a ranged local or testbench `let` out of its
+range stops the process at the write (it latched and went on; a local's
+declaration initializer was not checked at all), so the pass trusts a
+ranged local's declared range at a read. Touches `llvm/process/writes.rs`
+(`RANGE_STOP`), `state.rs` (`exit_on_latched_failure` checks it), `entry.rs`
+(a ranged `Declare` is checked) and `Design::range_sites` (a ranged local's
+writes are blamable sites; storage keeps site 0). Signals are unchanged.
+siox-paper's language.md 3.26 says the same, on its branch
+`docs/ranged-local-write-stops`. Tests: `tests/ranged_local_write.rs`.
+
+### 2026-12-20 — Claude — one pipeline, proposal step 2: hardware as processes (feat/hw-processes)
+
+Proposal step 2 (docs/proposals/one-pipeline.md), behind the unstable switch
+`-Z hardware-processes` (`CompileRequest::with_hardware_processes`,
+`ir::LowerOptions`). With it, every process and concurrent statement is
+deferred as a procedural item and lowered by the testbench (CFG) lowering,
+as an item with a non-unrollable loop already was. A generate that builds
+instances stays structure. Off, nothing changes. Touches the lowering
+(`lower/body.rs`, `resolution.rs`, `metavalue.rs`, `element_order.rs`,
+`diagnostics.rs`, `source_processes.rs`) and process codegen
+(`llvm/process/entry.rs`, `writes.rs`, `places.rs`, `logic.rs`,
+`metadata.rs`, `debug.rs`).
+
+What the CFG lowering learned: several processes driving one resolved signal
+each write a hidden contribution signal (`path$driverN`, in
+`ProceduralItem::contributions`), which an evaluator driver folds through
+`Resolve` as it folds concurrent assignments; what a process leaves
+unwritten of a resolved vector is the neutral value, written at the start of
+each activation unless its first block writes the whole signal; an `inout`
+port's name is the parent net it shares (`ProceduralItem::aliases`); a
+procedural write of a signal with a companion stages its codes, an
+aggregate's leaf by leaf; an element's `::event` and `::old` come from the
+signal's old value; a function parameter is never an instance signal of the
+same name; an integer foreign result or integer expression promoted to real
+is worked out as the integer and then converted.
+
+Corpus with the switch, against without, same build: 241 of 244 testbenches
+give the same output and waveform; build time +4.7%, run time equal. Left:
+a dynamic-index write into a row of a 2-D array signal
+(`hardware_procedure_places_test`), a trait method on a view port
+(`protocol_view_traits_test`), and `aggregate_operator_values_test`, which
+does not build. Tests: `tests/hardware_processes.rs`.
+
+### 2026-12-20 — Claude — step 2 follow-up: the last three, and two waveforms (feat/hw-processes)
+
+Correction to the entry above: of the 241, two gave the same output but a
+different waveform. With this follow-up, all 244 corpus testbenches give the
+same output and the same waveform with `-Z hardware-processes`; build time
++4.8%, run time equal. What changed:
+
+- An element-wise operator takes its operands apart at the value: a choice
+  between arrays (`a and if c { b } else { [..] }`) by its arms, an array of
+  arrays by its rows (`not matrix`), each row's elements through the
+  operator again (`source_processes.rs`, `process_array_operator_values`).
+- A write through a runtime index into an array whose rows are signals of
+  their own (`put(matrix[i], ..)`) becomes one guarded write per row
+  (`split_group_index_writes`).
+- A method on a view port is its view's (`bus: Spi SpiController`):
+  `view_method` looks the receiver's declared view up first.
+- Both pipelines: a number or character signal gets no metavalue companion
+  (`metavalue.rs`, `holds_no_metavalue`); default mode dumped an `integer`
+  port driven from a Logic vector as all `x` (`signed_widen_test`). And the
+  wave writer writes a one-bit signal with codes as a scalar change
+  (`runtime/wave.c`), as one without codes.
+
+Default mode still cannot build `matrix[index] = [..]` written directly in an
+impl (E-P017, older builds too); the switch can.
+
+### 2026-12-20 — Claude — step 2: value graphs and LLVM size (feat/hw-processes)
+
+Measured the proposal's "value graphs no larger" over the corpus (IR values
+and LLVM instructions before LLVM's passes, both modes, same build). Before
+this entry the switch gave -1.2% values but +14.6% LLVM instructions. Two
+causes, both fixed:
+
+- A write through a runtime index into one packed signal (`word[i] = d`)
+  became an `if` chain over every label (`dynamic_signal_write`, meant for
+  arrays of signals): 128 branches for an `unsigned<128>`. It now keeps
+  the label chain for two or more signals; one signal takes the dynamic
+  place, whose signal write now stages its codes too (`llvm/process/writes.rs`).
+- Every Logic signal a procedural item wrote got a metavalue companion.
+  Lowering now gives one at once only where a driver reads the signal; the
+  new `ir/companions.rs` decides the rest from the lowered processes: a
+  process that reads a signal with codes (a companion, a scalar enum, an
+  array kept whole that carries them) or makes a metavalue (a non-binary
+  literal, a default, an uninitialized local, a call it does not look into)
+  gives its written signals companions, to a fixpoint. Companions are
+  appended; nothing is renumbered.
+
+Now: 244 of 244 the same output and waveform; build time equal (17.95 s on,
+18.08 s off); IR values -2.4%, LLVM instructions before passes +1.2%, larger
+in 104 tests. What stays larger is mostly loops kept as loops (the step-1
+direction: simulate as GHDL/NVC do; std's `count_ones` and friends, a
+`for` filling an array) where the evaluator folds or rewrites them, and a
+heavy generic word-insert for a runtime-indexed element write.
+
+### 2026-12-20 — Claude — step 3: hardware as processes by default (feat/hw-default)
+
+Touches lowering (`ir/lower/*`), process codegen (`llvm/process/*`) and
+`llvm/emit.rs` (`sx_settle`). Branch from `feat/hw-processes`; nothing pushed.
+
+The default is now processes; `-Z evaluator` / `with_hardware_processes(false)`
+opts out. Gates: suite green, corpus 255/255 (bitpack too), UI 68/68, JSON,
+gdb. Changes the flip needed: `sx_settle` runs ready processes after the
+event blocks; generate leaves that write their own locals stay one item; a
+clocked `if` with a constant condition lowers its taken branch only; driver
+context numbers are never reused (an output connection's was the next
+item's); contested composites split into contributions; signal-group
+layouts; `View@Type` trait methods; edge-only method state holds; debug
+frames read signal-group parameters; std `elements` by `value::high`.
+
+Pinned to the evaluator, with notes: tests of its driver graph and
+whole-word lowering, the debugger's demand-driven partial returns (process
+code runs a function whole), and five size tests where processes are
+still larger: bit counts (~720 LLVM instructions vs 32), an 8-bit element
+write (107 beyond a copy vs 50), a 1,024-bit element write (masked whole
+stage, not a word), a literal array operand (values grow with elements), a
+field of a constant table (152 vs 100: the entry built whole twice).
+Open for the owner: whether "value graphs no larger" must hold before the
+flip lands; `integer(s)` of a signed vector (spec: raw bits; the evaluator
+sign-extends, the processes follow the spec).
+
+Follow-up, same branch: a constant table read at a run-time index is now a
+lookup per field. A table of struct literals becomes a table per field
+(`TABLE[i].v` reads the `v`s alone), a struct literal written to a struct
+of signals is a write per field, a wide constant read at a run-time index
+loads from a constant array (`sx.table.*`), and an element's stored value
+is read once for its values and codes. Constant table reads: 20/38/11/17
+LLVM instructions over 8 entries and 20/36/10/16 over 128, where they were
+152 and more; the table-cost test runs as processes again. Next: the
+element write's emission (zero bases, code decodes).
+
+Follow-up 2, same branch: element writes and literal operands. A dynamic
+insert into a zero base keeps nothing to clear; a code's bit that is one
+bit of the code is that bit (else one mask test, for a narrow code); an
+index whose unsigned width keeps it in range needs no wrap; companion
+groups into a zero companion are joined. A write of bits in one word of a
+wide unranged signal stages that word (`sx.process.stage.word.masked.N`),
+codes too. Repeated constant elements of an array literal are one value.
+The 8-bit element write is 39 beyond a copy (was 87, budget 50); the
+literal operand's values no longer grow; the 1,024-bit write stages words.
+value_emission and word_access are back as they were before step 3. Left:
+bit counts (~715 instructions as loops, ~45% of it tracking codes of std
+locals that only ever hold '0'/'1').
+
+Follow-up 3, same branch: locals of known elements. After the reduction,
+`ir::mark_known_locals` marks each local to which only values without codes
+are ever written (numbers, arithmetic on them, a `'1'` into an element,
+other such locals; a `for` over a vector, or a local handed to C or the
+runtime, counts as unknown), and the emitter keeps no companion for it.
+count_ones over 64 bits went from 715 to 297 instructions as processes, the
+same at 8 bits; results match `-Z evaluator`, 'X'/'Z'/'H' inputs included.
+What is left of the bit counts is std's loops, kept as loops (NVC); the
+size test in bit_methods stays on the evaluator.
+
+### 2026-12-21 — Claude — one pipeline, step 4: removing the evaluator
+
+Branch `feat/evaluator-removal`, stacked on `feat/hw-default` (#1017), in the
+`sioxc-g-tb` worktree. Touches lowering (`src/ir/lower*`), the scheduler
+forms and process codegen. Stages: (1) the evaluator is no longer a
+simulation path: `-Z evaluator` and `with_hardware_processes` go and its
+pinned tests move to processes; (2) the lints and each item's writes come
+from the item's CFG, so the evaluator no longer lowers items; (3) the
+evaluator's item-lowering code goes, and the event-block paths nothing
+feeds. Net resolution (contribution folds) and wiring stay as they are for
+now.
+
+Stage 1 notes (same day). Tests that read `design.drivers` or
+`event_blocks` of an item now read its process; the driver interpreter in
+`src/ir/tests/packed.rs` is an executed testbench in
+`tests/packed_composites.rs`. Found on the way, and fixed here: `x::ascending`
+was a run-time read of the signal (it folds like the other bounds now); a
+constant expression was lowered again at every read (it folds where read);
+the per-element "never driven" lint was off for every procedural item since
+#1017. Settled by the spec rather than by the evaluator: `integer(s)` is the
+raw bits, and a call runs whole, an unread field's effects included, so the
+debugger tests' `abort()` fields are plain values now. Also here, though it
+is main's: `LATCHES` in `src/llvm/process/state.rs` was one counter for the
+whole process, so a design compiled beside another one got a spurious latch
+check (a flaky instruction count in `packed_composites`); it counts by
+thread now. `ProcessIr::reachable_values` is new and public: size tests count
+the values in use, not the arena. Open: a concurrent `for` is a process per
+element (`element_loops::one_operation_for_all_elements`, ignored with that
+reason).
+
+The debugger suite (`tests/debug_info.rs`) is ported with four emitter
+fixes of its own: a packed type is named by its family's short name
+(`Word[5]`); a struct-literal binding is shown field by field; a ranged
+integer with a negative bound stored in under 64 bits is sign-extended
+before it is converted (`integer<-8..7>` holding -3 was 13 in 5 bits, not
+29). Not fixed, from that port: a hoisted effectful call's frame has no
+source caller and unreadable arguments, a pure frame is entered once per
+statement that reads its result, a ranged integer local keeps 64 bits, and
+a statement over several lines gets one line-table row.
+
+Found by that port, and fixed (it predates this branch, in the testbench
+path too): a function expanded as a value ran a call bound by a `let` or
+passed as an argument once per selected read of it, or never
+(`let pair = partial(v); return if l { pair.left } else { 0 };`). A
+function that binds a foreign call or a random draw and reads it only
+under a selection is expanded as a CFG now (`selects_bound_call` in
+`source_processes.rs`), so the call runs where it stands, once; the
+debugger then shows the caller's local whole. The other three debugger
+gaps above stand.
+
+Stage 2 notes (2026-12-21). `ir::lower_in` is the one lowering entry: it
+takes the typed program and the test plan and returns the design with the
+result of the scheduler view; `ir::lower_processes` is gone, so call
+`lower_in` (or `lower`, without tests) where you called both. The items
+are lowered to processes right after the entities are walked, before the
+lints and the resolution, in an arena `ProcessIr::append` renumbers behind
+the wiring's. What an item writes and reads is found from its process
+(`src/ir/item_facts.rs`, read by the lints through
+`src/ir/lower/item_writes.rs`); `Lowering::deferred`, `with_deferred` and
+`unrolled_partly` are gone. `ProcessTerminator::Match` has a new field,
+`covered`: the arms name every value of the scrutinee's type, so the
+fallback is no path a lint counts, though a metavalue still takes it.
+`Typed::covers_tuple_match` is `covers_match` and answers for enums too.
+The evaluator still walks each item, for its own errors only: its drivers
+of an item are dropped where they are made. Diagnostics of all 326 corpus
+and UI designs are the same, text and position. Changed, in probes only:
+what a loop of a run-time bound writes is seen (it drew "never driven",
+and no E-P014 beside a second writer), and a chain through a constant
+loop's elements (`o[k] = o[k - 1]`) is no W-P010.
+
+Stage 2 done (2026-12-21). The evaluator no longer walks a process or a
+concurrent statement: `lower_impl_item` gives it a driver context and hands
+it to the process lowering, and only a generate that builds instances still
+goes through `lower_stmt`. If you add a check on what an entity's
+statements say, it does not belong in `src/ir/lower/control.rs` any more.
+Where the evaluator's checks went: a non-place assignment target, `after`
+outside a testbench and a hardware `for` over an array are the checker's
+(`src/types/assignments.rs`, `statements.rs`); a constant index or slice
+bound outside its labels is the process lowering's (`index_outside` in
+`source_processes.rs`, one wording with the checker's: "index N is outside
+.." for an array, "bit N" for a vector); an index a loop makes constant,
+assignment widths and recursion with no end (E-P015) are read from the
+item's process (`src/ir/item_facts.rs`, reported in
+`src/ir/lower/item_writes.rs`). `LoweringContext::loop_bounds` is
+`notes` (`SourceNotes`), which also names the function of a recursive call
+that keeps a frame.
+
+Stage 3, first part (2026-12-21). A generate that builds instances is
+elaborated like any other now: its statements are items of the process
+lowering, its instances stay elaboration's. `ProceduralItem` has a new
+field, `instances`: the name each instance of the generates around the
+item is declared by and the one it was built under (`s`, `s_0`), written
+into the item's statements before they are lowered
+(`name_built_instances`), so a statement may read its own iteration's
+instance. `Lowering::lower_stmt` is called from one place only, an
+output port connected to a place (`connect_output_place`); do not add
+callers, the rest of it is about to be deleted.
+
+Stage 3 done (2026-12-21). The evaluator's statement lowering is deleted.
+`src/ir/lower/control.rs` lowers one statement, the assignment an output
+port connected to a place is (`connect_output_place`), and the match of a
+value. Gone with it: block locals (`block_scopes`, `declare_block_local`,
+every `block_local_*`), statement calls (`src/ir/lower/source_calls.rs`,
+`lower_method_stmt`, `lower_free_stmt`, `lower_source_procedure`), the
+event and combinational block lowering, tuple-target leaves, the coverage
+helpers of the old latch lint, and `Hierarchy::covered_matches` with
+`Typed::covered_matches` (ask `Typed::covers_match`).
+`source_layout_family` is in `source_bindings.rs`. The expression lowering
+and the inliner stay, for wiring and Resolve folds. If a branch of yours
+changes one of the deleted functions, the change belongs in
+`src/ir/lower/source_processes.rs`.
+`lower_stmt` takes the assignment only now: its guard was `None` at every
+call, and `dynamic_write`, `dynamic_aggregate_write`, `slice_write` and
+`slice_write_base` lost their guard, `sequential` and `pending` parameters
+with it. Open, for the owner: no design fills `Design::event_blocks` from
+the lowering any more (`derive_scheduler_forms` projects none), so its
+readers in `src/ir/query.rs` and `src/llvm/emit.rs` are the next cut, or
+stay as the view the RTL conversion starts from.
+
+### 2026-12-23 — Claude — merge main into the one-pipeline stack
+
+Merging `origin/main` (f5b461e1) into `feat/packed-storage`, then upwards
+through `feat/enum-backend`, `feat/one-pipeline`, `feat/hw-processes`,
+`feat/hw-default` and `feat/evaluator-removal`; merge commits, local until the
+owner approves a push. Owning all of `src/ir/lower*`, `src/ir/functions.rs`,
+`src/types` and `src/llvm` in those worktrees meanwhile. How the two sides
+meet: main's structure wins (selection by `DefId`, the shared constant
+evaluator, `EnumValues`), and the stack's storage goes into it. An enum is
+stored as its code (its position among the variants, a width by count), the
+source's number is read from `EnumValues`; `constant_words` holds numbers and
+`const_values` holds codes. `Design`'s exported tables keep their string keys.
+
+Also from the merge: a constant function may leave a local at its default and
+write a part of one (`let r: [Bit; 70]; r[0] = '1';`), as the stack's constants
+do. Negative enum numbers stay legal, so `ui/enum_phase_values` in the corpus
+needs its two E-P003 lines removed when this lands.
+
+### 2026-12-24 — Claude — the stack is merged with main, locally
+
+`feat/packed-storage`, `feat/enum-backend`, `feat/one-pipeline`,
+`feat/hw-processes`, `feat/hw-default` and `feat/evaluator-removal` each hold
+main at f5b461e1 through merge commits, with the full gate green at each.
+Nothing is pushed: that waits for the owner. `src/ir/lower*`,
+`src/ir/functions.rs`, `src/types` and `src/llvm` are free again on main.
+
+### 2026-12-24 — Claude — held writes, a delta limit and shared port signals
+
+Three branches on top of `feat/evaluator-removal`, local until the owner
+approves a push: `fix/held-writes`, `fix/delta-limit`,
+`feat/share-port-signals`. Owning `src/ir/lower/resolution.rs`, the end of
+`src/ir/lower/source_processes.rs`, signal storage in `src/llvm/emit.rs` and
+`runtime/process.c` meanwhile.
+
+`fix/held-writes` repairs a regression of the stack against main: a process
+alone on a vector released it to `Z` whenever its condition was false, where
+main and VHDL hold it. It belongs in before `feat/hw-default` reaches main.
+Now such a process drives every element it writes anywhere, and only the
+elements it writes nowhere are `Z`, from the signal's initial value. An
+element selected by a runtime index therefore holds when the index moves, as
+in VHDL; main releases it.
+
+`feat/share-port-signals` (`src/ir/ports.rs`): once the processes are complete,
+a signal written only by a connection that copies another whole signal becomes
+that signal, and the copy goes. `Design::connected` maps the name to the
+signal that is stored, `Design::stored` reads it, and a backend table indexed by
+signal must go through it. The lints and the metavalue analysis run before and
+still see the connection. Connections to an element or a slice, with a
+conversion, or to a port whose range must be checked keep their copy.
+
+### 2026-12-24 — Claude — a process holds what it wrote under a condition
+
+`fix/held-writes-hw-default`, on top of `feat/hw-default`, local until the
+owner approves a push. A process alone on a vector released it to `Z` whenever
+its condition was false, where main and VHDL hold it. Now it drives every
+element it writes anywhere, and only the elements it writes nowhere are `Z`,
+from the signal's initial value.
+
+The same rule goes by element where several processes write a signal: one that
+a process writes alone holds, one that several write is released by each that
+does not write it (`NeutralStart::part`). A shared element of an array of
+vectors, which was never released, is too.
+
+### 2026-12-24 — Claude — elements of a packed array shown by their types
+
+`fix/array-elements-shown`, on top of `feat/enum-backend`, local until the owner
+approves a push. Since an array of vectors or structs is one signal, `{:?}` of
+one whose elements are tuples or structs printed one number, and a waveform
+showed an enum, a `Logic`, a `real` or an array of an enum in an element as the
+bits of its code. Both go by `SourceLayout::composite_element` and the leaf's
+own layout again.
+
+Same branch: an element of an array of structs that several contexts write
+resolves by the vectors in it. A context that wrote a field of it did not count
+as a writer, so the element was undriven, without a word. Still E-P014, where
+main resolves: such an element with a scalar or an array among its fields.
+
+Slices of one vector of an array (`r[1][3..1]`) that several processes write do
+too: `item_facts` knows a write there by its bits and their codes
+(`Place::vector`), where it knew the vector alone.
+
+Three more on writes of bits of a vector in an array (`t[1][0]`, `r[1].b[0]`),
+which compile from feat/evaluator-removal on. Each wrote its whole vector back
+as it was before the activation, so the last of several won: signals now stage
+the bits and their codes alone (`stage_vector_part`). The bits of such a vector
+that nothing writes read 0 beside other drivers or an enum field; they are `Z`,
+as on main (`release_vectors`). And elements of a `[Logic; N]` that nothing
+writes read `Z` where one process wrote others; they keep `U`, as on main.
+
+An element of an array of structs that several processes write resolves by part
+now (`composite_parts` in resolution.rs): a vector, one code, an element of a
+nested array, each through its own type's `Resolve`, where only a struct of
+vectors of one type did and any other got E-P014. A part without a `Resolve`
+still gets it. `item_facts` knows a write at an unknown index by its part of
+every element (`Place::every`), up to 1024 places, not as the whole array.

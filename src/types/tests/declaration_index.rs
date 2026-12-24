@@ -753,12 +753,41 @@ fn const_context_pure_scalar_receiver_locals_retain_self_type() {
     );
 }
 
+/// A local without a value has its type's default, and a part of one can be
+/// written, as in hardware and in a process.
+#[test]
+fn const_context_locals_start_at_their_default_and_take_writes_to_a_part() {
+    for (body, expected) in [
+        ("let value: integer; return value;", 0),
+        (
+            "let r: [integer; 3]; r[1] = 4; r[2] = r[1] + 1; return r[0] + r[1] * 10 + r[2];",
+            45,
+        ),
+        (
+            "let p: Pair; p.b[1] = 7; p.a = p.b[1] + 1; return p.a * 10 + p.b[1] + p.b[0];",
+            87,
+        ),
+    ] {
+        let source = format!(
+            "module model; struct Pair {{ pub a: integer, pub b: [integer; 2] }}
+            fn calculate() -> integer {{ {body} }}
+            const RESULT: integer = calculate();"
+        );
+        let (modules, resolved) = parse(&[&source]);
+        let declarations = DeclarationIndex::collect(&resolved, &modules);
+        assert_eq!(
+            evaluate(&constant(&modules[0], "RESULT").value, &declarations, 0),
+            Ok(expected),
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn const_context_pure_scalar_locals_reject_nonlocal_and_delayed_writes() {
     for body in [
         "TARGET = 2; return TARGET;",
         "let value: integer = 1; value = 2 after 1; return value;",
-        "let value: integer; return value;",
     ] {
         let source = format!(
             "module model; const TARGET: integer = 7;
@@ -1179,7 +1208,7 @@ fn malformed_enum_bases_do_not_invent_members_or_hide_valid_neighbors() {
                 assert_eq!(variants.len(), 2);
                 assert_eq!(variants[0].1.name.text, "First");
                 assert_eq!(variants[1].1.name.text, "Last");
-                assert_eq!(values.width(owner), Some(4));
+                assert_eq!(values.width(owner), Some(1));
             }
         }
         sources.reverse();

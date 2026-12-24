@@ -15,7 +15,6 @@ pub(super) use builders::*;
 pub(super) use generate::*;
 pub(super) use source::*;
 pub(super) use substitute::*;
-pub(super) use types::*;
 
 pub(in crate::ir) use builders::expr_is_event;
 pub use builders::{eval_const_fns, eval_const_stmts};

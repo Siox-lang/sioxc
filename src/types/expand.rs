@@ -660,7 +660,9 @@ fn flatten_once(e: &mut Expr, typed: &Typed, outside: &mut Vec<(Span, String)>) 
                 op: if step > 0 { BinOp::Add } else { BinOp::Sub },
                 lhs: Box::new(at(0)),
                 rhs: Box::new(single.clone()),
-                span: *span,
+                // The bound's span, so the sum is an integer as the bound is.
+                // With the read's own it had the width of an element.
+                span: crate::syntax::ast::expr_span(lo),
             },
         },
     };

@@ -85,7 +85,7 @@ fn lower_with_nonzero_false(source: &str) -> (Design, DiagnosticSink) {
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
     // Inspect lowering's own diagnostics, independently of frontend lint suppression.
     let mut sink = DiagnosticSink::default();
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     (design, sink)
 }
 
@@ -526,11 +526,11 @@ fn enum_discriminant_helpers_keep_their_definition_site_constants() {
     );
     for owner in ["Palette", "Derived"] {
         assert_eq!(
-            design.enum_syms[owner].get(&9).map(String::as_str),
+            design.enum_syms[owner].get(&0).map(String::as_str),
             Some("Low")
         );
         assert_eq!(
-            design.enum_syms[owner].get(&10).map(String::as_str),
+            design.enum_syms[owner].get(&1).map(String::as_str),
             Some("High")
         );
     }
@@ -540,7 +540,8 @@ fn enum_discriminant_helpers_keep_their_definition_site_constants() {
             .iter()
             .find(|signal| signal.path == format!("Top.{name}"))
             .unwrap();
-        assert_eq!(signal.width, 4, "{name}");
+        assert_eq!(signal.width, 1, "{name}");
+        assert_eq!(design.enum_number("Palette", 1), 10);
     }
 }
 
@@ -559,24 +560,10 @@ fn scalar_constants_use_declared_aliases_and_helper_return_types() {
         entity Top { red: Palette out, blue: Palette out, copy: Palette out, glyph: Char out }
         impl Top { red = RED; blue = BLUE; copy = COPY; glyph = GLYPH; }",
     );
-    for (name, expected) in [
-        ("red", 3),
-        ("blue", 21),
-        ("copy", 21),
-        ("glyph", 'λ' as u64),
-    ] {
-        let signal = design
-            .signals
-            .iter()
-            .position(|signal| signal.path == format!("Top.{name}"))
-            .unwrap();
-        let value = design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal as u32))
-            .map(|driver| &driver.expr);
+    for (name, expected) in [("red", 0), ("blue", 1), ("copy", 1), ("glyph", 'λ' as u64)] {
+        let value = written_to(&design, &format!("Top.{name}"));
         assert!(
-            matches!(value, Some(Expr::Const(value)) if *value == expected),
+            matches!(value, Some(Expr::Const(value)) if value == expected),
             "{name}: {value:?}"
         );
     }
@@ -625,25 +612,9 @@ fn implementation_constants_publish_the_same_identity_their_reads_select() {
         ("Top.small.value", 7),
         ("Top.big.value", 13),
     ] {
-        let signal = design
-            .signals
-            .iter()
-            .position(|signal| signal.path == path)
-            .unwrap();
-        let driver = design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal as u32))
-            .unwrap();
-        let value = match &driver.expr {
-            Expr::Canonical { value, .. } => {
-                crate::ir::derive::materialize_digital_expression(&design.process_ir, *value)
-                    .unwrap()
-            }
-            value => value.clone(),
-        };
+        let value = written_to(&design, path);
         assert!(
-            matches!(value, Expr::Const(word) if word == expected),
+            matches!(value, Some(Expr::Const(word)) if word == expected),
             "{path}: {value:?}"
         );
     }
@@ -672,7 +643,7 @@ fn encoding_with(source: &str, owner: &str, primitive: &str, prelude: &str) -> L
         &typed.enum_values,
         &hierarchy.enum_values
     ));
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
     design
         .logic_encodings
@@ -700,10 +671,10 @@ fn const_context_encoding_tables_follow_source_order_instead_of_discriminants() 
         }
         entity Top { value: Palette out } impl Top { value = Palette::Low; }";
     let encoding = encoding(source, "Palette");
-    assert_eq!(encoding.value_bits.get(&3), Some(&false));
-    assert_eq!(encoding.value_bits.get(&9), Some(&true));
-    assert_eq!(encoding.x01.get(&3), Some(&3));
-    assert_eq!(encoding.x01.get(&9), Some(&9));
+    assert_eq!(encoding.value_bits.get(&0), Some(&false));
+    assert_eq!(encoding.value_bits.get(&2), Some(&true));
+    assert_eq!(encoding.x01.get(&0), Some(&0));
+    assert_eq!(encoding.x01.get(&2), Some(&2));
 }
 
 #[test]
@@ -723,10 +694,10 @@ fn enum_tables_evaluate_resolved_constants_and_helper_calls() {
             entity Top {{ value: Palette out }} impl Top {{ value = Palette::Low; }}"
         );
         let encoding = encoding(&source, "Palette");
-        assert_eq!(encoding.value_bits.get(&3), Some(&false));
-        assert_eq!(encoding.value_bits.get(&9), Some(&true));
-        assert_eq!(encoding.x01.get(&3), Some(&3));
-        assert_eq!(encoding.x01.get(&9), Some(&9));
+        assert_eq!(encoding.value_bits.get(&0), Some(&false));
+        assert_eq!(encoding.value_bits.get(&1), Some(&true));
+        assert_eq!(encoding.x01.get(&0), Some(&0));
+        assert_eq!(encoding.x01.get(&1), Some(&1));
     }
 }
 
@@ -742,8 +713,8 @@ fn boolean_spelling_does_not_erase_an_unrelated_enum_identity() {
         }
         entity Top { value: Palette out } impl Top { value = Palette::false; }";
     let encoding = encoding(source, "Palette");
-    assert_eq!(encoding.value_bits.get(&3), Some(&false));
-    assert_eq!(encoding.value_bits.get(&9), Some(&true));
+    assert_eq!(encoding.value_bits.get(&0), Some(&false));
+    assert_eq!(encoding.value_bits.get(&1), Some(&true));
 }
 
 #[test]
@@ -760,8 +731,8 @@ fn source_boolean_discriminants_and_operator_bodies_are_not_integer_flags() {
     let primitive = "module core::primitive;
         pub enum Bool { false = 5, true = 17 } attr lang for Bool = \"bool\";";
     let encoding = encoding_with(source, "Palette", primitive, CLK_PRELUDE);
-    assert_eq!(encoding.value_bits.get(&3), Some(&false));
-    assert_eq!(encoding.value_bits.get(&9), Some(&true));
+    assert_eq!(encoding.value_bits.get(&0), Some(&false));
+    assert_eq!(encoding.value_bits.get(&1), Some(&true));
     assert_eq!(encoding.binary.len(), 2);
     assert!(encoding.high_impedance.is_empty());
 }
@@ -788,8 +759,8 @@ fn boolean_operator_evaluation_executes_its_source_body() {
         include_str!("../../../core/primitive.siox"),
         &prelude,
     );
-    assert_eq!(encoding.value_bits.get(&3), Some(&false));
-    assert_eq!(encoding.value_bits.get(&9), Some(&true));
+    assert_eq!(encoding.value_bits.get(&0), Some(&false));
+    assert_eq!(encoding.value_bits.get(&1), Some(&true));
 }
 
 #[test]
@@ -809,10 +780,10 @@ fn enum_helpers_and_boolean_conversion_use_their_own_call_frames() {
         }
         entity Top { value: Palette out } impl Top { value = Palette::Low; }";
     let encoding = encoding(source, "Palette");
-    assert_eq!(encoding.value_bits.get(&3), Some(&false));
-    assert_eq!(encoding.value_bits.get(&9), Some(&true));
-    assert_eq!(encoding.x01.get(&3), Some(&3));
-    assert_eq!(encoding.x01.get(&9), Some(&9));
+    assert_eq!(encoding.value_bits.get(&0), Some(&false));
+    assert_eq!(encoding.value_bits.get(&1), Some(&true));
+    assert_eq!(encoding.x01.get(&0), Some(&0));
+    assert_eq!(encoding.x01.get(&1), Some(&1));
 }
 
 #[test]
@@ -829,9 +800,9 @@ fn a_qualified_variant_cannot_be_captured_by_a_same_named_parameter() {
         }
         entity Top { value: Palette out } impl Top { value = Palette::Low; }";
     let encoding = encoding(source, "Palette");
-    for left in [3, 9] {
-        for right in [3, 9] {
-            assert_eq!(encoding.binary_ops["and"].get(&(left, right)), Some(&9));
+    for left in [0, 1] {
+        for right in [0, 1] {
+            assert_eq!(encoding.binary_ops["and"].get(&(left, right)), Some(&1));
         }
     }
 }
@@ -852,8 +823,8 @@ fn inherited_variants_and_alias_contracts_keep_the_selected_enum_owner() {
         }
         entity Top { value: Palette out } impl Top { value = Palette::Low; }";
     let encoding = encoding(source, "Palette");
-    assert_eq!(encoding.value_bits.get(&3), Some(&false));
-    assert_eq!(encoding.value_bits.get(&9), Some(&true));
-    assert_eq!(encoding.x01.get(&3), Some(&3));
-    assert_eq!(encoding.x01.get(&9), Some(&9));
+    assert_eq!(encoding.value_bits.get(&0), Some(&false));
+    assert_eq!(encoding.value_bits.get(&1), Some(&true));
+    assert_eq!(encoding.x01.get(&0), Some(&0));
+    assert_eq!(encoding.x01.get(&1), Some(&1));
 }

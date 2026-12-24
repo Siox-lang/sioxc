@@ -583,6 +583,23 @@ pub(in crate::ir) fn subst_expr(e: &ast::Expr, var: &str, val: i64) -> ast::Expr
             spread: spread.as_ref().map(|b| Box::new(subst_expr(b, var, val))),
             span: *span,
         },
+        Expr::Match {
+            scrutinee,
+            arms,
+            span,
+        } => Expr::Match {
+            scrutinee: sub(scrutinee),
+            arms: (arms.iter())
+                .map(|arm| {
+                    let mut arm = arm.clone();
+                    for statement in &mut arm.body.stmts {
+                        *statement = subst_stmt(statement, var, val);
+                    }
+                    arm
+                })
+                .collect(),
+            span: *span,
+        },
         other => other.clone(),
     }
 }

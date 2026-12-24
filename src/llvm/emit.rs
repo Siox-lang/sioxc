@@ -16,7 +16,10 @@ use inkwell::IntPredicate;
 
 #[cfg(test)]
 use siox::ir::{BinOp, UnOp};
-use siox::ir::{Design, Expr, IndexSite, ProcessKind, SignalId};
+use siox::ir::{
+    Design, Expr, IndexSite, ProcessActivation, ProcessCfg, ProcessKind, ProcessRegion,
+    ProcessSensitivity, SignalId,
+};
 
 /// LLVM's `IntegerType::MAX_INT_BITS` (from `llvm/IR/DerivedTypes.h`).
 /// This is a backend capability, not a siox language/container limit.
@@ -212,10 +215,12 @@ mod bitpack_tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -238,6 +243,18 @@ mod bitpack_tests {
 pub fn emit_module_ir(design: &Design) -> Result<String, String> {
     let ctx = Context::create();
     let module = build_module(&ctx, design)?;
+    Ok(module.print_to_string().to_string())
+}
+
+/// Textual LLVM of the module a test executable links, as it is handed to
+/// LLVM's passes: what a testbench costs before optimization.
+pub fn emit_test_module_ir(
+    design: &Design,
+    sources: &siox::diag::SourceMap,
+    debug: bool,
+) -> Result<String, String> {
+    let ctx = Context::create();
+    let module = build_module_guarded(&ctx, design, Some(sources), Some(sources), debug, true)?;
     Ok(module.print_to_string().to_string())
 }
 
@@ -275,18 +292,25 @@ pub(crate) fn build_module_with_debug<'ctx>(
     sources: Option<&siox::diag::SourceMap>,
     debug: bool,
 ) -> Result<Module<'ctx>, String> {
-    build_module_guarded(ctx, design, sources, sources, debug)
+    build_module_guarded(ctx, design, sources, sources, debug, false)
 }
 
 /// Build a module whose process code `guard` locates when it has no native
 /// lowering. Only `sources` reaches the module itself: runtime diagnostic
 /// locations, and source DWARF when `debug`.
+///
+/// The process runtime drives a `test_executable` through `sx_reset_test`,
+/// `sx_process_*` and `sx_read_word` only, so the object ABI's `sx_settle`
+/// (with a second copy of every combinational driver in its `sx_comb_*`
+/// helpers), `sx_set`, `sx_read`, `sx_set_word` and `sx_reset` are left out:
+/// about half of every test program.
 pub(crate) fn build_module_guarded<'ctx>(
     ctx: &'ctx Context,
     design: &Design,
     guard: Option<&siox::diag::SourceMap>,
     sources: Option<&siox::diag::SourceMap>,
     debug: bool,
+    test_executable: bool,
 ) -> Result<Module<'ctx>, String> {
     // Reject IR a backend can't compile (bad ids, Unknown, unknown widths)
     // with a clear message rather than emitting malformed LLVM (B0).
@@ -333,7 +357,8 @@ pub(crate) fn build_module_guarded<'ctx>(
             u32::MAX
         ));
     }
-    let cg = Codegen::new(ctx, design);
+    let mut cg = Codegen::new(ctx, design);
+    cg.test_executable = test_executable;
     for expression in design
         .drivers
         .iter()
@@ -396,6 +421,21 @@ pub(crate) fn build_module_guarded<'ctx>(
     if let Some(debug) = debug_info.as_ref() {
         debug.finish(&cg.module, design);
     }
+    if test_executable {
+        for name in ["sx_set", "sx_read", "sx_set_word", "sx_reset"] {
+            if let Some(function) = cg.module.get_function(name) {
+                // SAFETY: nothing in the module calls the object ABI's
+                // accessors; the runtime of a test executable does not either.
+                unsafe { function.delete() };
+            }
+        }
+    }
+    remove_unused_internal_functions(&cg.module);
+    // The debugger reads a local through its global; without it, a local
+    // no activation hands on is kept in the activation.
+    if !debug {
+        super::process::promote_activation_locals(&cg.module, design);
+    }
     // LLVM's own verifier — a well-formedness net beyond textual checks.
     if let Err(e) = cg.module.verify() {
         return Err(format!(
@@ -408,7 +448,35 @@ pub(crate) fn build_module_guarded<'ctx>(
     Ok(cg.module)
 }
 
+/// Delete internal functions nothing calls, until none is left: helpers
+/// built ahead for every signal (masked staging, old/event word readers)
+/// that no process used. Unoptimized `-g` builds compiled them all.
+fn remove_unused_internal_functions(module: &Module<'_>) {
+    loop {
+        let unused = module
+            .get_functions()
+            .filter(|function| {
+                function.get_linkage() == Linkage::Internal
+                    && function.count_basic_blocks() > 0
+                    && inkwell::values::BasicValue::get_first_use(
+                        &function.as_global_value().as_pointer_value(),
+                    )
+                    .is_none()
+            })
+            .collect::<Vec<_>>();
+        if unused.is_empty() {
+            return;
+        }
+        for function in unused {
+            // SAFETY: an internal function with no use is unreachable.
+            unsafe { function.delete() };
+        }
+    }
+}
+
 struct Codegen<'ctx, 'd> {
+    /// Leave out the object ABI a test executable's runtime never calls.
+    test_executable: bool,
     ctx: &'ctx Context,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
@@ -492,6 +560,11 @@ pub(super) fn pack_layout(design: &Design) -> (Vec<(u32, u32)>, u32) {
     let mut slots = Vec::with_capacity(design.signals.len());
     let (mut word, mut bit) = (0u32, 0u32);
     for (id, _) in design.signals.iter().enumerate() {
+        // One connected to another signal is stored there.
+        if design.connected.contains_key(&(id as u32)) {
+            slots.push((0, 0));
+            continue;
+        }
         let w = design
             .signal_width(SignalId(id as u32))
             .expect("validated signal width")
@@ -513,6 +586,9 @@ pub(super) fn pack_layout(design: &Design) -> (Vec<(u32, u32)>, u32) {
         bit += w;
     }
     let words = (word + u32::from(bit != 0)).max(1);
+    for (&signal, &stored) in &design.connected {
+        slots[signal as usize] = slots[stored as usize];
+    }
     (slots, words)
 }
 
@@ -527,6 +603,10 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .iter()
                 .enumerate()
                 .map(|(id, _)| {
+                    // One connected to another signal is stored there.
+                    if design.connected.contains_key(&(id as u32)) {
+                        return ctx.i8_type().array_type(0).into();
+                    }
                     storage_int(
                         ctx,
                         design
@@ -549,6 +629,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         #[cfg(feature = "bitpack")]
         let (slots, words) = pack_layout(design);
         Codegen {
+            test_executable: false,
             ctx,
             module,
             builder: ctx.create_builder(),
@@ -596,6 +677,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 std::num::NonZeroU32::new(width.max(1)).expect("logical widths are non-zero"),
             )
             .expect("LLVM supports the logical width")
+    }
+
+    /// The signals with storage of their own: not those connected to another.
+    fn stored_signals(&self) -> impl Iterator<Item = u32> + 'd {
+        let design = self.design;
+        (0..self.n).filter(move |signal| !design.connected.contains_key(signal))
     }
 
     /// The declared width of a signal.
@@ -666,8 +753,10 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     fn build(&self) {
         self.accessors();
         self.process_staging();
-        let comb_helpers = self.comb_helpers();
-        self.settle(&comb_helpers);
+        if !self.test_executable {
+            let comb_helpers = self.comb_helpers();
+            self.settle(&comb_helpers);
+        }
     }
 
     /// Pointer to the flag recording whether a ranged-numeric check failed.
@@ -988,15 +1077,32 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// Pointer to signal `id`'s field in `@<arr>`.
     #[cfg(not(feature = "bitpack"))]
     fn slot_ptr(&self, arr: &str, id: SignalId) -> PointerValue<'ctx> {
+        let id = self.design.stored(id);
         self.builder
             .build_struct_gep(self.state_ty, self.array_ptr(arr), id.0, "slot")
             .unwrap()
+    }
+
+    /// Pointer to word `word` (an `i32`, kept below the signal's words) of
+    /// signal `id` in `@<arr>`, a signal of [`super::whole_words`].
+    #[cfg(not(feature = "bitpack"))]
+    fn word_slot_ptr(&self, arr: &str, id: SignalId, word: IntValue<'ctx>) -> PointerValue<'ctx> {
+        let words = super::words_for(self.signal_width(id));
+        // The lane is the word's place in memory, as for a bitcast.
+        let lane = super::word_lane(&self.builder, word, words).expect("a signal has words");
+        // SAFETY: the lane lies within the signal's own field of `@<arr>`.
+        unsafe {
+            self.builder
+                .build_in_bounds_gep(self.i64t(), self.slot_ptr(arr, id), &[lane], "word.ptr")
+                .unwrap()
+        }
     }
 
     /// Load signal `id` from `@<arr>`, zero-extended to the `i64` the compute
     /// paths use.
     #[cfg(not(feature = "bitpack"))]
     fn load(&self, arr: &str, id: SignalId) -> IntValue<'ctx> {
+        let id = self.design.stored(id);
         if let Some(value) = self.cached_load(arr, id) {
             return value;
         }
@@ -1047,6 +1153,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// `@<arr>` (truncating; writers already mask to the signal width).
     #[cfg(not(feature = "bitpack"))]
     fn store(&self, arr: &str, id: SignalId, v: IntValue<'ctx>) {
+        let id = self.design.stored(id);
         self.invalidate_load(arr, id);
         let ty = self.slot_ty(id);
         let v = self.fit(v, ty);
@@ -1098,9 +1205,50 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         }
     }
 
+    /// Pointer to word `word` (an `i32`, kept below the signal's words) of
+    /// signal `id` in `@<arr>`: a wide signal starts at a word of its own.
+    #[cfg(feature = "bitpack")]
+    fn word_slot_ptr(&self, arr: &str, id: SignalId, word: IntValue<'ctx>) -> PointerValue<'ctx> {
+        let (i32, i64) = (self.ctx.i32_type(), self.i64t());
+        let last = i32.const_int(
+            u64::from(super::words_for(self.signal_width(id)) - 1),
+            false,
+        );
+        let inside = self
+            .builder
+            .build_int_compare(IntPredicate::ULE, word, last, "inside")
+            .unwrap();
+        let at = self
+            .builder
+            .build_select(inside, word, last, "at")
+            .unwrap()
+            .into_int_value();
+        let (first, _) = self.slots[id.0 as usize];
+        let index = self
+            .builder
+            .build_int_add(
+                self.builder.build_int_z_extend(at, i64, "at").unwrap(),
+                i64.const_int(u64::from(first), false),
+                "index",
+            )
+            .unwrap();
+        // SAFETY: `index` lies within the signal's own words of `@<arr>`.
+        unsafe {
+            self.builder
+                .build_in_bounds_gep(
+                    i64.array_type(self.words),
+                    self.array_ptr(arr),
+                    &[i64.const_zero(), index],
+                    "wp",
+                )
+                .unwrap()
+        }
+    }
+
     /// Load signal `id`: read its word, shift its field down, mask to width.
     #[cfg(feature = "bitpack")]
     fn load(&self, arr: &str, id: SignalId) -> IntValue<'ctx> {
+        let id = self.design.stored(id);
         if let Some(value) = self.cached_load(arr, id) {
             return value;
         }
@@ -1158,6 +1306,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// OR in the masked, shifted value.
     #[cfg(feature = "bitpack")]
     fn store(&self, arr: &str, id: SignalId, v: IntValue<'ctx>) {
+        let id = self.design.stored(id);
         self.invalidate_load(arr, id);
         let (word, shift, w) = if arr == "event" {
             (id.0 / 64, id.0 % 64, 1)
@@ -1239,6 +1388,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
 
     /// Address one process-staging flag by its compile-time signal id.
     fn process_flag_ptr(&self, name: &str, signal: u32) -> PointerValue<'ctx> {
+        let signal = self.design.stored(SignalId(signal)).0;
         self.process_flag_ptr_at(
             name,
             self.ctx.i32_type().const_int(u64::from(signal), false),
@@ -1321,7 +1471,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let byte = self.ctx.i8_type();
         let void = self.ctx.void_type();
 
-        for signal in 0..self.n {
+        for signal in self.stored_signals() {
             let id = SignalId(signal);
             let value_type = self.value_ty(self.signal_width(id));
             let function = self.module.add_function(
@@ -1343,6 +1493,124 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 )
                 .unwrap();
             self.builder.build_return(None).unwrap();
+
+            // One word of a wide signal at a run-time index: a write of an
+            // element after the whole value is staged changes that word in
+            // `pending` alone, where staging the changed value copied all of
+            // it through the stack.
+            if super::whole_words(self.signal_width(id)) {
+                let function = self.module.add_function(
+                    &format!("sx.process.stage.word.{signal}"),
+                    void.fn_type(&[self.ctx.i32_type().into(), self.i64t().into()], false),
+                    Some(Linkage::Internal),
+                );
+                self.builder
+                    .position_at_end(self.ctx.append_basic_block(function, "entry"));
+                let word = function
+                    .get_nth_param(0)
+                    .expect("word stage helper has an index")
+                    .into_int_value();
+                let value = function
+                    .get_nth_param(1)
+                    .expect("word stage helper has a word")
+                    .into_int_value();
+                let pointer = self.word_slot_ptr("pending", id, word);
+                self.builder
+                    .build_store(pointer, value)
+                    .unwrap()
+                    .set_alignment(1)
+                    .unwrap();
+                self.builder
+                    .build_store(
+                        self.process_flag_ptr("sx.process.valid", signal),
+                        byte.const_int(1, false),
+                    )
+                    .unwrap();
+                self.builder.build_return(None).unwrap();
+
+                // Bits of one word, merged as `sx.process.stage.masked.N`
+                // merges bits of the whole: the first write of a delta
+                // stages the committed value to merge into, and each write
+                // then changes its word alone.
+                let function = self.module.add_function(
+                    &format!("sx.process.stage.word.masked.{signal}"),
+                    void.fn_type(
+                        &[
+                            self.ctx.i32_type().into(),
+                            self.i64t().into(),
+                            self.i64t().into(),
+                        ],
+                        false,
+                    ),
+                    Some(Linkage::Internal),
+                );
+                let entry = self.ctx.append_basic_block(function, "entry");
+                let fill = self.ctx.append_basic_block(function, "fill");
+                let patch = self.ctx.append_basic_block(function, "patch");
+                let [word, value, mask] = [0, 1, 2].map(|at| {
+                    function
+                        .get_nth_param(at)
+                        .expect("masked word stage helper has its parameters")
+                        .into_int_value()
+                });
+                self.builder.position_at_end(entry);
+                let valid_pointer = self.process_flag_ptr("sx.process.valid", signal);
+                let valid = self
+                    .builder
+                    .build_load(byte, valid_pointer, "process.word.valid")
+                    .unwrap()
+                    .into_int_value();
+                let staged = self
+                    .builder
+                    .build_int_compare(
+                        IntPredicate::NE,
+                        valid,
+                        byte.const_zero(),
+                        "process.word.has.pending",
+                    )
+                    .unwrap();
+                self.builder
+                    .build_conditional_branch(staged, patch, fill)
+                    .unwrap();
+                self.builder.position_at_end(fill);
+                self.store("pending", id, self.load("cur", id));
+                self.builder
+                    .build_store(valid_pointer, byte.const_int(1, false))
+                    .unwrap();
+                self.builder.build_unconditional_branch(patch).unwrap();
+                self.builder.position_at_end(patch);
+                let pointer = self.word_slot_ptr("pending", id, word);
+                let held = self
+                    .builder
+                    .build_load(self.i64t(), pointer, "process.word.held")
+                    .unwrap();
+                inkwell::values::BasicValue::as_instruction_value(&held)
+                    .expect("a load")
+                    .set_alignment(1)
+                    .unwrap();
+                let kept = self
+                    .builder
+                    .build_and(
+                        held.into_int_value(),
+                        self.builder.build_not(mask, "process.word.keep").unwrap(),
+                        "process.word.kept",
+                    )
+                    .unwrap();
+                let replaced = self
+                    .builder
+                    .build_and(value, mask, "process.word.replaced")
+                    .unwrap();
+                let merged = self
+                    .builder
+                    .build_or(kept, replaced, "process.word.merged")
+                    .unwrap();
+                self.builder
+                    .build_store(pointer, merged)
+                    .unwrap()
+                    .set_alignment(1)
+                    .unwrap();
+                self.builder.build_return(None).unwrap();
+            }
 
             // Masked staging composes scalar-subelement transactions that
             // expire at the same simulation time. Once one lane has staged a
@@ -1471,7 +1739,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             }
         }
         let mut any_changed = self.ctx.bool_type().const_zero();
-        for signal in 0..self.n {
+        for signal in self.stored_signals() {
             let id = SignalId(signal);
             let valid_ptr = self.process_flag_ptr("sx.process.valid", signal);
             let valid = self
@@ -1785,7 +2053,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .unwrap();
             }
         }
-        for id in 0..self.n {
+        for id in self.stored_signals() {
             let signal = &self.design.signals[id as usize];
             let init = self
                 .value_ty(self.signal_width(SignalId(id)))
@@ -1831,6 +2099,11 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .add_function("sx_reset", void.fn_type(&[], false), None);
         self.builder
             .position_at_end(self.ctx.append_basic_block(reset, "e"));
+        if !self.test_executable && !self.settled_processes().is_empty() {
+            self.builder
+                .build_store(self.settle_fresh_ptr(), i8.const_int(1, false))
+                .unwrap();
+        }
         self.builder
             .build_call(f, &[i32.const_all_ones().into()], "")
             .unwrap();
@@ -1947,6 +2220,15 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.builder.build_switch(sig, done, &cases).unwrap();
         for (id, (_, bb)) in cases.iter().enumerate() {
             self.builder.position_at_end(*bb);
+            let val = match self.enum_numbers_of(SignalId(id as u32)) {
+                Some((name, numbers)) => {
+                    let codes = numbers.iter().map(|(&code, &number)| (number, code));
+                    // A number without a variant stores a code without one.
+                    let none = self.design.enum_code(name, u64::MAX).unwrap_or(0);
+                    self.translate(val, codes, i64.const_int(none, false))
+                }
+                None => val,
+            };
             self.record_range_value(SignalId(id as u32), val, None, 0);
             // Mask to the signal's width, exactly like the interpreter's
             // `set` — outside writers (runtime or FFI) may hand
@@ -1987,8 +2269,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             Vec::new();
         for (id, (_, bb)) in cases.iter().enumerate() {
             self.builder.position_at_end(*bb);
-            let v = self.fit(self.load("cur", SignalId(id as u32)), i64);
-            incoming.push((v, *bb));
+            let mut v = self.fit(self.load("cur", SignalId(id as u32)), i64);
+            if let Some((_, numbers)) = self.enum_numbers_of(SignalId(id as u32)) {
+                let numbers = numbers.iter().map(|(&code, &number)| (code, number));
+                v = self.translate(v, numbers, v);
+            }
+            incoming.push((v, self.builder.get_insert_block().unwrap()));
             self.builder.build_unconditional_branch(ret).unwrap();
         }
         self.builder.position_at_end(ret);
@@ -2006,8 +2292,54 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.word_accessors();
     }
 
+    /// The enum of `signal` and its source numbers by code, if it is stored as
+    /// other codes than those.
+    fn enum_numbers_of(&self, signal: SignalId) -> Option<(&str, &HashMap<u64, u64>)> {
+        let name = self.design.signals[signal.0 as usize]
+            .enum_type
+            .as_deref()?;
+        Some((name, self.design.enum_numbers.get(name)?))
+    }
+
+    /// `value` replaced by its pair in `pairs`, or by `other` if it has none.
+    /// `sx_set` and `sx_read` exchange an enum as the number its source gives
+    /// the variant, whatever code it is stored as.
+    fn translate(
+        &self,
+        value: IntValue<'ctx>,
+        pairs: impl Iterator<Item = (u64, u64)>,
+        other: IntValue<'ctx>,
+    ) -> IntValue<'ctx> {
+        let i64 = self.ctx.i64_type();
+        let from = self.builder.get_insert_block().unwrap();
+        let function = from.get_parent().unwrap();
+        let join = self.ctx.append_basic_block(function, "translated");
+        let mut pairs: Vec<_> = pairs.collect();
+        pairs.sort_unstable();
+        let cases: Vec<_> = pairs
+            .iter()
+            .map(|&(key, _)| {
+                let block = self.ctx.append_basic_block(function, "variant");
+                (i64.const_int(key, false), block)
+            })
+            .collect();
+        self.builder.build_switch(value, join, &cases).unwrap();
+        for (_, block) in &cases {
+            self.builder.position_at_end(*block);
+            self.builder.build_unconditional_branch(join).unwrap();
+        }
+        self.builder.position_at_end(join);
+        let phi = self.builder.build_phi(i64, "v").unwrap();
+        phi.add_incoming(&[(&other, from)]);
+        for (&(_, result), (_, block)) in pairs.iter().zip(&cases) {
+            phi.add_incoming(&[(&i64.const_int(result, false), *block)]);
+        }
+        phi.as_basic_value().into_int_value()
+    }
+
     /// `sx_set_word` / `sx_read_word`: move one machine word of a signal across
-    /// the ABI, so a value too wide for `u64` crosses a word at a time.
+    /// the ABI, so a value too wide for `u64` crosses a word at a time. They
+    /// carry the state as it is stored: an enum is its code.
     ///
     /// Word `k` of a signal is bits `[k*64, (k+1)*64)`. Reading
     /// shifts that field down and truncates; writing clears the field and ORs
@@ -2053,6 +2385,10 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .unwrap();
                 self.record_range_value(SignalId(id as u32), val, Some(first_word), 0);
             }
+            if self.set_wide_word(SignalId(id as u32), word, val) {
+                self.builder.build_unconditional_branch(done).unwrap();
+                continue;
+            }
             let cty = self.value_ty(w);
             // shift = word * ABI_WORD_BITS, in the compute type.
             let shift = self
@@ -2083,6 +2419,65 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.read_word_accessor("sx_read_word", "cur", None);
         self.read_word_accessor("sx.process.read.old", "old", Some(Linkage::Internal));
         self.read_word_accessor("sx.process.read.event", "event", Some(Linkage::Internal));
+        // The `bitpack` layout's word reader loads one word already.
+        #[cfg(not(feature = "bitpack"))]
+        {
+            self.part_accessor("sx.process.read.part", "cur");
+            self.part_accessor("sx.process.read.part.old", "old");
+            self.word_at_accessor("sx.process.read.at", "cur");
+            self.word_at_accessor("sx.process.read.at.old", "old");
+        }
+    }
+
+    /// `sx.process.read.at[.old]`: word `word`, a run-time index, of a
+    /// signal of [`super::whole_words`], read at the word's own address. A
+    /// process that also reads all of the signal loads it whole, and a lane
+    /// of that load at a run-time index copied all of it to the stack.
+    /// Constant words keep [`Self::read_word_accessor`], whose lanes of one
+    /// load become one wide load.
+    #[cfg(not(feature = "bitpack"))]
+    fn word_at_accessor(&self, name: &str, state: &str) {
+        let i64 = self.i64t();
+        let i32 = self.ctx.i32_type();
+        let f = self.module.add_function(
+            name,
+            i64.fn_type(&[i32.into(), i32.into()], false),
+            Some(Linkage::Internal),
+        );
+        let entry = self.ctx.append_basic_block(f, "e");
+        let ret = self.ctx.append_basic_block(f, "ret");
+        let sig = f.get_nth_param(0).unwrap().into_int_value();
+        let word = f.get_nth_param(1).unwrap().into_int_value();
+        let mut cases = Vec::new();
+        let mut incoming = Vec::new();
+        for id in 0..self.n {
+            let signal = SignalId(id);
+            if !super::whole_words(self.signal_width(signal)) {
+                continue;
+            }
+            let bb = self.ctx.append_basic_block(f, "r");
+            cases.push((i32.const_int(u64::from(id), false), bb));
+            self.builder.position_at_end(bb);
+            let read = self
+                .builder
+                .build_load(i64, self.word_slot_ptr(state, signal, word), "word")
+                .unwrap()
+                .into_int_value();
+            read.as_instruction().unwrap().set_alignment(1).unwrap();
+            incoming.push((read, bb));
+            self.builder.build_unconditional_branch(ret).unwrap();
+        }
+        self.builder.position_at_end(entry);
+        self.builder.build_switch(sig, ret, &cases).unwrap();
+        self.builder.position_at_end(ret);
+        let phi = self.builder.build_phi(i64, "v").unwrap();
+        phi.add_incoming(&[(&i64.const_zero(), entry)]);
+        for (v, bb) in &incoming {
+            phi.add_incoming(&[(v as &dyn inkwell::values::BasicValue, *bb)]);
+        }
+        self.builder
+            .build_return(Some(&phi.as_basic_value().into_int_value()))
+            .unwrap();
     }
 
     /// Emit one word-at-a-time state reader. The public current-value reader
@@ -2114,11 +2509,17 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             Vec::new();
         for (id, (_, bb)) in cases.iter().enumerate() {
             self.builder.position_at_end(*bb);
+            let signal = SignalId(id as u32);
+            if let Some(read) = self.wide_word(state, signal, word) {
+                incoming.push((read, *bb));
+                self.builder.build_unconditional_branch(ret).unwrap();
+                continue;
+            }
             // `event` is logically one bit, but the non-bitpacked backend
             // keeps it in the signal-width state slot. Build the shift in the
             // loaded storage type; using logical i1 beside an iN load makes an
             // ill-typed LLVM shift for every N > 1.
-            let v = self.load(state, SignalId(id as u32));
+            let v = self.load(state, signal);
             let cty = v.get_type();
             let shift = self
                 .builder
@@ -2145,6 +2546,218 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.builder
             .build_return(Some(&phi.as_basic_value().into_int_value()))
             .unwrap();
+    }
+
+    /// Set word `word` of a signal wider than one word as one lane of its
+    /// words, which LLVM stores alone. A word past the signal sets another
+    /// of its words, where the shift made the signal poison.
+    #[cfg(not(feature = "bitpack"))]
+    fn set_wide_word(&self, id: SignalId, word: IntValue<'ctx>, val: IntValue<'ctx>) -> bool {
+        let v = self.load("cur", id);
+        let width = v.get_type().get_bit_width();
+        if width <= super::ABI_WORD_BITS || width != self.signal_width(id) {
+            return false;
+        }
+        let words = width.div_ceil(super::ABI_WORD_BITS);
+        let padded_ty = self.value_ty(words * super::ABI_WORD_BITS);
+        let vector = self
+            .builder
+            .build_bit_cast(self.fit(v, padded_ty), self.i64t().vec_type(words), "words")
+            .unwrap()
+            .into_vector_value();
+        let Some(lane) = super::word_lane(&self.builder, word, words) else {
+            return false;
+        };
+        let vector = self
+            .builder
+            .build_insert_element(vector, val, lane, "set")
+            .unwrap();
+        let padded = self
+            .builder
+            .build_bit_cast(vector, padded_ty, "padded")
+            .unwrap()
+            .into_int_value();
+        // Bits past the signal's width are dropped, as `sx_set` drops them.
+        self.store("cur", id, self.fit(padded, self.value_ty(width)));
+        true
+    }
+
+    /// The packed layout stores whole words already; its signals keep the
+    /// shift.
+    #[cfg(feature = "bitpack")]
+    fn set_wide_word(&self, _: SignalId, _: IntValue<'ctx>, _: IntValue<'ctx>) -> bool {
+        false
+    }
+
+    /// Word `word` of a signal wider than one word, as one lane of its words:
+    /// LLVM then reads that word alone from memory, where shifting the whole
+    /// integer down copied all of it to the stack first. A word past the
+    /// signal reads another of its words, where the shift read poison.
+    #[cfg(not(feature = "bitpack"))]
+    fn wide_word(&self, state: &str, id: SignalId, word: IntValue<'ctx>) -> Option<IntValue<'ctx>> {
+        // Asked before loading: a signal of one word is read by the caller,
+        // and a load here was left dead beside its own.
+        let width = self.value_ty(self.signal_width(id)).get_bit_width();
+        if width <= super::ABI_WORD_BITS {
+            return None;
+        }
+        let v = self.load(state, id);
+        let words = width.div_ceil(super::ABI_WORD_BITS);
+        let padded = self.fit(v, self.value_ty(words * super::ABI_WORD_BITS));
+        let vector = self
+            .builder
+            .build_bit_cast(padded, self.i64t().vec_type(words), "words")
+            .unwrap()
+            .into_vector_value();
+        let lane = super::word_lane(&self.builder, word, words)?;
+        let read = self.builder.build_extract_element(vector, lane, "word");
+        Some(read.unwrap().into_int_value())
+    }
+
+    /// `sx.process.read.part[.old]`: word `word` of part `part` of a signal,
+    /// a part being [`super::part_words`] of its words. A process reads
+    /// words of one part, such as one group of a companion, with the part
+    /// a constant: LLVM then loads that part alone, and a word of it. The
+    /// same words through [`Self::read_word_accessor`] are lanes of one
+    /// load, which LLVM copies whole to the stack once two are read.
+    /// Only a signal of more than one part has a case.
+    #[cfg(not(feature = "bitpack"))]
+    fn part_accessor(&self, name: &str, state: &str) {
+        let i64 = self.i64t();
+        let i32 = self.ctx.i32_type();
+        let f = self.module.add_function(
+            name,
+            i64.fn_type(&[i32.into(), i32.into(), i32.into()], false),
+            Some(Linkage::Internal),
+        );
+        let entry = self.ctx.append_basic_block(f, "e");
+        let ret = self.ctx.append_basic_block(f, "ret");
+        let sig = f.get_nth_param(0).unwrap().into_int_value();
+        let part = f.get_nth_param(1).unwrap().into_int_value();
+        let word = f.get_nth_param(2).unwrap().into_int_value();
+        let mut cases = Vec::new();
+        let mut incoming = Vec::new();
+        for id in 0..self.n {
+            let signal = SignalId(id);
+            let width = self.slot_ty(signal).get_bit_width();
+            let words = super::words_for(width);
+            let part_words = super::part_words(width);
+            if width <= super::ABI_WORD_BITS || part_words == words {
+                continue;
+            }
+            let bb = self.ctx.append_basic_block(f, "r");
+            cases.push((i32.const_int(u64::from(id), false), bb));
+            self.builder.position_at_end(bb);
+            let padded = self.fit(
+                self.load(state, signal),
+                self.value_ty(words * super::ABI_WORD_BITS),
+            );
+            let parts = words / part_words;
+            let part_ty = self.value_ty(part_words * super::ABI_WORD_BITS);
+            let view = self
+                .builder
+                .build_bit_cast(padded, part_ty.vec_type(parts), "parts")
+                .unwrap()
+                .into_vector_value();
+            let at = super::word_lane(&self.builder, part, parts).expect("a signal has parts");
+            let chunk = self
+                .builder
+                .build_extract_element(view, at, "part")
+                .unwrap();
+            let lanes = self
+                .builder
+                .build_bit_cast(chunk, i64.vec_type(part_words), "words")
+                .unwrap()
+                .into_vector_value();
+            let lane = super::word_lane(&self.builder, word, part_words).expect("a part has words");
+            let read = self
+                .builder
+                .build_extract_element(lanes, lane, "word")
+                .unwrap()
+                .into_int_value();
+            incoming.push((read, bb));
+            self.builder.build_unconditional_branch(ret).unwrap();
+        }
+        self.builder.position_at_end(entry);
+        self.builder.build_switch(sig, ret, &cases).unwrap();
+        self.builder.position_at_end(ret);
+        let phi = self.builder.build_phi(i64, "v").unwrap();
+        phi.add_incoming(&[(&i64.const_zero(), entry)]);
+        for (v, bb) in &incoming {
+            phi.add_incoming(&[(v as &dyn inkwell::values::BasicValue, *bb)]);
+        }
+        self.builder
+            .build_return(Some(&phi.as_basic_value().into_int_value()))
+            .unwrap();
+    }
+
+    /// Word `word` of a signal wider than one word: a signal of the packed
+    /// layout starts at a word of its own, so this is the state word at a
+    /// run-time index. A word past the signal reads zero.
+    #[cfg(feature = "bitpack")]
+    fn wide_word(&self, state: &str, id: SignalId, word: IntValue<'ctx>) -> Option<IntValue<'ctx>> {
+        let width = self.signal_width(id);
+        if state == "event" || width <= super::ABI_WORD_BITS {
+            return None;
+        }
+        let (i32, i64) = (self.ctx.i32_type(), self.i64t());
+        let last = width.div_ceil(super::ABI_WORD_BITS) - 1;
+        let last_word = i32.const_int(u64::from(last), false);
+        let inside = self
+            .builder
+            .build_int_compare(IntPredicate::ULE, word, last_word, "inside")
+            .unwrap();
+        let at = self
+            .builder
+            .build_select(inside, word, last_word, "at")
+            .unwrap()
+            .into_int_value();
+        let (first, _) = self.slots[id.0 as usize];
+        let index = self
+            .builder
+            .build_int_add(
+                self.builder.build_int_z_extend(at, i64, "at").unwrap(),
+                i64.const_int(u64::from(first), false),
+                "index",
+            )
+            .unwrap();
+        // SAFETY: `index` lies within the signal's own words of `@<state>`.
+        let pointer = unsafe {
+            self.builder
+                .build_in_bounds_gep(
+                    i64.array_type(self.words),
+                    self.array_ptr(state),
+                    &[i64.const_zero(), index],
+                    "wp",
+                )
+                .unwrap()
+        };
+        let read = self
+            .builder
+            .build_load(i64, pointer, "w")
+            .unwrap()
+            .into_int_value();
+        // The last word keeps only the signal's own bits.
+        let top = width_mask(width - last * super::ABI_WORD_BITS);
+        let is_last = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, at, last_word, "last")
+            .unwrap();
+        let mask = self
+            .builder
+            .build_select(
+                is_last,
+                i64.const_int(top, false),
+                i64.const_all_ones(),
+                "mask",
+            )
+            .unwrap()
+            .into_int_value();
+        let read = self.builder.build_and(read, mask, "own").unwrap();
+        let read = self
+            .builder
+            .build_select(inside, read, i64.const_zero(), "word");
+        Some(read.unwrap().into_int_value())
     }
 
     /// Mask `v` to a signal's declared width, in type `ty`. A width equal to
@@ -2220,7 +2833,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         // 2. event[i] = (cur != old): changes since the previous delta. `snap`
         // captures this delta's (post-comb) values for the `old` advance below.
         let mut any = i1.const_zero();
-        for i in 0..self.n {
+        for i in self.stored_signals() {
             let id = SignalId(i);
             let cur = self.load("cur", id);
             let ne = self
@@ -2286,13 +2899,92 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.store("cur", target, next);
             self.mark_event(target, prev, next);
         }
+        // 4b. hardware simulated as processes: each that an input of changed
+        // this delta (every one, first after a reset) runs from its start,
+        // and what they stage is committed together.
+        let processes = self.settled_processes();
+        if !processes.is_empty() {
+            let byte = self.ctx.i8_type();
+            let fresh_ptr = self.settle_fresh_ptr();
+            let fresh = self
+                .builder
+                .build_load(byte, fresh_ptr, "fresh")
+                .unwrap()
+                .into_int_value();
+            let fresh = self
+                .builder
+                .build_int_compare(IntPredicate::NE, fresh, byte.const_zero(), "fresh.set")
+                .unwrap();
+            for process in processes {
+                let mut ready = fresh;
+                if let ProcessActivation::Reactive { sensitivity } = &process.activation {
+                    for item in sensitivity {
+                        let changed = match item {
+                            ProcessSensitivity::Signal(signal) => {
+                                let event = self.load("event", signal.to_owned());
+                                self.builder
+                                    .build_int_compare(
+                                        IntPredicate::NE,
+                                        event,
+                                        event.get_type().const_zero(),
+                                        "input.event",
+                                    )
+                                    .unwrap()
+                            }
+                            ProcessSensitivity::Storage(_) => i1.const_all_ones(),
+                        };
+                        ready = self.builder.build_or(ready, changed, "ready").unwrap();
+                    }
+                }
+                let run = self.ctx.append_basic_block(f, "settle.process");
+                let next = self.ctx.append_basic_block(f, "settle.process.next");
+                self.builder
+                    .build_conditional_branch(ready, run, next)
+                    .unwrap();
+                self.builder.position_at_end(run);
+                let entry = self
+                    .ctx
+                    .i32_type()
+                    .const_int(u64::from(process.entry.0), false);
+                self.builder
+                    .build_call(
+                        self.process_entry_declaration(process.id),
+                        &[entry.into()],
+                        "",
+                    )
+                    .unwrap();
+                self.builder.build_unconditional_branch(next).unwrap();
+                self.builder.position_at_end(next);
+            }
+            self.builder
+                .build_store(fresh_ptr, byte.const_zero())
+                .unwrap();
+            let commit = self
+                .module
+                .get_function("sx_process_commit")
+                .expect("process commit");
+            let changed = match self
+                .builder
+                .build_call(commit, &[], "committed")
+                .unwrap()
+                .try_as_basic_value()
+            {
+                inkwell::values::ValueKind::Basic(value) => value.into_int_value(),
+                _ => unreachable!("commit returns whether anything changed"),
+            };
+            let changed = self
+                .builder
+                .build_int_compare(IntPredicate::NE, changed, byte.const_zero(), "changed")
+                .unwrap();
+            any = self.builder.build_or(any, changed, "any").unwrap();
+        }
         // 5. re-settle combinational after commits.
-        if committed {
+        if committed || !self.settled_processes().is_empty() {
             self.emit_comb_pass(comb_helpers);
         }
         // 6. advance old <- snap, so changes made *in* this delta appear as
         // edges in the next one — and only then, so each edge fires once.
-        for i in 0..self.n {
+        for i in self.stored_signals() {
             let id = SignalId(i);
             self.store("old", id, self.load("snap", id));
         }
@@ -2320,10 +3012,49 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
 
         // done: clear event flags and return.
         self.builder.position_at_end(done);
-        for i in 0..self.n {
+        for i in self.stored_signals() {
             self.store("event", SignalId(i), self.c(0));
         }
         self.builder.build_return(None).unwrap();
+    }
+
+    /// The processes `sx_settle` runs itself: hardware simulated as
+    /// procedural processes, woken by their inputs.
+    fn settled_processes(&self) -> Vec<&'d ProcessCfg> {
+        (self.design.process_ir.processes.iter())
+            .filter(|process| {
+                matches!(process.activation, ProcessActivation::Reactive { .. })
+                    && matches!(process.region, ProcessRegion::Procedural)
+            })
+            .collect()
+    }
+
+    /// Whether `sx_settle` has not run since the last reset: every process
+    /// it runs then runs once, as at time zero.
+    fn settle_fresh_ptr(&self) -> PointerValue<'ctx> {
+        let byte = self.ctx.i8_type();
+        let global = self
+            .module
+            .get_global("sx.settle.fresh")
+            .unwrap_or_else(|| {
+                let global = self.module.add_global(byte, None, "sx.settle.fresh");
+                global.set_initializer(&byte.const_int(1, false));
+                global.set_linkage(Linkage::Internal);
+                global
+            });
+        global.as_pointer_value()
+    }
+
+    /// The entry of a process, declared here for `sx_settle` and defined
+    /// with the other entries.
+    fn process_entry_declaration(&self, process: siox::ir::ProcessId) -> FunctionValue<'ctx> {
+        let name = format!("sx.process.{}", process.0);
+        self.module.get_function(&name).unwrap_or_else(|| {
+            let i32 = self.ctx.i32_type();
+            let kind = self.ctx.i8_type().fn_type(&[i32.into()], false);
+            self.module
+                .add_function(&name, kind, Some(Linkage::Internal))
+        })
     }
 
     /// Call one combinational settle pass. The process bodies live in helpers
@@ -3775,8 +4506,8 @@ mod tests {
                     target,
                     cond: None,
                     expr: expr.clone(),
-                    meta: None,
                     span: None,
+                    part: Vec::new(),
                 })
                 .collect(),
         });
@@ -3823,16 +4554,16 @@ mod tests {
             target: SignalId(0),
             cond: Some(expr.clone()),
             expr: Expr::Const(7),
-            meta: None,
             span: None,
+            part: Vec::new(),
         });
         design.drivers.push(Driver {
             ctx: 0,
             target: SignalId(1),
             cond: None,
             expr,
-            meta: None,
             span: None,
+            part: Vec::new(),
         });
         let llvm = emit_module_ir(&design).unwrap();
         let helper = llvm
@@ -3865,7 +4596,7 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -3877,10 +4608,12 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -3930,7 +4663,7 @@ mod tests {
                     table: LookupTableId(0),
                     index: Box::new(Expr::Current(SignalId(0))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             lookup_tables: vec![LookupTable {
                 element_width: 4,
@@ -3965,7 +4698,7 @@ mod tests {
                     target: SignalId(0),
                     cond: None,
                     expr: Expr::Const(7),
-                    meta: None,
+                    part: Vec::new(),
                 },
                 Driver {
                     span: None,
@@ -3977,7 +4710,7 @@ mod tests {
                         lhs: Box::new(Expr::Current(SignalId(0))),
                         rhs: Box::new(Expr::Current(SignalId(0))),
                     },
-                    meta: None,
+                    part: Vec::new(),
                 },
             ],
             ..Design::default()
@@ -4016,7 +4749,7 @@ mod tests {
                     hi: 7,
                     lo: 0,
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4057,7 +4790,7 @@ mod tests {
                     lhs: Box::new(nibble()),
                     rhs: Box::new(nibble()),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4099,7 +4832,7 @@ mod tests {
                     lhs: Box::new(equals_zero()),
                     rhs: Box::new(equals_zero()),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4138,7 +4871,7 @@ mod tests {
                     lhs: Box::new(increment()),
                     rhs: Box::new(increment()),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4180,7 +4913,7 @@ mod tests {
                     lhs: Box::new(choose()),
                     rhs: Box::new(choose()),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4219,7 +4952,7 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(0))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             ..Design::default()
         };
@@ -4253,7 +4986,7 @@ mod tests {
                 target,
                 cond: None,
                 expr: Expr::Current(SignalId(0)),
-                meta: None,
+                part: Vec::new(),
             });
         }
         // Any event update makes settle emit its post-commit combinational
@@ -4265,8 +4998,8 @@ mod tests {
                 target: SignalId(0),
                 cond: None,
                 expr: Expr::Current(SignalId(0)),
-                meta: None,
                 span: None,
+                part: Vec::new(),
             }],
             ctx: 1,
         }];
@@ -4309,7 +5042,7 @@ mod tests {
                 target: SignalId(0),
                 cond: None,
                 expr: Expr::Const(1),
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4321,10 +5054,12 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -4355,10 +5090,12 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -4391,10 +5128,12 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -4420,7 +5159,7 @@ mod tests {
                 target: SignalId(0),
                 cond: None,
                 expr: Expr::WideConst(vec![1, 2, 3]),
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4432,10 +5171,12 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -4476,7 +5217,7 @@ mod tests {
                         lhs: Box::new(Expr::Current(SignalId(0))),
                         rhs: Box::new(Expr::Current(SignalId(1))),
                     },
-                    meta: None,
+                    part: Vec::new(),
                 },
                 Driver {
                     span: None,
@@ -4488,7 +5229,7 @@ mod tests {
                         lhs: Box::new(Expr::Current(SignalId(3))),
                         rhs: Box::new(Expr::Current(SignalId(4))),
                     },
-                    meta: None,
+                    part: Vec::new(),
                 },
             ],
             event_blocks: vec![],
@@ -4501,10 +5242,12 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -4541,7 +5284,7 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4553,10 +5296,12 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -4596,7 +5341,7 @@ mod tests {
                     }),
                     rhs: Box::new(Expr::Const(0)),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -4608,10 +5353,12 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -4648,24 +5395,24 @@ mod tests {
                     target: SignalId(3),
                     cond: None,
                     expr: Expr::Current(SignalId(2)),
-                    meta: None,
                     ctx: 0,
+                    part: Vec::new(),
                 }, // y=c
                 Driver {
                     span: None,
                     target: SignalId(2),
                     cond: None,
                     expr: Expr::Current(SignalId(1)),
-                    meta: None,
                     ctx: 0,
+                    part: Vec::new(),
                 }, // c=b
                 Driver {
                     span: None,
                     target: SignalId(1),
                     cond: None,
                     expr: Expr::Current(SignalId(0)),
-                    meta: None,
                     ctx: 0,
+                    part: Vec::new(),
                 }, // b=a
             ],
             event_blocks: vec![],
@@ -4678,10 +5425,12 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),

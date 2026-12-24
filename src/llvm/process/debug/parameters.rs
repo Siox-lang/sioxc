@@ -230,7 +230,7 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                 });
                 let Some(layout) = layout
                     .as_deref()
-                    .filter(|layout| layout_has_packed_metadata(design, layout))
+                    .filter(|layout| logic::shows_logic(design, layout))
                 else {
                     continue;
                 };
@@ -335,28 +335,27 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                             // Formal roots are captured constants/places, just
                             // like numeric snapshots above. Read their existing
                             // companion state without bounds effects or calls.
-                            let Some(metadata) = process_value_meta_in_layout(
-                                self.context,
-                                module,
-                                builder,
-                                design,
-                                *id,
-                                layout,
-                                Some(self.context.bool_type().const_zero()),
-                                index_sites,
-                                &mut cache,
-                            ) else {
-                                continue;
+                            // An array of vectors keeps its codes in its value.
+                            let metadata = if layout_has_packed_metadata(design, layout) {
+                                let Some(metadata) = process_value_meta_in_layout(
+                                    self.context,
+                                    module,
+                                    builder,
+                                    design,
+                                    *id,
+                                    layout,
+                                    Some(self.context.bool_type().const_zero()),
+                                    index_sites,
+                                    &mut cache,
+                                ) else {
+                                    continue;
+                                };
+                                Some(metadata)
+                            } else {
+                                None
                             };
                             self.copy_logic_fields(
-                                builder,
-                                design,
-                                *buffer,
-                                value,
-                                Some(metadata),
-                                layout,
-                                &mut 0,
-                                &mut 0,
+                                builder, design, *buffer, value, metadata, layout,
                             );
                             builder
                                 .build_store(parameter.reference, buffer.as_pointer_value())

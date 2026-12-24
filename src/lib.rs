@@ -28,8 +28,8 @@
 //!     resolve["resolve<br/>names, visibility"] --> types
 //!     types["types<br/>type & kind check"] --> elab
 //!     types -. "test selection" .-> tb["testbench<br/>TestPlan"]
-//!     elab["elab<br/>instances, parameters"] --> ir["ir lowering<br/>signals + layouts"]
-//!     types -. "typed process expressions" .-> process_lower["ir::lower_processes<br/>source/test CFG lowering"]
+//!     elab["elab<br/>instances, parameters"] --> ir["ir::lower_in<br/>signals, layouts, wiring"]
+//!     types -. "typed process expressions" .-> process_lower["hardware items, then tests,<br/>each lowered to a CFG"]
 //!     tb --> process_lower
 //!     ir --> process_lower
 //!     process_lower --> process["Design::process_ir<br/>canonical process CFGs"]

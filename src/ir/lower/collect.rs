@@ -42,14 +42,13 @@ impl<'a> Lowering<'a> {
             sink,
             resolved,
             expr_types: HashMap::new(),
+            literal_elements: HashMap::new(),
             promotions: HashMap::new(),
             conversions: HashMap::new(),
             array_from_calls: None,
             specialized_calls: None,
-            covered_matches: std::collections::HashSet::new(),
             widening: std::cell::RefCell::new(HashSet::new()),
             base_dir: std::path::PathBuf::new(),
-            lint_defaulted: std::collections::HashSet::new(),
             impls: HashMap::new(),
             inherent_impls: HashMap::new(),
             implemented_traits: HashMap::new(),
@@ -63,38 +62,47 @@ impl<'a> Lowering<'a> {
             inline_depth: std::cell::Cell::new(0),
             inlining_methods: std::cell::RefCell::new(Vec::new()),
             meta_temps: std::cell::RefCell::new(MetaTemps::inline_only()),
+            code_elements: HashMap::new(),
+            composite_elements: HashMap::new(),
+            composite_inputs: std::collections::HashSet::new(),
             compare_companions: HashMap::new(),
             expanding_structs: std::cell::RefCell::new(std::collections::HashSet::new()),
             depth_exceeded: std::cell::RefCell::new(Vec::new()),
-            procedural_loop: std::cell::Cell::new(None),
             parametric_unknown: std::cell::Cell::new(false),
             procedural_driven: HashSet::new(),
+            item_contexts: Vec::new(),
+            item_facts: Vec::new(),
+            standin_contexts: HashSet::new(),
+            combined: HardwareDraft::default(),
+            combined_contexts: HashSet::new(),
+            port_aliases: HashMap::new(),
             procedural_bounds: HashSet::new(),
+            endless_calls: HashSet::new(),
             source_values: std::cell::RefCell::new(source_values::SourceValues::default()),
             unresolved_names: std::cell::RefCell::new(Vec::new()),
             unfolded_constants: std::collections::HashSet::new(),
-            edge_guard: std::cell::RefCell::new(None),
-            block_scopes: std::cell::RefCell::new(Vec::new()),
             unsupported_exprs: std::cell::RefCell::new(Vec::new()),
             instance_array_facts: HashMap::new(),
             built_children: HashMap::new(),
             cur_instance_path: String::new(),
             self_signal: std::cell::Cell::new(None),
+            self_part: std::cell::Cell::new(None),
             param_types: std::cell::RefCell::new(HashMap::new()),
             param_integers: std::cell::RefCell::new(HashSet::new()),
             param_widths: std::cell::RefCell::new(HashMap::new()),
             local_type_saves: std::cell::RefCell::new(Vec::new()),
             source_shapes: std::cell::RefCell::new(Vec::new()),
-            source_calls: Vec::new(),
             const_values: HashMap::new(),
             const_arrays: HashMap::new(),
+            const_layouts: HashMap::new(),
+            folded_bits: std::cell::RefCell::new(None),
             cur_env: HashMap::new(),
             cur_type_env: HashMap::new(),
             lower_stack: Vec::new(),
             plain_out_ports: Vec::new(),
             undriven_lets: Vec::new(),
             unbuilt: std::collections::HashSet::new(),
-            element_writes: HashMap::new(),
+            element_of: HashMap::new(),
             unused_lets: Vec::new(),
             out: Design::default(),
             hardware: HardwareDraft::default(),
@@ -113,6 +121,7 @@ impl<'a> Lowering<'a> {
             local_numeric: HashMap::new(),
             array_families: std::collections::HashSet::new(),
             cur_ctx: 0,
+            last_ctx: 0,
             ctx_span: HashMap::new(),
             sig_type: HashMap::new(),
         }
@@ -560,6 +569,12 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+        // A slot that a construction wires is that instance, not one more.
+        let wired: HashSet<String> = (instances.iter())
+            .filter(|(_, _, args)| !args.is_empty())
+            .map(|(name, _, _)| name.clone())
+            .collect();
+        instances.retain(|(name, _, args)| !args.is_empty() || !wired.contains(name));
         for (instance_name, cty, args) in instances {
             if let Some(sub) = self.free_fns.entity_type_id(&cty) {
                 let sub_path = format!("{name}.{instance_name}");
@@ -601,7 +616,7 @@ impl<'a> Lowering<'a> {
                         // until that state is canonical Process IR.
                         if let Some(&(signal, direction)) = sub_ports.get(&port) {
                             if direction != Some(ast::Direction::Out) {
-                                let expression = self.lower_expr(value);
+                                let expression = self.lower_for_signal(value, signal);
                                 if !matches!(expression, Expr::Unknown) {
                                     let ctx = self.next_ctx_at(ast::expr_span(value));
                                     self.hardware.drivers.push(Driver {
@@ -609,8 +624,8 @@ impl<'a> Lowering<'a> {
                                         target: signal,
                                         cond: None,
                                         expr: expression,
-                                        meta: None,
                                         ctx,
+                                        part: Vec::new(),
                                     });
                                 }
                             }
@@ -646,8 +661,8 @@ impl<'a> Lowering<'a> {
                                     target: *signal,
                                     cond: None,
                                     expr: expression.clone(),
-                                    meta: None,
                                     ctx,
+                                    part: Vec::new(),
                                 });
                             }
                             continue;
@@ -683,8 +698,8 @@ impl<'a> Lowering<'a> {
                                     target: signal,
                                     cond: None,
                                     expr: expression,
-                                    meta: None,
                                     ctx,
+                                    part: Vec::new(),
                                 });
                             }
                         } else if let ast::Expr::Array { elems, .. } = &value {
@@ -715,8 +730,8 @@ impl<'a> Lowering<'a> {
                                     target: signal,
                                     cond: None,
                                     expr: expression,
-                                    meta: None,
                                     ctx,
+                                    part: Vec::new(),
                                 });
                             }
                         }
@@ -877,6 +892,12 @@ impl<'a> Lowering<'a> {
                 if let Some(element) = self.out.array_element_enums.get(&outs[0].0).cloned() {
                     self.out.array_element_enums.insert(net.0, element);
                 }
+                if let Some(elements) = self.code_elements.get(&outs[0].0).cloned() {
+                    self.code_elements.insert(net.0, elements);
+                }
+                if let Some(elements) = self.composite_elements.get(&outs[0].0).cloned() {
+                    self.composite_elements.insert(net.0, elements);
+                }
                 for &out in &outs {
                     let ctx = self.next_ctx();
                     self.hardware.drivers.push(Driver {
@@ -884,8 +905,8 @@ impl<'a> Lowering<'a> {
                         target: net,
                         cond: None,
                         expr: Expr::Current(out),
-                        meta: None,
                         ctx,
+                        part: Vec::new(),
                     });
                 }
                 self.out.testbench_nets.insert(path, net);
@@ -904,8 +925,8 @@ impl<'a> Lowering<'a> {
                         target: i,
                         cond: None,
                         expr: Expr::Current(o),
-                        meta: None,
                         ctx,
+                        part: Vec::new(),
                     });
                 }
             }
@@ -960,11 +981,82 @@ impl<'a> Lowering<'a> {
             .constant_words
             .retain(|(key, _), _| *key != owner);
         self.const_arrays.remove(&owner);
+        self.const_layouts.remove(&owner);
     }
 
-    /// Record one folded member: its exact value and, when it has one, its word.
+    /// The arrays of vectors or structs among a folded constant's leaves, whole
+    /// as they are stored (`TABLE[0].arr` beside `TABLE[0].arr[1]`): a read of
+    /// one, at a constant index or a run-time one, looks them up.
+    pub(super) fn insert_const_composites(
+        &mut self,
+        owner: DefId,
+        layout: SourceLayout,
+        span: crate::diag::Span,
+    ) {
+        /// The arrays of vectors or structs in `layout`, inner ones first, by
+        /// the members they are.
+        fn arrays<'l>(
+            layout: &'l SourceLayout,
+            member: String,
+            out: &mut Vec<(String, &'l SourceLayout)>,
+        ) {
+            let elements = |element, out: &mut Vec<_>| {
+                if let Some(range) = layout.index_range() {
+                    for label in loop_range(range.left, range.right) {
+                        arrays(element, format!("{member}[{label}]"), out);
+                    }
+                }
+            };
+            match (&layout.kind, layout.composite_element()) {
+                (LayoutKind::Struct { fields, .. }, _) => {
+                    for field in fields {
+                        arrays(&field.layout, format!("{member}.{}", field.name), out);
+                    }
+                }
+                (LayoutKind::Array { element, .. }, _) => elements(element, out),
+                (_, Some(element)) => {
+                    elements(element, out);
+                    out.push((member, layout));
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        arrays(&layout, String::new(), &mut found);
+        for (member, array) in found {
+            let Some((elements, words)) = self.stored_const_array(owner, &member, array) else {
+                continue;
+            };
+            // Its elements as a table, where each is one value.
+            if let (Some(values), Some(range)) = (elements, array.index_range()) {
+                let table = member.strip_prefix('.').unwrap_or(&member).to_owned();
+                (self.const_arrays.entry(owner).or_default().entry(table))
+                    .or_insert_with(|| ConstArray::new(values, Some((range.left, range.right))));
+            }
+            // The constant itself is read element by element.
+            if member.is_empty() {
+                continue;
+            }
+            let coded = (array.composite_element())
+                .is_some_and(|element| self.stored_codes(element, &words, array.field()));
+            let whole = Val::Scalar(words_const(words));
+            if let Val::Scalar(whole) = self.bind_value_layout(whole, array.clone(), span) {
+                if let (true, Expr::Canonical { value: id, .. }) = (coded, &whole) {
+                    self.source_values.borrow_mut().leaf_known.insert(*id);
+                }
+                self.const_values.entry((owner, member)).or_insert(whole);
+            }
+        }
+        self.const_layouts.insert(owner, layout);
+    }
+
+    /// Record one folded member: its exact value and, when it has one, its
+    /// word, which for an enum is the number its source gives it, not its code.
     fn insert_const_member(&mut self, owner: DefId, member: String, value: Expr) {
         if let Some(word) = self.constant_expr(&value) {
+            let enumeration = self.source_values.borrow().enum_of(&value);
+            let word =
+                enumeration.map_or(word, |name| self.out.enum_number(&name, word as u64) as i64);
             self.free_fns
                 .constant_words
                 .insert((owner, member.clone()), word);
@@ -1094,9 +1186,6 @@ impl<'a> Lowering<'a> {
         expression: &ast::Expr,
         env: &HashMap<String, i64>,
     ) -> Option<bool> {
-        if let Some(env) = self.source_call_constants(env) {
-            return eval_condition_fns(expression, &env, &self.free_fns, 0);
-        }
         eval_condition_fns(expression, env, &self.free_fns, 0)
     }
 
@@ -1106,9 +1195,6 @@ impl<'a> Lowering<'a> {
         expression: &ast::Expr,
         env: &HashMap<String, i64>,
     ) -> Option<i64> {
-        if let Some(env) = self.source_call_constants(env) {
-            return eval_const_fns(expression, &env, &self.free_fns, 0);
-        }
         eval_const_fns(expression, env, &self.free_fns, 0)
     }
 
@@ -1119,9 +1205,6 @@ impl<'a> Lowering<'a> {
         expression: &ast::Expr,
         env: &HashMap<String, i64>,
     ) -> Option<EvaluatedIndex> {
-        if let Some(env) = self.source_call_constants(env) {
-            return eval_index_fns(expression, &env, &self.free_fns);
-        }
         eval_index_fns(expression, env, &self.free_fns)
     }
 }

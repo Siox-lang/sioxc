@@ -82,14 +82,15 @@ fn a_partial_struct_literal_defaults_the_rest() {
 
 #[test]
 fn a_register_clocked_from_two_processes_conflicts() {
-    for (ty, help) in [
-        ("Bit", "only one source may drive"),
-        ("unsigned<8>", "do not resolve across"),
+    // Writers of separate halves do not conflict (tests/element_writers.rs).
+    for (ty, contested, help) in [
+        ("Bit", "`E.v`", "only one source may drive"),
+        ("unsigned<8>", "`E.v[4]`", "do not resolve across"),
     ] {
         let body = if ty == "Bit" {
             "pa: process { if clk.rising() { v = a; } }\npb: process { if clk.rising() { v = a; } }"
         } else {
-            "pa: process { if clk.rising() { v[3..0] = 1; } }\npb: process { if clk.rising() { v[7..4] = 2; } }"
+            "pa: process { if clk.rising() { v[4..0] = 1; } }\npb: process { if clk.rising() { v[7..4] = 2; } }"
         };
         let (ok, text, _) = compile(
             "clocked",
@@ -102,7 +103,7 @@ fn a_register_clocked_from_two_processes_conflicts() {
         );
         assert!(
             !ok && text.contains("E-P014")
-                && text.contains("is written by 2 processes")
+                && text.contains(&format!("{contested} is written by 2 processes"))
                 && text.contains(help),
             "{ty}: {text}"
         );

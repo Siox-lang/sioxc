@@ -3,6 +3,26 @@
 use super::*;
 
 impl<'a> Lowering<'a> {
+    /// A constant bound to a vector parameter of `width` bits. It keeps that
+    /// width: as a bare number the body's `not x` complemented only the bits
+    /// the number needs.
+    fn constant_argument(
+        &self,
+        value: i64,
+        width: u32,
+        layout: Option<&SourceLayout>,
+        span: crate::diag::Span,
+    ) -> Val {
+        let value = const_of_width(value, width);
+        match layout.filter(|layout| layout.packed_width() == Some(width)) {
+            Some(layout) => self.bind_value_layout(Val::Scalar(value), layout.clone(), span),
+            None => {
+                let mut arena = self.source_values.borrow_mut();
+                Val::Scalar(arena.at_width(&value, width, span))
+            }
+        }
+    }
+
     /// The `impl From<source> for target` body: the impl's declared source,
     /// else its parameter's written type (`[Logic]` kept whole for an
     /// anonymous array's key); a type-parameter source (`impl<T> From<T>`,
@@ -83,7 +103,8 @@ impl<'a> Lowering<'a> {
         // The checker types an unsized conversion's argument as the target;
         // its layout still says it is an array of enum elements.
         let input = self.anonymous_array_input(arg).or_else(|| {
-            match self.source_operand_layout(arg, env)?.kind {
+            let layout = self.source_operand_layout(arg, env)?;
+            match &layout.kind {
                 LayoutKind::Array { element, .. } => match element.kind {
                     LayoutKind::Scalar {
                         domain: crate::ir::ScalarDomain::Enum(_),
@@ -92,6 +113,9 @@ impl<'a> Lowering<'a> {
                     } => Some(OperatorInput::Array(owner)),
                     _ => None,
                 },
+                LayoutKind::Packed { family, .. } if family.is_empty() => {
+                    self.element_owner(&layout).map(OperatorInput::Array)
+                }
                 _ => None,
             }
         })?;
@@ -242,11 +266,14 @@ impl<'a> Lowering<'a> {
             span,
             kind: LayoutKind::Packed {
                 width: target_width,
+                field: 1,
                 family: self.type_key(target),
                 owner: family,
                 signed: family.is_some_and(|family| self.family_signed(family)),
                 range: Some(LayoutRange { left, right }),
+                element: None,
                 element_enum: family.and_then(|family| self.family_element_enum(family)),
+                element_owner: family.and_then(|family| self.free_fns.family_element_enum(family)),
             },
         });
         let mut source_values = self.source_values.borrow_mut();
@@ -344,6 +371,7 @@ impl<'a> Lowering<'a> {
                     span: ast::expr_span(callee),
                     kind: LayoutKind::Packed {
                         width: u32::try_from(left.abs_diff(right) + 1).ok()?,
+                        field: 1,
                         family: self.free_fns.nominal_type_key(family)?,
                         owner: Some(family),
                         signed: super::source_processes::integer_word_signedness(
@@ -351,7 +379,9 @@ impl<'a> Lowering<'a> {
                             &self.free_fns,
                         ) == Some(true),
                         range: Some(LayoutRange { left, right }),
+                        element: None,
                         element_enum: self.family_element_enum(family),
+                        element_owner: self.free_fns.family_element_enum(family),
                     },
                 })
             }),
@@ -368,7 +398,7 @@ impl<'a> Lowering<'a> {
             let width = self.ast_width(arg);
             fenv.insert(
                 format!("{}::length", param.text),
-                Val::Scalar(Expr::Const(width as u64)),
+                Val::Scalar(Expr::Const(self.argument_length(arg, env, width))),
             );
             saved_widths.push((
                 param.text.clone(),
@@ -573,7 +603,11 @@ impl<'a> Lowering<'a> {
                 );
                 fenv.insert(
                     format!("{}::length", n.text),
-                    Val::Scalar(Expr::Const(self.ast_width(arg) as u64)),
+                    Val::Scalar(Expr::Const(self.argument_length(
+                        arg,
+                        env,
+                        self.ast_width(arg),
+                    ))),
                 );
             }
         }
@@ -898,7 +932,37 @@ impl<'a> Lowering<'a> {
                 if let Some(layout) = layout {
                     shapes.insert(n.text.clone(), layout);
                 }
+                // A literal argument (`f(165)`, `f(0 - 3)`) is as wide as the
+                // parameter it fills, not its minimal width (`7` alone is
+                // three bits).
+                let literal = self
+                    .eval_const(a, &self.cur_env)
+                    .filter(|_| self.is_kernel(self.operand_type(a), "integer"));
+                let layout = literal
+                    .and(p.ty.as_ref())
+                    .map(|ty| self.source_layout(ty, &self.cur_env));
+                let literal_width = layout
+                    .as_ref()
+                    .and_then(|layout| u32::try_from(layout.bit_width()?).ok())
+                    .filter(|width| *width > 0);
+                // An integer is the word of a vector of whole bits; one with
+                // a binary point is built as its value (3 is 3.0).
+                let literal_vector = literal.zip(literal_width).filter(|_| {
+                    layout.as_ref().is_some_and(|layout| {
+                        matches!(layout.kind, LayoutKind::Packed { .. })
+                            && layout
+                                .index_range()
+                                .is_none_or(|range| range.left.min(range.right) == 0)
+                    })
+                });
+                let literal = literal.is_some();
                 let value = match argument {
+                    // ...and its value is cut to it: `not x` of a `0 - 3` held
+                    // in three bits complemented three.
+                    Val::Scalar(_) if literal_vector.is_some() => {
+                        let (value, width) = literal_vector.expect("checked by the guard");
+                        self.constant_argument(value, width, layout.as_ref(), ast::expr_span(a))
+                    }
                     Val::Scalar(v) => Val::Scalar(self.resolve_char_literal(
                         p.ty.as_ref().and_then(|ty| self.written_type(ty, None)),
                         v,
@@ -909,27 +973,8 @@ impl<'a> Lowering<'a> {
                     n.text.clone(),
                     self.bind_source_value(value, ast::expr_span(a), None),
                 );
-                // A literal argument (`f(165)`, `f(0 - 3)`) is as wide as the
-                // parameter it fills, not its minimal width (`7` alone is
-                // three bits).
-                let literal = self.is_kernel(self.operand_type(a), "integer")
-                    && self.eval_const(a, &self.cur_env).is_some();
-                let literal_width = literal
-                    .then(|| {
-                        p.ty.as_ref()
-                            .and_then(|ty| self.source_layout(ty, &self.cur_env).bit_width())
-                            .and_then(|width| u32::try_from(width).ok())
-                    })
-                    .flatten()
-                    .filter(|width| *width > 0);
-                // An array's length is its element count; `ast_width` is
-                // one element's width (`v'length` sized a local `1`).
-                let length = match self.source_operand_layout(a, env).map(|layout| layout.kind) {
-                    Some(LayoutKind::Array {
-                        range: Some(range), ..
-                    }) => range.len().unwrap_or(0),
-                    _ => u64::from(literal_width.unwrap_or_else(|| self.ast_width(a))),
-                };
+                let width = literal_width.unwrap_or_else(|| self.ast_width(a));
+                let length = self.argument_length(a, env, width);
                 fenv.insert(
                     format!("{}::length", n.text),
                     Val::Scalar(Expr::Const(length)),
@@ -1038,15 +1083,14 @@ impl<'a> Lowering<'a> {
         if self.type_resolves_to(ret, "real") || self.type_resolves_to(ret, "integer") {
             return v;
         }
-        let w = type_width(ret, &self.cur_env, &self.free_fns);
+        let w = self.declared_width(ret);
         if w == 0 || w == 64 {
             return v;
         }
-        if w < 64 {
-            self.source_binary(BinOp::And, &v, &Expr::Const((1u64 << w) - 1), span)
-        } else {
-            self.source_slice(&v, w - 1, 0, span)
-        }
+        // A slice, never `and` with a mask: that is a logic operation on
+        // every element, so `'Z'`, `'W'` and `'-'` came back `'X'`, `'H'` as
+        // `'1'` and `'L'` as `'0'`, and each return built a companion table.
+        self.source_slice(&v, w - 1, 0, span)
     }
 
     /// The implementations of operator or hook `name` for an owner.
@@ -1121,6 +1165,28 @@ impl<'a> Lowering<'a> {
             .filter_map(|tr| self.free_fns.declarations().trait_decl(*tr))
             .flat_map(|t| t.items.iter())
             .find(|f| f.name.text == name && f.body.is_some())
+    }
+
+    /// Whether trait method `f` takes an operand of its owner `ty`'s own type,
+    /// as `impl Eq<unsigned> for unsigned` does. A method the impl leaves to
+    /// the trait (`ne`) writes the trait's `Rhs`, which the impl's own methods
+    /// are recorded with.
+    fn operand_is_own_type(&self, f: &ast::FnDecl, ty: ImplOwner) -> bool {
+        let own = self.operand_input(ty);
+        let provides = |im: &ast::ImplDecl| {
+            (im.trait_.as_ref())
+                .and_then(|path| self.resolved.resolved(path.span))
+                .and_then(|id| self.free_fns.declarations().trait_decl(id))
+                .is_some_and(|tr| tr.items.iter().any(|item| std::ptr::eq(item, f)))
+        };
+        self.op_impls
+            .iter()
+            .filter(|(_, owner, _)| *owner == ty)
+            .flat_map(|(_, _, fns)| fns.iter())
+            .any(|(method, rhs, im)| {
+                rhs.as_ref().is_some_and(|rhs| rhs.is(&own))
+                    && (std::ptr::eq(*method, f) || provides(im))
+            })
     }
 
     /// The argument whose type a generic function's result takes: for
@@ -1219,6 +1285,7 @@ impl<'a> Lowering<'a> {
             .filter(|(_, candidate, _)| Some(*candidate) == owner)
             .flat_map(|(_, _, fns)| fns.iter())
             .any(|(op_fn, _, _)| std::ptr::eq(*op_fn, f));
+        let takes_own = owner.is_some_and(|owner| self.operand_is_own_type(f, owner));
         let instance = self.hardware_impl_instance(f, base, args);
         let written = self.inline_written_parameters(f, instance.as_ref(), base, args);
         let f = instance.as_ref().unwrap_or(f);
@@ -1238,7 +1305,9 @@ impl<'a> Lowering<'a> {
         self.inline_depth.set(self.inline_depth.get() + 1);
         // Bind `self` to the receiver's signal so a `self'event`/`self'old`
         // sysattr in the body (the std `ClockLike` edge methods) resolves to it.
+        let part = self.packed_part(base);
         let saved_self = self.self_signal.replace(self.base_signal(base));
+        let saved_part = self.self_part.replace(part);
         let mut fenv: HashMap<String, Val> = HashMap::new();
         let mut shapes = HashMap::new();
         if let Some(layout) = self.source_operand_layout(base, env) {
@@ -1250,7 +1319,11 @@ impl<'a> Lowering<'a> {
         );
         fenv.insert(
             "self::length".to_string(),
-            Val::Scalar(Expr::Const(self.ast_width(base) as u64)),
+            Val::Scalar(Expr::Const(self.argument_length(
+                base,
+                env,
+                self.ast_width(base),
+            ))),
         );
         self.bind_range_attrs(&mut fenv, "self", base, env);
         // Family bindings to restore after the inline (nesting-safe).
@@ -1301,6 +1374,8 @@ impl<'a> Lowering<'a> {
                     // kernel word's ones.
                     Val::Scalar(_)
                         if !self.written_is_kernel(p.ty.as_ref(), "integer")
+                            // An enum's constant is its number, not its code.
+                            && !self.is_enum_constant(a)
                             // Only where the integer is the word: a fixed
                             // format's argument is already built as its value
                             // (`a < 3` on `ufixed` is 3.0).
@@ -1318,20 +1393,17 @@ impl<'a> Lowering<'a> {
                             .filter(|width| *width > 0)
                             .unwrap_or_else(|| self.literal_aware_width(a, receiver_width));
                         let v = self.eval_const(a, &self.cur_env).unwrap();
-                        Val::Scalar(if w < 64 {
-                            Expr::Const(v as u64 & ((1u64 << w) - 1))
-                        } else if w > 64 && v < 0 {
-                            // Sign-extended through every word, the top one
-                            // cut to the width.
-                            let mut words = vec![u64::MAX; w.div_ceil(64) as usize];
-                            words[0] = v as u64;
-                            if !w.is_multiple_of(64) {
-                                *words.last_mut().unwrap() &= (1u64 << (w % 64)) - 1;
-                            }
-                            Expr::WideConst(words)
-                        } else {
-                            Expr::Const(v as u64)
-                        })
+                        // An unsized operand of the receiver's own type has
+                        // the receiver's layout, as `find_method` gave it the
+                        // receiver's type.
+                        let sized = |layout: &&SourceLayout| layout.packed_width() == Some(w);
+                        let untyped = self.operand_type(a).is_none_or(|operand| {
+                            self.is_kernel(Some(operand), "integer") || Some(operand) == owner
+                        });
+                        let receiver = shapes.get("self").filter(|_| takes_own && untyped);
+                        let layout = shapes.get(&n.text).filter(sized);
+                        let layout = layout.or(receiver.filter(sized));
+                        self.constant_argument(v, w, layout, ast::expr_span(a))
                     }
                     Val::Scalar(v) => Val::Scalar(
                         self.resolve_char_literal(
@@ -1347,9 +1419,11 @@ impl<'a> Lowering<'a> {
                 );
                 fenv.insert(
                     format!("{}::length", n.text),
-                    Val::Scalar(Expr::Const(
-                        self.literal_aware_width(a, receiver_width) as u64
-                    )),
+                    Val::Scalar(Expr::Const(self.argument_length(
+                        a,
+                        env,
+                        self.literal_aware_width(a, receiver_width),
+                    ))),
                 );
                 self.bind_range_attrs(&mut fenv, &n.text, a, env);
                 // An integer literal for a parameter not declared `integer`
@@ -1428,33 +1502,13 @@ impl<'a> Lowering<'a> {
             };
         }
         self.self_signal.set(saved_self);
+        self.self_part.set(saved_part);
         for name in added_integers {
             self.param_integers.borrow_mut().remove(&name);
         }
         self.inlining_methods.borrow_mut().pop();
         self.inline_depth.set(self.inline_depth.get() - 1);
         out
-    }
-
-    /// Borrow a procedure body and bind its receiver/arguments explicitly.
-    pub(super) fn lower_method_stmt(
-        &mut self,
-        recv: &ast::Expr,
-        method: &str,
-        args: &[ast::Expr],
-        cond: Option<Expr>,
-    ) -> bool {
-        self.lower_source_procedure(Some((recv, method)), recv, args, cond, None)
-    }
-
-    /// Borrow a free procedure body without caller-expression substitution.
-    pub(super) fn lower_free_stmt(
-        &mut self,
-        callee: &ast::Expr,
-        args: &[ast::Expr],
-        cond: Option<Expr>,
-    ) -> bool {
-        self.lower_source_procedure(None, callee, args, cond, None)
     }
 
     /// Lower a conversion expression (spec 3.17): `unsigned<16>(x)` resizes,
@@ -1545,7 +1599,7 @@ impl<'a> Lowering<'a> {
                     .and_then(|s| s.base.as_ref())
                 {
                     if matches!(base, ast::Type::Indexed { .. }) {
-                        let w = type_width(base, &self.cur_env, &self.free_fns);
+                        let w = self.declared_width(base);
                         let v = self.lower_scalar_env(args.first()?, env);
                         return Some(if w > 0 && w != 64 {
                             self.source_slice(&v, w - 1, 0, ast::expr_span(callee))
@@ -1605,7 +1659,7 @@ impl<'a> Lowering<'a> {
         }
         // Conversions are a raw resize (zero-extend / truncate). Signed
         // widening is the library `std::bits::sext`, not the compiler's job.
-        let mut v = self.lower_scalar_env(arg, env);
+        let mut v = self.numeric_value(arg, self.lower_scalar_env(arg, env), env);
         // A bare character literal is a `Char` (the checker types it so), so
         // the kernel conversions read its code point: `integer('A')` is 65.
         // Left as the logic-literal placeholder it resolved against `Logic`,
@@ -1672,6 +1726,17 @@ impl<'a> Lowering<'a> {
         })
     }
 
+    /// The vector family the checker gave `e`.
+    pub(super) fn checked_family(&self, e: &ast::Expr) -> Option<ImplOwner> {
+        match self.expr_types.get(&ast::expr_span(e))? {
+            crate::types::Ty::Array {
+                family: Some(family),
+                ..
+            } => Some((*family, None)),
+            _ => None,
+        }
+    }
+
     /// The type an operand contributes to operator-impl lookup, by its
     /// declaration (a kernel builtin included): a local's declared
     /// enum/struct, a suffix literal's target type, an enum variant's enum,
@@ -1684,9 +1749,6 @@ impl<'a> Lowering<'a> {
         {
             return Some((*family, None));
         }
-        if let Some(family) = self.source_call_family(e) {
-            return Some(family);
-        }
         if matches!(e, ast::Expr::Field { .. } | ast::Expr::Index { .. }) {
             if let Some(family) = self
                 .source_operand_layout(e, &HashMap::new())
@@ -1696,6 +1758,16 @@ impl<'a> Lowering<'a> {
                 return Some(family);
             }
         }
+        // A parameter bounded by an enum, which the checker has no type for.
+        if let ast::Expr::Path(path) = e {
+            if let [name] = path.segments.as_slice() {
+                if self.cur_env.contains_key(&name.text) && !self.locals.contains_key(&name.text) {
+                    if let Some(owner) = self.parameter_enum(&name.text) {
+                        return Some((owner, None));
+                    }
+                }
+            }
+        }
         // Resolver-owned source types outrank same-spelled caller signals.
         // A library's `let a: integer` must not inherit the float family of
         // the caller's port `a` and recursively dispatch float arithmetic.
@@ -1703,9 +1775,6 @@ impl<'a> Lowering<'a> {
             Some(crate::types::Ty::Integer) => return self.kernel("integer"),
             Some(crate::types::Ty::Real) => return self.kernel("real"),
             _ => {}
-        }
-        if let Some(ty) = self.block_local_type(e) {
-            return self.free_fns.impl_owner(&ty);
         }
         // A constant is its declared type, as a signal is: `A == B` on two
         // `Odd<4>` constants calls `Odd`'s `Eq`, as elaboration and the
@@ -1904,6 +1973,24 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The `::length` of an argument of `width` bits: how many elements an
+    /// array has, where a vector's are its bits.
+    pub(super) fn argument_length(
+        &self,
+        argument: &ast::Expr,
+        env: &HashMap<String, Val>,
+        width: u32,
+    ) -> u64 {
+        let layout = self.source_operand_layout(argument, env);
+        let array = layout.filter(|layout| {
+            layout.is_packed_array() || matches!(layout.kind, LayoutKind::Array { .. })
+        });
+        match array {
+            Some(layout) => layout.length().unwrap_or(u64::from(width)),
+            None => u64::from(width),
+        }
+    }
+
     /// Whether a declared result type is one an operand can have: an array
     /// family, an enum or a struct.
     fn is_value_type(&self, ty: ImplOwner) -> bool {
@@ -1970,6 +2057,18 @@ impl<'a> Lowering<'a> {
                     .unwrap_or(0);
                 Val::Scalar(Expr::Const(value))
             }
+            LayoutKind::Packed {
+                element_enum: Some(_),
+                ..
+            } => Val::Scalar(words_const(self.packed_default(layout))),
+            // A ranged number starts in its range.
+            LayoutKind::Scalar {
+                width,
+                value_range: Some(range),
+                ..
+            } => Val::Scalar(Expr::Const(
+                crate::ir::range_start(*range, *width).unwrap_or(0),
+            )),
             _ => Val::Scalar(Expr::Const(0)),
         }
     }
@@ -1984,32 +2083,103 @@ impl<'a> Lowering<'a> {
     /// replaces. Each shape was split at its first `.` as if that were the
     /// local's name, which none of these are (#456). `None` leaves the write
     /// to the other forms.
+    /// `pts[i].x = v` or `pts[i] = p` where `pts` is the function's own array
+    /// of structs, one value: that part of the element at `i` replaced.
+    fn composite_part_assign(
+        &self,
+        target: &ast::Expr,
+        value: &ast::Expr,
+        env: &mut HashMap<String, Val>,
+    ) -> Option<()> {
+        let mut fields = Vec::new();
+        let mut base = target;
+        while let ast::Expr::Field {
+            base: inner, field, ..
+        } = base
+        {
+            fields.push(AccessStep::Field(&field.text));
+            base = inner;
+        }
+        fields.reverse();
+        let ast::Expr::Index { base, index, span } = base else {
+            return None;
+        };
+        let ast::Expr::Path(path) = base.as_ref() else {
+            return None;
+        };
+        let [name] = path.segments.as_slice() else {
+            return None;
+        };
+        let Some(Val::Scalar(old)) = env.get(&name.text) else {
+            return None;
+        };
+        let layout = self.source_bound_layout(&name.text)?;
+        // A whole vector is written as a value of the array's elements is.
+        let structs = layout
+            .composite_element()
+            .is_some_and(|element| matches!(element.kind, LayoutKind::Struct { .. }));
+        if fields.is_empty() && !structs {
+            return None;
+        }
+        let new = self.composite_replace_part(old, &layout, index, &fields, value, env, *span)?;
+        let new = self.bind_source_expression(new, *span);
+        env.insert(name.text.clone(), Val::Scalar(new));
+        Some(())
+    }
+
+    /// The path `target` names, its indices those `env` makes constant (a
+    /// loop's `r.0[i]`).
+    fn bound_path(&self, target: &ast::Expr, env: &HashMap<String, Val>) -> Option<String> {
+        use std::fmt::Write as _;
+        if let Some(path) = expr_path(target) {
+            return Some(path);
+        }
+        let (mut path, steps) = access_steps(target)?;
+        for step in steps {
+            match step {
+                AccessStep::Field(field) => write!(path, ".{field}").ok()?,
+                AccessStep::Index(ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }) => {
+                    return None;
+                }
+                AccessStep::Index(index) => {
+                    let label = self.constant_expr(&self.lower_scalar_env(index, env))?;
+                    write!(path, "[{label}]").ok()?;
+                }
+            }
+        }
+        Some(path)
+    }
+
+    /// What an `integer` local holds, as the number it is where that is known:
+    /// `k = 2 * k` in an unrolled loop is a constant, not a chain of products.
+    /// One computed from a parameter stays: a debugger shows that parameter
+    /// where the code reads it.
+    fn constant_integer_local(&self, value: Val, layout: Option<&SourceLayout>) -> Val {
+        let integer = layout.is_some_and(|layout| {
+            self.is_kernel(self.source_layout_family(layout), "integer")
+                && layout.packed_width() == Some(64)
+        });
+        let constant = match &value {
+            Val::Scalar(value @ Expr::Canonical { .. })
+                if integer && !self.reads_source_parameter(value) =>
+            {
+                self.constant_expr(value)
+            }
+            _ => None,
+        };
+        match constant.and_then(|constant| u64::try_from(constant).ok()) {
+            Some(constant) => Val::Scalar(Expr::Const(constant)),
+            None => value,
+        }
+    }
+
     fn nested_leaf_assign(
         &self,
         target: &ast::Expr,
         value: &ast::Expr,
         env: &mut HashMap<String, Val>,
     ) -> Option<()> {
-        let target_path = expr_path(target).or_else(|| {
-            use std::fmt::Write as _;
-            let (mut path, steps) = access_steps(target)?;
-            for step in steps {
-                match step {
-                    AccessStep::Field(field) => write!(path, ".{field}").ok()?,
-                    AccessStep::Index(index) => {
-                        if matches!(
-                            index,
-                            ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                        ) {
-                            return None;
-                        }
-                        let label = self.constant_expr(&self.lower_scalar_env(index, env))?;
-                        write!(path, "[{label}]").ok()?;
-                    }
-                }
-            }
-            Some(path)
-        });
+        let target_path = self.bound_path(target, env);
         // `arr[idx] = v` at a run-time index of an array of scalars: each
         // element keeps its value unless `idx` names it (#456).
         if let ast::Expr::Index { base, index, span } = target {
@@ -2091,7 +2261,17 @@ impl<'a> Lowering<'a> {
             ) {
                 return None;
             }
-            let lowered = self.lower_scalar_env(value, env);
+            // An array in one value takes a value of its shape (`r.0[0] = [x, y]`).
+            let array = self
+                .source_operand_layout(target, env)
+                .filter(|layout| layout.composite_element().is_some() || layout.is_packed_array());
+            let lowered = match array {
+                Some(layout) => match self.lower_shaped_source(value, env, &layout) {
+                    Val::Scalar(value) => value,
+                    Val::Fields(_) => return None,
+                },
+                None => self.lower_scalar_env(value, env),
+            };
             let slot = fields.iter_mut().find(|(key, _)| key == suffix)?;
             slot.1 = lowered;
         } else {
@@ -2122,6 +2302,9 @@ impl<'a> Lowering<'a> {
                 ..
             } = stmt
             {
+                if self.composite_part_assign(target, value, env).is_some() {
+                    continue;
+                }
                 if self.nested_leaf_assign(target, value, env).is_some() {
                     continue;
                 }
@@ -2161,12 +2344,14 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
                         _ => self.lower_val_env(value, env),
                     };
+                    let value_ir = self.constant_integer_local(value_ir, layout.as_ref());
                     let mut lowered = self.bind_source_value(
                         value_ir,
                         l.span,
@@ -2204,12 +2389,14 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
                         _ => self.lower_val_env(value, env),
                     };
+                    let value_ir = self.constant_integer_local(value_ir, layout.as_ref());
                     let mut lowered = self.bind_source_value(
                         value_ir,
                         *span,
@@ -2228,7 +2415,7 @@ impl<'a> Lowering<'a> {
                     span,
                     ..
                 } => {
-                    let path = expr_path(target)?;
+                    let path = self.bound_path(target, env)?;
                     let (root, suffix) = path.split_once('.')?;
                     let Some(Val::Fields(mut fields)) = env.get(root).cloned() else {
                         return None;
@@ -2243,7 +2430,8 @@ impl<'a> Lowering<'a> {
                             if matches!(
                                 layout.kind,
                                 LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                            ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                                || layout.composite_element().is_some() =>
                         {
                             self.lower_shaped_source(value, env, layout)
                         }
@@ -2293,7 +2481,7 @@ impl<'a> Lowering<'a> {
                     span,
                     ..
                 } => {
-                    let base_path = expr_path(base)?;
+                    let base_path = self.bound_path(base, env)?;
                     let (name, suffix) = match base_path.split_once('.') {
                         Some((root, suffix)) => (root, Some(suffix)),
                         None => (base_path.as_str(), None),
@@ -2343,14 +2531,40 @@ impl<'a> Lowering<'a> {
                         }
                         Some(())
                     };
-                    if let Some((left, right)) =
-                        self.source_packed_slice_bounds(&layout, index, env)
-                    {
-                        let replacement = self.lower_scalar_env(value, env);
-                        let merged = self.merge_slice(
+                    let slice = matches!(
+                        index.as_ref(),
+                        ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+                    );
+                    // An element that is a vector or a struct, stored as one.
+                    if layout.composite_element().is_some() && !slice {
+                        let merged = self.composite_replace_part(
+                            &current,
+                            &layout,
+                            index,
+                            &[],
+                            value,
+                            env,
+                            *span,
+                        )?;
+                        let merged = self.bind_source_expression(merged, *span);
+                        store_packed(env, merged)?;
+                        continue;
+                    }
+                    let whole_codes = layout.is_packed_array() && layout.field() > 1;
+                    let slice = self.source_packed_slice_bounds(&layout, index, env);
+                    let part = match slice {
+                        Some(part) => part,
+                        None => self.constant_packed_index(&layout, index, env)?,
+                    };
+                    if slice.is_some() || whole_codes {
+                        let replacement = if whole_codes {
+                            self.lower_part_value(value, &layout, index, env)
+                        } else {
+                            self.lower_scalar_env(value, env)
+                        };
+                        let merged = self.merge_elements(
                             current,
-                            left.max(right),
-                            left.min(right),
+                            part,
                             replacement,
                             layout.packed_width()?,
                             *span,
@@ -2359,15 +2573,23 @@ impl<'a> Lowering<'a> {
                         store_packed(env, merged)?;
                         continue;
                     }
-                    let bit = self.constant_packed_index(&layout, index, env)?;
+                    let bit = part.left;
                     // The element holds whatever value is written, `'X'` as
                     // much as `'1'`: the value plane takes its bit, and the
-                    // companion its discriminant (`merge_meta`).
+                    // companion the rest of its code (`merge_meta`).
+                    let element_enum = self
+                        .element_owner(&layout)
+                        .filter(|owner| self.encoded_enum_owners.contains(owner))
+                        .or_else(|| self.default_logic());
                     let literal = match value {
-                        ast::Expr::CharLit { ch, .. } => Some(self.default_logic_disc(*ch)?),
+                        ast::Expr::CharLit { ch, .. } => {
+                            Some(self.char_disc_of(*ch, (element_enum?, None))?)
+                        }
                         _ => None,
                     };
-                    let encoding = self.default_logic_encoding();
+                    let encoding = element_enum
+                        .and_then(|element| self.free_fns.enum_id_key(element))
+                        .and_then(|key| self.logic_encoding(&key));
                     let element = match (literal, encoding) {
                         (Some(discriminant), Some(encoding)) => Expr::Const(u64::from(
                             encoding
@@ -2381,14 +2603,17 @@ impl<'a> Lowering<'a> {
                     let metavalue = literal.is_some_and(|discriminant| {
                         encoding.is_some_and(|encoding| !encoding.binary.contains(&discriminant))
                     });
-                    // A logic enum read is its discriminant; its low bit is the
-                    // value plane's for '0'/'1', and the nibble decides the rest.
-                    let discriminant = literal.is_none() && self.is_logic_scalar(value);
+                    // A logic enum read is its code; its low bit is the value
+                    // plane's, and the companion has the bits above it.
+                    let scalar = match literal {
+                        None => self.logic_scalar(value),
+                        Some(_) => None,
+                    };
+                    let discriminant = scalar.is_some();
                     let raw = element.clone();
-                    let element = if discriminant {
-                        self.logic_value_bit(&element, *span)
-                    } else {
-                        element
+                    let element = match scalar {
+                        Some(scalar) => self.logic_value_bit(scalar, &element, *span),
+                        None => element,
                     };
                     let merged = self.merge_slice(
                         current.clone(),
@@ -2454,7 +2679,11 @@ impl<'a> Lowering<'a> {
                             );
                             fenv.insert(
                                 "self::length".to_string(),
-                                Val::Scalar(Expr::Const(self.ast_width(base) as u64)),
+                                Val::Scalar(Expr::Const(self.argument_length(
+                                    base,
+                                    env,
+                                    self.ast_width(base),
+                                ))),
                             );
                             self.bind_range_attrs(&mut fenv, "self", base, env);
                             let self_prev =
@@ -2487,7 +2716,7 @@ impl<'a> Lowering<'a> {
                             let w = self.literal_aware_width(a, receiver_width);
                             fenv.insert(
                                 format!("{}::length", n.text),
-                                Val::Scalar(Expr::Const(w as u64)),
+                                Val::Scalar(Expr::Const(self.argument_length(a, env, w))),
                             );
                             self.bind_range_attrs(&mut fenv, &n.text, a, env);
                             let declared =
@@ -2588,17 +2817,10 @@ impl<'a> Lowering<'a> {
                     body,
                     ..
                 } => {
-                    let bound = |e: &ast::Expr| {
-                        let value = self.constant_expr(&self.lower_scalar_env(e, env));
-                        if value.is_none() {
-                            self.procedural_loop.set(Some(ast::expr_span(e)));
-                        }
-                        value
-                    };
+                    let bound = |e: &ast::Expr| self.constant_expr(&self.lower_scalar_env(e, env));
                     let first = bound(lo)?;
                     let last = bound(hi)?;
                     if first.abs_diff(last) >= MAX_ITERATIONS {
-                        self.procedural_loop.set(Some(ast::expr_span(hi)));
                         return None;
                     }
                     let step = if first <= last { 1 } else { -1 };
@@ -2752,13 +2974,47 @@ impl<'a> Lowering<'a> {
         Some(())
     }
 
+    /// The value of a lowered condition known at compile time.
+    pub(super) fn constant_condition(&self, cond: &Expr) -> Option<bool> {
+        match cond {
+            Expr::Const(c) => Some(*c != 0),
+            Expr::Canonical { value, .. } => {
+                // Typed storage boundaries (`let f: integer = 0 - Self::low`)
+                // fold through their layouts.
+                let arena = self.source_values.borrow();
+                crate::ir::arena_constant_integer_with_layouts(
+                    *value,
+                    &arena.ir.values,
+                    &arena.ir.value_layouts,
+                )
+                .map(|c| c != 0)
+            }
+            _ => None,
+        }
+    }
+
     /// An `if` without a `return`: each binding a branch changed becomes one
-    /// select on the condition.
+    /// select on the condition; a constant one builds only its branch.
     fn inline_merged_if(&self, iff: &ast::IfStmt, env: &mut HashMap<String, Val>) -> Option<()> {
         let cond = self.bind_source_expression(
             self.lower_scalar_env(&iff.cond, env),
             ast::expr_span(&iff.cond),
         );
+        // A condition on formats (`self::length > 8` in `signed`'s `>>`) is
+        // constant: only the branch it takes is built. Merging both arms put
+        // every doubling of that shift in each test build, 4103-element
+        // vectors unrolled per element, whatever the operand's width.
+        match (self.constant_condition(&cond), iff.else_.as_deref()) {
+            (Some(true), _) => return self.inline_scoped(&iff.then.stmts, env),
+            (Some(false), Some(ast::ElseBranch::Block(block))) => {
+                return self.inline_scoped(&block.stmts, env);
+            }
+            (Some(false), Some(ast::ElseBranch::If(inner))) => {
+                return self.inline_merged_if(inner, env);
+            }
+            (Some(false), None) => return Some(()),
+            (None, _) => {}
+        }
         let mut then_env = env.clone();
         self.inline_scoped(&iff.then.stmts, &mut then_env)?;
         let mut else_env = env.clone();
@@ -2933,6 +3189,12 @@ impl<'a> Lowering<'a> {
             // A negative bound (`format'low` of `float<32, 23>`) is bound as
             // its negation.
             Expr::Unary { op: UnOp::Neg, rhs } => self.constant_expr(rhs)?.checked_neg(),
+            // An integer fitted to its 64 bits (`let k: integer = v::length - 1`).
+            Expr::Slice {
+                base,
+                hi: 63,
+                lo: 0,
+            } => self.constant_expr(base),
             Expr::Binary { op, lhs, rhs } => {
                 let (left, right) = (self.constant_expr(lhs)?, self.constant_expr(rhs)?);
                 match op {
@@ -3104,12 +3366,14 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             layout.kind,
                             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                            || layout.composite_element().is_some() =>
                     {
                         self.lower_shaped_source(value, scoped.as_ref(), layout)
                     }
                     _ => self.lower_val_env(value, scoped.as_ref()),
                 };
+                let value_ir = self.constant_integer_local(value_ir, layout.as_ref());
                 let mut lowered = self.bind_source_value(
                     value_ir,
                     l.span,
@@ -3124,11 +3388,12 @@ impl<'a> Lowering<'a> {
                 if let Some(layout) = layout {
                     self.bind_source_shape(l.name.text.clone(), layout);
                 }
+                let length = self.argument_length(value, scoped.as_ref(), self.ast_width(value));
                 let scoped = scoped.to_mut();
                 scoped.insert(l.name.text.clone(), lowered);
                 scoped.insert(
                     format!("{}::length", l.name.text),
-                    Val::Scalar(Expr::Const(self.ast_width(value) as u64)),
+                    Val::Scalar(Expr::Const(length)),
                 );
                 scoped.extend(attrs);
                 stmts = rest;
@@ -3210,7 +3475,8 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             layout.kind,
                             LayoutKind::Array { .. } | LayoutKind::Struct { .. }
-                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. }) =>
+                        ) || literal && matches!(layout.kind, LayoutKind::Packed { .. })
+                            || layout.composite_element().is_some() =>
                     {
                         self.lower_shaped_source(v, env, &layout)
                     }
@@ -3248,22 +3514,7 @@ impl<'a> Lowering<'a> {
                 };
                 // A condition on formats (`Self'low <= value'low`) is
                 // constant: only the branch it takes is built.
-                let constant = match &cond {
-                    Expr::Const(c) => Some(*c != 0),
-                    // Typed storage boundaries (`let f: integer = 0 -
-                    // Self::low`) fold through their layouts.
-                    Expr::Canonical { value, .. } => {
-                        let arena = self.source_values.borrow();
-                        crate::ir::arena_constant_integer_with_layouts(
-                            *value,
-                            &arena.ir.values,
-                            &arena.ir.value_layouts,
-                        )
-                        .map(|c| c != 0)
-                    }
-                    _ => None,
-                };
-                match constant {
+                match self.constant_condition(&cond) {
                     Some(true) => return continued(&iff.then.stmts),
                     Some(false) => return els(),
                     None => {}

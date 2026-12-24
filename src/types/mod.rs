@@ -272,6 +272,9 @@ pub struct Typed {
     pub(crate) enum_values: std::sync::Arc<enum_values::EnumValues>,
     /// Checked type of each expression, keyed by its span.
     expr_types: HashMap<Span, Ty>,
+    /// The element enum a string literal spells out (`"1X0Z"` stored into a
+    /// vector of them), by the literal's span.
+    literal_elements: HashMap<Span, DefId>,
     /// Each read of a type attribute (`x::integers`), keyed by the read's
     /// span, to the attribute's declared value in terms of `self`. See
     /// [`expand_type_attrs`].
@@ -344,9 +347,10 @@ impl Typed {
         &self.array_from_calls
     }
 
-    /// Whether the tuple `match` at `span` covers its scrutinee without a
-    /// `_` arm.
-    pub fn covers_tuple_match(&self, span: Span) -> bool {
+    /// Whether the `match` at `span` covers its scrutinee without a `_`
+    /// arm: its arms name every variant of an enum, every value of a number
+    /// or every combination of a tuple.
+    pub fn covers_match(&self, span: Span) -> bool {
         self.covered_tuple_matches.contains(&span)
     }
 
@@ -363,11 +367,6 @@ impl Typed {
     /// Every implicit conversion, keyed by the converted value's span.
     pub fn conversions(&self) -> &HashMap<Span, Conversion> {
         &self.conversions
-    }
-
-    /// The matches [`Self::covers_tuple_match`] answers for.
-    pub fn covered_matches(&self) -> &HashSet<Span> {
-        &self.covered_tuple_matches
     }
 
     /// Every operand promotion, keyed by the operand's span.
@@ -389,6 +388,11 @@ impl Typed {
     /// Every expression type, keyed by the expression's span.
     pub fn expr_types(&self) -> &HashMap<Span, Ty> {
         &self.expr_types
+    }
+
+    /// The element enum each string literal of a vector spells out, by its span.
+    pub fn literal_elements(&self) -> &HashMap<Span, DefId> {
+        &self.literal_elements
     }
 }
 
@@ -667,6 +671,9 @@ struct Checker<'a> {
     private_entity_members: HashMap<(DefId, String), Span>,
     /// Persistent Stage-4 facts keyed by the AST expression's stable span.
     expr_types: std::cell::RefCell<HashMap<Span, Ty>>,
+    /// As [`Typed::literal_elements`]; `None` for a literal that a generic body
+    /// or a macro reads as more than one.
+    literal_elements: std::cell::RefCell<HashMap<Span, Option<DefId>>>,
     /// Expressions of a generic body two instantiations typed differently;
     /// their type is left unrecorded.
     conflicting_expr_types: HashSet<Span>,

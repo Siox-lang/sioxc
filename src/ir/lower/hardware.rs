@@ -741,9 +741,9 @@ mod tests {
                 target,
                 cond: Some(Expr::Current(SignalId(0))),
                 expr: root.clone(),
-                meta: None,
                 ctx: 7,
                 span: Some(assignment_span),
+                part: Vec::new(),
             });
         }
         draft.event_blocks.push(EventBlock {
@@ -753,8 +753,8 @@ mod tests {
                 target: SignalId(1),
                 cond: Some(Expr::Const(1)),
                 expr: Expr::Old(SignalId(0)),
-                meta: None,
                 span: None,
+                part: Vec::new(),
             }],
         });
         canonicalize_draft(&hierarchy, &design, &mut draft, &mut values);

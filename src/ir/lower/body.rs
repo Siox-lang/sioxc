@@ -46,46 +46,6 @@ impl<'a> Lowering<'a> {
 
     /// Lower an entity's impl body: declarations, processes and concurrent
     /// statements.
-    /// The bit range a top-level statement writes, when it is a constant
-    /// element or slice write to an unresolved vector (`s[1] = v;`): such a
-    /// write drives only those elements.
-    fn element_write(&self, statement: &ast::Stmt) -> Option<(u32, u32, u32)> {
-        let ast::Stmt::Assign {
-            target,
-            label: None,
-            after: None,
-            ..
-        } = statement
-        else {
-            return None;
-        };
-        let (signal, hi, lo) = self.slice_target(target)?;
-        (!self.resolves(signal.0)).then_some((signal.0, hi, lo))
-    }
-
-    /// The context an element write shares with earlier ones to the same
-    /// vector, when it overlaps none of them.
-    fn shared_element_context(&mut self, statement: &ast::Stmt) -> Option<u32> {
-        let (signal, hi, lo) = self.element_write(statement)?;
-        let (ctx, ranges) = self.element_writes.get_mut(&signal)?;
-        if ranges.iter().any(|&(h, l)| lo <= h && l <= hi) {
-            return None;
-        }
-        ranges.push((hi, lo));
-        Some(*ctx)
-    }
-
-    /// Remember the context an element write opened, for later disjoint ones.
-    fn record_element_context(&mut self, statement: &ast::Stmt) {
-        if let Some((signal, hi, lo)) = self.element_write(statement) {
-            self.element_writes
-                .entry(signal)
-                .or_insert((self.cur_ctx, Vec::new()))
-                .1
-                .push((hi, lo));
-        }
-    }
-
     pub(super) fn lower_body(
         &mut self,
         entity_id: DefId,
@@ -177,7 +137,9 @@ impl<'a> Lowering<'a> {
         // port aliases each flattened leaf (`s.valid`, `s.data`).
         for (name, &net) in aliases {
             if self.locals.contains_key(name) {
-                self.locals.insert(name.clone(), net);
+                if let Some(own) = self.locals.insert(name.clone(), net) {
+                    (self.port_aliases.entry(path.to_string()).or_default()).push((own, net));
+                }
             }
         }
         // The port map. A scalar port is one entry (`s`); a struct/array port
@@ -280,6 +242,14 @@ impl<'a> Lowering<'a> {
                         let entity = self.free_fns.entity_type_id(base).is_some();
                         if entity {
                             self.instance_arrays.insert(l.name.text.clone());
+                            // Simulated as processes, a runtime index into
+                            // it (`cells[k].load(v)`) writes through its
+                            // labels, as a testbench's does (#309).
+                            if let Some(ty) = l.ty.as_ref() {
+                                let layout = self.source_layout(ty, env);
+                                (self.out.source_layouts)
+                                    .insert(format!("{path}.{}", l.name.text), layout);
+                            }
                             // Each level's labels, for bounds checks; no signals.
                             for slot in &slots {
                                 let mut prefix = l.name.text.clone();
@@ -471,11 +441,15 @@ impl<'a> Lowering<'a> {
                     // takes the indices from the declared range (so a
                     // non-zero-based array seeds the right elements) and seeds
                     // an aggregate element through the struct path.
+                    let plain_packed = |this: &Self| {
+                        this.persisted_layout(&l.name.text)
+                            .is_some_and(SourceLayout::is_packed_array)
+                    };
                     if let Some(ast::Expr::Array { elems, .. }) = &l.value {
                         let name = l.name.text.clone();
                         self.seed_elements(&name, elems.iter().collect(), l.ty.as_ref(), l.span);
                     } else if let Some(value) = l.value.as_ref().filter(|value| {
-                        self.local_array.contains_key(&l.name.text)
+                        (self.local_array.contains_key(&l.name.text) || plain_packed(self))
                             && !self.local_struct.contains_key(&l.name.text)
                             && !matches!(value, ast::Expr::StrLit { .. })
                             && Self::fs_read_call(value).is_none()
@@ -601,10 +575,19 @@ impl<'a> Lowering<'a> {
                             .unwrap_or_default();
                         match std::fs::read(self.base_dir.join(fpath)) {
                             Ok(bytes) if !targets.is_empty() => {
-                                let element_width =
-                                    self.out.signals[targets[0].0 as usize].width.max(1);
+                                // A file holds each element in bytes of its own.
+                                let width = self.out.signals[targets[0].0 as usize].width.max(1);
+                                let vector = self.composite_vector_bits(targets[0]);
+                                let (count, element_width) = if let Some(bits) = vector {
+                                    ((width / self.signal_field(targets[0])) as usize, bits)
+                                } else if plain_packed(self) {
+                                    let field = self.signal_field(targets[0]);
+                                    ((width / field) as usize, field)
+                                } else {
+                                    (targets.len(), width)
+                                };
                                 let element_bytes = element_width.div_ceil(8) as usize;
-                                let capacity = element_bytes.saturating_mul(targets.len());
+                                let capacity = element_bytes.saturating_mul(count);
                                 if bytes.len() > capacity {
                                     self.sink.emit(
                                         crate::diag::Diagnostic::error(format!(
@@ -612,11 +595,38 @@ impl<'a> Lowering<'a> {
                                             crate::syntax::pretty::type_str(requested),
                                             bytes.len(),
                                             l.name.text,
-                                            targets.len()
+                                            count
                                         ))
                                         .with_code(crate::diag::codes::COMPILE_TIME_IO)
                                         .at(l.span),
                                     );
+                                }
+                                if let (Some(_), [id]) = (vector, targets.as_slice()) {
+                                    let planes: Vec<(u32, Vec<u64>)> = (0..count)
+                                        .map(|k| {
+                                            let position = (count - 1 - k) as u32;
+                                            let at = k.saturating_mul(element_bytes);
+                                            let plane = file_integer_words(
+                                                &bytes,
+                                                at,
+                                                element_bytes,
+                                                element_width,
+                                            );
+                                            (position, plane)
+                                        })
+                                        .collect();
+                                    self.seed_composite_planes(*id, &planes);
+                                    continue;
+                                }
+                                if let (true, [id]) = (plain_packed(self), targets.as_slice()) {
+                                    let code = |bytes: &[u8]| {
+                                        let length = bytes.len();
+                                        file_integer_words(bytes, 0, length, element_width)[0]
+                                    };
+                                    let elements: Vec<u64> =
+                                        bytes.chunks(element_bytes).map(code).collect();
+                                    self.seed_element_words(*id, &elements);
+                                    continue;
                                 }
                                 for (position, id) in targets.into_iter().enumerate() {
                                     self.out.signals[id.0 as usize].init = file_integer_words(
@@ -643,6 +653,12 @@ impl<'a> Lowering<'a> {
                     if let (Some(v), Some(&id)) = (&l.value, self.locals.get(&l.name.text)) {
                         let seeded = match self.family_literal(v).map(<[ast::Expr]>::to_vec) {
                             Some(elements) => self.seed_family_literal(id, &l.name.text, &elements),
+                            // Seeded with the arrays above.
+                            None if plain_packed(self)
+                                && !matches!(v, ast::Expr::StrLit { .. }) =>
+                            {
+                                true
+                            }
                             None => self.seed_constant_leaf(id, v, l.ty.as_ref()),
                         };
                         if !seeded {
@@ -812,48 +828,27 @@ impl<'a> Lowering<'a> {
                                 target,
                                 cond: None,
                                 expr: Expr::Current(child_id),
-                                meta: None,
                                 ctx,
+                                part: Vec::new(),
                             });
-                        } else if let ast::Expr::Index { index, .. } = value {
-                            // `.y = y[3..0]`: the output drives that slice, in
-                            // its own context, as `y[3..0] = c.y;` would.
-                            // Without a signal to name, the connection was
-                            // dropped and `y` reported as never driven.
-                            if matches!(
-                                index.as_ref(),
-                                ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                            ) {
-                                let span = ast::expr_span(value);
-                                let name = format!("$port{}", child_id.0);
-                                self.locals.insert(name.clone(), child_id);
-                                let saved = self.cur_ctx;
-                                self.next_ctx();
-                                self.ctx_span.insert(self.cur_ctx, span);
-                                let statement = ast::Stmt::Assign {
-                                    label: None,
-                                    target: value.clone(),
-                                    value: ast::Expr::Path(ast::Path {
-                                        segments: vec![ast::Ident { text: name, span }],
-                                        span,
-                                    }),
-                                    after: None,
-                                    span,
-                                };
-                                self.lower_stmt(&statement, None);
-                                self.cur_ctx = saved;
-                            }
+                        } else if matches!(value, ast::Expr::Index { .. }) {
+                            // `.y = y[3..0]` or `.y = y[3]`: the output drives
+                            // that part of a packed vector, in its own context,
+                            // as `y[3..0] = c.y;` would. Without a signal to
+                            // name, the connection was dropped and `y` reported
+                            // as never driven.
+                            self.connect_output_place(value, child_id);
                         }
                     } else {
-                        let expr = self.lower_expr(value);
+                        let expr = self.lower_for_signal(value, child_id);
                         let ctx = self.next_ctx_at(ast::expr_span(value));
                         self.hardware.drivers.push(Driver {
                             span: self.cur_span,
                             target: child_id,
                             cond: None,
                             expr,
-                            meta: None,
                             ctx,
+                            part: Vec::new(),
                         });
                     }
                     continue;
@@ -883,8 +878,8 @@ impl<'a> Lowering<'a> {
                                 target: *child_id,
                                 cond: None,
                                 expr: expr.clone(),
-                                meta: None,
                                 ctx,
+                                part: Vec::new(),
                             });
                         }
                         continue;
@@ -906,8 +901,8 @@ impl<'a> Lowering<'a> {
                                 target: *child_id,
                                 cond: None,
                                 expr,
-                                meta: None,
                                 ctx,
+                                part: Vec::new(),
                             });
                         }
                     }
@@ -939,8 +934,8 @@ impl<'a> Lowering<'a> {
                                 target: *child_id,
                                 cond: None,
                                 expr,
-                                meta: None,
                                 ctx,
+                                part: Vec::new(),
                             });
                         }
                     }
@@ -983,6 +978,30 @@ impl<'a> Lowering<'a> {
                         None => suffix.to_string(),
                     };
                     let Some(&parent_id) = self.locals.get(&format!("{base}{suffix}")) else {
+                        // A leaf of an element of an array of structs in one
+                        // signal has no signal of its own: the connection
+                        // reads or writes it in place, as `wires[0].sel`.
+                        let place = (relabel.is_none())
+                            .then(|| self.composite_place(value, &suffix))
+                            .flatten();
+                        match place {
+                            Some(place) if dir == Some(ast::Direction::Out) => {
+                                self.connect_output_place(&place, child_id);
+                            }
+                            Some(place) => {
+                                let expr = self.lower_for_signal(&place, child_id);
+                                let ctx = self.next_ctx_at(ast::expr_span(value));
+                                self.hardware.drivers.push(Driver {
+                                    span: self.cur_span,
+                                    target: child_id,
+                                    cond: None,
+                                    expr,
+                                    ctx,
+                                    part: Vec::new(),
+                                });
+                            }
+                            None => {}
+                        }
                         continue;
                     };
                     // An `inout` leaf is already aliased to this parent net (same
@@ -998,8 +1017,8 @@ impl<'a> Lowering<'a> {
                             target: parent_id,
                             cond: None,
                             expr: Expr::Current(child_id),
-                            meta: None,
                             ctx,
+                            part: Vec::new(),
                         });
                     } else {
                         self.hardware.drivers.push(Driver {
@@ -1007,8 +1026,8 @@ impl<'a> Lowering<'a> {
                             target: child_id,
                             cond: None,
                             expr: Expr::Current(parent_id),
-                            meta: None,
                             ctx,
+                            part: Vec::new(),
                         });
                     }
                 }
@@ -1020,85 +1039,35 @@ impl<'a> Lowering<'a> {
         // statements receive separate contexts (parallel-driver resolution).
         for im in &impls {
             for item in &im.items {
-                let drivers = self.hardware.drivers.len();
-                let event_blocks = self.hardware.event_blocks.len();
-                let unresolved = self.unresolved_names.borrow().len();
-                let depth_exceeded = self.depth_exceeded.borrow().len();
-                self.procedural_loop.set(None);
-                match item {
-                    ast::ImplItem::Process(process) => {
-                        self.lint_generated_dead_assignments(process.body.stmts.iter());
-                        self.next_ctx();
-                        // A conflicting-driver error points at the process.
-                        self.ctx_span.insert(self.cur_ctx, process.span);
-                        if let Some(label) = &process.label {
-                            self.out.process_labels.insert(
-                                self.cur_ctx,
-                                format!("{}::{}", self.cur_instance_path, label.text),
-                            );
+                // With hardware simulated as processes, a generate that
+                // builds no instance is elaborated here, as the evaluator
+                // unrolls it: each statement it builds, its loop values
+                // written in, is an item of its own (VHDL's `for … generate`).
+                let leaves = match item {
+                    ast::ImplItem::Stmt(statement) => self.generate_leaves(statement),
+                    _ => None,
+                };
+                match leaves {
+                    Some(leaves) => {
+                        for block in &leaves.untaken {
+                            self.mark_unbuilt(block);
                         }
-                        self.lower_combinational_block(&process.body, None);
-                    }
-                    ast::ImplItem::Stmt(statement) => {
-                        // A constant element write to an unresolved vector
-                        // joins the context of the earlier ones it does not
-                        // overlap: `s[0] = a; s[1] = b;` drives each element
-                        // once. Overlapping writes stay separate drivers.
-                        if let Some(ctx) = self.shared_element_context(statement) {
-                            let saved = self.cur_ctx;
-                            self.cur_ctx = ctx;
-                            self.lower_stmt(statement, None);
-                            self.cur_ctx = saved;
-                        } else {
-                            self.next_ctx();
-                            self.ctx_span
-                                .insert(self.cur_ctx, ast::stmt_span(statement));
-                            self.record_element_context(statement);
-                            // A labelled concurrent assignment is its own driver
-                            // context, so its label names that context as a
-                            // process label does.
-                            if let ast::Stmt::Assign {
-                                label: Some(label), ..
-                            } = statement
-                            {
-                                self.out.process_labels.insert(
-                                    self.cur_ctx,
-                                    format!("{}::{}", self.cur_instance_path, label.text),
-                                );
-                            }
-                            self.lower_stmt(statement, None);
+                        for placed in &leaves.placed {
+                            self.check_indices(placed);
+                        }
+                        for leaf in leaves.built {
+                            let item = match leaf.statement {
+                                ast::Stmt::Process(process) => ast::ImplItem::Process(process),
+                                statement => ast::ImplItem::Stmt(statement),
+                            };
+                            self.lower_impl_item(&item, leaf.bindings, leaf.instances);
                         }
                     }
-                    _ => {}
-                }
-                // A loop that does not unroll has no driver graph: the item
-                // is simulated as a procedural process instead (no RTL form).
-                if let Some(bound) = self.procedural_loop.take() {
-                    let written: Vec<u32> =
-                        self.hardware.drivers[drivers..]
-                            .iter()
-                            .map(|driver| driver.target.0)
-                            .chain(self.hardware.event_blocks[event_blocks..].iter().flat_map(
-                                |block| block.updates.iter().map(|update| update.target.0),
-                            ))
-                            .chain(match item {
-                                ast::ImplItem::Process(process) => {
-                                    self.block_covered_targets(&process.body)
-                                }
-                                _ => Default::default(),
-                            })
-                            .collect();
-                    self.procedural_driven.extend(written);
-                    self.hardware.drivers.truncate(drivers);
-                    self.hardware.event_blocks.truncate(event_blocks);
-                    // What failed to lower as a driver graph is the CFG's to
-                    // judge: it reports its own errors.
-                    self.unresolved_names.borrow_mut().truncate(unresolved);
-                    self.depth_exceeded.borrow_mut().truncate(depth_exceeded);
-                    // A bound on an unbound generic parameter is constant
-                    // once instantiated: nothing to simulate or warn about.
-                    if !self.has_unbound_parameters() {
-                        self.defer_procedural_item(item, bound);
+                    None => {
+                        if let ast::ImplItem::Stmt(statement) = item {
+                            self.reject_renamed_instance_reads(statement, false);
+                        }
+                        self.lower_impl_item(item, Vec::new(), Vec::new());
                     }
                 }
             }
@@ -1121,6 +1090,367 @@ impl<'a> Lowering<'a> {
         self.const_arrays = saved_const_arrays;
         self.cur_instance_path = saved_instance_path;
         ports
+    }
+
+    /// Lower one item of an implementation, a generate's elaborated
+    /// statement among them (`bindings`, its loop values). A process or a
+    /// statement is handed to Process lowering, which simulates it; a
+    /// generate that builds instances is wiring, lowered here.
+    fn lower_impl_item(
+        &mut self,
+        item: &ast::ImplItem,
+        bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
+    ) {
+        match item {
+            ast::ImplItem::Process(process) => {
+                self.lint_generated_dead_assignments(process.body.stmts.iter());
+                self.next_ctx();
+                // A conflicting-driver error points at the process.
+                self.ctx_span.insert(self.cur_ctx, process.span);
+                if let Some(label) = &process.label {
+                    self.out.process_labels.insert(
+                        self.cur_ctx,
+                        format!("{}::{}", self.cur_instance_path, label.text),
+                    );
+                }
+            }
+            ast::ImplItem::Stmt(statement) => {
+                self.next_ctx();
+                self.ctx_span
+                    .insert(self.cur_ctx, ast::stmt_span(statement));
+                // A labelled concurrent assignment is its own driver
+                // context, so its label names that context as a
+                // process label does.
+                if let ast::Stmt::Assign {
+                    label: Some(label), ..
+                } = statement
+                {
+                    self.out.process_labels.insert(
+                        self.cur_ctx,
+                        format!("{}::{}", self.cur_instance_path, label.text),
+                    );
+                }
+                // An instance placed in its array, `stage[1] = Sub { .. };`,
+                // is structure that elaboration built.
+                if self.places_instance(statement) {
+                    self.check_indices(statement);
+                    return;
+                }
+            }
+            _ => return,
+        }
+        // A process or a statement is simulated as a process, and what it
+        // writes is found from that process (`read_item_facts`). One of an
+        // unbound generic parameter is analysed once it is instantiated.
+        if !self.has_unbound_parameters() {
+            self.defer_procedural_item(item, bindings, instances);
+        }
+    }
+
+    /// Report the indices of `statement` that are outside what they index,
+    /// constant as a generate's loop values have made them.
+    fn check_indices(&mut self, statement: &ast::Stmt) {
+        let mut outside = Vec::new();
+        self.collect_stmt_bad_indices(statement, &mut outside);
+        self.report_bad_indices(outside);
+    }
+
+    /// The statements a generate `statement` builds, elaborated: a `for`
+    /// over a constant range unrolled with its value written in, the taken
+    /// branch of an `if` on a constant, nested generates likewise, each
+    /// with the loop values it was built with. Its instances are structure
+    /// that elaboration built. `None` for a statement that is not such a
+    /// generate.
+    fn generate_leaves(&self, statement: &ast::Stmt) -> Option<GenerateLeaves> {
+        let mut leaves = GenerateLeaves::default();
+        let mut place = GeneratePlace {
+            env: self.cur_env.clone(),
+            bindings: Vec::new(),
+            instances: Vec::new(),
+        };
+        let at = crate::elab::GenPath::default();
+        self.elaborate_generate(statement, &mut place, &at, &mut leaves)
+            .then_some(leaves)
+    }
+
+    /// Report what in `statement`, a generate lowered as one item for the
+    /// block locals it writes, reads an instance it declares where
+    /// elaboration names that by its place: in a loop (`s_0`) or under a
+    /// label (`tap.t`), `renamed` saying a generate around it does. One item
+    /// has one name for it, and each iteration's instance has its own.
+    fn reject_renamed_instance_reads(&self, statement: &ast::Stmt, renamed: bool) {
+        let mut blocks = Vec::new();
+        match statement {
+            ast::Stmt::For { body, .. } => blocks.push((body, true)),
+            ast::Stmt::If(conditional) => {
+                let renamed = renamed || conditional.label.is_some();
+                blocks.push((&conditional.then, renamed));
+                let mut otherwise = conditional.else_.as_deref();
+                while let Some(branch) = otherwise {
+                    otherwise = match branch {
+                        ast::ElseBranch::Block(block) => {
+                            blocks.push((block, renamed));
+                            None
+                        }
+                        ast::ElseBranch::If(nested) => {
+                            blocks.push((&nested.then, renamed));
+                            nested.else_.as_deref()
+                        }
+                    };
+                }
+            }
+            _ => return,
+        }
+        fn head(place: &ast::Expr) -> Option<&ast::Ident> {
+            match place {
+                ast::Expr::Path(path) => path.segments.first(),
+                ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } => head(base),
+                _ => None,
+            }
+        }
+        for (block, renamed) in blocks {
+            for (at, nested) in block.stmts.iter().enumerate() {
+                let ast::Stmt::Let(declaration) = nested else {
+                    self.reject_renamed_instance_reads(nested, renamed);
+                    continue;
+                };
+                if !renamed || instance_let_parts(declaration, &self.free_fns).is_none() {
+                    continue;
+                }
+                for later in &block.stmts[at + 1..] {
+                    crate::syntax::walk::walk_stmt(&mut later.clone(), &mut |expression| {
+                        let reads =
+                            head(expression).is_some_and(|name| name.text == declaration.name.text);
+                        if reads {
+                            self.unsupported_exprs.borrow_mut().push((
+                                crate::syntax::pretty::expr_string(expression),
+                                ast::expr_span(expression),
+                            ));
+                        }
+                        !reads
+                    });
+                }
+            }
+        }
+    }
+
+    /// Whether `statement` places an instance in its array:
+    /// `stage[1] = Sub { .. };` with `Sub` an entity.
+    fn places_instance(&self, statement: &ast::Stmt) -> bool {
+        let ast::Stmt::Assign {
+            value: ast::Expr::Construct { ty: Some(ty), .. },
+            ..
+        } = statement
+        else {
+            return false;
+        };
+        self.free_fns.entity_type_id(ty).is_some()
+    }
+
+    /// Push what `statement` builds at `at` onto `leaves`, if it is a
+    /// generate: whether it was one.
+    fn elaborate_generate(
+        &self,
+        statement: &ast::Stmt,
+        place: &mut GeneratePlace,
+        at: &crate::elab::GenPath,
+        leaves: &mut GenerateLeaves,
+    ) -> bool {
+        // Block locals are immediate values: a block that writes its own
+        // runs in order, as one item, where its statements apart would each
+        // see the locals as declared.
+        if assigns_block_locals(statement, &mut Vec::new()) {
+            return false;
+        }
+        let build = |block: &ast::Block,
+                     place: &mut GeneratePlace,
+                     at: &crate::elab::GenPath,
+                     leaves: &mut GenerateLeaves| {
+            // The block's instances, by the names elaboration built them
+            // under: its statements read them by the names they declare.
+            let outer = place.instances.len();
+            for nested in &block.stmts {
+                let ast::Stmt::Let(declaration) = nested else {
+                    continue;
+                };
+                if instance_let_parts(declaration, &self.free_fns).is_some() {
+                    let name = &declaration.name.text;
+                    place.instances.push((name.clone(), at.name(name)));
+                }
+            }
+            for nested in &block.stmts {
+                // A local is read by the statements that name it.
+                if matches!(nested, ast::Stmt::Let(_)) {
+                    continue;
+                }
+                if self.places_instance(nested) {
+                    leaves.placed.push(nested.clone());
+                    continue;
+                }
+                if !self.elaborate_generate(nested, place, at, leaves) {
+                    self.reject_renamed_instance_reads(nested, !at.name("").is_empty());
+                    leaves.built.push(GenerateLeaf {
+                        statement: nested.clone(),
+                        bindings: place.bindings.clone(),
+                        instances: place.instances.clone(),
+                    });
+                }
+            }
+            place.instances.truncate(outer);
+        };
+        match statement {
+            ast::Stmt::For {
+                label,
+                var,
+                range: ast::Expr::Range { lo, hi, .. },
+                body,
+                ..
+            } => {
+                let (Some(left), Some(right)) = (
+                    self.eval_const(lo, &place.env),
+                    self.eval_const(hi, &place.env),
+                ) else {
+                    return false;
+                };
+                let saved = place.env.get(&var.text).copied();
+                for index in loop_range(left, right) {
+                    place.env.insert(var.text.clone(), index);
+                    place.bindings.push((var.text.clone(), index));
+                    let unrolled = ast::Block {
+                        stmts: (body.stmts.iter())
+                            .map(|nested| subst_stmt(nested, &var.text, index))
+                            .collect(),
+                        span: body.span,
+                    };
+                    let at = at.iteration(label.as_ref(), i128::from(index));
+                    build(&unrolled, place, &at, leaves);
+                    place.bindings.pop();
+                }
+                match saved {
+                    Some(value) => place.env.insert(var.text.clone(), value),
+                    None => place.env.remove(&var.text),
+                };
+                true
+            }
+            ast::Stmt::If(conditional) if !expr_is_event(&conditional.cond) => {
+                let Some(taken) = self.eval_condition(&conditional.cond, &place.env) else {
+                    return false;
+                };
+                // One label names the whole chain.
+                let at = &at.branch(conditional.label.as_ref());
+                // What an untaken branch declares is not built.
+                if taken {
+                    build(&conditional.then, place, at, leaves);
+                    let mut untaken = conditional.else_.as_deref();
+                    while let Some(branch) = untaken {
+                        untaken = match branch {
+                            ast::ElseBranch::Block(block) => {
+                                leaves.untaken.push(block.clone());
+                                None
+                            }
+                            ast::ElseBranch::If(nested) => {
+                                leaves.untaken.push(nested.then.clone());
+                                nested.else_.as_deref()
+                            }
+                        };
+                    }
+                } else {
+                    leaves.untaken.push(conditional.then.clone());
+                    match conditional.else_.as_deref() {
+                        Some(ast::ElseBranch::Block(block)) => build(block, place, at, leaves),
+                        Some(ast::ElseBranch::If(nested)) => {
+                            let nested = ast::Stmt::If(nested.clone());
+                            if !self.elaborate_generate(&nested, place, at, leaves) {
+                                self.reject_renamed_instance_reads(
+                                    &nested,
+                                    !at.name("").is_empty(),
+                                );
+                                leaves.built.push(GenerateLeaf {
+                                    statement: nested,
+                                    bindings: place.bindings.clone(),
+                                    instances: place.instances.clone(),
+                                });
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What a generate builds, elaborated.
+#[derive(Default)]
+struct GenerateLeaves {
+    /// Each statement it builds.
+    built: Vec<GenerateLeaf>,
+    /// The untaken branches, whose signals are unbuilt.
+    untaken: Vec<ast::Block>,
+    /// The instances it places in their arrays, its loop values written in.
+    placed: Vec<ast::Stmt>,
+}
+
+/// A statement a generate builds.
+struct GenerateLeaf {
+    statement: ast::Stmt,
+    /// The loop values it was built with, outermost first.
+    bindings: Vec<(String, i64)>,
+    /// The instances of the generates around it: the name each declares
+    /// and the one elaboration built it under, the innermost last.
+    instances: Vec<(String, String)>,
+}
+
+/// Where the elaboration of a generate stands.
+struct GeneratePlace {
+    env: HashMap<String, i64>,
+    bindings: Vec<(String, i64)>,
+    instances: Vec<(String, String)>,
+}
+
+/// Whether `statement` assigns a block local it or an enclosing block
+/// declared (`let pair: Pair = …; pair.first = …;`), `locals` being those in
+/// scope.
+fn assigns_block_locals(statement: &ast::Stmt, locals: &mut Vec<String>) -> bool {
+    let block = |block: &ast::Block, locals: &mut Vec<String>| {
+        let scope = locals.len();
+        let found = (block.stmts.iter()).any(|nested| assigns_block_locals(nested, locals));
+        locals.truncate(scope);
+        found
+    };
+    match statement {
+        ast::Stmt::Let(declaration) => {
+            locals.push(declaration.name.text.clone());
+            false
+        }
+        ast::Stmt::Assign { target, .. } => {
+            let mut root = target;
+            while let ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. } = root {
+                root = base;
+            }
+            matches!(root, ast::Expr::Path(path)
+                if matches!(path.segments.as_slice(), [name] if locals.contains(&name.text)))
+        }
+        ast::Stmt::If(conditional) => {
+            let mut link = Some(conditional);
+            while let Some(current) = link {
+                if block(&current.then, locals) {
+                    return true;
+                }
+                link = match current.else_.as_deref() {
+                    Some(ast::ElseBranch::Block(otherwise)) => return block(otherwise, locals),
+                    Some(ast::ElseBranch::If(nested)) => Some(nested),
+                    None => None,
+                };
+            }
+            false
+        }
+        ast::Stmt::For { body, .. } | ast::Stmt::While { body, .. } => block(body, locals),
+        ast::Stmt::Match(selection) => (selection.arms.iter()).any(|arm| block(&arm.body, locals)),
+        _ => false,
     }
 }
 

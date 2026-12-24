@@ -15,7 +15,9 @@ impl Lowering<'_> {
         let Some(value) = eval_declared_const(declaration, scope, &self.free_fns) else {
             return false;
         };
-        let mut layout = self.source_layout(&declaration.ty, scope);
+        // A table of constants keeps the elements of a packed array apart.
+        let stored = self.source_layout(&declaration.ty, scope);
+        let mut layout = stored.spread();
         // A bit pattern only from a written one (`"10XZ"`, `Word<4>(10)`): a
         // family value a conversion body built (`ufixed(3)`) is not the
         // declared format's (#706).
@@ -35,16 +37,20 @@ impl Lowering<'_> {
                     }
                 }
                 Expr::Const(word) => {
-                    let signed = matches!(
-                        layout.kind,
-                        LayoutKind::Scalar {
-                            domain: ScalarDomain::Integer,
-                            ..
-                        }
-                    );
+                    // An enum's word is the number its source gives it.
+                    let enumeration = self.constant_enum(&value);
+                    let signed = enumeration.is_some()
+                        || matches!(
+                            layout.kind,
+                            LayoutKind::Scalar {
+                                domain: ScalarDomain::Integer,
+                                ..
+                            }
+                        );
+                    let word = enumeration.map_or(*word, |owner| self.number_of(owner, *word));
                     if signed {
-                        words.push((String::new(), *word as i64));
-                    } else if let Ok(word) = i64::try_from(*word) {
+                        words.push((String::new(), word as i64));
+                    } else if let Ok(word) = i64::try_from(word) {
                         words.push((String::new(), word));
                     }
                 }
@@ -52,36 +58,32 @@ impl Lowering<'_> {
                 Expr::Real(_) | Expr::WideConst(_) | Expr::Canonical { .. } => {}
                 _ => return false,
             },
-            Val::Fields(fields) => {
-                for (field, value) in fields {
-                    if let Expr::Const(word) = value {
-                        if let Ok(word) = i64::try_from(*word) {
-                            let separator = if field.starts_with('[') { "" } else { "." };
-                            words.push((format!("{separator}{field}"), word));
-                        }
-                    }
-                }
-            }
+            // `insert_const_leaves` records each leaf's word.
+            Val::Fields(_) => {}
         }
         for (member, word) in words {
             self.free_fns.constant_words.insert((owner, member), word);
         }
-        let value =
-            self.bind_value_layout(materialized, layout, ast::expr_span(&declaration.value));
+        let span = ast::expr_span(&declaration.value);
+        let value = self.bind_value_layout(materialized, layout, span);
         match value {
             Val::Scalar(value) => {
                 self.const_values.insert((owner, String::new()), value);
                 true
             }
-            Val::Fields(fields) => self.insert_const_leaves(owner, fields),
+            Val::Fields(fields) => {
+                let inserted = self.insert_const_leaves(owner, fields);
+                self.insert_const_composites(owner, stored, span);
+                inserted
+            }
         }
     }
 
     /// A hardware `let` initializer's power-on planes, low word first, from
     /// the shared evaluator: at the signal's declared type when it has one,
     /// else the bare value (a number sign-extended; the caller truncates).
-    /// The second plane is a bit pattern's discriminants (`= M`, `M` a
-    /// constant `"10XZ"`), empty when it holds no metavalue.
+    /// The second is a bit pattern's codes, the lowest element first (`= M`,
+    /// `M` a constant `"10XZ"`), empty when it holds no metavalue.
     pub(super) fn evaluated_init_words(
         &self,
         expression: &ast::Expr,
@@ -91,6 +93,10 @@ impl Lowering<'_> {
             let value =
                 eval_applied_constant(expression, Some(ty), &self.cur_env, &self.free_fns, &[])?;
             let mut layout = self.source_layout(ty, &self.cur_env);
+            // Its elements are codes: `evaluated_element_codes`.
+            if layout.is_packed_array() {
+                return None;
+            }
             let bits = self.free_fns.constant_source().written_bits(ty, expression);
             match self.materialize_constant(&value, &mut layout, bits)? {
                 Val::Scalar(Expr::Const(word)) => Some(vec![word]),
@@ -109,38 +115,109 @@ impl Lowering<'_> {
             Value::Integer(_) | Value::Wide(_) => value.exact()?.words(64 * 64),
             Value::Natural(value) => vec![value],
             Value::Real(value) => vec![value.to_bits()],
-            _ => vec![self.free_fns.constant_source().word(value)? as u64],
+            value => {
+                let enumeration = self.constant_enum(&value);
+                let word = self.free_fns.constant_source().word(value)? as u64;
+                vec![match enumeration {
+                    Some(owner) => self.code_of(owner, word)?,
+                    None => word,
+                }]
+            }
         };
         Some((words, Vec::new()))
     }
 
+    /// The code of each element of a constant packed array of `ty`, from its
+    /// first label on. `None` for any other type, or a value that is not
+    /// constant.
+    pub(super) fn evaluated_element_codes(
+        &self,
+        expression: &ast::Expr,
+        ty: &ast::Type,
+    ) -> Option<Vec<u64>> {
+        let layout = self.source_layout(ty, &self.cur_env);
+        if !layout.is_packed_array() {
+            return None;
+        }
+        let value =
+            eval_applied_constant(expression, Some(ty), &self.cur_env, &self.free_fns, &[])?;
+        let bits = self.free_fns.constant_source().written_bits(ty, expression);
+        let Val::Fields(elements) =
+            self.materialize_constant(&value, &mut layout.spread(), bits)?
+        else {
+            return None;
+        };
+        elements
+            .iter()
+            .map(|(_, element)| match element {
+                Expr::Const(code) => Some(*code),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The enum that bounds parameter `name` of the entity being lowered, as
+    /// the entity or one of its implementations calls it.
+    pub(super) fn parameter_enum(&self, name: &str) -> Option<DefId> {
+        let entity = self.lower_stack.last()?;
+        let declared = self.free_fns.entity(*entity)?.params.params.iter();
+        let implementations = self.impls.get(entity).into_iter().flatten();
+        let bound = declared
+            .chain(implementations.flat_map(|implementation| &implementation.params.params))
+            .find(|parameter| parameter.name.text == name)?
+            .bound
+            .as_ref()?;
+        self.free_fns.constant_source().enum_type(bound, None)
+    }
+
+    /// Whether `expression` is a constant of an enum.
+    pub(super) fn is_enum_constant(&self, expression: &ast::Expr) -> bool {
+        eval_applied_constant(expression, None, &self.cur_env, &self.free_fns, &[])
+            .is_some_and(|value| self.constant_enum(&value).is_some())
+    }
+
+    /// The enum an evaluated scalar is of, through the newtypes around it.
+    fn constant_enum(&self, value: &Value) -> Option<DefId> {
+        let mut value = value;
+        while let Value::Record { owner, fields } = value {
+            self.free_fns
+                .declarations()
+                .structure(*owner)?
+                .base
+                .as_ref()?;
+            let [base] = fields.as_ref() else { return None };
+            value = base;
+        }
+        value.enum_owner()
+    }
+
     /// A materialized bit pattern's planes: its value words and its explicit
-    /// companion's discriminants (`LoweredConstant::bits`), through the
+    /// companion's codes, lowest first (`LoweredConstant::bits`), through the
     /// layout boundary and low-aligned slice a bound constant leaf adds (the
     /// caller cuts both planes to the leaf's width). `None` for anything else.
     pub(super) fn pattern_planes(&self, value: &Expr) -> Option<(Vec<u64>, Vec<u64>)> {
         let Expr::Canonical { value: id, .. } = value else {
             return None;
         };
-        let arena = self.source_values.borrow();
-        let number = |id: ProcessValueId| match &arena.ir.values[id.0 as usize].kind {
-            ProcessValueKind::Number(ProcessNumber::Integer(words)) => Some(words.clone()),
-            _ => None,
-        };
-        let (mut node, mut meta) = (*id, None);
-        loop {
-            if let (None, Some(Expr::Canonical { value, .. })) =
-                (meta, arena.explicit_meta.get(&node))
-            {
-                meta = Some(*value);
+        let (mut node, mut explicit) = (*id, None);
+        let words = {
+            let arena = self.source_values.borrow();
+            loop {
+                explicit = explicit.or_else(|| arena.explicit_meta.get(&node).cloned());
+                node = match arena.ir.values[node.0 as usize].kind {
+                    ProcessValueKind::RawResize { operand } => operand,
+                    ProcessValueKind::BitSlice { base, low: 0, .. } => base,
+                    _ => break,
+                };
             }
-            node = match arena.ir.values[node.0 as usize].kind {
-                ProcessValueKind::RawResize { operand } => operand,
-                ProcessValueKind::BitSlice { base, low: 0, .. } => base,
-                _ => break,
-            };
-        }
-        Some((number(node)?, number(meta?)?))
+            match &arena.ir.values[node.0 as usize].kind {
+                ProcessValueKind::Number(ProcessNumber::Integer(words)) => words.clone(),
+                _ => return None,
+            }
+        };
+        let explicit = explicit?;
+        let codes = self.element_codes(&explicit.meta, explicit.elements)?;
+        Some((words, codes))
     }
 
     fn materialize_constant(
@@ -254,7 +331,11 @@ pub(super) fn materialize_value<T: ConstantTarget>(
                 domain: ScalarDomain::Enum(_),
                 ..
             },
-        ) => ProcessNumber::Integer(vec![functions.constant_source().word(value.clone())? as u64]),
+        ) => {
+            // An enum is stored as its code, not as the source's number.
+            let number = functions.constant_source().word(value.clone())? as u64;
+            ProcessNumber::Integer(vec![functions.enum_code(value.enum_owner()?, number)?])
+        }
         (
             Value::Record {
                 owner,
@@ -320,6 +401,34 @@ pub(super) fn materialize_value<T: ConstantTarget>(
             let range = range.as_ref()?;
             if range.left != *left
                 || range.ascending() == *descending
+                || range.len()? != u64::try_from(values.len()).ok()?
+            {
+                return None;
+            }
+            let values = values
+                .iter()
+                .map(|value| materialize_value(value, element, functions, target))
+                .collect::<Option<Vec<_>>>()?;
+            return target.aggregate(original, layout, values);
+        }
+        // A plain array whose elements share a register: whole codes.
+        (Value::Array { .. }, LayoutKind::Packed { family, .. }) if family.is_empty() => {
+            let mut spread = layout.spread();
+            let LayoutKind::Array { range, element } = &mut spread.kind else {
+                return None;
+            };
+            let Value::Array {
+                values,
+                left,
+                descending,
+                ..
+            } = value
+            else {
+                return None;
+            };
+            let range = range.as_ref()?;
+            if range.left != *left
+                || values.len() > 1 && range.ascending() == *descending
                 || range.len()? != u64::try_from(values.len()).ok()?
             {
                 return None;
@@ -417,12 +526,26 @@ impl ConstantTarget for LoweredConstant<'_, '_> {
         if !self.1 {
             return None;
         }
-        let (value, discriminants) = self.0.decode_bit_string_words('b', text);
-        Some(Val::Scalar(self.0.with_metavalues(
-            words_const(value),
-            &discriminants,
-            layout.span,
-        )))
+        let element = (self.0.element_owner(layout)).or_else(|| self.0.default_logic());
+        let (value, codes) = self.0.logic_string_words(text, element);
+        let value = words_const(value);
+        Some(Val::Scalar(match codes {
+            Some(codes) => {
+                // As wide as the vector, not as its number (`"X1"` is 1), so
+                // that a leaf bound to the vector keeps the codes.
+                let explicit = source_values::ExplicitMeta::of(&codes);
+                let value =
+                    match self
+                        .0
+                        .bind_value_layout(Val::Scalar(value), layout.clone(), layout.span)
+                    {
+                        Val::Scalar(value) => value,
+                        Val::Fields(_) => return None,
+                    };
+                self.0.with_metavalues(&value, explicit, layout.span)
+            }
+            None => value,
+        }))
     }
 }
 

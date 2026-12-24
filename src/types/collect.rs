@@ -124,6 +124,7 @@ impl<'a> Checker<'a> {
             partial_ranges: HashMap::new(),
             slice_constants: HashMap::new(),
             packed_slices: HashSet::new(),
+            literal_elements: Default::default(),
             conflicting_attr_reads: HashSet::new(),
             conflicting_expr_types: HashSet::new(),
             promotions: HashMap::new(),
@@ -167,6 +168,9 @@ impl<'a> Checker<'a> {
             shared_calls: std::collections::HashSet::new(),
             slice_constants: self.slice_constants,
             packed_slices: self.packed_slices,
+            literal_elements: (self.literal_elements.into_inner().into_iter())
+                .filter_map(|(span, element)| Some((span, element?)))
+                .collect(),
         }
     }
 

@@ -233,14 +233,28 @@ fn issue_165_ranged_testbench_storage_and_locals_are_checked() {
     assert!(out.contains("1 passed"), "{out}");
 }
 
+/// A negative discriminant is one like any other (owner, 2026-12-17): the enum
+/// is stored by its count of variants. Beside one past `i64::MAX` it has no
+/// 64-bit number.
 #[test]
-fn issue_166_a_negative_discriminant_is_rejected() {
-    let out = metadata(
+fn issue_166_a_negative_discriminant_is_its_number() {
+    let out = compile(
         "negative_discriminant",
-        "module m;\nenum K { A = -5, B = 5 }\nentity E { k: K out }\nimpl E { k = K::A; }\n",
+        "module m;\nenum K { A = -5, B = 5, C }\n\
+         entity E { k: K in, n: integer out }\nimpl E { n = integer(k); }\n\
+         #[test] entity T {}\nimpl T {\nlet k: K; let n: integer; let e: E = { .k = k, .n = n };\n\
+         process { await 1ns; assert!(n == -5, \"low\"); k = K::C; await 1ns; assert!(n == 6, \"high\");\n\
+         k = K::A; await 1ns; assert!(n < 0 and integer(k) == -5, \"back\"); }\n}\n",
+        &[],
+        true,
+    );
+    assert!(out.contains("1 passed"), "{out}");
+    let out = metadata(
+        "wide_discriminants",
+        "module m;\nenum K { A = -1, B = 0xFFFF_FFFF_FFFF_FFFF }\nentity E { k: K out }\nimpl E { k = K::A; }\n",
     );
     assert!(
-        out.contains("`K::A` has the negative discriminant -5"),
+        out.contains("`K` has discriminants from -1 (`A`) to 18446744073709551615 (`B`)"),
         "{out}"
     );
 }

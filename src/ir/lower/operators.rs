@@ -23,16 +23,78 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Resolve a character literal against its counterpart's type (the
-    /// literal has no identity of its own): a `Char` counterpart reads it
-    /// through the Unicode table (code point); an enum counterpart reads it
-    /// as the matching variant. `None` keeps the default logic-literal form.
-    pub(super) fn typed_char_literal(&self, c: char, other: &ast::Expr) -> Option<Expr> {
-        let t = self.operand_type(other)?;
-        if self.is_kernel(Some(t), "Char") {
-            return Some(Expr::Const(c as u32 as u64));
+    /// A literal beside an operand of another type takes that type's value: a
+    /// character through the Unicode table for a `Char` (code point) and as the
+    /// matching variant for an enum, a number (`l == 3`) as the variant the
+    /// source gives it. `None` keeps the default literal form.
+    pub(super) fn typed_literal(&self, literal: &ast::Expr, other: &ast::Expr) -> Option<Expr> {
+        match literal {
+            ast::Expr::CharLit { ch, .. } => {
+                let t = self.operand_type(other)?;
+                if self.is_kernel(Some(t), "Char") {
+                    return Some(Expr::Const(*ch as u32 as u64));
+                }
+                self.char_disc_of(*ch, t).map(Expr::Const)
+            }
+            ast::Expr::Int { text, .. } => {
+                let enumeration = self.stored_enum(other, &HashMap::new())?;
+                let code = self.out.enum_code(&enumeration, parse_int(text)?)?;
+                Some(Expr::Const(code))
+            }
+            _ => None,
         }
-        self.char_disc_of(c, t).map(Expr::Const)
+    }
+
+    /// The enum of `operand`, where it is stored as other codes than its
+    /// source numbers, as [`Design::enum_numbers`] keys it.
+    fn stored_enum(&self, operand: &ast::Expr, env: &HashMap<String, Val>) -> Option<String> {
+        if matches!(operand, ast::Expr::CharLit { .. } | ast::Expr::Int { .. }) {
+            return None;
+        }
+        let stored = |owner: DefId| {
+            self.free_fns
+                .enum_id_key(owner)
+                .filter(|name| self.out.enum_numbers.contains_key(name))
+        };
+        let layout = || match self.source_operand_layout(operand, env)?.kind {
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Enum(_),
+                owner,
+                ..
+            } => owner,
+            _ => None,
+        };
+        let checked = || match self.expr_types.get(&ast::expr_span(operand))? {
+            crate::types::Ty::Named(definition, ..) => Some(*definition),
+            _ => None,
+        };
+        (self.operand_type(operand))
+            .filter(|ty| self.is_enum(*ty))
+            .and_then(|(owner, _)| stored(owner))
+            .or_else(|| layout().and_then(stored))
+            .or_else(|| {
+                checked()
+                    .filter(|owner| self.is_enum((*owner, None)))
+                    .and_then(stored)
+            })
+    }
+
+    /// `operand`'s lowered `value` as a number: an enum's is the one its
+    /// source gives the variant, not the code it is stored as.
+    pub(super) fn numeric_value(
+        &self,
+        operand: &ast::Expr,
+        value: Expr,
+        env: &HashMap<String, Val>,
+    ) -> Expr {
+        match self.stored_enum(operand, env) {
+            Some(name) => self.source_values.borrow_mut().source_number(
+                &value,
+                &self.out.enum_numbers[&name],
+                ast::expr_span(operand),
+            ),
+            None => value,
+        }
     }
 
     /// The enum an otherwise-untyped logic literal takes: std's
@@ -101,8 +163,9 @@ impl<'a> Lowering<'a> {
         self.enum_members_of((self.free_fns.enum_key_id(en)?, None))
     }
 
-    /// Only known representable discriminants enter native consumers; unknown
-    /// members remain unknown, rather than acquiring guessed positions.
+    /// Each variant and the code it is stored as. Only known representable
+    /// discriminants enter native consumers; unknown members remain unknown,
+    /// rather than acquiring guessed positions.
     pub(super) fn enum_members_of(
         &self,
         (owner, view): ImplOwner,
@@ -112,85 +175,79 @@ impl<'a> Lowering<'a> {
             self.free_fns
                 .enum_members(owner)?
                 .iter()
-                .filter_map(move |(variant, value)| {
+                .filter_map(move |(variant, _)| {
+                    let number = self.free_fns.enum_value(owner, *variant)?;
                     Some((
                         self.resolved.def(*variant)?.name.as_str(),
-                        u64::try_from((*value)?).ok()?,
+                        self.code_of(owner, number)?,
                     ))
                 }),
         )
     }
 
-    /// The discriminant an `Enum::Variant` path names.
+    /// The code of the variant an `Enum::Variant` path names.
     pub(super) fn enum_variant_path(&self, path: &ast::Path) -> Option<u64> {
         let (owner, variant) = self.free_fns.declarations().enum_variant(path)?;
-        self.free_fns.enum_value(owner, variant)
+        self.code_of(owner, self.free_fns.enum_value(owner, variant)?)
     }
 
-    /// Decode a bit-string literal into `(value, discs)`, MSB-first: `value` is
-    /// the per-element 0/1 bit (element *i* at bit *i*); `discs` is the full
-    /// per-element `std_ulogic` discriminant packed 4 bits each (element *i* at
-    /// nibble *i*), so a metavalue's exact value survives. A hex string (`x"…"`)
-    /// is pure 2-value. This is the front-end half of X/Z vector support (see
-    /// "X/Z propagation through vectors" in `siox-paper/docs/simulation.md`); `discs` is
-    /// stored in the element-container companion.
-    pub(super) fn decode_bit_string(&self, base: char, digits: &str) -> (u64, u64) {
-        let (value, discs) = self.decode_bit_string_words(base, digits);
-        (
-            value.first().copied().unwrap_or(0),
-            discs.first().copied().unwrap_or(0),
-        )
+    /// The logic enum a string literal's characters name: the element of the
+    /// vector it is stored into, as the type checker found it, else std's
+    /// default.
+    fn literal_element(&self, span: crate::diag::Span) -> Option<DefId> {
+        (self.literal_elements.get(&span).copied())
+            .filter(|element| self.encoded_enum_owners.contains(element))
+            .or_else(|| self.default_logic())
     }
 
-    /// Arbitrary-width counterpart of [`Self::decode_bit_string`]. Both
-    /// results are low-word-first, with one value bit and one discriminant
-    /// nibble per source element respectively.
-    pub(super) fn decode_bit_string_words(&self, base: char, digits: &str) -> (Vec<u64>, Vec<u64>) {
-        // Radix-expanded 2-value strings: hex is 4 bits/digit, octal 3.
-        if let Some(bits) = crate::syntax::is_radix_prefix(base)
-            .then(|| crate::syntax::bits_per_digit(base) as usize)
-        {
-            // `_` is a separator, not a digit: it contributes no bits and
-            // must not shift the ones after it.
-            let width = crate::syntax::radix_digits(digits)
-                .count()
-                .saturating_mul(bits);
-            let mut value = vec![0u64; width.div_ceil(64).max(1)];
-            let mut discs = vec![0u64; width.saturating_mul(4).div_ceil(64).max(1)];
-            for (digit_index, ch) in crate::syntax::radix_digits(digits).rev().enumerate() {
-                let digit = ch.to_digit(crate::syntax::radix_of(base)).unwrap_or(0);
-                for bit in 0..bits {
-                    let pos = digit_index * bits + bit;
-                    let value_bit = u64::from((digit & (1 << bit)) != 0);
-                    value[pos / 64] |= value_bit << (pos % 64);
-                    discs[(4 * pos) / 64] |= value_bit << ((4 * pos) % 64);
-                }
-            }
-            return (value, discs);
-        }
-        let n = digits.len();
-        let mut value = vec![0u64; n.div_ceil(64).max(1)];
-        let mut discs = vec![0u64; n.saturating_mul(4).div_ceil(64).max(1)];
-        for (i, ch) in digits.chars().enumerate() {
-            let pos = n - 1 - i; // MSB-first: first digit is the top bit
-            let disc = self.default_logic_disc(ch).unwrap_or(0);
-            let bit = self
-                .default_logic_encoding()
-                .and_then(|encoding| encoding.value_bit(disc))
+    /// A logic string (`"1X0Z"`) of `element` as the words of its value bits
+    /// and, where it spells a metavalue, its elements' codes, lowest first.
+    pub(super) fn logic_string_words(
+        &self,
+        text: &str,
+        element: Option<DefId>,
+    ) -> (Vec<u64>, Option<Vec<u64>>) {
+        let encoding = element.and_then(|element| self.enum_encoding(element));
+        let elements = text.chars().count();
+        let mut value = vec![0u64; elements.div_ceil(64).max(1)];
+        let mut codes = Vec::with_capacity(elements);
+        let mut metavalue = false;
+        for (pos, ch) in text.chars().rev().enumerate() {
+            let code = element
+                .and_then(|element| self.char_disc_of(ch, (element, None)))
                 .unwrap_or(0);
-            value[pos / 64] |= bit << (pos % 64);
-            discs[(4 * pos) / 64] |= (disc & 0xF) << ((4 * pos) % 64);
+            let bit = encoding.and_then(|encoding| encoding.value_bit(code));
+            value[pos / 64] |= bit.unwrap_or(0) << (pos % 64);
+            codes.push(code);
+            metavalue |= encoding.is_some_and(|encoding| !encoding.binary.contains(&code));
         }
-        (value, discs)
+        (value, metavalue.then_some(codes))
     }
 
-    /// The `(base, digits)` of a bit-string-like value: an explicit radix
-    /// literal `x"…"`/`o"…"`, or a plain string (internal base `'b'`, per-char
-    /// binary) — a string of logic values reads as a logic array, no prefix.
-    pub(super) fn bit_string_parts(e: &ast::Expr) -> Option<(char, &str)> {
+    /// A bit string (`x"AB"`, `"1X0Z"`) as the words of its value bits, element
+    /// *i* at bit *i*, and, where it spells a metavalue, its elements' codes,
+    /// the lowest first. `None` for any other expression.
+    pub(super) fn bit_string_words(&self, e: &ast::Expr) -> Option<(Vec<u64>, Option<Vec<u64>>)> {
+        let words = |bits: usize| vec![0u64; bits.div_ceil(64).max(1)];
         match e {
-            ast::Expr::BitStrLit { base, digits, .. } => Some((*base, digits)),
-            ast::Expr::StrLit { text, .. } => Some(('b', text)),
+            ast::Expr::StrLit { text, span } => {
+                Some(self.logic_string_words(text, self.literal_element(*span)))
+            }
+            ast::Expr::BitStrLit { base, digits, .. } => {
+                // `_` is a separator, not a digit: it contributes no bits and
+                // must not shift the ones after it.
+                let digits = crate::syntax::radix_digits(digits);
+                let bits = crate::syntax::bits_per_digit(*base) as usize;
+                let mut value = words(digits.clone().count() * bits);
+                for (index, ch) in digits.rev().enumerate() {
+                    let digit = ch.to_digit(crate::syntax::radix_of(*base)).unwrap_or(0);
+                    for bit in 0..bits {
+                        let pos = index * bits + bit;
+                        value[pos / 64] |= u64::from(digit >> bit & 1) << (pos % 64);
+                    }
+                }
+                Some((value, None))
+            }
             _ => None,
         }
     }
@@ -204,57 +261,72 @@ impl<'a> Lowering<'a> {
     /// companion, wherever it is read: an `if` branch (`if oe { d } else {
     /// "ZZZZ" }`) lost them, and a disabled tristate driver read `0000`.
     pub(super) fn literal_with_metavalues(&self, e: &ast::Expr, value: Expr) -> Expr {
-        let Some((base, digits)) = Self::bit_string_parts(e) else {
+        let Some(explicit) = self.bit_string_meta(e) else {
             return value;
         };
-        let (_, discriminants) = self.decode_bit_string_words(base, digits);
-        self.with_metavalues(value, &discriminants, ast::expr_span(e))
+        self.with_metavalues(&value, explicit, ast::expr_span(e))
     }
 
-    /// A value carrying these element discriminants as its explicit
-    /// companion, when any is a metavalue.
+    /// `value` with a companion of its own.
     pub(super) fn with_metavalues(
         &self,
-        value: Expr,
-        discriminants: &[u64],
+        value: &Expr,
+        explicit: source_values::ExplicitMeta,
         span: crate::diag::Span,
     ) -> Expr {
-        if !self.has_metavalue(discriminants) {
-            return value;
-        }
         // Its own arena node, which the companion is recorded on: a bound
         // constant stays a bare constant.
         let mut arena = self.source_values.borrow_mut();
-        let id = arena.append(&value, span, None);
-        arena.set_explicit_meta(id, words_const(discriminants.to_vec()));
+        let id = arena.append(value, span, None);
+        arena.set_explicit_meta(id, explicit);
         arena.reference(id)
     }
 
     /// Whether `e` is typed as a scalar logic enum (`Logic`), whose read is
     /// its discriminant rather than one value bit.
     pub(super) fn is_logic_scalar(&self, e: &ast::Expr) -> bool {
-        let logic = |name: &str| self.logic_encoding(name).is_some();
+        self.logic_scalar(e).is_some()
+    }
+
+    /// The logic enum `e` is a scalar of, if it is one.
+    pub(super) fn logic_scalar(&self, e: &ast::Expr) -> Option<DefId> {
+        let logic = |owner: &DefId| self.encoded_enum_owners.contains(owner);
         // Hardware bodies carry no checked types: a signal says it itself.
         if let Some(id) = expr_path(e).and_then(|path| self.locals.get(&path)) {
             let signal = &self.out.signals[id.0 as usize];
             if !self.out.meta_of.contains_key(&id.0)
                 && !self.out.array_element_enums.contains_key(&id.0)
-                && signal.enum_type.as_deref().is_some_and(logic)
             {
-                return true;
+                let element = (signal.enum_type.is_some())
+                    .then(|| self.signal_enum(*id))
+                    .flatten()
+                    .filter(logic);
+                if element.is_some() {
+                    return element;
+                }
             }
         }
-        matches!(
-            self.expr_types.get(&ast::expr_span(e)),
-            Some(crate::types::Ty::Named(definition, ..))
-                if self.encoded_enum_owners.contains(definition)
-        )
+        match self.expr_types.get(&ast::expr_span(e)) {
+            Some(crate::types::Ty::Named(definition, ..)) => Some(*definition).filter(logic),
+            _ => None,
+        }
     }
 
-    /// A logic discriminant's value-plane bit: the encoding's for it (`'X'`
-    /// reads 0, as a literal's does), not its low bit.
-    pub(super) fn logic_value_bit(&self, discriminant: &Expr, span: crate::diag::Span) -> Expr {
-        let Some(encoding) = self.default_logic_encoding() else {
+    /// The encoding of the logic enum `element`.
+    pub(super) fn enum_encoding(&self, element: DefId) -> Option<&LogicEncoding> {
+        self.logic_encoding(&self.free_fns.enum_id_key(element)?)
+    }
+
+    /// A discriminant of the logic enum `element`'s value-plane bit: the
+    /// encoding's for it (`'X'` reads 0, as a literal's does), not its low
+    /// bit.
+    pub(super) fn logic_value_bit(
+        &self,
+        element: DefId,
+        discriminant: &Expr,
+        span: crate::diag::Span,
+    ) -> Expr {
+        let Some(encoding) = self.enum_encoding(element) else {
             return discriminant.clone();
         };
         let mut ones = encoding
@@ -280,35 +352,16 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    pub(super) fn bit_string_meta(&self, e: &ast::Expr) -> Option<Expr> {
-        let (base, digits) = Self::bit_string_parts(e)?;
-        let (_, discs) = self.decode_bit_string_words(base, digits);
-        self.has_metavalue(&discs).then(|| words_const(discs))
+    /// The companion of a bit string that spells a metavalue.
+    pub(super) fn bit_string_meta(&self, e: &ast::Expr) -> Option<source_values::ExplicitMeta> {
+        let codes = self.bit_string_words(e)?.1?;
+        Some(source_values::ExplicitMeta::of(&codes))
     }
 
     /// The std-derived encoding for a logic type, which owns the value table
     /// rather than the backend.
     pub(super) fn logic_encoding(&self, ty: &str) -> Option<&LogicEncoding> {
         self.out.logic_encodings.get(ty)
-    }
-
-    /// Whether any discriminant in the set is a metavalue, so a companion plane
-    /// is needed.
-    pub(super) fn has_metavalue(&self, discs: &[u64]) -> bool {
-        let Some(encoding) = self.default_logic_encoding() else {
-            return false;
-        };
-        (0..discs.len() * 16).any(|element| {
-            let disc = (discs[element / 16] >> (4 * (element % 16))) & 0xF;
-            !encoding.binary.contains(&disc)
-        })
-    }
-
-    /// The discriminant of `'X'`, from std's encoding rather than a constant.
-    pub(super) fn x_disc(&self) -> u64 {
-        self.default_logic_encoding()
-            .and_then(LogicEncoding::canonical_unknown)
-            .unwrap_or(0)
     }
 
     /// Rewrite every `Expr::Logic(c)` left in the design — those a typed context
@@ -789,9 +842,6 @@ impl<'a> Lowering<'a> {
     /// already carries for a foreign call: argument representations do not
     /// determine a declared return type. An inlined siox call is no different.
     pub(super) fn declares_kernel_integer(&self, e: &ast::Expr) -> bool {
-        if self.written_is_kernel(self.block_local_type(e).as_ref(), "integer") {
-            return true;
-        }
         // A parameter of the function being inlined, declared `integer`. The
         // value bound to it may read a `signed<N>` signal (`abs(sext(x))`),
         // and that must not decide the body's signedness either.
@@ -921,7 +971,12 @@ impl<'a> Lowering<'a> {
         rhs: &ast::Expr,
         env: &HashMap<String, Val>,
     ) -> Option<Val> {
-        let family = self.operand_type(rhs)?;
+        let checked = || match op {
+            "-" | "not" => None,
+            // A custom operator in an operator's body, as `inline_op`'s.
+            _ => self.checked_family(rhs),
+        };
+        let family = self.operand_type(rhs).or_else(checked)?;
         let function = self.source_unary_operator(op, family)?;
         self.inline_source_operator(
             function,

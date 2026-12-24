@@ -73,10 +73,18 @@ pub struct FunctionIndex<'a> {
     /// Functions of an `extern "intrinsic"` block (`core::intrinsics`): the
     /// compiler emits them natively instead of calling a foreign symbol.
     intrinsics: std::collections::HashSet<DefId>,
+    /// The modules declaring each struct, enum and view name, built on first
+    /// use: a nominal key looked for namesakes by scanning every definition,
+    /// std's included, on each call.
+    /// Owned, so the index stays covariant in its borrow.
+    namesakes: std::sync::OnceLock<HashMap<String, Vec<Option<String>>>>,
+    /// Each enum's stored code by its source number (`ir::storage`), once
+    /// lowering has chosen them. The evaluator keeps reading the numbers.
+    enum_codes: std::cell::OnceCell<HashMap<DefId, std::collections::BTreeMap<u64, u64>>>,
     /// Folded constant words by resolved owner and member projection (`""`,
-    /// `.a`, `[3]`). Lowering scopes an implementation's constants to the
-    /// instance being lowered; every width environment reads them by
-    /// identity, never by a declaration's name.
+    /// `.a`, `[3]`), an enum's as its source number. Lowering scopes an
+    /// implementation's constants to the instance being lowered; every width
+    /// environment reads them by identity, never by a declaration's name.
     pub(in crate::ir) constant_words: HashMap<ConstMember, i64>,
 }
 
@@ -102,6 +110,8 @@ impl<'a> FunctionIndex<'a> {
             blanket_array_operators: HashMap::new(),
             conversions: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
+            namesakes: std::sync::OnceLock::new(),
+            enum_codes: std::cell::OnceCell::new(),
             constant_words: HashMap::new(),
         }
     }
@@ -261,18 +271,49 @@ impl<'a> FunctionIndex<'a> {
         self.enum_values = Some(values);
     }
 
-    /// Declaration order and discriminants belong to the shared phase facts.
+    /// Store each enum's variants as these codes, by their source numbers.
+    pub(crate) fn set_enum_codes(
+        &self,
+        codes: HashMap<DefId, std::collections::BTreeMap<u64, u64>>,
+    ) {
+        let stored = self.enum_codes.set(codes);
+        debug_assert!(stored.is_ok(), "an enum's codes are assigned once");
+    }
+
+    /// The code the variant numbered `number` is stored as: the number itself
+    /// before [`Self::set_enum_codes`], and for an enum it left out.
+    pub(crate) fn enum_code(&self, owner: DefId, number: u64) -> Option<u64> {
+        match self.enum_codes.get().and_then(|codes| codes.get(&owner)) {
+            Some(codes) => codes.get(&number).copied(),
+            None => Some(number),
+        }
+    }
+
+    /// The source number of the variant stored as `code`; a code no variant
+    /// has is given back as it is.
+    pub(crate) fn enum_number(&self, owner: DefId, code: u64) -> u64 {
+        self.enum_codes
+            .get()
+            .and_then(|codes| codes.get(&owner))
+            .and_then(|codes| codes.iter().find(|(_, stored)| **stored == code))
+            .map_or(code, |(number, _)| *number)
+    }
+
+    /// The first variant's source number. Declaration order and discriminants
+    /// belong to the shared phase facts.
     pub(crate) fn first_enum_value(&self, owner: DefId) -> Option<u64> {
         let values = self.enum_values.as_deref()?;
         let first = values.members(owner)?.first()?.0;
         values.value(owner, first)
     }
 
-    /// Borrow computed source members without duplicating their phase facts.
+    /// Borrow computed source members, with their source numbers, without
+    /// duplicating their phase facts.
     pub(crate) fn enum_members(&self, owner: DefId) -> Option<&[(DefId, Option<i128>)]> {
         self.enum_values.as_deref()?.members(owner)
     }
 
+    /// The source number of a variant, whose code is [`Self::enum_code`]'s.
     pub(crate) fn enum_value(&self, owner: DefId, variant: DefId) -> Option<u64> {
         self.enum_values.as_deref()?.value(owner, variant)
     }
@@ -605,6 +646,17 @@ impl<'a> FunctionIndex<'a> {
         }
     }
 
+    /// The impl of `symbol` for `owner` that its logic table is folded from
+    /// (`LogicEncoding::binary_ops`, `unary_ops`): the first declared.
+    pub(crate) fn tabled_operator(
+        &self,
+        symbol: &str,
+        owner: ImplOwner,
+    ) -> Option<&'a ast::FnDecl> {
+        let candidates = self.operators.get(symbol, owner)?;
+        candidates.first().map(|(function, ..)| *function)
+    }
+
     /// The operand a kernel builtin (`integer`) is.
     pub(crate) fn kernel_input(&self, name: &str) -> Option<OperatorInput> {
         self.resolved.builtin(name).map(OperatorInput::Type)
@@ -624,7 +676,6 @@ impl<'a> FunctionIndex<'a> {
             implementation: selected.2,
         })
     }
-
     /// Select the receiver-only `apply(self)` implementation of a unary
     /// operator. Input/output trait parameters describe its contract but do
     /// not add a runtime argument.
@@ -1250,7 +1301,7 @@ impl<'a> FunctionIndex<'a> {
         owners.next().is_none().then_some(owner)
     }
 
-    /// Query original enum representation without a second name-keyed width table.
+    /// The bits an enum is stored in, by its count of variants.
     pub(crate) fn enum_width(&self, owner: DefId) -> Option<u32> {
         self.enum_values.as_deref()?.width(owner)
     }
@@ -1283,22 +1334,17 @@ impl<'a> FunctionIndex<'a> {
     /// same qualification as a collision within one: a struct `a::Foo`
     /// and a view `v::Foo` must not both be keyed `Foo`.
     fn layout_nominal_key(&self, id: DefId) -> Option<String> {
-        use crate::resolve::DefKind;
         let definition = self.resolved.def(id)?;
-        let is_std = definition
-            .module
-            .as_deref()
-            .is_some_and(crate::resolve::is_library_module);
-        let collides = self.resolved.defs().iter().any(|other| {
-            matches!(other.kind, DefKind::Struct | DefKind::Enum | DefKind::View)
-                && other.name == definition.name
-                && other.module != definition.module
-                && (!is_std
-                    || other
-                        .module
-                        .as_deref()
-                        .is_some_and(crate::resolve::is_library_module))
-        });
+        let library = |module: &Option<String>| {
+            module
+                .as_deref()
+                .is_some_and(crate::resolve::is_library_module)
+        };
+        let is_std = library(&definition.module);
+        let collides = self
+            .namesake_modules(&definition.name)
+            .iter()
+            .any(|module| *module != definition.module && (!is_std || library(module)));
         if collides {
             self.resolved.qualified_name(id)
         } else {
@@ -1306,16 +1352,35 @@ impl<'a> FunctionIndex<'a> {
         }
     }
 
+    /// The modules that declare a struct, enum or view called `name`.
+    fn namesake_modules(&self, name: &str) -> &[Option<String>] {
+        use crate::resolve::DefKind;
+        let index = self.namesakes.get_or_init(|| {
+            let mut index: HashMap<String, Vec<Option<String>>> = HashMap::new();
+            for definition in self.resolved.defs() {
+                if matches!(
+                    definition.kind,
+                    DefKind::Struct | DefKind::Enum | DefKind::View
+                ) {
+                    index
+                        .entry(definition.name.clone())
+                        .or_default()
+                        .push(definition.module.clone());
+                }
+            }
+            index
+        });
+        index.get(name).map_or(&[], Vec::as_slice)
+    }
+
     /// View counterpart of [`Self::struct_id_key`]. The common case remains
     /// readable; equal leaves in separate modules qualify both identities.
     fn view_id_key(&self, id: DefId) -> Option<String> {
-        use crate::resolve::DefKind;
         let definition = self.resolved.def(id)?;
-        let collides = self.resolved.defs().iter().any(|other| {
-            matches!(other.kind, DefKind::Struct | DefKind::Enum | DefKind::View)
-                && other.name == definition.name
-                && other.module != definition.module
-        });
+        let collides = self
+            .namesake_modules(&definition.name)
+            .iter()
+            .any(|module| *module != definition.module);
         if collides {
             self.resolved.qualified_name(id)
         } else {

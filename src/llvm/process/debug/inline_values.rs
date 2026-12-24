@@ -832,6 +832,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
             // leave the other register bits undefined for GDB's enum reader.
             if width < 8
                 && layout_width(layout) == Some(width)
+                && !is_aggregate(layout)
                 && matches!(
                     layout.kind,
                     LayoutKind::Scalar { .. } | LayoutKind::Packed { .. }
@@ -846,10 +847,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
             // odd-sized basic leaves and partial layouts remain separate work.
             // The native backend targets this host, not a cross-target triple.
             if cfg!(all(target_arch = "x86_64", not(target_os = "windows")))
-                && matches!(
-                    layout.kind,
-                    LayoutKind::Struct { .. } | LayoutKind::Array { .. }
-                )
+                && is_aggregate(layout)
                 && layout_width(layout) == Some(width)
             {
                 if let Some(inspection) = inspection_bits(layout).filter(|bits| {
@@ -883,7 +881,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
                                 .ok()?
                                 .into()
                         };
-                        return Some(if inspection == u64::from(width) {
+                        return Some(if !needs_mirror(layout) {
                             SourceReturn::Direct(native)
                         } else {
                             SourceReturn::Register {
@@ -907,6 +905,9 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
 /// Odd-sized basic integers remain an unsupported debugger ABI, not a guessed
 /// alignment. A struct/array inherits its members' maximum/element alignment.
 fn return_alignment(layout: &SourceLayout) -> Option<u64> {
+    if let Some((_, element)) = shared_elements(layout) {
+        return return_alignment(&element);
+    }
     match &layout.kind {
         LayoutKind::Struct { fields, .. } => fields.iter().try_fold(1, |alignment, field| {
             Some(alignment.max(return_alignment(&field.layout)?))
@@ -946,6 +947,12 @@ fn return_fields<'ctx>(
     layout: &SourceLayout,
     fields: &mut Vec<BasicTypeEnum<'ctx>>,
 ) -> Option<()> {
+    if let Some((elements, element)) = shared_elements(layout) {
+        for _ in 0..elements.count() {
+            return_fields(context, &element, fields)?;
+        }
+        return Some(());
+    }
     match &layout.kind {
         LayoutKind::Struct {
             fields: members, ..
@@ -1017,6 +1024,16 @@ fn register_bits<'ctx>(
         offsets: &mut (u32, u32),
         result: &mut IntValue<'ctx>,
     ) -> Option<()> {
+        if let Some((elements, element)) = shared_elements(layout) {
+            let start = offsets.0;
+            for position in elements.positions() {
+                let (_, low) = ElementSpan::one(position, elements.field).bits();
+                offsets.0 = start.checked_add(low)?;
+                fields(builder, value, &element, normalize, offsets, result)?;
+            }
+            offsets.0 = start.checked_add(elements.width())?;
+            return Some(());
+        }
         match &layout.kind {
             LayoutKind::Struct {
                 fields: members, ..
@@ -1292,12 +1309,25 @@ pub(in crate::llvm::process) struct ValueArguments<'ctx> {
 }
 
 impl ValueArguments<'_> {
-    fn new(source: &ProcessValueInline) -> Self {
+    /// Whether `id` is an argument of this body, passed in by its caller.
+    pub(in crate::llvm::process) fn contains(&self, id: ProcessValueId) -> bool {
+        self.ids.contains(&id)
+    }
+
+    /// A struct literal's fields are arguments as the literal is: the body
+    /// reads `wrapped.word` as the field's own value.
+    fn new(design: &Design, source: &ProcessValueInline) -> Self {
         Self {
             ids: source
                 .parameters
                 .iter()
-                .flat_map(|parameter| parameter.values())
+                .flat_map(|parameter| {
+                    let fields = literal_fields(design, parameter).unwrap_or_default();
+                    parameter
+                        .values()
+                        .chain(fields.into_iter().filter_map(|(_, id)| id))
+                        .collect::<Vec<_>>()
+                })
                 .collect(),
             values: Vec::new(),
             literals: Vec::new(),
@@ -1460,6 +1490,26 @@ impl Drop for ValueLocationGuard<'_, '_> {
     }
 }
 
+/// Whether a source frame of `id` read in `layout` runs on its number rather
+/// than its plane: beside a companion the two differ, and the frame's
+/// bindings and return show numbers. A body with effects runs once, as ever.
+pub(in crate::llvm::process) fn frames_numbers(
+    design: &Design,
+    cache: &ProcessValueCache<'_, '_>,
+    id: ProcessValueId,
+    layout: &SourceLayout,
+) -> bool {
+    let Some(debug) = cache.debug else {
+        return false;
+    };
+    let meta_free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
+    let effects = debug.value_effects.get(id.0 as usize).copied();
+    !cache.plain_planes
+        && !meta_free
+        && effects == Some(false)
+        && packed_logic_layout(design, layout).is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::llvm::process) fn inline_value<'ctx>(
     module: &Module<'ctx>,
@@ -1576,7 +1626,8 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
         body_cache.hardware_calls = cache.hardware_calls;
-        body_cache.debug_arguments = Some(ValueArguments::new(source));
+        body_cache.plain_planes = cache.plain_planes;
+        body_cache.debug_arguments = Some(ValueArguments::new(design, source));
         let returned = inline_body(
             module,
             &body_builder,
@@ -1735,7 +1786,7 @@ pub(in crate::llvm::process) fn literal_value<'ctx>(
         let mut body_cache = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
-        body_cache.debug_arguments = Some(ValueArguments::new(source));
+        body_cache.debug_arguments = Some(ValueArguments::new(design, source));
         let mut emitted = false;
         inline_body(
             module,
@@ -2155,11 +2206,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             let Some(bits) = inspection_bits(layout) else {
                 return false;
             };
-            let aggregate = matches!(
-                layout.kind,
-                LayoutKind::Struct { .. } | LayoutKind::Array { .. }
-            );
-            if aggregate {
+            if is_aggregate(layout) {
                 bits <= 128 && return_alignment(layout).is_none()
             } else {
                 bits > 64 || wide_native || return_alignment(layout).is_none()
@@ -2350,7 +2397,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             .or_else(|| debug.value_debug_layout(design, binding.value?));
         let logic_view = root
             .as_ref()
-            .filter(|layout| layout_has_packed_metadata(design, layout))
+            .filter(|layout| logic::shows_logic(design, layout))
             .and_then(|layout| logic::inspection_layout(design, layout));
         let mut variables = vec![(variable, false)];
         if let Some(ty) = logic_view
@@ -2371,12 +2418,14 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
                 true,
             ));
         }
+        let literal_fields = literal_fields(design, binding);
         for (variable, logic) in variables {
-            let pieces = if let Some(id) = binding.value {
+            let pieces = if let (Some(id), None) = (binding.value, &literal_fields) {
                 vec![(id, binding.layout.as_ref(), None)]
             } else {
-                binding
-                    .fields
+                literal_fields
+                    .as_ref()
+                    .unwrap_or(&binding.fields)
                     .iter()
                     .filter_map(|(path, id)| {
                         let root = binding.layout.as_ref()?;
@@ -2535,8 +2584,16 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
     });
     // Constants need no execution. Other bindings become available only when
     // their ordinary SSA value is actually emitted (never inspect by reevaluation).
+    // Captured with the reference setup, ahead of the first source line a
+    // function-name breakpoint stops at.
+    builder.set_current_debug_location(inline_caller.unwrap_or(entry_location));
     for binding in source.parameters.iter().chain(&source.locals) {
-        for id in binding.values() {
+        let literal = literal_fields(design, binding);
+        let ids: Vec<_> = match &literal {
+            Some(fields) => fields.iter().filter_map(|(_, id)| *id).collect(),
+            None => binding.values().collect(),
+        };
+        for id in ids {
             let width = design.process_ir.values[id.0 as usize]
                 .bit_width
                 .unwrap_or(64);
@@ -2555,6 +2612,45 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             {
                 capture_value(builder, design, cache, id, value);
             }
+        }
+    }
+    // A signal, or a group of them, bound to a parameter is a place: its
+    // current value is there to read at entry, as a local's is, where the
+    // body reads parts of it alone (`value.count`) or none.
+    for binding in &source.parameters {
+        for id in binding.values() {
+            let signal = matches!(
+                design.process_ir.values[id.0 as usize].kind,
+                ProcessValueKind::Signal {
+                    state: ProcessSignalState::Current,
+                    ..
+                }
+            );
+            if !signal || cache.parameters.contains_key(&id) {
+                continue;
+            }
+            let Some(width) = design.process_ir.values[id.0 as usize].bit_width else {
+                continue;
+            };
+            // Read, and so captured, with the reference setup.
+            let source_location =
+                (cache.source_location).replace(inline_caller.unwrap_or(entry_location));
+            let read = process_value_at(
+                debug.context,
+                module,
+                builder,
+                design,
+                id,
+                width,
+                false,
+                Some(debug.context.bool_type().const_zero()),
+                &HashMap::new(),
+                cache,
+            );
+            if let Some(value) = read {
+                capture_value(builder, design, cache, id, value);
+            }
+            cache.source_location = source_location;
         }
     }
     let argument_entry = builder.get_insert_block()?;
@@ -2582,7 +2678,7 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
             reference("debug.return.reference"),
             result_layout
                 .as_ref()
-                .filter(|layout| layout_has_packed_metadata(design, layout))
+                .filter(|layout| logic::shows_logic(design, layout))
                 .map(|_| reference("debug.return.logic.reference")),
         )
     });
@@ -2620,16 +2716,22 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
         argument_builder.set_current_debug_location(entry_location);
         // The first consumer can be narrower than the source declaration.
         // Prefer the widest already-requested format, never add one for DWARF.
+        // A value in its layout is a plane beside its companion.
         let mut values = arguments
             .values
             .iter()
-            .map(|((id, ..), value)| (*id, *value))
+            .map(|((id, _, _, layout), value)| (*id, layout.is_some(), *value))
             .collect::<Vec<_>>();
-        values
-            .sort_by_key(|(id, value)| (id.0, std::cmp::Reverse(value.get_type().get_bit_width())));
-        values.dedup_by_key(|(id, _)| *id);
-        for (id, value) in values {
-            capture_binding(&argument_builder, design, cache, id, value, true);
+        values.sort_by_key(|(id, plane, value)| {
+            (
+                id.0,
+                *plane,
+                std::cmp::Reverse(value.get_type().get_bit_width()),
+            )
+        });
+        values.dedup_by_key(|(id, plane, _)| (*id, *plane));
+        for (id, plane, value) in values {
+            capture_binding(&argument_builder, design, cache, id, value, true, plane);
         }
     }
     let result_span = source.result_span;
@@ -2771,7 +2873,7 @@ fn capture_result<'ctx>(
                                 .unwrap()
                                 .bindings
                                 .push(binding);
-                            capture_binding(builder, design, cache, id, value, false);
+                            capture_binding(builder, design, cache, id, value, false, false);
                             cache.value_frames.last_mut().unwrap().bindings.pop();
                         }
                     }
@@ -2868,6 +2970,16 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
         .iter()
         .find_map(|(id, spans)| (*id == selection).then_some(*spans))
         .unwrap_or_else(|| arms.map(|id| design.process_ir.values[id.0 as usize].span));
+    // An arm the other one always computes (`p1 = if b { p0 * 4.0 } else
+    // { p0 }`) runs whichever is taken: emitted once here, both arms read it.
+    // Built inside each arm instead, a chain of such selects doubled at every
+    // link: 2047 joins for `pow2`'s eleven. Only for a scalar: an aggregate's
+    // `emit` builds a whole arm, whatever value it is asked for.
+    for (arm, id) in arms.into_iter().enumerate() {
+        if layout.is_none() && always_computes(design, arms[1 - arm], id) {
+            emit(builder, arm, id, cache)?;
+        }
+    }
     let function = builder.get_insert_block()?.get_parent()?;
     let then_block = debug
         .context
@@ -2915,6 +3027,28 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
     Some(result.as_basic_value().into_int_value())
 }
 
+/// Whether evaluating `from` always evaluates `target`: reached through
+/// operators only, never through a select's arms, which run one at a time.
+fn always_computes(design: &Design, from: ProcessValueId, target: ProcessValueId) -> bool {
+    let values = &design.process_ir.values;
+    let mut pending = vec![from];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if id == target {
+            return true;
+        }
+        if !visited.insert(id) || visited.len() > 256 {
+            continue;
+        }
+        if let Some(kind @ (ProcessValueKind::Binary { .. } | ProcessValueKind::Unary { .. })) =
+            values.get(id.0 as usize).map(|value| &value.kind)
+        {
+            crate::ir::for_each_process_value_dependency(kind, |id| pending.push(id));
+        }
+    }
+    false
+}
+
 fn value_location<'ctx>(
     cache: &ProcessValueCache<'ctx, '_>,
     span: Span,
@@ -2945,7 +3079,19 @@ pub(in crate::llvm::process) fn capture_value<'ctx>(
     id: ProcessValueId,
     value: IntValue<'ctx>,
 ) {
-    capture_binding(builder, design, cache, id, value, false);
+    capture_binding(builder, design, cache, id, value, false, false);
+}
+
+/// [`capture_value`] of `id` in its layout: of a vector with its codes
+/// grouped, the plane beside the companion, which need not be its number.
+pub(in crate::llvm::process) fn capture_plane<'ctx>(
+    builder: &Builder<'ctx>,
+    design: &Design,
+    cache: &ProcessValueCache<'ctx, '_>,
+    id: ProcessValueId,
+    value: IntValue<'ctx>,
+) {
+    capture_binding(builder, design, cache, id, value, false, true);
 }
 
 /// Only observe planes the ordinary emitter already produced. In particular,
@@ -2969,6 +3115,9 @@ pub(in crate::llvm::process) fn capture_metadata<'ctx>(
     let Some(width) = layout.packed_width() else {
         return;
     };
+    if let Some(plane) = emitted_plane(cache, id, width) {
+        return capture_binding(builder, design, cache, id, plane, false, true);
+    }
     let value = cache
         .parameters
         .get(&id)
@@ -3007,8 +3156,59 @@ pub(in crate::llvm::process) fn capture_metadata<'ctx>(
                 })
         });
     if let Some(value) = value {
-        capture_binding(builder, design, cache, id, value, false);
+        capture_binding(builder, design, cache, id, value, false, false);
     }
+}
+
+/// The plane `id` has in a layout `width` elements wide, where it was
+/// emitted or passed in.
+fn emitted_plane<'ctx>(
+    cache: &ProcessValueCache<'ctx, '_>,
+    id: ProcessValueId,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let emitted = cache.emitted.iter().find_map(|((of, active, at), plane)| {
+        (*of == id && active.is_none() && *at == Some(width)).then_some(*plane)
+    });
+    emitted.or_else(|| {
+        let arguments = &cache.debug_arguments.as_ref()?.values;
+        arguments.iter().find_map(|((of, at, _, layout), plane)| {
+            (*of == id && *at == width && layout.is_some()).then_some(*plane)
+        })
+    })
+}
+
+/// A binding to a struct literal, by its fields: each shows once it is
+/// computed. Code can read the fields without building the literal whole
+/// (`wrapped.word`, or `Pair { .left = pair.left, .. }` from `pair`).
+fn literal_fields(
+    design: &Design,
+    binding: &siox::ir::ProcessValueBinding,
+) -> Option<Vec<(String, Option<ProcessValueId>)>> {
+    if !binding.fields.is_empty()
+        || !matches!(
+            binding.layout.as_ref().map(|layout| &layout.kind),
+            Some(LayoutKind::Struct { .. })
+        )
+    {
+        return None;
+    }
+    let ProcessValueKind::Construct {
+        fields,
+        spread: None,
+        ..
+    } = &design
+        .process_ir
+        .values
+        .get(binding.value?.0 as usize)?
+        .kind
+    else {
+        return None;
+    };
+    fields
+        .iter()
+        .map(|field| Some((field.name.clone()?, field.value)))
+        .collect()
 }
 
 /// Recover literal bits without host-integer truncation or executing a value.
@@ -3030,6 +3230,8 @@ fn constant_integer<'ctx>(
     }
 }
 
+/// Show `value` in the bindings of `id`. A `plane` is of `id` in its layout,
+/// which beside a companion is not the number a numeric view shows.
 fn capture_binding<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
@@ -3037,6 +3239,7 @@ fn capture_binding<'ctx>(
     id: ProcessValueId,
     value: IntValue<'ctx>,
     at_entry: bool,
+    plane: bool,
 ) {
     let Some(debug) = cache.debug else { return };
     let mut local_captured = false;
@@ -3071,16 +3274,11 @@ fn capture_binding<'ctx>(
                 };
                 value = constant;
             }
-            let metadata = if let ValueInspection::Logic(layout) = &binding.inspection {
+            let meta_free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
+            let companion = |layout: &SourceLayout| {
                 // Body-local plane values do not dominate the entry insertion
-                // point. A proven binary value needs no such plane.
-                let meta_free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
-                if at_entry && !meta_free {
-                    continue;
-                }
-                let metadata = if at_entry {
-                    None
-                } else {
+                // point.
+                (!at_entry).then(|| {
                     cache
                         .metadata
                         .iter()
@@ -3088,14 +3286,44 @@ fn capture_binding<'ctx>(
                             (*value_id == id && active.is_none() && source.kind == layout.kind)
                                 .then_some(*value)
                         })
-                };
+                })?
+            };
+            let metadata = if let ValueInspection::Logic(layout) = &binding.inspection {
+                // A proven binary value needs no such plane, nor does an
+                // array of vectors, which keeps its codes in its fields.
+                let meta_free = meta_free || !layout_has_packed_metadata(design, layout);
+                if at_entry && !meta_free {
+                    continue;
+                }
+                let metadata = companion(layout);
                 if metadata.is_none() && !meta_free {
                     continue;
+                }
+                // Beside a companion only the plane in the layout has the
+                // lowest bit of every code.
+                if let (Some(_), Some(width), false) = (metadata, width, plane) {
+                    let Some(plane) = emitted_plane(cache, id, width) else {
+                        continue;
+                    };
+                    value = plane;
                 }
                 metadata
             } else {
                 None
             };
+            // A number counts each element as its value bit, which beside a
+            // companion its bit of the plane need not be. Without the
+            // companion the plane is all there is, as for a clean value.
+            if let (ValueInspection::Packed(layout), true, false) =
+                (&binding.inspection, plane, meta_free)
+            {
+                let number =
+                    packed_logic_layout(design, layout).and_then(|(elements, encoding)| {
+                        let plane = fit(builder, value, elements)?;
+                        number_bits(debug.context, builder, plane, companion(layout)?, encoding)
+                    });
+                value = number.unwrap_or(value);
+            }
             let capture = (value, metadata, builder.get_insert_block().unwrap());
             if binding.captured.get() == Some(capture) {
                 continue;
@@ -3147,8 +3375,6 @@ fn capture_binding<'ctx>(
                         value,
                         metadata,
                         layout,
-                        &mut 0,
-                        &mut 0,
                     );
                 }
             }

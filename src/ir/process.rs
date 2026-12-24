@@ -344,6 +344,10 @@ pub struct ProcessLocal {
     pub ty: Option<crate::types::Ty>,
     /// The local's source layout, when one was derived.
     pub layout: Option<SourceLayout>,
+    /// A vector of a logic enum to which only known elements are ever
+    /// written ([`super::known_locals`]): it holds no codes, so it has no
+    /// companion.
+    pub known: bool,
 }
 
 /// One basic block: a straight-line instruction run ending in exactly one
@@ -525,8 +529,8 @@ pub enum ProcessHostValueOp {
     /// is one), which are copied too.
     ArrayCopy,
     /// Read a text file of a character enum's symbols (`read<[Logic]>`) into
-    /// a runtime array of codes: the path, and the symbols in code order.
-    /// Whitespace is skipped.
+    /// a runtime array of the codes they are stored as: the path, the symbols,
+    /// and one code for each. Whitespace is skipped.
     ReadSymbols,
     /// Append one element to a runtime array (the handle, the value); the
     /// result is the array's handle, a new one when it was empty (zero).
@@ -672,6 +676,10 @@ pub enum ProcessTerminator {
         /// A non-exhaustive statement match continues through this block when
         /// no arm matches. Exhaustive matches have no fallback edge.
         fallback: Option<ProcessBlockId>,
+        /// Whether the arms name every value of the scrutinee's type with no
+        /// wildcard among them: only a value outside the type, as a
+        /// metavalue is, takes the fallback then.
+        covered: bool,
     },
     /// Iterate a range/array value. Entry chooses the first element or `exit`;
     /// a body back-edge to this block advances the iterator before choosing
@@ -2113,16 +2121,12 @@ impl ProcessIr {
                     if signals.is_empty() {
                         issues.push(format!("process value {:?} has no signal leaves", id));
                     }
-                    let mut seen = HashSet::new();
+                    // One may repeat: the clock port of every cell of an array
+                    // is the clock.
                     for signal in signals {
                         if signal.0 >= signal_count {
                             issues.push(format!(
                                 "process value {:?} references invalid signal {:?}",
-                                id, signal
-                            ));
-                        } else if !seen.insert(*signal) {
-                            issues.push(format!(
-                                "process value {:?} repeats signal {:?}",
                                 id, signal
                             ));
                         }
@@ -2176,9 +2180,19 @@ impl ProcessIr {
                         | ProcessHostValueOp::Uniform
                         | ProcessHostValueOp::FramePop => 0,
                         ProcessHostValueOp::RandomRange => 2,
+                        // The path, and where each bit of an array of
+                        // vectors or structs goes: (from, to, width).
+                        ProcessHostValueOp::ReadBinary => {
+                            1 + arguments.len().saturating_sub(1) / 3 * 3
+                        }
+                        // The path and an element's bytes; for an array of
+                        // vectors or structs, its words and where each bit
+                        // goes.
+                        ProcessHostValueOp::ReadArray if arguments.len() > 2 => {
+                            3 + (arguments.len() - 3) / 3 * 3
+                        }
                         ProcessHostValueOp::ReadUtf8
                         | ProcessHostValueOp::ReadUtf8Fixed
-                        | ProcessHostValueOp::ReadBinary
                         | ProcessHostValueOp::FileExists
                         | ProcessHostValueOp::StringLength
                         | ProcessHostValueOp::FramePush
@@ -2188,9 +2202,18 @@ impl ProcessIr {
                         | ProcessHostValueOp::StringEqualsUtf8
                         | ProcessHostValueOp::StringEquals
                         | ProcessHostValueOp::ReadArray
-                        | ProcessHostValueOp::ReadSymbols
                         | ProcessHostValueOp::ArrayPush
                         | ProcessHostValueOp::ArrayCopy => 2,
+                        // The path, the symbols, and a code for each.
+                        ProcessHostValueOp::ReadSymbols => {
+                            2 + arguments
+                                .get(1)
+                                .and_then(|symbols| self.values.get(symbols.0 as usize))
+                                .map_or(0, |symbols| match &symbols.kind {
+                                    ProcessValueKind::String(text) => text.chars().count(),
+                                    _ => 0,
+                                })
+                        }
                         ProcessHostValueOp::ArrayStore
                         | ProcessHostValueOp::ArrayFrom
                         | ProcessHostValueOp::ArraySlice => 3,
@@ -2303,6 +2326,31 @@ impl ProcessIr {
             }
         }
         issues
+    }
+
+    /// The values in use: those a process's instructions and terminators
+    /// reach, and those a shared function's body or a call reaches. What is
+    /// not among them was built and left unused, and no backend emits it.
+    pub fn reachable_values(&self) -> std::collections::HashSet<ProcessValueId> {
+        let mut pending: Vec<ProcessValueId> = (self.processes.iter())
+            .flat_map(|process| &process.blocks)
+            .flat_map(|block| {
+                (block.instructions.iter())
+                    .flat_map(process_instruction_values)
+                    .chain(process_terminator_values(&block.terminator))
+            })
+            .chain(self.functions.iter().map(|function| function.result))
+            .chain(self.calls.iter().map(|call| call.value))
+            .collect();
+        let mut reached = std::collections::HashSet::new();
+        while let Some(value) = pending.pop() {
+            if reached.insert(value) {
+                pending.extend(process_value_dependencies(
+                    &self.values[value.0 as usize].kind,
+                ));
+            }
+        }
+        reached
     }
 
     /// Render the process IR as text, for `--emit ir` and for debugging a
@@ -2745,6 +2793,111 @@ pub(crate) fn remap_process_value_bindings(
                 *value = value.and_then(&mut map);
             }
         }
+    }
+}
+
+/// Read `map(v)` in place of each value `v` that a process's instructions
+/// and terminators name.
+pub(crate) fn remap_process_values(
+    process: &mut ProcessCfg,
+    mut map: impl FnMut(ProcessValueId) -> ProcessValueId,
+) {
+    let mut remap = |value: &mut ProcessValueId| *value = map(*value);
+    for block in &mut process.blocks {
+        for instruction in &mut block.instructions {
+            match instruction {
+                ProcessInstruction::Declare { initializer, .. } => {
+                    initializer.iter_mut().for_each(&mut remap);
+                }
+                ProcessInstruction::Assign { target, value, .. } => {
+                    remap(target);
+                    remap(value);
+                }
+                ProcessInstruction::Schedule {
+                    target,
+                    value,
+                    delay,
+                    ..
+                } => [target, value, delay].into_iter().for_each(&mut remap),
+                ProcessInstruction::Runtime {
+                    arguments, format, ..
+                } => {
+                    arguments.iter_mut().for_each(&mut remap);
+                    for part in format.iter_mut().flatten() {
+                        if let ProcessFormatPart::Value { value, .. } = part {
+                            remap(value);
+                        }
+                    }
+                }
+            }
+        }
+        match &mut block.terminator {
+            ProcessTerminator::Return { value, .. } => value.iter_mut().for_each(&mut remap),
+            ProcessTerminator::Branch { condition, .. } => remap(condition),
+            ProcessTerminator::Match { scrutinee, .. } => remap(scrutinee),
+            ProcessTerminator::For { iterable, .. } => remap(iterable),
+            ProcessTerminator::Suspend { arguments, .. } => {
+                arguments.iter_mut().for_each(&mut remap)
+            }
+            ProcessTerminator::Goto(_)
+            | ProcessTerminator::Stop { .. }
+            | ProcessTerminator::Finish { .. } => {}
+        }
+    }
+}
+
+impl ProcessIr {
+    /// Take in `other`'s values, functions, calls and processes after this
+    /// arena's own, renumbered to follow them. Gives how far its value ids,
+    /// function ids and process ids moved. Neither may hold a test or a
+    /// storage yet: those are numbered when the testbench is lowered.
+    pub(crate) fn append(&mut self, other: ProcessIr) -> (u32, u32, u32) {
+        debug_assert!(other.tests.is_empty() && other.storages.is_empty());
+        let values = self.values.len() as u32;
+        let functions = self.functions.len() as u32;
+        let processes = self.processes.len() as u32;
+        let moved = |value: ProcessValueId| ProcessValueId(value.0 + values);
+        self.value_layouts.resize(values as usize, None);
+        self.value_layouts.extend(other.value_layouts);
+        for mut value in other.values {
+            remap_process_value_dependencies(&mut value.kind, moved);
+            remap_process_value_bindings(&mut value.kind, |value| Some(moved(value)));
+            match &mut value.kind {
+                ProcessValueKind::Local { process, .. } => process.0 += processes,
+                ProcessValueKind::Parameter { function, .. } => function.0 += functions,
+                _ => {}
+            }
+            self.values.push(value);
+        }
+        for mut function in other.functions {
+            function.id.0 += functions;
+            function
+                .parameters
+                .iter_mut()
+                .for_each(|value| *value = moved(*value));
+            function.result = moved(function.result);
+            self.functions.push(function);
+        }
+        for mut call in other.calls {
+            call.value = moved(call.value);
+            call.function.0 += functions;
+            call.arguments
+                .iter_mut()
+                .for_each(|value| *value = moved(*value));
+            self.calls.push(call);
+        }
+        for mut process in other.processes {
+            process.id.0 += processes;
+            remap_process_values(&mut process, moved);
+            for call in &mut process.inline_calls {
+                call.result = call.result.map(moved);
+                for parameter in &mut call.parameters {
+                    parameter.value = moved(parameter.value);
+                }
+            }
+            self.processes.push(process);
+        }
+        (values, functions, processes)
     }
 }
 

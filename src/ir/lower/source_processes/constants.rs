@@ -57,6 +57,8 @@ impl ConstantTarget for ProcessConstant<'_, '_> {
                 spread: None,
             },
             LayoutKind::Array { .. } => ProcessValueKind::Array(children),
+            // Elements that share a register are joined, the first one highest.
+            _ if is_plain_packed(layout) => ProcessValueKind::Concat(children),
             _ => return None,
         };
         self.emit(value, layout, kind)

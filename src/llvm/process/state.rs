@@ -52,14 +52,20 @@ pub(in crate::llvm) fn declare_state<'ctx>(
         global.set_initializer(&ty.const_zero());
         global.set_linkage(Linkage::Internal);
     };
+    let observed = observed_storages(design);
     for storage in &design.process_ir.storages {
+        let snapshot = observed[storage.id.0 as usize];
         if let Some(width) = storage_state_width(design, storage.id) {
             add_state(&storage_state_name(storage.id), width);
-            add_state(&storage_old_name(storage.id), width);
+            if snapshot {
+                add_state(&storage_old_name(storage.id), width);
+            }
         }
         if let Some(width) = storage_meta_width(design, storage.id) {
             add_state(&storage_meta_name(storage.id), width);
-            add_state(&storage_meta_old_name(storage.id), width);
+            if snapshot {
+                add_state(&storage_meta_old_name(storage.id), width);
+            }
         }
     }
     for process in &design.process_ir.processes {
@@ -85,7 +91,7 @@ pub(in crate::llvm) fn declare_state<'ctx>(
             add_state(&loop_active_name(process.id, block.id), 1);
             add_state(&loop_cursor_name(process.id, block.id), 64);
             add_state(&loop_end_name(process.id, block.id), 64);
-            if let Some((layout, _, _)) = array_loop_shape(design, *iterable) {
+            if let Some(ArrayLoop { layout, .. }) = array_loop_shape(design, *iterable) {
                 if let Some(width) = layout_width(layout) {
                     add_state(&loop_iterable_name(process.id, block.id), width);
                 }
@@ -244,19 +250,117 @@ pub(super) fn insert_region<'ctx>(
     builder.build_or(cleared, part, "pv.aggregate.insert").ok()
 }
 
-/// Variable-offset counterpart of [`extract_region`]. The caller derives a
-/// bounded offset from the selected layout before extracting a region.
-pub(super) fn extract_dynamic_region<'ctx>(
+/// Variable-offset counterpart of [`extract_region`], at an offset that is a
+/// multiple of `2^aligned`. The caller derives a bounded offset from the
+/// selected layout before extracting a region. Of a wide base it reads the
+/// word that holds the region, and the next only when the region can reach
+/// into it; a base only in registers keeps the shift then, which costs less
+/// than two lanes.
+pub(super) fn extract_dynamic_aligned<'ctx>(
     builder: &Builder<'ctx>,
     base: IntValue<'ctx>,
     offset: IntValue<'ctx>,
     width: u32,
+    aligned: u32,
 ) -> Option<IntValue<'ctx>> {
+    if base.get_type().get_bit_width() > NARROW_BITS && width <= super::super::ABI_WORD_BITS {
+        let straddle = can_straddle(width, aligned);
+        let loaded = base
+            .as_instruction()
+            .is_some_and(|base| base.get_opcode() == inkwell::values::InstructionOpcode::Load);
+        if !straddle || loaded {
+            let words = Words::of(builder, base)?;
+            return read_window(builder, &words, offset, width, straddle, true);
+        }
+    }
     let offset = fit(builder, offset, base.get_type().get_bit_width())?;
     let shifted = builder
         .build_right_shift(base, offset, false, "pv.dynamic.extract")
         .ok()?;
     fit(builder, shifted, width)
+}
+
+/// Element `position` of the constant `table`, `width` bits each, read from
+/// a constant array of its elements: one load whatever the table's size,
+/// where a shift through its words grew with the words it has. The array is
+/// named by what it holds, so each read of the same table shares it.
+pub(super) fn constant_table_element<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    table: IntValue<'ctx>,
+    position: IntValue<'ctx>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    use inkwell::values::BasicValue;
+    use std::hash::{Hash, Hasher};
+    let ty = table.get_type();
+    let total = ty.get_bit_width();
+    if !table.is_const()
+        || width == 0
+        || width > super::super::ABI_WORD_BITS
+        || !total.is_multiple_of(width)
+    {
+        return None;
+    }
+    let storage = context
+        .custom_width_int_type(std::num::NonZeroU32::new(width.next_power_of_two().max(8))?)
+        .ok()?;
+    let mask = u64::MAX >> (64 - width);
+    // Constant operands fold: no instruction is built.
+    let values = (0..total / width)
+        .map(|element| {
+            let shifted = builder
+                .build_right_shift(
+                    table,
+                    ty.const_int(u64::from(element * width), false),
+                    false,
+                    "",
+                )
+                .ok()?;
+            let word = builder
+                .build_int_truncate_or_bit_cast(shifted, context.i64_type(), "")
+                .ok()?;
+            Some(word.get_zero_extended_constant()? & mask)
+        })
+        .collect::<Option<Vec<u64>>>()?;
+    let elements: Vec<IntValue<'ctx>> = (values.iter())
+        .map(|value| storage.const_int(*value, false))
+        .collect();
+    let array = storage.const_array(&elements);
+    let mut hasher = std::hash::DefaultHasher::new();
+    (width, &values).hash(&mut hasher);
+    let name = format!("sx.table.{:016x}", hasher.finish());
+    let global = match module.get_global(&name) {
+        Some(global) => global
+            .get_initializer()
+            .filter(|held| *held == array.as_basic_value_enum())
+            .map(|_| global)?,
+        None => {
+            let global = module.add_global(array.get_type(), None, &name);
+            global.set_initializer(&array);
+            global.set_constant(true);
+            global.set_linkage(Linkage::Private);
+            global.set_unnamed_addr(true);
+            global
+        }
+    };
+    let position = fit(builder, position, 64)?;
+    let pointer = unsafe {
+        builder
+            .build_in_bounds_gep(
+                array.get_type(),
+                global.as_pointer_value(),
+                &[context.i64_type().const_zero(), position],
+                "pv.table.pointer",
+            )
+            .ok()?
+    };
+    let element = builder
+        .build_load(storage, pointer, "pv.table.element")
+        .ok()?
+        .into_int_value();
+    fit(builder, element, width)
 }
 
 /// Variable-offset counterpart of [`insert_region`]. `offset` is already
@@ -268,9 +372,27 @@ pub(super) fn insert_dynamic_region<'ctx>(
     offset: IntValue<'ctx>,
     width: u32,
 ) -> Option<IntValue<'ctx>> {
+    insert_dynamic_aligned(builder, base, part, offset, width, 0)
+}
+
+/// [`insert_dynamic_region`] at an offset that is a multiple of
+/// `2^aligned`. Of a wide base it changes the word that holds the region,
+/// and the next only when the region can reach into it.
+pub(super) fn insert_dynamic_aligned<'ctx>(
+    builder: &Builder<'ctx>,
+    base: IntValue<'ctx>,
+    part: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    width: u32,
+    aligned: u32,
+) -> Option<IntValue<'ctx>> {
     let total = base.get_type().get_bit_width();
     if width == 0 || width > total || offset.get_type() != base.get_type() {
         return None;
+    }
+    if total > NARROW_BITS && width <= super::super::ABI_WORD_BITS {
+        let straddle = can_straddle(width, aligned);
+        return write_window(builder, base, part, offset, width, straddle);
     }
     let ty = base.get_type();
     let low_mask = builder
@@ -281,6 +403,23 @@ pub(super) fn insert_dynamic_region<'ctx>(
             "pv.dynamic.low_mask",
         )
         .ok()?;
+    // A part no wider than its region has no bits past it to clear.
+    let narrow = part.get_type().get_bit_width() <= width;
+    let part = fit(builder, part, total)?;
+    let part = if narrow {
+        part
+    } else {
+        builder
+            .build_and(part, low_mask, "pv.dynamic.part.masked")
+            .ok()?
+    };
+    let placed = builder
+        .build_left_shift(part, offset, "pv.dynamic.place")
+        .ok()?;
+    // Nothing of a zero base is kept.
+    if base.is_null() {
+        return Some(placed);
+    }
     let mask = builder
         .build_left_shift(low_mask, offset, "pv.dynamic.mask")
         .ok()?;
@@ -291,14 +430,341 @@ pub(super) fn insert_dynamic_region<'ctx>(
             "pv.dynamic.clear",
         )
         .ok()?;
-    let part = fit(builder, part, total)?;
-    let part = builder
-        .build_and(part, low_mask, "pv.dynamic.part.masked")
-        .ok()?;
-    let placed = builder
-        .build_left_shift(part, offset, "pv.dynamic.place")
-        .ok()?;
     builder.build_or(cleared, placed, "pv.dynamic.insert").ok()
+}
+
+/// The type of a companion of `elements`.
+pub(super) fn companion_type(
+    context: &Context,
+    elements: u32,
+) -> Option<inkwell::types::IntType<'_>> {
+    let width = std::num::NonZeroU32::new(companion_width(elements)?)?;
+    context.custom_width_int_type(width).ok()
+}
+
+/// How many elements `companion` is of.
+fn companion_elements(companion: IntValue<'_>) -> Option<u32> {
+    let (width, one) = (companion.get_type().get_bit_width(), companion_width(1)?);
+    width.is_multiple_of(one).then_some(width / one)
+}
+
+/// The companion of `elements` that are all known, in the context of another.
+fn known_beside<'ctx>(companion: IntValue<'ctx>, elements: u32) -> Option<IntValue<'ctx>> {
+    let width = std::num::NonZeroU32::new(companion_width(elements)?)?;
+    let context = companion.get_type().get_context();
+    Some(context.custom_width_int_type(width).ok()?.const_zero())
+}
+
+/// [`companion_parts`] with the parts that lie side by side in both
+/// companions joined: all of a companion is one part, whatever its layout.
+fn joined_parts(total: u32, offset: u32, width: u32) -> Vec<CompanionPart> {
+    let mut joined: Vec<CompanionPart> = Vec::new();
+    for part in companion_parts(total, offset, width) {
+        match joined.last_mut() {
+            Some(last)
+                if last.whole + last.width == part.whole
+                    && last.alone + last.width == part.alone =>
+            {
+                last.width += part.width;
+            }
+            _ => joined.push(part),
+        }
+    }
+    joined
+}
+
+/// Pieces of bits, each with the bit it starts at, side by side in one value
+/// of `ty`. They do not overlap, and what none covers is zero.
+fn gathered<'ctx>(
+    builder: &Builder<'ctx>,
+    ty: inkwell::types::IntType<'ctx>,
+    pieces: impl IntoIterator<Item = Option<(IntValue<'ctx>, u32)>>,
+) -> Option<IntValue<'ctx>> {
+    let mut gathered: Option<IntValue<'ctx>> = None;
+    for piece in pieces {
+        let (bits, at) = piece?;
+        let bits = fit(builder, bits, ty.get_bit_width())?;
+        let bits = match at {
+            0 => bits,
+            _ => (builder.build_left_shift(
+                bits,
+                ty.const_int(u64::from(at), false),
+                "pv.meta.place",
+            ))
+            .ok()?,
+        };
+        gathered = Some(match gathered {
+            Some(gathered) => builder.build_or(gathered, bits, "pv.meta.join").ok()?,
+            None => bits,
+        });
+    }
+    Some(gathered.unwrap_or_else(|| ty.const_zero()))
+}
+
+/// The companion of the `width` elements from `offset` on.
+pub(super) fn extract_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    offset: u32,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let total = companion_elements(companion)?;
+    let ty = known_beside(companion, width)?.get_type();
+    let pieces = joined_parts(total, offset, width).into_iter().map(|part| {
+        let bits = extract_region(builder, companion, part.whole, part.width)?;
+        Some((bits, part.alone))
+    });
+    gathered(builder, ty, pieces)
+}
+
+/// `companion` with `part` for its elements from `offset` on. One mask clears
+/// every place the part goes to.
+pub(super) fn insert_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    part: IntValue<'ctx>,
+    offset: u32,
+) -> Option<IntValue<'ctx>> {
+    let (total, width) = (companion_elements(companion)?, companion_elements(part)?);
+    if offset == 0 && width == total {
+        return Some(part);
+    }
+    let ty = companion.get_type();
+    let places = joined_parts(total, offset, width);
+    let pieces = places.iter().map(|place| {
+        let bits = extract_region(builder, part, place.alone, place.width)?;
+        Some((bits, place.whole))
+    });
+    let placed = gathered(builder, ty, pieces)?;
+    let mask = group_mask(GROUPS, total, offset, width);
+    let keep = ty.const_int_arbitrary_precision(&mask).const_not();
+    let cleared = builder.build_and(companion, keep, "pv.meta.clear").ok()?;
+    builder.build_or(cleared, placed, "pv.meta.insert").ok()
+}
+
+/// Where a companion as wide as `position` has a part that starts at `whole`
+/// when its elements are the first, for those from `position` on: a group
+/// has one bit of each element.
+fn companion_offset<'ctx>(
+    builder: &Builder<'ctx>,
+    position: IntValue<'ctx>,
+    part: CompanionPart,
+) -> Option<IntValue<'ctx>> {
+    if part.whole == 0 {
+        return Some(position);
+    }
+    let start = position.get_type().const_int(u64::from(part.whole), false);
+    builder
+        .build_int_add(position, start, "pv.meta.offset")
+        .ok()
+}
+
+/// Variable-position counterpart of [`extract_companion`].
+pub(super) fn extract_dynamic_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    position: IntValue<'ctx>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let total = companion_elements(companion)?;
+    // Widened before scaling: position 1 of two is one bit wide.
+    let position = fit(builder, position, companion.get_type().get_bit_width())?;
+    let ty = known_beside(companion, width)?.get_type();
+    let pieces = companion_parts(total, 0, width).map(|part| {
+        let offset = companion_offset(builder, position, part)?;
+        let bits = extract_dynamic_aligned(builder, companion, offset, part.width, 0)?;
+        Some((bits, part.alone))
+    });
+    gathered(builder, ty, pieces)
+}
+
+/// [`extract_dynamic_companion`] of the companion of `total` elements that
+/// `words` holds: only the words of the parts read are.
+pub(super) fn extract_companion_words<'ctx>(
+    builder: &Builder<'ctx>,
+    words: &Words<'ctx>,
+    total: u32,
+    position: IntValue<'ctx>,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let position = fit(builder, position, super::super::ABI_WORD_BITS)?;
+    let ty = position
+        .get_type()
+        .get_context()
+        .custom_width_int_type(std::num::NonZeroU32::new(companion_width(width)?)?)
+        .ok()?;
+    // Each part is read from the words of its own group, when one starts a
+    // word: a group is a part of the companion that LLVM loads alone.
+    let group = companion_width(total)? / GROUPS;
+    let pieces = companion_parts(total, 0, width).map(|part| {
+        let start = part.whole - part.whole % group;
+        let (words, start) = match words.narrow(start, group) {
+            Some(words) => (words, start),
+            None => (*words, 0),
+        };
+        let within = CompanionPart {
+            whole: part.whole - start,
+            ..part
+        };
+        let offset = companion_offset(builder, position, within)?;
+        let straddle = can_straddle(part.width, 0);
+        let bits = read_window(builder, &words, offset, part.width, straddle, true)?;
+        Some((bits, part.alone))
+    });
+    gathered(builder, ty, pieces)
+}
+
+/// Variable-position counterpart of [`insert_companion`].
+pub(super) fn insert_dynamic_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    part: IntValue<'ctx>,
+    position: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let (total, width) = (companion_elements(companion)?, companion_elements(part)?);
+    let position = fit(builder, position, companion.get_type().get_bit_width())?;
+    // The groups go to places apart: into a zero companion they are joined,
+    // with no place of one to clear for the next.
+    let zero = companion.is_null();
+    let mut result = companion;
+    for (at, place) in companion_parts(total, 0, width).enumerate() {
+        let offset = companion_offset(builder, position, place)?;
+        let bits = extract_region(builder, part, place.alone, place.width)?;
+        result = match (zero, at) {
+            (true, 0) | (false, _) => {
+                insert_dynamic_aligned(builder, result, bits, offset, place.width, 0)?
+            }
+            (true, _) => {
+                let placed =
+                    insert_dynamic_aligned(builder, companion, bits, offset, place.width, 0)?;
+                builder.build_or(result, placed, "pv.meta.join").ok()?
+            }
+        };
+    }
+    Some(result)
+}
+
+/// Every group of `companion` changed on its own, into one of `elements`.
+fn change_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    elements: u32,
+    mut change: impl FnMut(IntValue<'ctx>) -> Option<IntValue<'ctx>>,
+) -> Option<IntValue<'ctx>> {
+    let total = companion_elements(companion)?;
+    let ty = known_beside(companion, elements)?.get_type();
+    let into = companion_parts(elements, 0, elements);
+    let groups = companion_parts(total, 0, total)
+        .zip(into)
+        .map(|(from, into)| {
+            let group = extract_region(builder, companion, from.whole, from.width)?;
+            Some((change(group)?, into.whole))
+        });
+    gathered(builder, ty, groups)
+}
+
+/// `companion` cut to `elements`, or with known ones above its own.
+pub(super) fn resize_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    elements: u32,
+) -> Option<IntValue<'ctx>> {
+    if companion_elements(companion)? == elements {
+        return Some(companion);
+    }
+    change_companion(builder, companion, elements, |group| {
+        fit(builder, group, elements)
+    })
+}
+
+/// `companion` with its elements, `field` bits of value each, in the opposite
+/// order.
+pub(super) fn reverse_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    field: u32,
+) -> Option<IntValue<'ctx>> {
+    change_companion(
+        builder,
+        companion,
+        companion_elements(companion)?,
+        |group| reverse_elements(builder, group, field),
+    )
+}
+
+/// `companion` after its vector is shifted by `amount`: known elements come in,
+/// or the sign's in an arithmetic shift.
+pub(super) fn shift_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    operation: &ProcessBinaryOp,
+    amount: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let elements = companion_elements(companion)?;
+    change_companion(builder, companion, elements, |group| {
+        shift_elements(builder, group, operation, amount)
+    })
+}
+
+/// A value plane shifted as [`shift_companion`] shifts the companion beside it.
+pub(super) fn shift_plane<'ctx>(
+    builder: &Builder<'ctx>,
+    plane: IntValue<'ctx>,
+    operation: &ProcessBinaryOp,
+    amount: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    shift_elements(builder, plane, operation, amount)
+}
+
+/// `group`, with a bit for each element, shifted by `amount` elements.
+fn shift_elements<'ctx>(
+    builder: &Builder<'ctx>,
+    group: IntValue<'ctx>,
+    operation: &ProcessBinaryOp,
+    amount: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let ty = group.get_type();
+    let elements = ty.get_bit_width();
+    // A shift by the full width is poison in LLVM: everything is shifted out.
+    // Compared before it is cut to the group: few bits do not hold every count.
+    let wide = amount.get_type().get_bit_width().max(u32::BITS);
+    let amount = fit(builder, amount, wide)?;
+    let count = amount.get_type().const_int(u64::from(elements), false);
+    let all = builder
+        .build_int_compare(IntPredicate::UGE, amount, count, "pv.meta.shift.all")
+        .ok()?;
+    let select = |then, other| {
+        let selected = builder.build_select(all, then, other, "pv.meta.shift");
+        selected.ok().map(|value| value.into_int_value())
+    };
+    let amount = select(amount.get_type().const_zero(), amount)?;
+    let amount = fit(builder, amount, ty.get_bit_width())?;
+    let shifted = match operation {
+        ProcessBinaryOp::Shl => builder.build_left_shift(group, amount, "pv.meta.shl"),
+        _ => builder.build_right_shift(group, amount, false, "pv.meta.shr"),
+    };
+    let shifted = shifted.ok()?;
+    if *operation != ProcessBinaryOp::ArithmeticShr {
+        return select(ty.const_zero(), shifted);
+    }
+    let top = ty.get_bit_width().checked_sub(1)?;
+    let sign = fit(
+        builder,
+        extract_region(builder, group, top, 1)?,
+        ty.get_bit_width(),
+    )?;
+    let fill = builder
+        .build_int_mul(sign, ty.const_all_ones(), "pv.meta.ashr.fill")
+        .ok()?;
+    let kept = builder
+        .build_right_shift(ty.const_all_ones(), amount, false, "pv.meta.ashr.kept")
+        .ok()?;
+    let vacated = builder.build_not(kept, "pv.meta.ashr.vacated").ok()?;
+    let entered = builder
+        .build_and(fill, vacated, "pv.meta.ashr.entered")
+        .ok()?;
+    let moved = builder.build_or(shifted, entered, "pv.meta.ashr").ok()?;
+    select(fill, moved)
 }
 
 /// Build the recursive language default into the same packed frame used for
@@ -313,7 +779,38 @@ pub(super) fn layout_default_value<'ctx>(
     let ty = context
         .custom_width_int_type(std::num::NonZeroU32::new(width)?)
         .ok()?;
+    if layout.composite_element().is_some() {
+        return composite_default(context, builder, design, layout);
+    }
     match &layout.kind {
+        // Each element is a code of its enum, and starts as the default one.
+        LayoutKind::Packed {
+            field,
+            element_enum: Some(element),
+            ..
+        } if *field > 1 => {
+            let default = design.new_defaults.get(element).copied().unwrap_or(0);
+            let element = context
+                .custom_width_int_type(std::num::NonZeroU32::new(*field)?)
+                .ok()?
+                .const_int(default, false);
+            let mut value = ty.const_zero();
+            for offset in (0..width).step_by(*field as usize) {
+                value = insert_region(builder, value, element, offset, *field)?;
+            }
+            Some(value)
+        }
+        LayoutKind::Packed {
+            family,
+            element_enum: Some(element),
+            ..
+        } if !design.new_defaults.contains_key(family) => {
+            Some(if design.element_default_bit(element) {
+                ty.const_all_ones()
+            } else {
+                ty.const_zero()
+            })
+        }
         LayoutKind::Scalar { .. } | LayoutKind::Packed { .. } | LayoutKind::Opaque { .. } => {
             Some(ty.const_int(layout_default(design, Some(layout)), false))
         }
@@ -426,14 +923,147 @@ pub(super) fn signal_value<'ctx>(
                 )
                 .ok()?
         };
-        value = builder.build_or(value, placed, "pv.join").ok()?;
+        // The first word is the value so far, which is no join.
+        value = match word {
+            0 => placed,
+            _ => builder.build_or(value, placed, "pv.join").ok()?,
+        };
     }
     Some(value)
 }
 
+/// Where each signal's state lies in the state planes, for a process to read
+/// it in place rather than through the object ABI's word accessors.
+pub(in crate::llvm) struct StatePlanes {
+    /// Each signal's word and shift in the packed planes.
+    #[cfg(feature = "bitpack")]
+    slots: Vec<(u32, u32)>,
+}
+
+impl StatePlanes {
+    pub(in crate::llvm) fn new(#[allow(unused_variables)] design: &Design) -> Self {
+        Self {
+            #[cfg(feature = "bitpack")]
+            slots: super::super::emit::pack_layout(design).0,
+        }
+    }
+}
+
+/// Read `signal`'s `state` where it lies, as the integer of its own width.
+/// A slot wider than the signal holds zeros above it (every writer extends
+/// with zeros), which the load tells LLVM. Through `sx_read_word` it was a
+/// call, a round trip through `i64`, and a mask LLVM could not drop.
+fn signal_in_place<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    #[allow(unused_variables)] planes: &StatePlanes,
+    signal: SignalId,
+    state: ProcessSignalState,
+) -> Option<IntValue<'ctx>> {
+    let plane = module.get_global(match state {
+        ProcessSignalState::Current => "cur",
+        ProcessSignalState::Old => "old",
+        ProcessSignalState::Event => "event",
+    })?;
+    let bits = match state {
+        ProcessSignalState::Current | ProcessSignalState::Old => design.signal_width(signal)?,
+        ProcessSignalState::Event => 1,
+    };
+    #[cfg(not(feature = "bitpack"))]
+    {
+        let inkwell::types::AnyTypeEnum::StructType(planes) = plane.get_value_type() else {
+            return None;
+        };
+        let slot = planes.get_field_type_at_index(signal.0)?.into_int_type();
+        let pointer = builder
+            .build_struct_gep(planes, plane.as_pointer_value(), signal.0, "pv.slot")
+            .ok()?;
+        let value = builder
+            .build_load(slot, pointer, "pv.signal")
+            .ok()?
+            .into_int_value();
+        let load = value.as_instruction()?;
+        // Packed fields need not have their integer type's alignment.
+        load.set_alignment(1).ok()?;
+        if bits < slot.get_bit_width() {
+            let range = context.metadata_node(&[
+                slot.const_zero().into(),
+                slot.const_int(1 << bits, false).into(),
+            ]);
+            load.set_metadata(range, context.get_kind_id("range"))
+                .ok()?;
+        }
+        fit(builder, value, bits)
+    }
+    #[cfg(feature = "bitpack")]
+    {
+        let inkwell::types::AnyTypeEnum::ArrayType(words) = plane.get_value_type() else {
+            return None;
+        };
+        let (first, shift) = match state {
+            ProcessSignalState::Event => (signal.0 / 64, signal.0 % 64),
+            _ => *planes.slots.get(signal.0 as usize)?,
+        };
+        let i64 = context.i64_type();
+        let word = |index: u32| -> Option<IntValue<'ctx>> {
+            // SAFETY: the signal's words lie within the plane.
+            let pointer = unsafe {
+                builder.build_in_bounds_gep(
+                    words,
+                    plane.as_pointer_value(),
+                    &[i64.const_zero(), i64.const_int(u64::from(index), false)],
+                    "pv.word.ptr",
+                )
+            }
+            .ok()?;
+            Some(
+                builder
+                    .build_load(i64, pointer, "pv.word")
+                    .ok()?
+                    .into_int_value(),
+            )
+        };
+        let mut value = None;
+        for chunk in 0..bits.div_ceil(64) {
+            let part = fit(builder, word(first + chunk)?, bits.max(64))?;
+            let part = match chunk {
+                0 => part,
+                _ => builder
+                    .build_left_shift(
+                        part,
+                        part.get_type().const_int(u64::from(chunk) * 64, false),
+                        "pv.place",
+                    )
+                    .ok()?,
+            };
+            value = Some(match value {
+                Some(value) => builder.build_or(value, part, "pv.join").ok()?,
+                None => part,
+            });
+        }
+        let value = match shift {
+            0 => value?,
+            _ => builder
+                .build_right_shift(
+                    value?,
+                    i64.const_int(u64::from(shift), false),
+                    false,
+                    "pv.down",
+                )
+                .ok()?,
+        };
+        // The signal's bits alone: those above belong to its neighbours.
+        fit(builder, value, bits)
+    }
+}
+
 /// Read a signal once per state epoch, even when different canonical leaves
 /// name it. Reads contain no source checks; those stay at their expression
-/// sites and retain branch activity in the surrounding value cache.
+/// sites and retain branch activity in the surrounding value cache. Read in
+/// place, it is loaded once whatever widths it is read at; the entry of
+/// width 0 is the signal as loaded.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn cached_signal_value<'ctx>(
     context: &'ctx Context,
@@ -452,15 +1082,29 @@ pub(super) fn cached_signal_value<'ctx>(
     if let Some(value) = cache.signals.get(&key).copied() {
         return Some(value);
     }
-    let value = signal_value(context, module, builder, design, signals, state, width)?;
+    let value = match cache.planes {
+        Some(planes) => {
+            let loaded = match cache.signals.get(&(*signal, state, 0)).copied() {
+                Some(loaded) => loaded,
+                None => {
+                    let loaded =
+                        signal_in_place(context, module, builder, design, planes, *signal, state)?;
+                    cache.signals.insert((*signal, state, 0), loaded);
+                    loaded
+                }
+            };
+            fit(builder, loaded, width)?
+        }
+        None => signal_value(context, module, builder, design, signals, state, width)?,
+    };
     cache.signals.insert(key, value);
     Some(value)
 }
 
 /// Emit `true` when a comparison operand contains one of the std-declared
-/// unknown logic discriminants. Companion storage packs one discriminant nibble
-/// per value-plane bit. Weak `L`/`H` values are deliberately excluded because
-/// the `LogicEncoding` contract does not list them in `unknown`.
+/// unknown logic discriminants, which its companion tells. Weak `L`/`H` values
+/// are deliberately excluded because the `LogicEncoding` contract does not list
+/// them in `unknown`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_meta_operand_unknown<'ctx>(
     context: &'ctx Context,
@@ -494,24 +1138,7 @@ pub(super) fn process_meta_operand_unknown<'ctx>(
         index_sites,
         cache,
     )?;
-    let mut any = context.bool_type().const_zero();
-    for position in 0..elements {
-        let nibble = extract_region(builder, packed, position.checked_mul(4)?, 4)?;
-        let mut unknown = context.bool_type().const_zero();
-        for discriminant in &encoding.unknown {
-            let equal = builder
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    nibble,
-                    nibble.get_type().const_int(*discriminant, false),
-                    "pv.meta.discriminant",
-                )
-                .ok()?;
-            unknown = builder.build_or(unknown, equal, "pv.meta.member").ok()?;
-        }
-        any = builder.build_or(any, unknown, "pv.meta.any").ok()?;
-    }
-    Some(any)
+    packed_meta_unknown(context, builder, packed, elements, encoding)
 }
 
 pub(super) fn state_value<'ctx>(
@@ -651,14 +1278,35 @@ pub(super) fn stage_signal_masked<'ctx>(
     }
 }
 
-/// How many index and arithmetic latches have been emitted: an instruction
-/// that emitted one checks them before anything after it runs (#903).
-pub(super) static LATCHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+thread_local! {
+    /// How many index, arithmetic and immediate range latches this thread
+    /// has emitted.
+    static LATCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
-/// Leave the entry through `failed` when an index or arithmetic check of
-/// this activation has latched: a later write, print or loop test would run
-/// on the stand-in value, and a `while` over it never reached the scheduler
-/// that reports it (#903).
+/// How many index, arithmetic and immediate range latches have been
+/// emitted here: an instruction that emitted one checks them before
+/// anything after it runs (#903). Counted by thread, as an instruction is
+/// emitted on one: another design compiled beside this one, or another
+/// codegen unit of it, emits its own.
+pub(super) fn latches_emitted() -> u32 {
+    LATCHES.with(std::cell::Cell::get)
+}
+
+/// Count one more latch emitted ([`latches_emitted`]).
+pub(super) fn latch_emitted() {
+    LATCHES.with(|latches| latches.set(latches.get().wrapping_add(1)));
+}
+
+/// Set by a write to a ranged local or testbench storage that left the
+/// range: it takes effect at once, so its process stops after it.
+pub(super) const RANGE_STOP: &str = "range_stop";
+
+/// Leave the entry through `failed` when an index or arithmetic check has
+/// latched, or a write that takes effect at once left its range: a later
+/// write, print or loop test would run on the stand-in value, and a `while`
+/// over it never reached the scheduler that reports it (#903). A ranged
+/// signal's check waits for its commit and does not stop a process.
 pub(super) fn exit_on_latched_failure<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -667,7 +1315,7 @@ pub(super) fn exit_on_latched_failure<'ctx>(
 ) -> Option<()> {
     let i32 = context.i32_type();
     let mut any = None;
-    for name in ["index_error", "arith_error"] {
+    for name in ["index_error", "arith_error", RANGE_STOP] {
         let Some(global) = module.get_global(name) else {
             continue;
         };
@@ -712,7 +1360,7 @@ pub(super) fn latch_index_failure<'ctx>(
     if active.is_some_and(|active| active.get_zero_extended_constant() == Some(0)) {
         return Some(());
     }
-    LATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    latch_emitted();
     let invalid = builder.build_not(valid, "pv.index.invalid").ok()?;
     let invalid = match active {
         Some(active) => builder.build_and(active, invalid, "pv.index.active").ok()?,
@@ -790,7 +1438,7 @@ pub(super) fn latch_arithmetic_failure<'ctx>(
     let Some(site) = design.arithmetic_site(span) else {
         return Some(());
     };
-    LATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    latch_emitted();
     let failed = match active {
         Some(active) => builder.build_and(active, failed, "pv.arith.active").ok()?,
         None => failed,
@@ -964,9 +1612,6 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             // its check needs no activity. Keyed by activity, each loop
             // iteration that read the previous one's result (`if r == 255 {
             // r = k; }` over `v[k]`) doubled LLVM lowering: eight took 7 GB.
-            // ponytail: an index that can fail still keys by activity, so
-            // such a chain stays exponential; computing each check's activity
-            // once over the value graph would end that.
             ProcessValueKind::CheckedIndex {
                 index, left, right, ..
             } => !index_never_fails(design, *index, (*left).min(*right), (*left).max(*right)),
@@ -1040,6 +1685,54 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
         checked.push(contains);
     }
     checked
+}
+
+/// The arena nodes that hold an effect: a host or foreign call, a format or
+/// a call runs only where it is selected, so a node holding one is built per
+/// activity. A node that holds only checks is built once ([`super::checks`]).
+pub(super) fn effect_sensitive_process_values(design: &Design) -> Vec<bool> {
+    let values = &design.process_ir.values;
+    // `None` until known; operands may follow the nodes that read them.
+    let mut effects: Vec<Option<bool>> = vec![None; values.len()];
+    for root in 0..values.len() {
+        let mut pending = vec![(root, false)];
+        while let Some((index, ready)) = pending.pop() {
+            if effects[index].is_some() {
+                continue;
+            }
+            let kind = &values[index].kind;
+            let mut operands = Vec::new();
+            crate::ir::process::for_each_process_value_dependency(kind, |id| {
+                operands.push(id.0 as usize)
+            });
+            if !ready {
+                pending.push((index, true));
+                pending.extend(
+                    (operands.iter())
+                        .filter(|&&operand| operand < values.len() && effects[operand].is_none())
+                        .map(|&operand| (operand, false)),
+                );
+                continue;
+            }
+            // An operand still unknown here lies on a cycle: assume the worst.
+            let effect = matches!(
+                kind,
+                ProcessValueKind::ForeignCall { .. }
+                    | ProcessValueKind::HostCall { .. }
+                    | ProcessValueKind::Format { .. }
+                    | ProcessValueKind::Call { .. }
+            ) || operands.iter().any(|&operand| {
+                effects
+                    .get(operand)
+                    .is_none_or(|effect| effect != &Some(false))
+            });
+            effects[index] = Some(effect);
+        }
+    }
+    effects
+        .into_iter()
+        .map(|effect| effect != Some(false))
+        .collect()
 }
 
 /// Whether each arena node reads no local, storage or call result, computed

@@ -191,7 +191,11 @@ fn checker_elaboration_and_native_agree_on_typed_constants() {
         .iter()
         .filter_map(|(path, _)| path.strip_prefix("Probe.top.wide.lanes"))
         .collect();
-    assert_eq!(lanes, ["[0]", "[1]", "[2]", "[3]", "[4]", "[5]"]);
+    assert_eq!(lanes, [""], "one register");
+    assert!(
+        signals.contains(&("Probe.top.wide.lanes", 6)),
+        "{signals:?}"
+    );
 
     let output = std::process::Command::new(dir.join("test.bin"))
         .output()

@@ -1642,23 +1642,25 @@ impl<'a> Interpreter<'a> {
             }
             match statement {
                 Stmt::Use(_) => {}
+                // Its value is what an earlier call left there.
+                Stmt::Let(declaration) if declaration.is_static => {
+                    return Err(fail(Reason::Unsupported));
+                }
                 Stmt::Let(declaration) => {
                     let key = self
                         .environment
                         .declaration_key(&declaration.name)
                         .ok_or_else(|| fail(Reason::Unsupported))?;
-                    let expression = declaration
-                        .value
-                        .as_ref()
-                        .ok_or_else(|| fail(Reason::Unsupported))?;
-                    let value = match declaration.ty.as_ref() {
-                        Some(ty) => self.declared_expression(
-                            expression,
-                            ty,
-                            self.locals.last().unwrap().receiver,
-                            depth,
-                        )?,
-                        None => self.expression(expression, None, depth)?,
+                    let receiver = self.locals.last().unwrap().receiver;
+                    let value = match (declaration.ty.as_ref(), declaration.value.as_ref()) {
+                        (Some(ty), Some(expression)) => {
+                            self.declared_expression(expression, ty, receiver, depth)?
+                        }
+                        (None, Some(expression)) => self.expression(expression, None, depth)?,
+                        (Some(ty), None) => {
+                            self.default_value(ty, receiver, depth, declaration.name.span)?
+                        }
+                        (None, None) => return Err(fail(Reason::Unsupported)),
                     };
                     self.locals
                         .last_mut()
@@ -1714,6 +1716,21 @@ impl<'a> Interpreter<'a> {
                         .find(|binding| binding.key == key)
                         .unwrap()
                         .value = Some(value);
+                }
+                // `r[k] = v`, `r.f = v`: the local with that part replaced.
+                Stmt::Assign {
+                    target: target @ (Expr::Index { .. } | Expr::Field { .. }),
+                    value,
+                    after: None,
+                    ..
+                } => {
+                    let previous = self.expression(target, None, depth)?;
+                    let receiver = self.locals.last().unwrap().receiver;
+                    let value = match self.declared_type(target) {
+                        Some(ty) => self.declared_expression(value, &ty, receiver, depth)?,
+                        None => self.contextual_expression(value, &previous, depth)?,
+                    };
+                    self.write_part(target, value, depth)?;
                 }
                 Stmt::Return { value, .. } => {
                     let value = value.as_ref().ok_or_else(|| fail(Reason::Unsupported))?;

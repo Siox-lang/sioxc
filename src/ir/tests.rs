@@ -20,6 +20,14 @@ const CLK_PRELUDE: &str = "\n\
         trait ClockLike { fn rising() -> Bool; fn falling() -> Bool; fn edge() -> Bool; }\n\
         impl ClockLike for Bit { fn rising() -> Bool { return self::event and self::old == '0' and self == '1'; } fn falling() -> Bool { return self::event and self::old == '1' and self == '0'; } fn edge() -> Bool { return self::event; } }\n";
 
+/// The code `design` stores for the variant `symbol` of `name`. Codes are the
+/// compiler's choice, so a test looks one up.
+fn code_of(design: &Design, name: &str, symbol: &str) -> u64 {
+    let mut variants = design.enum_syms[name].iter();
+    let variant = variants.find(|(_, variant)| *variant == symbol);
+    *variant.expect("a variant of that name").0
+}
+
 /// A match naming every variant of its scrutinee is as complete as one
 /// ending in `_`, so a signal every arm assigns is not a latch. Only the
 /// wildcard half was implemented, so the natural spelling of an exhaustive
@@ -200,7 +208,7 @@ fn lower_src(src: &str) -> Design {
     let resolved = resolve_fixture(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
-    let mut design = lower(modules, &resolved, &hier, &mut sink);
+    let mut design = lower(modules, &resolved, &typed, &hier, &mut sink);
     expand_fixture_expressions(&mut design);
     design
 }
@@ -237,6 +245,115 @@ fn expand_fixture_expressions(design: &mut Design) {
     }
 }
 
+/// What the design writes to the whole of `signal`, as an expression: the
+/// driver of a wire (a connection, a resolution), or else the last whole write
+/// of the first hardware process that writes it.
+fn written(design: &Design, signal: SignalId) -> Option<Expr> {
+    if let Some(driver) = (design.drivers.iter()).find(|driver| driver.target == signal) {
+        return Some(driver.expr.clone());
+    }
+    let ir = &design.process_ir;
+    ir.processes.iter().find_map(|process| {
+        let mut last = None;
+        for block in &process.blocks {
+            for instruction in &block.instructions {
+                let ProcessInstruction::Assign { target, value, .. } = instruction else {
+                    continue;
+                };
+                if matches!(
+                    &ir.values[target.0 as usize].kind,
+                    ProcessValueKind::Signal { signals, state: ProcessSignalState::Current }
+                        if signals.as_slice() == [signal]
+                ) {
+                    last = Some(*value);
+                }
+            }
+        }
+        // A struct of one field is that field.
+        let value = match &ir.values[last?.0 as usize].kind {
+            ProcessValueKind::Construct {
+                fields,
+                spread: None,
+                ..
+            } if fields.len() == 1 => fields[0].value?,
+            _ => last?,
+        };
+        super::derive::materialize_digital_expression(ir, value).ok()
+    })
+}
+
+/// The values `design`'s processes use ([`ProcessIr::reachable_values`]).
+fn reachable_values(design: &Design) -> std::collections::HashSet<ProcessValueId> {
+    design.process_ir.reachable_values()
+}
+
+/// Whether a wire's driver or a hardware process writes `signal`, alone or
+/// in a group of signals written as one.
+fn writes(design: &Design, signal: SignalId) -> bool {
+    let ir = &design.process_ir;
+    (design.drivers.iter()).any(|driver| driver.target == signal)
+        || (ir.processes.iter())
+            .flat_map(|process| &process.blocks)
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| {
+                let ProcessInstruction::Assign { target, .. } = instruction else {
+                    return false;
+                };
+                let mut at = *target;
+                loop {
+                    match &ir.values[at.0 as usize].kind {
+                        ProcessValueKind::Signal { signals, .. } => {
+                            return signals.contains(&signal)
+                        }
+                        ProcessValueKind::Index { base, .. }
+                        | ProcessValueKind::Field { base, .. }
+                        | ProcessValueKind::BitSlice { base, .. }
+                        | ProcessValueKind::PackedSlice { base, .. } => at = *base,
+                        _ => return false,
+                    }
+                }
+            })
+}
+
+/// [`written`], of the signal whose path is `path`, or ends with it when it
+/// starts with a `.`.
+fn written_to(design: &Design, path: &str) -> Option<Expr> {
+    let signal = (design.signals.iter())
+        .position(|signal| match path.starts_with('.') {
+            true => signal.path.ends_with(path),
+            false => signal.path == path,
+        })
+        .unwrap_or_else(|| panic!("no signal `{path}`"));
+    written(design, SignalId(signal as u32))
+}
+
+/// What the last whole assignment of the signal at `path` writes, as the
+/// process holds it: the signal alone or the group it is a leaf of.
+fn written_kind(design: &Design, path: &str) -> ProcessValueKind {
+    let signal = (design.signals.iter())
+        .position(|signal| match path.starts_with('.') {
+            true => signal.path.ends_with(path),
+            false => signal.path == path,
+        })
+        .unwrap_or_else(|| panic!("no signal `{path}`"));
+    let signal = SignalId(signal as u32);
+    let ir = &design.process_ir;
+    let assigned = (ir.processes.iter())
+        .flat_map(|process| &process.blocks)
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            ProcessInstruction::Assign { target, value, .. } => Some((*target, *value)),
+            _ => None,
+        })
+        .filter(|(target, _)| {
+            matches!(&ir.values[target.0 as usize].kind,
+                ProcessValueKind::Signal { signals, .. } if signals.contains(&signal))
+        })
+        .next_back();
+    let (_, value) = assigned.unwrap_or_else(|| panic!("nothing writes `{path}`"));
+    ir.values[value.0 as usize].kind.clone()
+}
+
 /// Lower `src` and return the diagnostics it produced.
 fn lower_diagnostics(src: &str) -> Vec<crate::diag::Diagnostic> {
     let src = format!("{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n{CLK_PRELUDE}");
@@ -251,7 +368,7 @@ fn lower_diagnostics(src: &str) -> Vec<crate::diag::Diagnostic> {
     let resolved = resolve_fixture(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
-    let _ = lower(modules, &resolved, &hier, &mut sink);
+    let _ = lower(modules, &resolved, &typed, &hier, &mut sink);
     sink.diagnostics().to_vec()
 }
 

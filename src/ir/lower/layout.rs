@@ -88,12 +88,19 @@ impl<'a> Lowering<'a> {
             }
             LayoutKind::Packed {
                 width,
+                field,
                 family,
                 owner,
                 element_enum,
+                element,
+                element_owner,
                 ..
             } => {
                 self.add_signal(entity, name, *width, declaration_span);
+                if let (Some(element), Some(&id)) = (element, self.locals.get(name)) {
+                    (self.composite_elements).insert(id.0, ((**element).clone(), *field));
+                    self.out.signals[id.0 as usize].init = self.composite_default(layout);
+                }
                 if let Some(owner) = owner {
                     self.local_numeric.insert(name.to_string(), (*owner, None));
                 }
@@ -102,7 +109,12 @@ impl<'a> Lowering<'a> {
                         self.sig_type.insert(id.0, (*owner, None));
                     }
                     if let Some(element) = element_enum {
-                        self.out.array_element_enums.insert(id.0, element.clone());
+                        if *field == 1 {
+                            self.out.array_element_enums.insert(id.0, element.clone());
+                        } else if let Some(owner) = element_owner {
+                            self.code_elements.insert(id.0, (*owner, *field));
+                        }
+                        self.out.signals[id.0 as usize].init = self.packed_default(layout);
                     }
                     // A newtype's own `impl Default` (`Score(42)` for
                     // `struct Score(unsigned<8>)`), as a testbench local of
@@ -160,6 +172,46 @@ impl<'a> Lowering<'a> {
             LayoutKind::Opaque { width, .. } => {
                 self.add_signal(entity, name, width.unwrap_or(0), declaration_span);
             }
+        }
+    }
+
+    /// The words of a packed array whose elements all have their default.
+    pub(super) fn packed_default(&self, layout: &SourceLayout) -> Vec<u64> {
+        let LayoutKind::Packed {
+            width,
+            field,
+            element_enum: Some(element),
+            ..
+        } = &layout.kind
+        else {
+            return vec![0];
+        };
+        // An element of a plain array is its enum's code, one of a vector the
+        // bit its encoding gives.
+        let code = if layout.is_packed_array() {
+            self.out.new_defaults.get(element).copied().unwrap_or(0)
+        } else {
+            u64::from(self.out.element_default_bit(element))
+        };
+        if code == 0 {
+            return vec![0];
+        }
+        crate::ir::storage::joined(&vec![code; (width / field) as usize], *field)
+    }
+
+    /// The bits each element of the packed `signal` takes.
+    pub(super) fn signal_field(&self, signal: SignalId) -> u32 {
+        let composite = self.composite_elements.get(&signal.0);
+        let field = composite.map(|(_, field)| *field);
+        let field = field.or_else(|| self.code_elements.get(&signal.0).map(|(_, field)| *field));
+        field.unwrap_or(1)
+    }
+
+    /// The output key of the enum of the elements of the packed `signal`.
+    pub(super) fn signal_element(&self, signal: SignalId) -> Option<String> {
+        match self.code_elements.get(&signal.0) {
+            Some(&(element, _)) => self.free_fns.enum_id_key(element),
+            None => self.out.array_element_enums.get(&signal.0).cloned(),
         }
     }
 
@@ -383,13 +435,9 @@ impl<'a> Lowering<'a> {
                 .copied()
                 .zip(indices.last().copied())
                 .map(|(left, right)| LayoutRange { left, right });
-            return SourceLayout {
-                span,
-                kind: LayoutKind::Array {
-                    range,
-                    element: Box::new(self.source_layout_at(element, env, expanding)),
-                },
-            };
+            let element = self.source_layout_at(element, env, expanding);
+            let holds = crate::ir::storage::codes_held(&self.out.logic_encodings);
+            return SourceLayout::array(span, range, element, &holds);
         }
 
         if let Some((owner, family)) = self
@@ -405,8 +453,11 @@ impl<'a> Lowering<'a> {
                 span,
                 kind: LayoutKind::Packed {
                     width,
+                    field: 1,
+                    element: None,
                     range,
                     element_enum: self.family_element_enum(owner),
+                    element_owner: self.free_fns.family_element_enum(owner),
                     family,
                     owner: Some(owner),
                     signed: self.family_signed(owner),
@@ -584,6 +635,7 @@ impl<'a> Lowering<'a> {
     ) -> Option<LayoutKind> {
         Some(LayoutKind::Packed {
             width: len,
+            field: 1,
             family: self.free_fns.nominal_type_key(family)?,
             owner: Some(family),
             signed: self.family_signed(family),
@@ -592,6 +644,8 @@ impl<'a> Lowering<'a> {
                 right: low,
             }),
             element_enum: self.family_element_enum(family),
+            element: None,
+            element_owner: self.free_fns.family_element_enum(family),
         })
     }
 
@@ -1114,9 +1168,8 @@ mod tests {
                 let key = lowering.free_fns.enum_id_key(owner).unwrap();
                 assert_eq!(lowering.free_fns.enum_key_id(&key), Some(owner));
                 let expected = match key.as_str() {
-                    "left::Cell" | "Derived" => 4,
-                    "right::Cell" => 5,
-                    "Wide" => 64,
+                    // By the count of variants, not by their numbers.
+                    "left::Cell" | "Derived" | "right::Cell" | "Wide" => 1,
                     _ => panic!("unexpected enum {key}"),
                 };
                 assert_eq!(lowering.free_fns.enum_width(owner), Some(expected));
@@ -1144,7 +1197,7 @@ mod tests {
                 lowering
                     .enum_representation_owner(function.params[0].ty.as_ref().unwrap())
                     .map(|(width, owner)| (width, lowering.free_fns.enum_id_key(owner).unwrap())),
-                Some((4, "left::Cell".to_string()))
+                Some((1, "left::Cell".to_string()))
             );
             assert!(lowering
                 .enum_representation_owner(function.params[1].ty.as_ref().unwrap())
@@ -1153,7 +1206,7 @@ mod tests {
                 lowering
                     .enum_representation_owner(function.params[2].ty.as_ref().unwrap())
                     .map(|(width, owner)| (width, lowering.free_fns.enum_id_key(owner).unwrap())),
-                Some((4, "left::Cell".to_string()))
+                Some((1, "left::Cell".to_string()))
             );
             assert!(lowering
                 .enum_representation_owner(function.params[3].ty.as_ref().unwrap())
@@ -1224,7 +1277,7 @@ mod tests {
                 .free_fns
                 .enum_width(lowering.free_fns.enum_key_id("Right").unwrap())
                 .is_none());
-            assert_eq!(lowering.free_fns.enum_width(healthy), Some(4));
+            assert_eq!(lowering.free_fns.enum_width(healthy), Some(1));
         }
     }
 

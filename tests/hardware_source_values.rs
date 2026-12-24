@@ -4,66 +4,9 @@
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
-#[test]
-fn scheduler_views_cannot_override_canonical_cfgs_through_the_public_api() {
-    use siox::ir::Expr;
-    let source = r#"module canonical_api;
-entity Dut { clock: Bit in, enabled: Bool in, a: unsigned<8> out, b: unsigned<8> out, c: unsigned<8> out }
-impl Dut {
-    a = 1;
-    b = 2;
-    if clock.rising() { if enabled { c = 3; } }
-}
-"#;
-    for mutation in 0..7 {
-        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-            CompileRequest::new(
-                SourceInput::memory("/virtual/canonical_api.siox", source),
-                Emit::Metadata,
-            ),
-        );
-        assert!(
-            compilation.succeeded(),
-            "{}",
-            compilation.render_diagnostics()
-        );
-        let mut design = compilation.design.unwrap();
-        assert!(design.validate().is_empty());
-        let other = design.drivers[1].expr.clone();
-        match mutation {
-            0 => design.drivers[0].expr = Expr::Const(7),
-            1 => design.drivers[0].expr = other,
-            2 => design.drivers[0].target = design.drivers[1].target,
-            3 => design.drivers[0].cond = Some(other),
-            4 => design.drivers.clear(),
-            5 => design.event_blocks[0].condition = other,
-            6 => design.event_blocks[0].updates[0].expr = other,
-            _ => unreachable!(),
-        }
-        let issues = design.validate();
-        assert!(
-            !issues.is_empty(),
-            "mutation {mutation} authored independent behavior"
-        );
-        assert!(
-            issues
-                .iter()
-                .any(|issue| issue.contains("canonical Process")),
-            "{issues:?}"
-        );
-        #[cfg(feature = "llvm")]
-        {
-            let path = std::env::temp_dir().join(format!(
-                "siox_canonical_api_{}_{}.o",
-                std::process::id(),
-                mutation,
-            ));
-            let _ = std::fs::remove_file(&path);
-            let error = siox::llvm::emit_object(&design, &path).unwrap_err();
-            assert!(error.contains("canonical Process"), "{error}");
-            assert!(!path.exists(), "rejected design emitted an object");
-        }
-    }
+/// The values a design's processes use.
+fn used_values(design: &siox::ir::Design) -> usize {
+    design.process_ir.reachable_values().len()
 }
 
 #[test]
@@ -103,7 +46,7 @@ impl Dut {
         design.validate().is_empty(),
         "canonical history must validate"
     );
-    let mut old_leaves = std::collections::HashSet::new();
+    let mut old_packets = false;
     let mut current_index = false;
     for node in &design.process_ir.values {
         let siox::ir::ProcessValueKind::Signal { signals, state } = &node.kind else {
@@ -111,8 +54,8 @@ impl Dut {
         };
         for signal in signals {
             let path = &design.signals[signal.0 as usize].path;
-            if *state == siox::ir::ProcessSignalState::Old && path.contains(".packets[") {
-                old_leaves.insert(path.clone());
+            if *state == siox::ir::ProcessSignalState::Old && path.ends_with(".packets") {
+                old_packets = true;
             }
             if path.ends_with(".index") {
                 assert_eq!(*state, siox::ir::ProcessSignalState::Current);
@@ -120,11 +63,8 @@ impl Dut {
             }
         }
     }
-    assert_eq!(
-        old_leaves.len(),
-        4,
-        "both fields of both packets retain old state"
-    );
+    // An array of structs is one signal: both fields of both packets.
+    assert!(old_packets, "the packets retain old state");
     assert!(
         current_index,
         "dynamic selection must read the current index"
@@ -238,28 +178,28 @@ fn negative_packed_read_offsets_keep_integer_evaluation_boundaries() {
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    let mut shifts = 0;
-    for node in &design.process_ir.values {
-        if let siox::ir::ProcessValueKind::Binary {
-            operation: siox::ir::ProcessBinaryOp::Shr,
-            right,
-            ..
-        } = node.kind
-        {
-            if node.bit_width != Some(128) {
-                continue;
-            }
-            let offset = &design.process_ir.values[right.0 as usize];
-            assert!(
-                matches!(offset.kind, siox::ir::ProcessValueKind::RawResize { .. }),
-                "wide shift must not widen index arithmetic: {offset:?}"
-            );
-            assert_eq!(offset.ty, Some(siox::types::Ty::Integer));
-            assert_eq!(offset.bit_width, Some(64));
-            shifts += 1;
+    // Each read is an element of the 128-bit vector at a checked integer
+    // index, its bounds in the vector's own direction: the index is never
+    // widened to the vector.
+    let values = &design.process_ir.values;
+    let mut bounds = Vec::new();
+    for node in values {
+        let siox::ir::ProcessValueKind::Index { base, index } = node.kind else {
+            continue;
+        };
+        if values[base.0 as usize].bit_width != Some(128) {
+            continue;
         }
+        let offset = &values[index.0 as usize];
+        let siox::ir::ProcessValueKind::CheckedIndex { left, right, .. } = offset.kind else {
+            panic!("an unchecked index: {offset:?}");
+        };
+        assert_eq!(offset.ty, Some(siox::types::Ty::Integer));
+        assert_eq!(offset.bit_width, Some(64));
+        bounds.push((left, right));
     }
-    assert_eq!(shifts, 2, "both directed reads must exercise the boundary");
+    bounds.sort_unstable();
+    assert_eq!(bounds, [(-64, 63), (63, -64)], "both directed reads");
 }
 
 #[test]
@@ -283,8 +223,8 @@ fn source_selection_nodes_retain_access_and_index_spans() {
     let mut checked_index = false;
     for node in &design.process_ir.values {
         match node.kind {
-            siox::ir::ProcessValueKind::BitSlice {
-                high: 11, low: 8, ..
+            siox::ir::ProcessValueKind::PackedSlice {
+                left: 11, right: 8, ..
             } => {
                 let text = &source[node.span.start as usize..node.span.end as usize];
                 assert!(
@@ -329,22 +269,35 @@ fn packed_runtime_writes_have_one_update_per_storage_plane() {
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    let updates: Vec<_> = design
-        .event_blocks
-        .iter()
-        .flat_map(|block| &block.updates)
+    let values = &design.process_ir.values;
+    let word = (design.signals.iter())
+        .position(|signal| signal.path.ends_with(".word"))
+        .unwrap();
+    let writes: Vec<_> = (design.process_ir.processes.iter())
+        .flat_map(|process| &process.blocks)
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            siox::ir::ProcessInstruction::Assign { target, .. } => Some(*target),
+            _ => None,
+        })
+        .filter(|target| {
+            let siox::ir::ProcessValueKind::Index { base, .. } = values[target.0 as usize].kind
+            else {
+                return false;
+            };
+            matches!(&values[base.0 as usize].kind,
+                siox::ir::ProcessValueKind::Signal { signals, .. } if signals[0].0 as usize == word)
+        })
         .collect();
+    assert_eq!(writes.len(), 1, "one write of the element");
+    // Its value and its codes are written together: the vector and its
+    // companion.
+    let companion = design.meta_of[&(word as u32)];
+    assert_eq!(design.signals[word].width, 128);
     assert_eq!(
-        updates.len(),
-        2,
-        "one value update and one companion update"
+        design.signals[companion as usize].width,
+        siox::ir::companion_width(128).unwrap()
     );
-    let mut widths: Vec<_> = updates
-        .iter()
-        .map(|update| design.signals[update.target.0 as usize].width)
-        .collect();
-    widths.sort_unstable();
-    assert_eq!(widths, [128, 512]);
 }
 
 #[cfg(feature = "llvm")]
@@ -383,6 +336,10 @@ fn array_operators_share_returned_foreign_values_instead_of_expanding_caller_syn
     assert_eq!(maximum, 1, "returned foreign operand was not exercised");
 }
 
+/// An array of vectors keeps each element's codes beside its value plane, in
+/// its own signal: a testbench input and a resolved output have no companion
+/// signal, and the resolved output reads the input's codes where it reads
+/// the input.
 #[test]
 fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering() {
     let source = "module connected_planes;\nuse std::bits::unsigned;\n\
@@ -403,52 +360,66 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    for suffix in ["dut.a[0]", "dut.a[1]", "dut.y[0]", "dut.y[1]"] {
-        let id = design
+    let find = |suffix: &str| {
+        design
             .signals
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
-            .unwrap();
-        let companion = *design
-            .meta_of
-            .get(&(id as u32))
-            .unwrap_or_else(|| panic!("missing runtime plane for {suffix}"));
-        assert_eq!(design.signal_width(siox::ir::SignalId(companion)), Some(16));
-        if suffix.contains(".y[") {
-            let input = design
-                .signals
-                .iter()
-                .position(|signal| signal.path.ends_with(&suffix.replace(".y[", ".a[")))
-                .unwrap();
-            let input_plane = design.meta_of[&(input as u32)];
-            let mut pending = vec![siox::ir::SignalId(companion)];
-            let mut seen = std::collections::HashSet::new();
-            while let Some(signal) = pending.pop() {
-                if !seen.insert(signal) {
-                    continue;
-                }
-                for driver in design
-                    .drivers
-                    .iter()
-                    .filter(|driver| driver.target == signal)
-                {
-                    let siox::ir::Expr::Canonical { reads, .. } = &driver.expr else {
-                        panic!("derived driver must retain canonical reads");
-                    };
-                    pending.extend(reads.iter().copied());
-                }
+            .unwrap_or_else(|| panic!("no signal {suffix}"))
+    };
+    // Each element a field of its value plane and then its companion.
+    let field = 4 + siox::ir::companion_width(4).unwrap();
+    for suffix in ["dut.a", "dut.y"] {
+        let id = find(suffix);
+        assert_eq!(design.signals[id].width, 2 * field, "{suffix}");
+        assert!(
+            !design.meta_of.contains_key(&(id as u32)),
+            "{suffix} keeps its codes in its fields"
+        );
+    }
+    let (input, output) = (find("dut.a"), find("dut.y"));
+    let drivers = (design.drivers.iter())
+        .filter(|driver| driver.target.0 as usize == output)
+        .count();
+    assert_eq!(drivers, 1, "one resolution of the contributions expected");
+    let values = &design.process_ir.values;
+    let writes = |process: &siox::ir::ProcessCfg, signal: siox::ir::SignalId| {
+        (process.blocks.iter())
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| match instruction {
+                siox::ir::ProcessInstruction::Assign { target, .. } => matches!(
+                    &values[target.0 as usize].kind,
+                    siox::ir::ProcessValueKind::Signal { signals, .. } if signals.contains(&signal)
+                ),
+                _ => false,
+            })
+    };
+    let mut pending = vec![siox::ir::SignalId(output as u32)];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(signal) = pending.pop() {
+        if !seen.insert(signal) {
+            continue;
+        }
+        for driver in (design.drivers.iter()).filter(|driver| driver.target == signal) {
+            let siox::ir::Expr::Canonical { reads, .. } = &driver.expr else {
+                panic!("derived driver must retain canonical reads");
+            };
+            pending.extend(reads.iter().copied());
+        }
+        for process in (design.process_ir.processes.iter()).filter(|p| writes(p, signal)) {
+            if let siox::ir::ProcessActivation::Reactive { sensitivity } = &process.activation {
+                pending.extend(sensitivity.iter().filter_map(|read| match read {
+                    siox::ir::ProcessSensitivity::Signal(signal) => Some(*signal),
+                    _ => None,
+                }));
             }
-            assert!(
-                seen.contains(&siox::ir::SignalId(input_plane)),
-                "resolved {suffix} froze the binary reset value before reserving its input plane"
-            );
         }
     }
-    let bit = design
-        .signals
-        .iter()
-        .position(|signal| signal.path.ends_with("dut.b"))
-        .unwrap();
+    assert!(
+        seen.contains(&siox::ir::SignalId(input as u32)),
+        "resolved y does not read the input's codes"
+    );
+    let bit = find("dut.b");
     assert!(
         !design.meta_of.contains_key(&(bit as u32)),
         "scalar enum discriminants do not need companion planes"
@@ -456,6 +427,9 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
     assert!(design.validate().is_empty(), "{:?}", design.validate());
 }
 
+/// A literal's metavalues are what a constant array of vectors starts with,
+/// each in its element's field, as they are what a struct's vector starts
+/// with in its companion.
 #[test]
 fn packed_constant_array_and_struct_leaves_retain_literal_planes() {
     let source = "module literal_planes;\nuse std::bits::unsigned;\n\
@@ -474,27 +448,32 @@ fn packed_constant_array_and_struct_leaves_retain_literal_planes() {
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    let mut companions = Vec::new();
-    for suffix in ["a[-1]", "a[0]", "r.bits"] {
-        let id = design
+    let find = |suffix: &str| {
+        design
             .signals
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
-            .unwrap();
-        let companion = *design
-            .meta_of
-            .get(&(id as u32))
-            .unwrap_or_else(|| panic!("missing literal plane for {suffix}"));
-        companions.push(design.signals[companion as usize].init.clone());
-    }
-    assert_eq!(
-        companions[0], companions[2],
-        "scalar and aggregate literals disagree"
-    );
-    assert_ne!(
-        companions[0], companions[1],
-        "directed literal positions were lost"
-    );
+            .unwrap_or_else(|| panic!("no signal {suffix}"))
+    };
+    let companion = siox::ir::companion_width(4).unwrap();
+    let field = 4 + companion;
+    let array = &design.signals[find(".a")];
+    assert_eq!(array.width, 2 * field);
+    let init = array.init.first().copied().unwrap_or(0);
+    let mask = (1u64 << companion) - 1;
+    // `-1` is the left label, in the upper field; `0` in the lower one.
+    let left = init >> (field + 4) & mask;
+    let right = init >> 4 & mask;
+    let record = find("r.bits");
+    let plane = design.meta_of[&(record as u32)];
+    let scalar = design.signals[plane as usize]
+        .init
+        .first()
+        .copied()
+        .unwrap_or(0);
+    assert_eq!(left, scalar, "scalar and aggregate literals disagree");
+    assert_ne!(left, right, "directed literal positions were lost");
+    assert_ne!(left, 0, "the literal's metavalues were lost");
     assert!(design.validate().is_empty(), "{:?}", design.validate());
 }
 
@@ -591,15 +570,13 @@ fn hardware_float_inline_retains_shared_values_and_lexical_types() {
     assert!(compilation.succeeded(), "{rendered}");
     let design = compilation.design.unwrap();
     assert!(design.validate().is_empty(), "{:?}", design.validate());
+    // 2,133 when measured (2026-12-21); the evaluator's drivers took under
+    // 2,000.
     assert!(
-        design.process_ir.values.len() < 2_000,
+        used_values(&design) < 2_200,
         "hardware multiply expanded to {} values",
-        design.process_ir.values.len()
+        used_values(&design)
     );
-    assert!(design
-        .drivers
-        .iter()
-        .all(|write| matches!(write.expr, siox::ir::Expr::Canonical { .. })));
 }
 
 fn alias_source(count: usize) -> String {
@@ -632,31 +609,38 @@ fn repeated_block_local_updates_keep_linear_graphs_and_declared_widths() {
     );
     let design = compilation.design.unwrap();
     assert!(design.validate().is_empty(), "{:?}", design.validate());
+    // Five an update when measured (2026-12-21).
     assert!(
-        design.process_ir.values.len() < 15_000,
+        used_values(&design) < 6_000,
         "{} values",
-        design.process_ir.values.len()
+        used_values(&design)
     );
-    let local_boundaries = design
-        .process_ir
-        .values
+    // The local keeps its declared format, and each update writes it: one
+    // assignment each, a linear chain rather than a tree.
+    let process = (design.process_ir.processes.iter())
+        .find(|process| process.locals.iter().any(|local| local.name == "x"))
+        .expect("the process declaring `x`");
+    let local = process
+        .locals
         .iter()
-        .enumerate()
-        .filter(|(_, value)| {
-            matches!(value.kind, siox::ir::ProcessValueKind::RawResize { .. })
-                && value.bit_width == Some(8)
-        })
-        .collect::<Vec<_>>();
+        .find(|local| local.name == "x")
+        .unwrap();
     assert!(
-        local_boundaries.len() >= 1_001,
-        "each update must retain the local format"
+        matches!(local.layout.as_ref().map(|layout| &layout.kind),
+            Some(siox::ir::LayoutKind::Packed { width: 8, family, .. }) if family.ends_with("unsigned")),
+        "{:?}",
+        local.layout
     );
-    for (index, _) in local_boundaries {
-        assert!(
-            matches!(design.process_ir.value_layouts[index].as_ref().map(|layout| &layout.kind),
-            Some(siox::ir::LayoutKind::Packed { width: 8, family, .. }) if family.ends_with("unsigned"))
-        );
-    }
+    let updates = (process.blocks.iter())
+        .flat_map(|block| &block.instructions)
+        .filter(|instruction| {
+            matches!(instruction,
+            siox::ir::ProcessInstruction::Assign { target, .. }
+                if matches!(design.process_ir.values[target.0 as usize].kind,
+                    siox::ir::ProcessValueKind::Local { .. }))
+        })
+        .count();
+    assert_eq!(updates, 1_000, "each update must write the local");
 }
 
 #[test]

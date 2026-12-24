@@ -218,6 +218,8 @@ pub struct Hierarchy {
     /// expression's span. Lowering reads them from here rather than
     /// re-deriving types over the elaborated tree.
     pub(crate) expr_types: HashMap<Span, Ty>,
+    /// As [`Typed::literal_elements`].
+    pub(crate) literal_elements: HashMap<Span, DefId>,
     /// Operands of mixed numeric operations that widen, by span, to the type
     /// they widen to (Stage 4's `Typed::promotions`).
     pub(crate) promotions: HashMap<Span, Ty>,
@@ -228,9 +230,6 @@ pub struct Hierarchy {
     pub(crate) array_from_calls: HashMap<Span, crate::types::ArrayFromCall>,
     /// Receiver methods selected from specialized nominal implementations.
     pub(crate) specialized_calls: HashMap<Span, DefId>,
-    /// Matches proved to cover their scrutinee without a `_` arm (see
-    /// `Typed::covered_matches`).
-    pub(crate) covered_matches: std::collections::HashSet<Span>,
     /// Stable display/storage spelling for each entity declaration. Keeping it
     /// beside the instance forest lets downstream consumers disambiguate equal
     /// root leaves without rediscovering module ownership from source text.
@@ -513,12 +512,12 @@ fn elaborate_roots(
         out: Hierarchy::default(),
     };
     e.out.expr_types = typed.expr_types().clone();
+    e.out.literal_elements = typed.literal_elements().clone();
     e.out.enum_values = std::sync::Arc::clone(&typed.enum_values);
     e.out.promotions = typed.promotions().clone();
     e.out.conversions = typed.conversions().clone();
     e.out.array_from_calls = typed.array_from_calls().clone();
     e.out.specialized_calls = typed.specialized_calls().clone();
-    e.out.covered_matches = typed.covered_matches().clone();
     e.collect(modules);
 
     let mut stack = Vec::new();
@@ -1704,9 +1703,16 @@ impl<'a> Elaborator<'a> {
                 } else {
                     index.trim().parse::<i128>().ok()?;
                     if *packed {
-                        return None;
+                        // A vector's element names its family (`unsigned<8>`):
+                        // the type of `v[3]` is what the family is declared over.
+                        let representation = self.vector_representation(elem)?;
+                        let Type::Indexed { base, .. } = representation.as_ref() else {
+                            return None;
+                        };
+                        self.concrete_ty(base, &HashMap::new())
+                    } else {
+                        elem.as_ref().clone()
                     }
-                    elem.as_ref().clone()
                 };
                 rest = after;
             } else if let Some(after) = rest.strip_prefix('.') {

@@ -218,7 +218,8 @@ impl Design {
 
     /// The assignment sites a dynamic range failure (spec 3.26) can be blamed
     /// on: the distinct source spans of the drivers and next-state updates
-    /// that write a ranged signal, in lowering order.
+    /// that write a ranged signal, in lowering order, then of the writes and
+    /// initialized declarations of ranged process locals.
     ///
     /// The runtime latches an index into this table plus one, so `0` keeps its
     /// meaning of "no site" and the report falls back to the signal's
@@ -299,6 +300,54 @@ impl Design {
                     process_place_signals(&self.process_ir, target, &mut signals);
                     for signal in signals {
                         add(signal, Some(span));
+                    }
+                }
+            }
+        }
+        // A write to a ranged local stops its process where it is made, so
+        // the report names that write rather than the declaration.
+        for process in &self.process_ir.processes {
+            let ranged = |local: crate::ir::process::ProcessLocalId| {
+                process
+                    .locals
+                    .get(local.0 as usize)
+                    .and_then(|local| local.layout.as_ref())
+                    .is_some_and(|layout| {
+                        matches!(
+                            layout.kind,
+                            crate::ir::LayoutKind::Scalar {
+                                value_range: Some(_),
+                                ..
+                            }
+                        )
+                    })
+            };
+            for block in &process.blocks {
+                for instruction in &block.instructions {
+                    let span = match instruction {
+                        crate::ir::process::ProcessInstruction::Declare {
+                            local,
+                            initializer: Some(_),
+                            span,
+                        } if ranged(*local) => *span,
+                        crate::ir::process::ProcessInstruction::Assign { target, span, .. } => {
+                            match self
+                                .process_ir
+                                .values
+                                .get(target.0 as usize)
+                                .map(|value| &value.kind)
+                            {
+                                Some(crate::ir::process::ProcessValueKind::Local {
+                                    process: owner,
+                                    local,
+                                }) if *owner == process.id && ranged(*local) => *span,
+                                _ => continue,
+                            }
+                        }
+                        _ => continue,
+                    };
+                    if seen.insert(span) {
+                        sites.push(span);
                     }
                 }
             }
@@ -530,11 +579,6 @@ impl Design {
         for d in &self.drivers {
             let ctx = format!("the driver for {}", name(d.target));
             target(d.target, &ctx, &mut issues);
-            if d.meta.is_some() {
-                issues.push(format!(
-                    "{ctx}: still carries unexpanded metavalue metadata"
-                ));
-            }
             if let Some(c) = &d.cond {
                 check_expr(
                     c,
@@ -572,11 +616,6 @@ impl Design {
             for u in &eb.updates {
                 let ctx = format!("{block}, update of {}", name(u.target));
                 target(u.target, &ctx, &mut issues);
-                if u.meta.is_some() {
-                    issues.push(format!(
-                        "{ctx}: still carries unexpanded metavalue metadata"
-                    ));
-                }
                 if let Some(c) = &u.cond {
                     check_expr(
                         c,

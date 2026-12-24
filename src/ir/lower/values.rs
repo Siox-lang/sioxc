@@ -21,34 +21,52 @@ impl<'a> Lowering<'a> {
                 true
             }
             ast::Expr::Path(_) | ast::Expr::Field { .. } | ast::Expr::Index { .. } => {
-                self.block_local_type(rhs)
-                    .and_then(|ty| self.free_fns.impl_owner(&ty))
-                    .is_some_and(|family| self.is_family(family))
-                    || expr_path(rhs)
-                        .and_then(|p| self.locals.get(&p))
-                        .map(|&id| self.out.signals[id.0 as usize].enum_type.is_none())
-                        .unwrap_or(false)
+                expr_path(rhs)
+                    .and_then(|p| self.locals.get(&p))
+                    .map(|&id| self.out.signals[id.0 as usize].enum_type.is_none())
+                    .unwrap_or(false)
             }
             _ => false,
         };
         if !is_vector_ref {
             return None;
         }
+        // Codes have no complement: each element's `not` is its enum's.
+        let codes = |layout: SourceLayout| layout.is_packed_array() && layout.field() > 1;
+        if self
+            .source_operand_layout(rhs, &HashMap::new())
+            .is_some_and(codes)
+        {
+            return None;
+        }
         let w = self.ast_width(rhs);
-        (w > 1 && w <= 64).then(|| {
-            let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+        (w > 1).then(|| {
+            // Over 64 bits, the same mask in whole words: the per-element
+            // `not` that wider vectors fell back to cost 7k instructions at
+            // 256 bits, where `xor` works on whole bit planes.
+            let mask = if w > 64 {
+                let mut words = vec![u64::MAX; w.div_ceil(64) as usize];
+                if !w.is_multiple_of(64) {
+                    *words.last_mut().unwrap() = (1u64 << (w % 64)) - 1;
+                }
+                Expr::WideConst(words)
+            } else if w == 64 {
+                Expr::Const(u64::MAX)
+            } else {
+                Expr::Const((1u64 << w) - 1)
+            };
             // `x xor all-ones`, not `all-ones - x`. The two agree bit for bit
             // on two-valued data, but a subtraction makes the metavalue
             // companion poison the whole vector, so `not "0000X100"` came back
             // all `'X'` where `std_logic_1164` inverts per element and leaves
             // `1111X011`.
             let value = lower(rhs);
-            self.source_values.borrow_mut().binary(
-                BinOp::Xor,
-                &value,
-                &Expr::Const(mask),
-                ast::expr_span(rhs),
-            )
+            let mut arena = self.source_values.borrow_mut();
+            let complement = arena.binary(BinOp::Xor, &value, &mask, ast::expr_span(rhs));
+            if let Expr::Canonical { value, .. } = &complement {
+                arena.complements.insert(*value);
+            }
+            complement
         })
     }
 
@@ -82,16 +100,12 @@ impl<'a> Lowering<'a> {
                         ..
                     } if *len > 0 => {
                         let element = self.named_source_layout(self.checked_type(elem)?, span)?;
-                        Some(SourceLayout {
-                            span,
-                            kind: LayoutKind::Array {
-                                range: Some(crate::ir::LayoutRange {
-                                    left: 0,
-                                    right: i64::from(*len) - 1,
-                                }),
-                                element: Box::new(element),
-                            },
-                        })
+                        let range = crate::ir::LayoutRange {
+                            left: 0,
+                            right: i64::from(*len) - 1,
+                        };
+                        let holds = crate::ir::storage::codes_held(&self.out.logic_encodings);
+                        Some(SourceLayout::array(span, Some(range), element, &holds))
                     }
                     // A vector family (`unsigned<8>`, `ufixed<8, 4>`) at
                     // its declared width and labels.
@@ -126,26 +140,23 @@ impl<'a> Lowering<'a> {
         if let Some(full) = self.full_range_slice(e) {
             return self.lower_val_env(&full, env);
         }
+        if let Some(value) = self.packed_array_value(e, env) {
+            return Val::Scalar(value);
+        }
         if let Some(value) = self.promoted_operand(e, env) {
             return Val::Scalar(value);
         }
         if let Some(value) = self.generic_qualified_call(e, env) {
             return Val::Scalar(value);
         }
-        if let Some(value) = self.source_call_value(e, env) {
-            return value;
-        }
         if matches!(e, ast::Expr::Field { .. } | ast::Expr::Index { .. }) {
             if let Some(value) = self.source_constant_access(e, env) {
-                return value;
-            }
-            if let Some(value) = self.block_local_slice(e) {
                 return value;
             }
             if let Some(value) = self.source_env_access(e, env) {
                 return value;
             }
-            if let Some(value) = self.source_block_aggregate_access(e, env) {
+            if let Some(value) = self.source_composite_access(e, env) {
                 return value;
             }
             if let Some(value) = self.source_signal_aggregate_access(e, env) {
@@ -166,6 +177,12 @@ impl<'a> Lowering<'a> {
                     return Val::Fields(fields);
                 }
             }
+            // An element of a constant table at a run-time index (`TABLE[i]`).
+            if matches!(e, ast::Expr::Index { .. } | ast::Expr::Field { .. }) {
+                if let Some(value) = self.lower_const_table_val(e) {
+                    return value;
+                }
+            }
             // An element of a call's result, read against these bindings: a
             // function's `split3(x)[k]` lowered its `k` without them.
             if matches!(e, ast::Expr::Index { .. }) {
@@ -182,6 +199,9 @@ impl<'a> Lowering<'a> {
             // width (inline_op stashes it under the "param::attr" key).
             ast::Expr::SysAttr { base, attr, .. } => {
                 if attr.text == "old" {
+                    if let Some(value) = self.source_composite_read(base, env, true) {
+                        return value;
+                    }
                     if let Some(place) = self.source_place(base) {
                         if matches!(
                             place.layout.kind,
@@ -281,9 +301,6 @@ impl<'a> Lowering<'a> {
                 if let Some(v) = env.get(name) {
                     return v.clone();
                 }
-                if let Some(value) = self.block_local_value(e) {
-                    return value;
-                }
                 if let Some(v) = self.aggregate_signal_val(name) {
                     return v;
                 }
@@ -302,9 +319,6 @@ impl<'a> Lowering<'a> {
             }
             // `self.re` where `self` is an env-bound struct value.
             ast::Expr::Field { base, field, .. } => {
-                if let Some(value) = self.block_local_value(e) {
-                    return value;
-                }
                 if let Some(value) = self.computed_field(e, env) {
                     return value;
                 }
@@ -426,11 +440,6 @@ impl<'a> Lowering<'a> {
                     return Val::Scalar(built);
                 }
                 let op_str = crate::syntax::pretty::bin_op(op);
-                if let Some(native) =
-                    self.native_vector_logical(op_str, lhs, rhs, &|e| self.lower_scalar_env(e, env))
-                {
-                    return Val::Scalar(native);
-                }
                 if let Some(compared) = self.array_comparison(op, lhs, rhs, env) {
                     return Val::Scalar(compared);
                 }
@@ -439,7 +448,7 @@ impl<'a> Lowering<'a> {
                 // type. Without these, `v[2] == 'X'` inside a function never
                 // saw the `X` its caller passed.
                 if !matches!(op_str, "==" | "!=") {
-                    if let Some(v) = self.inline_op(op_str, lhs, rhs, env) {
+                    if let Some(v) = self.inline_op(op, lhs, rhs, env) {
                         return match v {
                             Val::Scalar(inlined) => {
                                 Val::Scalar(self.mark_vector_compare(op, lhs, rhs, inlined, env))
@@ -455,15 +464,11 @@ impl<'a> Lowering<'a> {
                     self.lower_scalar_env(lhs, env),
                     self.lower_scalar_env(rhs, env),
                 );
-                if let ast::Expr::CharLit { ch, .. } = lhs.as_ref() {
-                    if let Some(v) = self.typed_char_literal(*ch, rhs) {
-                        l = v;
-                    }
+                if let Some(v) = self.typed_literal(lhs, rhs) {
+                    l = v;
                 }
-                if let ast::Expr::CharLit { ch, .. } = rhs.as_ref() {
-                    if let Some(v) = self.typed_char_literal(*ch, lhs) {
-                        r = v;
-                    }
+                if let Some(v) = self.typed_literal(rhs, lhs) {
+                    r = v;
                 }
                 let built = self.make_binary(
                     op.clone(),
@@ -749,15 +754,6 @@ impl<'a> Lowering<'a> {
                 _ => return None,
             }
         }
-        // An element of a packed result (`id(u)[2]`) is a bit read, not a
-        // leaf: leave it to the element path rather than lower the call twice.
-        if (runtime.is_some() || segments.iter().any(|segment| segment.starts_with('[')))
-            && self
-                .source_call_layout(base)
-                .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. }))
-        {
-            return None;
-        }
         segments.reverse();
         let joined = segments.concat();
         let path = joined.strip_prefix('.').unwrap_or(&joined).to_string();
@@ -779,7 +775,13 @@ impl<'a> Lowering<'a> {
                 }
                 Val::Fields(fields)
             }
-            _ => self.lower_val_env(base, env),
+            _ => {
+                let value = self.lower_val_env(base, env);
+                match self.source_operand_layout(base, env) {
+                    Some(layout) => self.spread_composites(value, &layout, ast::expr_span(base)),
+                    None => value,
+                }
+            }
         };
         let Val::Fields(fields) = value else {
             return None;
@@ -867,13 +869,10 @@ impl<'a> Lowering<'a> {
             let range = layout.index_range();
             let value = match attr {
                 "length" => match &layout.kind {
-                    LayoutKind::Array { range, .. } => range
-                        .and_then(LayoutRange::len)
-                        .and_then(|length| i64::try_from(length).ok()),
-                    _ => layout
-                        .bit_width()
-                        .and_then(|width| i64::try_from(width).ok()),
-                },
+                    LayoutKind::Array { .. } | LayoutKind::Packed { .. } => layout.length(),
+                    _ => layout.bit_width(),
+                }
+                .and_then(|length| i64::try_from(length).ok()),
                 "left" => range.map(|range| range.left),
                 "right" => range.map(|range| range.right),
                 "low" => range.map(|range| range.left.min(range.right)),
@@ -889,20 +888,10 @@ impl<'a> Lowering<'a> {
         // else a signal's bit width (they coincide for a flat vector, so one
         // attribute serves both — VHDL's `'length`).
         if attr == "length" {
-            if let Some(ty) = self.block_local_type(base) {
-                if let Some((_, indices)) =
-                    array_of(&ty, &self.cur_env, &self.array_families, &self.free_fns)
-                {
-                    return Expr::Const(indices.len() as u64);
-                }
-                return Expr::Const(self.block_local_width(&ty) as u64);
-            }
             if let Some(layout) = expr_path(base).and_then(|path| self.persisted_layout(&path)) {
                 let length = match &layout.kind {
-                    LayoutKind::Array { range, .. } => range.and_then(LayoutRange::len),
-                    LayoutKind::Packed { width, .. } | LayoutKind::Scalar { width, .. } => {
-                        Some(u64::from(*width))
-                    }
+                    LayoutKind::Array { .. } | LayoutKind::Packed { .. } => layout.length(),
+                    LayoutKind::Scalar { width, .. } => Some(u64::from(*width)),
                     LayoutKind::Opaque { width, .. } => width.map(u64::from),
                     LayoutKind::Struct { .. } => None,
                 };
@@ -911,7 +900,8 @@ impl<'a> Lowering<'a> {
                 }
             }
             if let Some(sig) = self.base_signal(base) {
-                return Expr::Const(self.out.signals[sig.0 as usize].width as u64);
+                let width = self.out.signals[sig.0 as usize].width;
+                return Expr::Const(u64::from(width / self.signal_field(sig)));
             }
             // A computed vector (`(a clip b)::length`, `(a + b)::length`) is as
             // long as the checker typed it.
@@ -928,9 +918,6 @@ impl<'a> Lowering<'a> {
         // `'high`/`'low`/`'ascending`): `left`/`right` in written order,
         // `high`/`low` numeric, `ascending` the direction (`to` vs `downto`).
         if matches!(attr, "left" | "right" | "high" | "low" | "ascending") {
-            let local_declared = self
-                .block_local_type(base)
-                .and_then(|ty| self.declared_range(&ty, &self.cur_env));
             // An operand inlined into an operator body (`self::low`) is known
             // only as the signal it reads, as for `'length` above; its range
             // is recorded under that signal's name.
@@ -943,8 +930,8 @@ impl<'a> Lowering<'a> {
                     .and_then(SourceLayout::index_range)
                     .map(|range| (range.left, range.right))
             };
-            if let Some((l, r)) = local_declared
-                .or_else(|| expr_path(base).and_then(|path| self.persisted_range(&path)))
+            if let Some((l, r)) = expr_path(base)
+                .and_then(|path| self.persisted_range(&path))
                 .or_else(signal_range)
                 // A computed one has its operator's range: `(a clip b)::left`
                 // reads the impl's declared result, `(a + b)::left` `a`'s.
@@ -969,6 +956,21 @@ impl<'a> Lowering<'a> {
                 };
             }
             return Expr::Unknown;
+        }
+        if attr == "old" {
+            if let Some(Val::Scalar(value)) =
+                self.source_composite_read(base, &HashMap::new(), true)
+            {
+                return value;
+            }
+        }
+        if let Some((signal, part)) = self.packed_part(base) {
+            let span = ast::expr_span(base);
+            return match attr {
+                "event" => self.part_event(signal, part, span),
+                "old" => self.packed_elements(&Expr::Old(signal), part, span),
+                _ => Expr::Unknown,
+            };
         }
         let Some(sig) = self.base_signal(base) else {
             // An aggregate has no signal of its own — elaboration flattens it
@@ -1019,14 +1021,44 @@ impl<'a> Lowering<'a> {
         Some(leaves)
     }
 
+    /// The elements of a packed signal that an expression names (`clks[2]`,
+    /// `bus[7..4]`, or a parameter bound to either).
+    pub(super) fn packed_part(&self, base: &ast::Expr) -> Option<(SignalId, ElementSpan)> {
+        if self.promotion_of(base).is_some() {
+            return None;
+        }
+        if expr_path(base).as_deref() == Some("self") {
+            return self.self_part.get();
+        }
+        self.slice_target(base)
+    }
+
+    /// Whether elements of a packed signal changed: the signal did, and one of
+    /// them is not what it was.
+    fn part_event(&self, signal: SignalId, part: ElementSpan, span: crate::diag::Span) -> Expr {
+        let (hi, lo) = part.bits();
+        let changed = |hi, lo| {
+            let now = self.source_slice(&Expr::Current(signal), hi, lo, span);
+            let before = self.source_slice(&Expr::Old(signal), hi, lo, span);
+            self.source_binary(BinOp::Ne, &now, &before, span)
+        };
+        // A single element is read with its metavalue.
+        let changed = if self.holds_metavalues(signal) {
+            (lo..=hi)
+                .map(|bit| changed(bit, bit))
+                .reduce(|any, next| self.source_binary(BinOp::Or, &any, &next, span))
+                .unwrap_or(Expr::Const(0))
+        } else {
+            changed(hi, lo)
+        };
+        self.source_binary(BinOp::And, &Expr::Event(signal), &changed, span)
+    }
+
     /// The signal at the base of an access expression.
     pub(super) fn base_signal(&self, base: &ast::Expr) -> Option<SignalId> {
         // A widened operand is a computed value, not the signal it names.
         if self.promotion_of(base).is_some() {
             return None;
-        }
-        if let Some(signal) = self.source_call_signal(base) {
-            return signal;
         }
         if let ast::Expr::Path(p) = base {
             if p.segments.len() == 1 {

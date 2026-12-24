@@ -182,8 +182,8 @@ fn integer_literals_keep_all_words() {
              impl E { y = 1020847100762815390427017310442723737601; }",
     );
     assert!(matches!(
-        &d.drivers[0].expr,
-        Expr::WideConst(words) if words == &[1, 2, 3]
+        written_to(&d, "E.y"),
+        Some(Expr::WideConst(words)) if words == [1, 2, 3]
     ));
 }
 
@@ -308,7 +308,7 @@ fn conflicting_drivers_name_the_conflict_and_its_sites() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let _ = lower(&modules, &resolved, &hier, &mut sink);
+    let _ = lower(&modules, &resolved, &typed, &hier, &mut sink);
 
     let conflicts: Vec<_> = sink
         .diagnostics()
@@ -479,15 +479,11 @@ fn generic_trait_functions_access_applied_view_backing_fields() {
         .iter()
         .position(|s| s.path.ends_with(".device.sampled"))
         .expect("sampled signal");
-    let driver = d
-        .drivers
-        .iter()
-        .find(|driver| driver.target.0 as usize == sampled)
-        .expect("sampled driver");
+    let expr = written(&d, SignalId(sampled as u32)).expect("sampled driver");
     assert!(
-        matches!(driver.expr, Expr::Current(_)),
+        matches!(expr, Expr::Current(_)),
         "read() should lower to the selected backing signal: {:?}",
-        driver.expr
+        expr
     );
     let tx = d
         .signals
@@ -495,9 +491,7 @@ fn generic_trait_functions_access_applied_view_backing_fields() {
         .position(|s| s.path.ends_with(".device.bus.tx"))
         .expect("view tx signal");
     assert!(
-        d.drivers
-            .iter()
-            .any(|driver| driver.target.0 as usize == tx),
+        writes(&d, SignalId(tx as u32)),
         "generic write() should inline its nested trait method as a driver"
     );
 }
@@ -507,11 +501,10 @@ fn generic_trait_functions_access_applied_view_backing_fields() {
 /// always initialized.
 fn enum_signal_inits_to_first_variant() {
     // Derived `new()` default: an uninitialized enum signal powers on
-    // holding its *first* variant. With a non-zero-based first
-    // discriminant, that is a valid member — a bare `0` would not be.
+    // holding its *first* variant, whatever its number.
     let d = lower_src(
         "module m;\n\
-             enum Phase { Idle = 2, Run = 3, Done = 4 }\n\
+             enum Phase { Idle = 4, Run = 3, Done = 2 }\n\
              enum Step  { A, B, C }\n\
              entity T {}\n\
              impl T { let p: Phase; let s: Step; }\n",
@@ -526,7 +519,8 @@ fn enum_signal_inits_to_first_variant() {
             .copied()
             .unwrap_or(0)
     };
-    assert_eq!(init(".p"), 2, "Phase defaults to Idle = 2, not 0");
+    let idle = code_of(&d, "Phase", "Idle");
+    assert_eq!(init(".p"), idle, "Phase defaults to its first variant");
     assert_eq!(init(".s"), 0, "0-based Step still defaults to A = 0");
 }
 
@@ -545,7 +539,8 @@ fn explicit_enum_init_overrides_first_variant() {
         .iter()
         .find(|s| s.path.ends_with(".p"))
         .expect("no .p");
-    assert_eq!(p.init, vec![3], "explicit initializer Run = 3 wins");
+    let run = code_of(&d, "Phase", "Run");
+    assert_eq!(p.init, vec![run], "the explicit initializer wins");
 }
 
 #[test]
@@ -556,28 +551,26 @@ fn nullary_constructor_lowers_to_default() {
     // signal init, now writable.
     let d = lower_src(
         "module m;\n\
-             enum Phase { Idle = 2, Run = 3 }\n\
+             enum Phase { Idle = 3, Run = 2 }\n\
              entity E { y: Phase out, z: unsigned<8> out }\n\
              impl E { y = Phase(); z = unsigned<8>(); }\n",
     );
-    let drv = |suffix: &str| -> u64 {
-        let sig = d
-            .signals
-            .iter()
-            .position(|s| s.path.ends_with(suffix))
-            .expect("sig");
-        let dr = d
-            .drivers
-            .iter()
-            .find(|dr| dr.target.0 as usize == sig)
-            .expect("driver");
-        match &dr.expr {
-            Expr::Const(c) => *c,
-            other => panic!("{suffix} not a const: {other:?}"),
-        }
-    };
-    assert_eq!(drv(".y"), 2, "Phase() == first variant Idle = 2");
-    assert_eq!(drv(".z"), 0, "unsigned<8>() == 0");
+    // The enum's is its first variant's code. The vector's is the default of
+    // its target's type, which the backend fills in from the layout: no call.
+    let idle = code_of(&d, "Phase", "Idle");
+    for (path, value) in [
+        (
+            "E.y",
+            ProcessValueKind::Number(ProcessNumber::Integer(vec![idle])),
+        ),
+        ("E.z", ProcessValueKind::Default),
+    ] {
+        assert!(
+            written_kind(&d, path) == value,
+            "{path}: {:?}",
+            written_kind(&d, path)
+        );
+    }
 }
 
 #[test]
@@ -588,35 +581,20 @@ fn nullary_constructor_defaults_struct_fields() {
     // field as well as a direct one.
     let d = lower_src(
         "module m;\n\
-             enum Phase { Idle = 2, Run = 3 }\n\
+             enum Phase { Idle = 3, Run = 2 }\n\
              struct Header { flag: Bit, ph: Phase }\n\
              struct Packet { header: Header, data: unsigned<8> }\n\
              entity E { o: Packet out }\n\
              impl E { o = Packet::default(); }\n",
     );
-    let drv = |suffix: &str| -> u64 {
-        let sig = d
-            .signals
-            .iter()
-            .position(|s| s.path.ends_with(suffix))
-            .expect("sig");
-        let dr = d
-            .drivers
-            .iter()
-            .find(|dr| dr.target.0 as usize == sig)
-            .expect("driver");
-        match &dr.expr {
-            Expr::Const(c) => *c,
-            other => panic!("{suffix} not a const: {other:?}"),
-        }
-    };
-    assert_eq!(
-        drv(".o.header.ph"),
-        2,
-        "enum field → first variant Idle = 2"
-    );
-    assert_eq!(drv(".o.header.flag"), 0, "composed Bit field → 0");
-    assert_eq!(drv(".o.data"), 0, "numeric field → 0");
+    // The whole struct is written once with its default, every leaf in it.
+    for path in [".o.header.flag", ".o.header.ph", ".o.data"] {
+        assert!(
+            matches!(written_kind(&d, path), ProcessValueKind::Default),
+            "{path}: {:?}",
+            written_kind(&d, path)
+        );
+    }
 }
 
 #[test]
@@ -642,12 +620,8 @@ fn range_attributes_read_declared_bounds() {
             .iter()
             .position(|s| s.path.ends_with(suffix))
             .expect("sig");
-        let dr = d
-            .drivers
-            .iter()
-            .find(|dr| dr.target.0 as usize == sig)
-            .expect("driver");
-        match &dr.expr {
+        let expr = written(&d, SignalId(sig as u32)).expect("driver");
+        match &expr {
             Expr::Const(c) => *c,
             other => panic!("{suffix} not const: {other:?}"),
         }
@@ -832,6 +806,52 @@ fn combinational_loop_lint() {
 }
 
 #[test]
+/// A loop over a constant range is judged an element at a time, as its
+/// process runs it: each element reading the one before is a chain, and
+/// elements reading each other are a loop.
+fn a_chain_through_a_loops_elements_is_no_combinational_loop() {
+    let diags = lower_diags(
+        "module m;\n\
+             entity L { v: Logic in, o: [Logic; 4] out, r: [Logic; 4] out }\n\
+             impl L {\n\
+               chain: process { for k in 1..3 { o[k] = o[k - 1]; } o[0] = v; }\n\
+               ring: process { for k in 0..3 { r[k] = r[3 - k]; } }\n\
+             }\n\
+             entity Top {}\n\
+             impl Top { let v: Logic; let o: [Logic; 4]; let r: [Logic; 4];\n\
+               let d: L = { .v = v, .o = o, .r = r }; }\n",
+    );
+    let loops: Vec<&String> = diags.iter().filter(|d| d.contains("W-P010")).collect();
+    assert_eq!(loops.len(), 1, "only the ring: {diags:?}");
+    assert!(loops[0].contains("Top.d.r"), "{loops:?}");
+}
+
+#[test]
+/// What a loop writes through its variable is written, though its bound is
+/// not a constant: any element the bound lets it reach. It is not undriven,
+/// and another process writing one of them is a second driver.
+fn what_a_loop_of_a_run_time_bound_writes_is_driven() {
+    let diags = lower_diags(
+        "module m;\n\
+             entity L { n: integer in, v: Bit in, u: [Bit; 4] out, w: [Bit; 4] out }\n\
+             impl L {\n\
+               a: process { for k in 0..n { u[k] = v; } }\n\
+               b: process { for k in 0..n { w[k] = v; } }\n\
+               c: process { w[3] = v; }\n\
+             }\n\
+             entity Top {}\n\
+             impl Top { let n: integer; let v: Bit; let u: [Bit; 4]; let w: [Bit; 4];\n\
+               let d: L = { .n = n, .v = v, .u = u, .w = w }; }\n",
+    );
+    let of = |code: &str| -> Vec<&String> { diags.iter().filter(|d| d.contains(code)).collect() };
+    assert_eq!(of("W-P019").len(), 2, "each bound once: {diags:?}");
+    assert!(of("W-P011").is_empty(), "nothing is undriven: {diags:?}");
+    let conflicts = of("E-P014");
+    assert_eq!(conflicts.len(), 1, "{diags:?}");
+    assert!(conflicts[0].contains("Top.d.w[3]"), "{conflicts:?}");
+}
+
+#[test]
 /// A branch that does not assign on every path warns as a possible latch.
 fn possible_latch_lint() {
     // `y` is only assigned under a condition (inferred latch); `z` has an
@@ -854,8 +874,8 @@ fn possible_latch_lint() {
 /// than numbers.
 fn enum_signals_carry_symbols() {
     // A Logic-typed signal records its enum type, and the design exports the
-    // discriminant -> symbol map (with std's char-variant names) so
-    // consumers can print `'X'` instead of `3`.
+    // code -> symbol map (with std's char-variant names) so consumers can
+    // print `'X'` instead of a number, and the number the source gives it.
     let d = lower_src(
         "module m;\n\
              enum State { Idle, Run }\n\
@@ -867,12 +887,34 @@ fn enum_signals_carry_symbols() {
     let sig = |p: &str| d.signals.iter().find(|s| s.path == p).unwrap();
     assert_eq!(sig("Top.e.a").enum_type.as_deref(), Some("Logic"));
     assert_eq!(sig("Top.e.s").enum_type.as_deref(), Some("State"));
-    assert_eq!(
-        d.enum_syms["Logic"].get(&3).map(String::as_str),
-        Some("'X'")
-    );
+    assert_eq!(d.enum_number("Logic", code_of(&d, "Logic", "'X'")), 3);
     assert_eq!(
         d.enum_syms["State"].get(&0).map(String::as_str),
         Some("Idle")
     );
+}
+
+/// An array in one signal has the faults of its elements: those that only a
+/// condition assigns, and those nothing drives.
+#[test]
+fn faults_of_array_elements_are_reported() {
+    let found = lower_diags(
+        "module m; use std::logic::Bit;
+         entity E { s: Bit in, t: Bit in, y: [Bit; 8] out }
+         impl E {
+           process { if s == '1' { y[0..2] = \"101\"; } }
+           process { y[3] = t; if s == '1' { y[3] = s; } }
+           y[4] = t; y[7] = t;
+         }
+         entity H {}
+         impl H { let s: Bit; let t: Bit; let y: [Bit; 8]; let e: E = { .s = s, .t = t, .y = y }; }",
+    );
+    let about =
+        |text: &str| -> Vec<&String> { (found.iter().filter(|d| d.contains(text))).collect() };
+    let latches = about("inferred latch");
+    assert_eq!(latches.len(), 1, "{found:#?}");
+    assert!(latches[0].contains("y[0..2]`"), "{found:#?}");
+    let undriven = about("never driven");
+    assert_eq!(undriven.len(), 1, "{found:#?}");
+    assert!(undriven[0].contains("y[5..6]`"), "{found:#?}");
 }

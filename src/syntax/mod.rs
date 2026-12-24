@@ -97,7 +97,7 @@ pub fn is_radix_prefix(base: char) -> bool {
 ///
 /// Only for prefixed strings. A plain string is a sequence of `std_ulogic`
 /// values or `Char`s, where `_` is a character like any other.
-pub fn radix_digits(digits: &str) -> impl DoubleEndedIterator<Item = char> + '_ {
+pub fn radix_digits(digits: &str) -> impl DoubleEndedIterator<Item = char> + Clone + '_ {
     digits.chars().filter(|c| *c != '_')
 }
 

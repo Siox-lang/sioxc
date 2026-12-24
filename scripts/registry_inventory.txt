@@ -3,6 +3,7 @@
 src/elab.rs:InstanceSpec.loop_env | state | one generated instance's lexical iteration bindings
 src/elab.rs:Parameters.values | state | evaluated parameters within one selected entity instance
 src/ir/design.rs:Design.enum_bases | output | exported nominal representation names, not source contracts
+src/ir/design.rs:Design.enum_numbers | output | source numbers behind the stored codes, associated with serialized type names
 src/ir/design.rs:Design.enum_syms | output | waveform/runtime enum symbols indexed by serialized type names
 src/ir/design.rs:Design.logic_encodings | output | elaborated runtime truth/encoding tables, no AST declarations
 src/ir/design.rs:Design.new_defaults | output | exported defaults associated with serialized type names
@@ -10,8 +11,9 @@ src/ir/design.rs:Design.source_layouts | output | recursive storage metadata add
 src/ir/design.rs:Design.testbench_nets | output | emitted testbench signal paths mapped to allocated SignalIds
 src/ir/design.rs:LogicEncoding.binary_ops | symbol | operator symbols select elaborated discriminant tables
 src/ir/design.rs:LogicEncoding.unary_ops | symbol | operator symbols select elaborated discriminant tables
+src/ir/design.rs:ProceduralItem.parameters | state | the selected instance's evaluated parameters, copied from Lowering.cur_env
 src/ir/functions.rs:FunctionIndex.blanket_array_operators | symbol | array operator symbols retain arity and resolved element trait requirements
-src/ir/lower.rs:Lowering.block_scopes | state | lexical hardware function locals within selected source call frames
+src/ir/functions.rs:FunctionIndex.namesakes | output | tells apart serialized layout names; selects no declaration
 src/ir/lower.rs:Lowering.built_children | state | concrete instance paths and child names already allocated by elaboration
 src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current generated instance and loop
 src/ir/lower.rs:Lowering.cur_type_env | state | concrete argument bindings within the selected entity specialization
@@ -27,16 +29,19 @@ src/ir/lower.rs:Lowering.locals | state | concrete flattened signal paths mapped
 src/ir/lower.rs:Lowering.param_integers | state | current source call's argument labels and integer representation facts
 src/ir/lower.rs:Lowering.param_types | state | concrete formal argument bindings inside selected source expansions
 src/ir/lower.rs:Lowering.param_widths | state | current call's concrete argument representation widths
+src/ir/lower.rs:Lowering.port_aliases | state | concrete instance paths and their inout ports sharing a parent net, as SignalIds
 src/ir/lower.rs:Lowering.reported_generated_dead_assignments | state | diagnostic deduplication by source spans and generated signal paths
 src/ir/lower.rs:Lowering.reported_oob | state | diagnostic deduplication by local storage path and index bounds
 src/ir/lower.rs:Lowering.suffix_impls | symbol | literal affix symbols select source-borrowed suffix implementation contracts
+src/ir/lower/body.rs:GeneratePlace.env | state | bound numeric values of the generate iteration being unrolled
 src/ir/lower/source_bindings.rs:SourceCallInspection.parameters | state | parameter labels within one already-selected source call
 src/ir/lower/source_bindings.rs:SourceShapeFrame.values | state | lexical source value labels within one expansion frame
-src/ir/lower/source_calls.rs:SourceCallFrame.arguments | state | evaluated actual arguments for one selected source declaration
 src/ir/lower/source_processes.rs:DeclaredTypes.parameters | state | borrowed selected-instance parameter state shared with LoweringContext, not declaration facts
 src/ir/lower/source_processes.rs:LoweringContext.parameters | state | selected instance parameters only; source constants use borrowed DefId contracts
 src/ir/lower/source_processes.rs:LoweringContext.shared_functions | state | generated-function memo by concrete call signature, not declaration search
 src/ir/lower/source_processes.rs:LoweringContext.suffixes | symbol | affix symbol overload sets retain borrowed target and implementation identities
+src/ir/lower/source_processes.rs:Procedures.shared_functions | state | generated-function memo by concrete call signature, lent to each LoweringContext
+src/ir/lower/source_processes.rs:Procedures.suffixes | symbol | affix symbol overload sets retain borrowed target and implementation identities
 src/ir/lower_helpers/builders.rs:WordConstants.env | state | bound scalar/attribute values in an explicit evaluation environment
 src/ir/mod.rs:OperatorImpls.0 | symbol | operator symbols and hook trait names select a table; implementing owners are resolved identities
 src/types/helpers.rs:PortDirs.consts | state | lexical constant names for assignment-direction checks

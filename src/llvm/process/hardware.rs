@@ -160,6 +160,7 @@ impl HardwareValueFacts {
     ) -> Option<IntValue<'ctx>> {
         let mut cache = ProcessValueCache::new(&self.activity_sensitive, &self.supported.meta_free);
         cache.hardware_calls = true;
+        cache.plain_planes = true;
         cache.debug = debug;
         cache.source_location = source_location;
         cache.evaluated_calls = std::mem::take(&mut values.evaluated_calls);

@@ -848,7 +848,7 @@ impl<'a> Interpreter<'a> {
 
     /// The declared type of a constant, a local, or an element or field of
     /// one (`TABLE[1]`, `GEN.a` of a `Duo<unsigned<8>>`).
-    fn declared_type(&self, expression: &Expr) -> Option<Type> {
+    pub(super) fn declared_type(&self, expression: &Expr) -> Option<Type> {
         let source = self.environment.source()?;
         match expression {
             Expr::Path(path) => match self.local(path) {
@@ -1698,6 +1698,74 @@ impl<'a> Interpreter<'a> {
             depth + 1,
             span,
         )
+    }
+
+    /// Write `value` to `target`, a local or a part of one.
+    pub(super) fn write_part(
+        &mut self,
+        target: &Expr,
+        value: Value,
+        depth: u32,
+    ) -> Result<(), NotConstant> {
+        let fail = || NotConstant {
+            span: expr_span(target),
+            reason: Reason::Unsupported,
+        };
+        match target {
+            Expr::Path(path) => {
+                let key = self.environment.local_key(path).ok_or_else(fail)?;
+                let bindings = &mut self.locals.last_mut().unwrap().bindings;
+                let binding = bindings.iter_mut().rev().find(|local| local.key == key);
+                binding.ok_or_else(fail)?.value = Some(value);
+                Ok(())
+            }
+            Expr::Index { base, index, .. } => {
+                let index = self.expression(index, None, depth + 1)?;
+                let whole = self.expression(base, None, depth + 1)?;
+                let (
+                    Some(index),
+                    Value::Array {
+                        element,
+                        values,
+                        left,
+                        descending,
+                    },
+                ) = (index.integer(), whole)
+                else {
+                    return Err(fail());
+                };
+                let offset = array_offset(index, left, descending).ok_or_else(fail)?;
+                let mut values = values.to_vec();
+                *values.get_mut(offset).ok_or_else(fail)? = value;
+                let whole = Value::Array {
+                    element,
+                    values: values.into(),
+                    left,
+                    descending,
+                };
+                self.write_part(base, whole, depth + 1)
+            }
+            Expr::Field { base, field, .. } => {
+                let whole = self.expression(base, None, depth + 1)?;
+                let Value::Record { owner, fields } = whole else {
+                    return Err(fail());
+                };
+                let source = self.environment.source().ok_or_else(fail)?;
+                let structure = source.structure(owner).ok_or_else(fail)?;
+                let mut declared = structure.fields.iter();
+                let position = declared.position(|declared| declared.name.text == field.text);
+                let mut fields = fields.to_vec();
+                *position
+                    .and_then(|position| fields.get_mut(position))
+                    .ok_or_else(fail)? = value;
+                let whole = Value::Record {
+                    owner,
+                    fields: fields.into(),
+                };
+                self.write_part(base, whole, depth + 1)
+            }
+            _ => Err(fail()),
+        }
     }
 
     pub(super) fn project_field(&self, value: Value, field: &Ident) -> Option<Value> {

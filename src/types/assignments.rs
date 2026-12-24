@@ -3,6 +3,18 @@
 
 use super::*;
 
+/// Whether an assignment can write `target`: a name, a field, an element or
+/// a slice of one, or a tuple or concatenation of those.
+fn is_place(target: &Expr) -> bool {
+    match target {
+        Expr::Path(_) => true,
+        Expr::Field { base, .. } | Expr::Index { base, .. } => is_place(base),
+        Expr::Tuple { elems, .. } => elems.iter().all(is_place),
+        Expr::Concat { parts, .. } => parts.iter().all(is_place),
+        _ => false,
+    }
+}
+
 /// Metadata integers use the kernel integer domain, not wider analysis results.
 struct MetadataIntegers<'a, 's>(consteval::Source<'a, 's>);
 
@@ -27,6 +39,22 @@ impl<'a> Checker<'a> {
     /// bare port (`a = ..`), an `in` bus-mode leaf (`bus.ready = ..`), and any
     /// field/index of a plain (non-bus) `in` port (`a[3] = ..`, `p.f = ..`).
     pub(super) fn check_write_target(&mut self, target: &Expr, dirs: &PortDirs) {
+        // `f(a) = ..`: a value is nowhere to write. Lowering wrote through
+        // the call to its argument, or failed in the backend.
+        if !is_place(target) {
+            self.error_with_help(
+                codes::INVALID_ASSIGN_TARGET,
+                expr_span(target),
+                format!(
+                    "`{}` cannot be assigned to",
+                    crate::syntax::pretty::expr_string(target)
+                ),
+                "an assignment target is a signal, a field, an index, a slice, \
+                 or a concatenation of those"
+                    .to_string(),
+            );
+            return;
+        }
         // The exact name for the bare / bus-leaf case.
         let exact = match target {
             Expr::Path(p) if p.segments.len() == 1 => Some(p.segments[0].text.clone()),

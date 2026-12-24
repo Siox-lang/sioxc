@@ -115,8 +115,11 @@ impl Lowering<'_> {
                         span: operand.layout.as_ref().map_or(function.span, |layout| layout.span),
                         kind: LayoutKind::Packed {
                             width: operand.width,
+                            field: 1,
                             range: operand.range.map(|(left, right)| LayoutRange { left, right }),
+                            element: None,
                             element_enum: self.family_element_enum(family),
+                            element_owner: self.free_fns.family_element_enum(family),
                             signed: self.family_signed(family),
                             owner: Some(family),
                             family: self.type_key((family, None)),
@@ -184,48 +187,5 @@ impl Lowering<'_> {
             };
         }
         result
-    }
-
-    pub(super) fn native_bound_vector_logical(
-        &self,
-        op: &str,
-        lhs: &OperatorOperand,
-        rhs: &OperatorOperand,
-        span: crate::diag::Span,
-    ) -> Option<Expr> {
-        if !matches!(op, "xor" | "nand" | "nor" | "xnor")
-            || ![lhs, rhs].iter().all(|operand| {
-                operand
-                    .family
-                    .and_then(|family| self.family_of(family))
-                    .is_some_and(|family| self.free_fns.family_element_enum(family).is_some())
-            })
-        {
-            return None;
-        }
-        let (Val::Scalar(a), Val::Scalar(b)) = (&lhs.value, &rhs.value) else {
-            return None;
-        };
-        let operation = match op {
-            "xor" | "xnor" => BinOp::Xor,
-            "nand" => BinOp::And,
-            _ => BinOp::Or,
-        };
-        let inner = self
-            .source_values
-            .borrow_mut()
-            .binary(operation, a, b, span);
-        if op == "xor" {
-            return Some(inner);
-        }
-        let mut ones = vec![0u64; (lhs.width as usize).max(1).div_ceil(64)];
-        for bit in 0..lhs.width {
-            ones[bit as usize / 64] |= 1u64 << (bit % 64);
-        }
-        Some(
-            self.source_values
-                .borrow_mut()
-                .binary(BinOp::Xor, &inner, &words_const(ones), span),
-        )
     }
 }

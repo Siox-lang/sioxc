@@ -14,21 +14,29 @@ use inkwell::values::{FunctionValue, IntValue, PointerValue};
 use inkwell::AddressSpace;
 use inkwell::{FloatPredicate, IntPredicate};
 
+use siox::ir::storage::{
+    companion_parts, companion_width, companion_words, group_mask, CompanionPart, CODE_BITS, GROUPS,
+};
 use siox::ir::{
-    Design, IndexSite, LayoutDirection, LayoutKind, LayoutRange, ProcessActivation,
+    Design, ElementSpan, IndexSite, LayoutDirection, LayoutKind, LayoutRange, ProcessActivation,
     ProcessAssignment, ProcessBinaryOp, ProcessCfg, ProcessDisplayKind, ProcessFormatPart,
     ProcessHostValueOp, ProcessId, ProcessInstruction, ProcessLocalId, ProcessNumber,
     ProcessPattern, ProcessRuntimeOp, ProcessSensitivity, ProcessSignalState, ProcessStorageId,
-    ProcessTerminator, ProcessUnaryOp, ProcessValueId, ProcessValueKind, SignalId, SourceLayout,
+    ProcessTerminator, ProcessUnaryOp, ProcessValueId, ProcessValueKind, ScalarDomain, SignalId,
+    SourceLayout,
 };
 
+mod activation_locals;
 mod aggregate_logic;
 mod binary;
 mod bindings;
 mod blocks;
+mod checks;
+mod composites;
 mod debug;
 mod entry;
 mod flags;
+mod frames;
 mod functions;
 mod hardware;
 mod instructions;
@@ -37,22 +45,28 @@ mod loops;
 mod metadata;
 mod names;
 mod places;
+mod planes;
 mod slices;
 mod state;
 mod support;
 mod tables;
 mod value_types;
 mod values;
+mod words;
 mod writes;
 
+pub(super) use activation_locals::promote_activation_locals;
 use aggregate_logic::*;
 use binary::*;
 use bindings::*;
 use blocks::*;
 pub(super) use blocks::{reject_unlowered_returns, reject_unsupported_blocks};
+use checks::*;
+use composites::*;
 pub(super) use debug::DebugInfo;
 use entry::*;
 use flags::*;
+use frames::*;
 use functions::*;
 pub(super) use hardware::{HardwareValueCache, HardwareValueFacts};
 use instructions::*;
@@ -61,6 +75,7 @@ use loops::*;
 pub(super) use metadata::emit_metadata;
 use names::*;
 use places::*;
+use planes::*;
 use slices::*;
 pub(super) use state::declare_state;
 pub(super) use state::validate_metadata_widths;
@@ -69,6 +84,7 @@ use support::*;
 use tables::*;
 use value_types::*;
 use values::*;
+use words::*;
 use writes::*;
 
 /// Version of the native process metadata ABI emitted into every object.
@@ -76,7 +92,7 @@ use writes::*;
 /// This is deliberately a data version rather than the compiler package
 /// version: the reusable native runtime only needs to change when one of the
 /// exported table layouts, encodings or runtime call signatures changes.
-const PROCESS_ABI_VERSION: u32 = 16;
+const PROCESS_ABI_VERSION: u32 = 19;
 
 /// A process returned normally and has no pending resume.
 const PROCESS_COMPLETED: u8 = 0;

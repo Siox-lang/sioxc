@@ -190,8 +190,15 @@ pub(super) fn block_is_supported(
                             .is_some_and(|width| width <= 64)
                     })
             });
-            let array = array_loop_shape(design, *iterable).is_some_and(|(layout, element, _)| {
-                layout_width(element) == local_width(design, process.id, *local)
+            let array = array_loop_shape(design, *iterable).is_some_and(|array| {
+                let layout = array.layout;
+                // An element of an array of vectors or structs is taken out of
+                // its field.
+                let element_width = match composite_element(layout) {
+                    Some((element, _)) => layout_width(element),
+                    None => Some(array.element_width),
+                };
+                element_width == local_width(design, process.id, *local)
                     && layout_width(layout)
                         .is_some_and(|width| width <= super::super::emit::LLVM_MAX_INT_BITS)
                     && process_value_supported_in_layout(design, *iterable, layout, values)
@@ -297,6 +304,9 @@ fn unlowered(
     )
 }
 
+/// The name of the block a bad resume id, or a `match` no arm covered, goes to.
+pub(super) const INVALID_BLOCK: &std::ffi::CStr = c"invalid";
+
 /// What [`reject_unsupported_blocks`] cannot see: a supported block whose
 /// emission still failed returns [`PROCESS_UNSUPPORTED`] as well. Any such
 /// return the dispatch can reach is a compile error too. The shared
@@ -315,14 +325,11 @@ pub(in crate::llvm) fn reject_unlowered_returns(
         else {
             continue;
         };
-        let invalid = dispatch
-            .get_terminator()
-            .and_then(|switch| switch.get_operand(1))
-            .and_then(|operand| match operand {
-                Operand::Block(invalid) => Some(invalid),
-                Operand::Value(_) => None,
-            });
-        let mut seen: std::collections::HashSet<_> = invalid.into_iter().collect();
+        // By name: a process of one entry has no dispatch that leads there.
+        let mut seen: std::collections::HashSet<_> = (dispatch.get_parent().into_iter())
+            .flat_map(|function| function.get_basic_blocks())
+            .filter(|block| block.get_name() == INVALID_BLOCK)
+            .collect();
         // Each LLVM block with the Process IR block whose code it emits:
         // `bbN` starts block N, and blocks emitted inside it inherit it.
         let mut stack = vec![(dispatch, None)];

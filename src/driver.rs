@@ -52,7 +52,8 @@ struct Cli {
     /// Write Make-format source dependencies alongside a successful compilation.
     #[arg(long, value_name = "PATH")]
     dep_info: Option<PathBuf>,
-    /// Compile `#[test]` entities into a native test executable.
+    /// Compile `#[test]` entities into a native test executable, or, with
+    /// `--emit ir` or `--emit llvm-ir`, print the IR that executable is built from.
     #[arg(long)]
     test: bool,
     /// Emit Siox source DWARF and disable LLVM optimization.
@@ -214,7 +215,7 @@ fn print_queries(cli: &Cli) -> Result<String, String> {
                     .file
                     .as_deref()
                     .ok_or("--print file-names requires FILE (it need not exist)")?;
-                let kind = if cli.test {
+                let kind = if cli.test && cli.emit == CliEmit::Object {
                     FileArtifact::TestExecutable
                 } else if cli.emit == CliEmit::Object {
                     FileArtifact::Object
@@ -276,10 +277,10 @@ pub fn run() -> ExitCode {
         };
     }
     let lints = lint_levels(&matches, &cli);
-    if cli.test && cli.emit != CliEmit::Object {
+    if cli.test && !matches!(cli.emit, CliEmit::Object | CliEmit::Ir | CliEmit::LlvmIr) {
         return cli
             .error_format
-            .error("--test currently requires --emit object");
+            .error("--test requires --emit object, --emit ir or --emit llvm-ir");
     }
     if !cli.link.is_empty() && !cli.test {
         return cli
@@ -298,7 +299,7 @@ pub fn run() -> ExitCode {
     let file = cli
         .file
         .expect("clap requires FILE without --explain, --version or --print");
-    let emit = if cli.test {
+    let emit = if cli.test && cli.emit == CliEmit::Object {
         Emit::TestExecutable
     } else {
         match cli.emit {
@@ -332,7 +333,8 @@ pub fn run() -> ExitCode {
         .with_link(cli.link)
         .with_module_sources(modules)
         .with_cfg(cli.cfg)
-        .with_library(cli.crate_type == CrateType::Lib);
+        .with_library(cli.crate_type == CrateType::Lib)
+        .with_tests(cli.test);
     if !cli.test_sources.is_empty() {
         request = request.with_test_sources(cli.test_sources);
     }

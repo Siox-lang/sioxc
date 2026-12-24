@@ -1,6 +1,7 @@
 //! Storage bindings, operand layouts, and default values.
 
 use super::*;
+use siox::ir::storage::StoredLeaf;
 
 /// Follow a flattened storage-binding suffix such as `.payload[2].valid`.
 pub(super) fn projection_slice<'a>(
@@ -52,6 +53,13 @@ pub(super) fn storage_binding_layout_slice<'a>(
     storage: ProcessStorageId,
     projection: &str,
 ) -> Option<LayoutSlice<'a>> {
+    if let Some(leaf) = stored_binding_leaf(design, storage, projection) {
+        return Some(LayoutSlice {
+            layout: leaf.layout,
+            offset: leaf.offset,
+            width: leaf.value,
+        });
+    }
     let layout = design
         .process_ir
         .storages
@@ -59,6 +67,89 @@ pub(super) fn storage_binding_layout_slice<'a>(
         .layout
         .as_ref()?;
     projection_slice(layout, projection)
+}
+
+/// A vector or scalar that a binding names inside an element of an array of
+/// vectors or structs in one storage, where its field holds it.
+pub(super) struct StoredBindingLeaf<'a> {
+    /// Its own layout.
+    pub(super) layout: &'a SourceLayout,
+    /// The lowest bit of its value plane in the storage.
+    pub(super) offset: u32,
+    /// The bits of its value plane.
+    pub(super) value: u32,
+    /// The bits of its codes, after the value plane, when it keeps them.
+    pub(super) codes: Option<u32>,
+}
+
+/// The leaf `projection` names in `storage`, when that is in an element of
+/// an array of vectors or structs, each in a field; `None` otherwise.
+pub(super) fn stored_binding_leaf<'a>(
+    design: &'a Design,
+    storage: ProcessStorageId,
+    projection: &str,
+) -> Option<StoredBindingLeaf<'a>> {
+    let mut layout = design
+        .process_ir
+        .storages
+        .get(storage.0 as usize)?
+        .layout
+        .as_ref()?;
+    let mut offset = 0u32;
+    let mut stored = false;
+    let mut rest = projection;
+    while !rest.is_empty() {
+        if let Some(field) = rest.strip_prefix('.') {
+            let boundary = field.find(['.', '[']).unwrap_or(field.len());
+            let (name, tail) = field.split_at(boundary);
+            rest = tail;
+            if !stored {
+                let child = field_slice(layout, name)?;
+                offset = offset.checked_add(child.offset)?;
+                layout = child.layout;
+                continue;
+            }
+            let LayoutKind::Struct { fields, .. } = &layout.kind else {
+                return None;
+            };
+            let at = fields.iter().position(|known| known.name == name)?;
+            for before in &fields[..at] {
+                let bits: u32 = (element_leaves(design, &before.layout).iter())
+                    .map(StoredLeaf::bits)
+                    .sum();
+                offset = offset.checked_add(bits)?;
+            }
+            layout = &fields[at].layout;
+        } else if let Some(index) = rest.strip_prefix('[') {
+            let (index, tail) = index.split_once(']')?;
+            rest = tail;
+            let label = index.parse().ok()?;
+            if let Some((element, _)) = composite_element(layout) {
+                offset = offset.checked_add(packed_span(layout, label, label)?.bits().1)?;
+                layout = element;
+                stored = true;
+                continue;
+            }
+            if stored {
+                return None;
+            }
+            let child = array_slice(layout, label)?;
+            offset = offset.checked_add(child.offset)?;
+            layout = child.layout;
+        } else {
+            return None;
+        }
+    }
+    if !stored {
+        return None;
+    }
+    let [leaf] = element_leaves(design, layout).try_into().ok()?;
+    leaf.path.is_empty().then_some(StoredBindingLeaf {
+        layout,
+        offset: offset.checked_add(leaf.offset)?,
+        value: leaf.value,
+        codes: leaf.codes.then(|| leaf.bits() - leaf.value),
+    })
 }
 
 pub(super) fn scalar_logic_encoding<'a>(
@@ -94,10 +185,16 @@ pub(super) fn process_scalar_logic_encoding(
     packed_logic_layout(design, process_value_layout(design, *base)?).map(|(_, encoding)| encoding)
 }
 
-/// One concatenation part's width: a scalar logic enum joins as one element,
-/// not as its discriminant's bits (`{n, l}` of an `unsigned<3>` is 4 bits).
-pub(super) fn concat_part_width(design: &Design, part: ProcessValueId) -> Option<u32> {
-    if process_scalar_logic_encoding(design, part).is_some() {
+/// Whether a concatenation joins whole codes, as an array of a wide enum holds
+/// them, rather than the bits of a vector.
+pub(super) fn concat_joins_codes(design: &Design, id: ProcessValueId) -> bool {
+    process_value_layout(design, id).is_some_and(|layout| layout.field() > 1)
+}
+
+/// One concatenation part's width: a scalar logic enum joins a vector as one
+/// element, not as its code's bits (`{n, l}` of an `unsigned<3>` is 4 bits).
+pub(super) fn concat_part_width(design: &Design, part: ProcessValueId, codes: bool) -> Option<u32> {
+    if !codes && process_scalar_logic_encoding(design, part).is_some() {
         return Some(1);
     }
     design.process_ir.values.get(part.0 as usize)?.bit_width
@@ -142,8 +239,10 @@ pub(super) fn packed_logic_layout<'a>(
     design: &'a Design,
     layout: &'a SourceLayout,
 ) -> Option<(u32, &'a siox::ir::LogicEncoding)> {
+    // Wider elements are whole codes, with no companion.
     let LayoutKind::Packed {
         width,
+        field: 1,
         element_enum: Some(element),
         ..
     } = &layout.kind
@@ -165,10 +264,12 @@ pub(super) fn packed_resize_operand_layout(
     span: siox::diag::Span,
 ) -> Option<SourceLayout> {
     let LayoutKind::Packed {
+        field: 1,
         family,
         owner,
         signed,
         element_enum: Some(element_enum),
+        element_owner,
         ..
     } = &target.kind
     else {
@@ -178,6 +279,7 @@ pub(super) fn packed_resize_operand_layout(
         span,
         kind: LayoutKind::Packed {
             width,
+            field: 1,
             family: family.clone(),
             owner: *owner,
             signed: *signed,
@@ -186,6 +288,8 @@ pub(super) fn packed_resize_operand_layout(
                 right: i64::from(width) - 1,
             }),
             element_enum: Some(element_enum.clone()),
+            element: None,
+            element_owner: *element_owner,
         },
     })
 }
@@ -232,6 +336,34 @@ pub(super) fn packed_arithmetic_operand_layout(
         .or_else(|| Some(target.clone()))
 }
 
+/// A shifted operand without a layout of its own that is wider than the
+/// result is read whole, as a raw resize reads it: a right shift brings in the
+/// elements above the result's, which a read at its width has dropped. The
+/// number `+ - * / rem` give has bits above its elements too (`ufixed`'s
+/// product), so it is read as wide as the shift's amount, as a shift of words
+/// reads its operand.
+pub(super) fn packed_shift_operand_layout(
+    design: &Design,
+    target: &SourceLayout,
+    (operand, amount): (ProcessValueId, ProcessValueId),
+) -> Option<SourceLayout> {
+    let layout = packed_arithmetic_operand_layout(design, target, operand)?;
+    let value = design.process_ir.values.get(operand.0 as usize)?;
+    let (width, _) = packed_logic_layout(design, target)?;
+    let number = matches!(
+        &value.kind,
+        ProcessValueKind::Binary { operation, .. } if packed_arithmetic(operation)
+    );
+    let amount = design.process_ir.values.get(amount.0 as usize)?;
+    let word = number.then_some(amount.bit_width).flatten();
+    match value.bit_width.max(word) {
+        Some(whole) if layout == *target && whole > width => {
+            packed_resize_operand_layout(target, whole, value.span)
+        }
+        _ => Some(layout),
+    }
+}
+
 /// A bitwise `and`/`or`/`xor`/`not` keeps its operands' shape, so a node of
 /// one without a layout has a leaf operand's. Falling back to the consumer's
 /// instead checked `a` in `0 - (a and b)` at the wrong width, and a signed
@@ -254,12 +386,15 @@ fn bitwise_operand_layout(design: &Design, operand: ProcessValueId) -> Option<&S
     }
 }
 
-/// Metadata regions use the same offsets as value regions, scaled by four.
+/// Metadata regions are those of the elements at the same offsets.
 /// Non-packed fields are padding: scalar enums already store discriminants in
 /// the value frame. Allocate a plane only when a recursive packed leaf needs it.
 pub(super) fn layout_has_packed_metadata(design: &Design, layout: &SourceLayout) -> bool {
     match &layout.kind {
-        LayoutKind::Packed { .. } => packed_logic_layout(design, layout).is_some(),
+        // A plain array keeps only elements of one bit, which have no unknowns.
+        LayoutKind::Packed { family, .. } => {
+            !family.is_empty() && packed_logic_layout(design, layout).is_some()
+        }
         // A runtime array is a handle; its elements come from a binary file
         // and are always two-valued, so they carry no companion plane.
         LayoutKind::Array { range: None, .. } if runtime_handle_layout(Some(layout)).is_some() => {
@@ -274,7 +409,7 @@ pub(super) fn layout_has_packed_metadata(design: &Design, layout: &SourceLayout)
 }
 
 pub(super) fn layout_meta_width(design: &Design, layout: &SourceLayout) -> Option<u32> {
-    layout_has_packed_metadata(design, layout).then(|| layout_width(layout)?.checked_mul(4))?
+    layout_has_packed_metadata(design, layout).then(|| companion_width(layout_width(layout)?))?
 }
 
 /// Initialization CFGs own all explicit initializer writes for their root.
@@ -311,6 +446,10 @@ pub(super) fn local_meta_width(
         .get(process.0 as usize)?
         .locals
         .get(local.0 as usize)?;
+    // Only known elements are ever written to it.
+    if local.known {
+        return None;
+    }
     let layout = local
         .layout
         .as_ref()
@@ -320,6 +459,17 @@ pub(super) fn local_meta_width(
 
 pub(super) fn layout_default(design: &Design, layout: Option<&siox::ir::SourceLayout>) -> u64 {
     let Some(layout) = layout else { return 0 };
+    // A ranged number starts in its range.
+    if let LayoutKind::Scalar {
+        width,
+        value_range: Some(range),
+        ..
+    } = &layout.kind
+    {
+        if let Some(start) = siox::ir::range_start(*range, *width) {
+            return start;
+        }
+    }
     let key = match &layout.kind {
         LayoutKind::Scalar {
             nominal: Some(name),
@@ -361,4 +511,65 @@ pub(super) fn local_default(
             .and_then(|process| process.locals.get(local.0 as usize))
             .and_then(|local| local.layout.as_ref()),
     )
+}
+
+/// `value`, the bits of `storage`, with the codes of the vector `signal`
+/// observes put where the leaf `projection` keeps them, when it is one in an
+/// element of an array of vectors or structs. A signal with no companion
+/// holds known values only.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn observe_stored_codes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: ProcessStorageId,
+    projection: &str,
+    signal: SignalId,
+    value: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let Some(leaf) = stored_binding_leaf(design, storage, projection) else {
+        return Some(value);
+    };
+    let Some(codes) = leaf.codes else {
+        return Some(value);
+    };
+    let observed = match design.meta_of.get(&signal.0) {
+        Some(&companion) => signal_value(
+            context,
+            module,
+            builder,
+            design,
+            &[SignalId(companion)],
+            ProcessSignalState::Current,
+            codes,
+        )?,
+        None => context
+            .custom_width_int_type(std::num::NonZeroU32::new(codes)?)
+            .ok()?
+            .const_zero(),
+    };
+    insert_region(builder, value, observed, leaf.offset + leaf.value, codes)
+}
+
+/// Stage the codes the leaf `projection` of `storage` keeps in `value`, the
+/// storage's bits, on the companion of the vector `signal` it drives, when it
+/// is one in an element of an array of vectors or structs.
+pub(super) fn drive_stored_codes<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: ProcessStorageId,
+    projection: &str,
+    signal: SignalId,
+    value: IntValue<'ctx>,
+) -> Option<()> {
+    let Some(leaf) = stored_binding_leaf(design, storage, projection) else {
+        return Some(());
+    };
+    let (Some(codes), Some(&companion)) = (leaf.codes, design.meta_of.get(&signal.0)) else {
+        return Some(());
+    };
+    let staged = extract_region(builder, value, leaf.offset + leaf.value, codes)?;
+    stage_signal(module, builder, SignalId(companion), staged)
 }

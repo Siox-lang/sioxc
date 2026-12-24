@@ -105,7 +105,21 @@ impl<'i, 'a> Source<'i, 'a> {
 
     fn enum_number(&self, value: &Value) -> Option<i128> {
         match value {
-            Value::Enum { discriminant, .. } => Some(i128::from(*discriminant)),
+            // Its 64 bits may be a negative number's.
+            Value::Enum {
+                owner,
+                discriminant,
+            } => {
+                let members = self.enums.and_then(|enums| enums.members(*owner));
+                let mut numbers = members
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(_, number)| *number);
+                let number = numbers.find(|number| {
+                    super::super::enum_values::EnumValues::word(*number) == Some(*discriminant)
+                });
+                Some(number.unwrap_or(i128::from(*discriminant)))
+            }
             Value::Variant { owner, variant } => self.enums?.number(*owner, *variant),
             _ => None,
         }

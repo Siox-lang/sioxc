@@ -32,24 +32,33 @@ use crate::resolve::{DefId, Resolved};
 use crate::syntax::ast::{self, BinOp as AstBinOp};
 use crate::syntax::Module;
 
+mod companions;
 mod derive;
 pub(crate) mod design;
+mod element_loops;
 pub(crate) mod expr;
 mod functions;
+pub(crate) mod item_facts;
+mod known_locals;
 pub(crate) mod layout;
+pub(crate) mod logic_planes;
 mod lower;
 mod lower_helpers;
 mod passes;
+mod ports;
 pub(crate) mod process;
 pub(crate) mod query;
+mod reduce;
+pub(crate) mod storage;
 
 pub(crate) use derive::derive_scheduler_forms;
 pub use design::*;
+pub(crate) use element_loops::merge_element_loops;
 pub use expr::*;
 pub(crate) use functions::{ConstMember, SelectedOperator};
 pub use functions::{FunctionIndex, Intrinsic};
+pub(crate) use known_locals::mark_known_locals;
 pub use layout::*;
-pub(crate) use lower::lower_processes;
 use lower::AccessStep;
 pub use lower::{lower, lower_in};
 use lower_helpers::*;
@@ -59,10 +68,11 @@ pub use lower_helpers::{
 };
 pub use passes::call_fn_key;
 use passes::*;
+pub(crate) use ports::share_connected_signals;
 pub use process::*;
-#[cfg(test)]
-use query::render;
 pub use query::{read_set, IndexSite, Process, ProcessKind};
+pub(crate) use reduce::reduce_processes;
+pub use storage::companion_width;
 
 /// The resolved owner an implementation is selected by: its target's
 /// declaration and, for an applied view (`Sink@Stream`), the backing

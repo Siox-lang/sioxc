@@ -31,8 +31,15 @@ attr lang for float = "floating_point";
 // --- word helpers --------------------------------------------------------------
 
 // The low `n` bits of `x`.
+//
+// A remainder, not `x - ((x >> n) << n)`: hardware reads that as wide as `x`
+// and `n` bits more, and so every word helper and operator after it (`fa`
+// of binary32 took 87 bits). `1 << n` stops short of the kernel word's
+// sign bit, so binary64's 63-bit fields keep the shifts.
 fn low_bits(x: integer, n: integer) -> integer {
-    return x - ((x >> n) << n);
+    if n > 62 { return x - ((x >> n) << n); }
+    let r: integer = x % (1 << n);
+    return if r < 0 { r + (1 << n) } else { r };
 }
 
 // The index of the highest set bit of a positive `x` below 2^64.
@@ -257,7 +264,15 @@ impl Sub<float, float> for float {
         }
         let b: integer = integer(rhs);
         // a - b is a + (-b): flip the sign bit.
-        let flipped: integer = b + ((1 - 2 * low_bits(b >> (e + f), 1)) << (e + f));
+        // As a choice, not `b + ((1 - 2 * sign) << (e + f))`: hardware reads
+        // a product of the sign as wide as `b` and then `e + f` bits more,
+        // and every step of the sum after it as wide (2090 instructions for
+        // binary32's `-` against 936).
+        let flipped: integer = if low_bits(b >> (e + f), 1) == 1 {
+            b - (1 << (e + f))
+        } else {
+            b + (1 << (e + f))
+        };
         return add_words(integer(self), flipped, e, f);
     }
 }
@@ -442,7 +457,7 @@ impl Neg<float> for float {
         }
         let w: integer = self::high - self::low;
         let a: integer = integer(self);
-        return a + ((1 - 2 * low_bits(a >> w, 1)) << w);
+        return if low_bits(a >> w, 1) == 1 { a - (1 << w) } else { a + (1 << w) };
     }
 }
 

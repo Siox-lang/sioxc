@@ -75,7 +75,7 @@ fn target_machine(level: OptimizationLevel) -> Result<TargetMachine, String> {
 /// Emit `design` as a native object file at `path` (`.o`). The object exports
 /// `sx_reset`/`sx_set`/`sx_read`/`sx_settle`.
 pub fn emit_object(design: &Design, path: &Path) -> Result<(), String> {
-    emit_object_module(design, None, None, path, false)
+    emit_object_module(design, None, None, path, false, false)
 }
 
 /// [`emit_object`] for a compiled source: process code with no native
@@ -86,7 +86,7 @@ pub fn emit_object_checked(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), None, path, false)
+    emit_object_module(design, Some(sources), None, path, false, false)
 }
 
 /// Emit an object with the source locations needed by its fixed runtime.
@@ -95,7 +95,7 @@ pub fn emit_object_with_sources(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), Some(sources), path, false)
+    emit_object_module(design, Some(sources), Some(sources), path, false, false)
 }
 
 /// Emit source DWARF directly from Process IR, without LLVM optimization.
@@ -104,7 +104,31 @@ pub fn emit_object_with_debug(
     sources: &SourceMap,
     path: &Path,
 ) -> Result<(), String> {
-    emit_object_module(design, Some(sources), Some(sources), path, true)
+    emit_object_module(design, Some(sources), Some(sources), path, true, false)
+}
+
+/// Emit a `--test` executable's design object: the module without the
+/// object ABI that only C harnesses call (see `build_module_guarded`).
+pub fn emit_test_object(
+    design: &Design,
+    sources: &SourceMap,
+    path: &Path,
+    debug: bool,
+) -> Result<(), String> {
+    emit_object_module(design, Some(sources), Some(sources), path, debug, true)
+}
+
+/// The optimized machine code an object of `design` would hold, as
+/// assembly text: what a process costs once LLVM is done with it.
+pub fn emit_assembly(design: &Design) -> Result<String, String> {
+    let tm = target_machine(OptimizationLevel::Default)?;
+    let ctx = Context::create();
+    let module = super::emit::build_module(&ctx, design)?;
+    super::emit::optimize_module(&module, &tm)?;
+    let buffer = tm
+        .write_to_memory_buffer(&module, FileType::Assembly)
+        .map_err(|e| format!("assembly emission failed: {e}"))?;
+    Ok(String::from_utf8_lossy(buffer.as_slice()).into_owned())
 }
 
 fn emit_object_module(
@@ -113,6 +137,7 @@ fn emit_object_module(
     sources: Option<&SourceMap>,
     path: &Path,
     debug: bool,
+    test_executable: bool,
 ) -> Result<(), String> {
     let tm = target_machine(if debug {
         OptimizationLevel::None
@@ -120,7 +145,8 @@ fn emit_object_module(
         OptimizationLevel::Default
     })?;
     let ctx = Context::create();
-    let module = super::emit::build_module_guarded(&ctx, design, guard, sources, debug)?;
+    let module =
+        super::emit::build_module_guarded(&ctx, design, guard, sources, debug, test_executable)?;
     if debug {
         module.set_triple(&tm.get_triple());
         module.set_data_layout(&tm.get_target_data().get_data_layout());
@@ -357,7 +383,7 @@ mod tests {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir,
@@ -369,6 +395,7 @@ mod tests {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: vec![LookupTable {
                 element_width: 4,
                 values: vec![7, 9],
@@ -376,6 +403,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -730,11 +758,14 @@ signed main(void) {
             span,
             kind: LayoutKind::Packed {
                 width: 8,
+                field: 1,
                 family: "unsigned".into(),
                 owner: None,
                 signed: false,
                 range: None,
                 element_enum: None,
+                element: None,
+                element_owner: None,
             },
         };
         let values = vec![
@@ -797,6 +828,17 @@ signed main(void) {
                     right: ProcessValueId(6),
                 },
             },
+            // An `input::event` reader: only a storage something observes
+            // keeps the snapshot its changed flag is computed from.
+            ProcessValue {
+                span,
+                ty: None,
+                bit_width: Some(1),
+                kind: ProcessValueKind::StorageState {
+                    storage: ProcessStorageId(0),
+                    state: ProcessSignalState::Event,
+                },
+            },
         ];
         let process_ir = ProcessIr {
             functions: Vec::new(),
@@ -834,6 +876,7 @@ signed main(void) {
                     scope: None,
                     ty: None,
                     layout: Some(packed()),
+                    known: false,
                 }],
                 blocks: vec![
                     ProcessBlock {
@@ -1180,6 +1223,7 @@ signed main(void) {
                     scope: None,
                     ty: Some(pair_ty),
                     layout: Some(pair.clone()),
+                    known: false,
                 }],
                 blocks: vec![ProcessBlock {
                     id: ProcessBlockId(0),
@@ -1334,11 +1378,14 @@ signed main(void) {
             span,
             kind: LayoutKind::Packed {
                 width: 8,
+                field: 1,
                 family: "unsigned".into(),
                 owner: None,
                 signed: false,
                 range: None,
                 element_enum: None,
+                element: None,
+                element_owner: None,
             },
         };
         let number = |width, value| ProcessValue {
@@ -1434,6 +1481,7 @@ signed main(void) {
                     scope: None,
                     ty: None,
                     layout: Some(byte()),
+                    known: false,
                 }],
                 blocks: vec![ProcessBlock {
                     id: ProcessBlockId(0),
@@ -1789,7 +1837,7 @@ signed main(void) {
                     lhs: Box::new(Expr::Current(SignalId(0))),
                     rhs: Box::new(Expr::Current(SignalId(1))),
                 },
-                meta: None,
+                part: Vec::new(),
             }],
             event_blocks: vec![],
             process_ir: Default::default(),
@@ -1801,10 +1849,12 @@ signed main(void) {
             enum_bases: Default::default(),
             new_defaults: Default::default(),
             logic_encodings: Default::default(),
+            enum_numbers: Default::default(),
             lookup_tables: Default::default(),
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),

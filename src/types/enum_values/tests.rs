@@ -223,7 +223,7 @@ fn generated_enum_diagnostics_do_not_read_a_later_owners_member_ids() {
     let (modules, resolved) = parse(&[
         "module model;
         macro modes($Name: ident, $start: expr) { enum $Name { Low = $start, High } }
-        modes!(Negative, -1);
+        modes!(Wide, 18446744073709551615);
         modes!(Positive, 3);",
         include_str!("../../../core/primitive.siox"),
     ]);
@@ -235,8 +235,10 @@ fn generated_enum_diagnostics_do_not_read_a_later_owners_member_ids() {
         .filter(|diagnostic| diagnostic.code == Some(codes::TYPE_MISMATCH))
         .collect();
     assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
-    assert!(errors[0].message.contains("Negative::Low"));
-    assert!(errors[0].message.contains("negative discriminant -1"));
+    assert!(errors[0].message.contains("Wide::High"));
+    assert!(errors[0]
+        .message
+        .contains("has the discriminant 18446744073709551616"));
 }
 
 #[test]
@@ -299,7 +301,7 @@ fn a_last_discriminant_at_the_word_boundary_does_not_overflow_an_unused_successo
     let values = EnumValues::collect(&declarations);
     let palette = owner(&modules, &resolved, "Palette");
     assert_eq!(numbers(&values, palette), [Some(i128::from(u64::MAX))]);
-    assert_eq!(values.width(palette), Some(64));
+    assert_eq!(values.width(palette), Some(1));
 }
 
 #[test]
@@ -314,7 +316,7 @@ fn literal_magnitudes_above_a_word_remain_known_analysis_facts() {
             numbers(&values, palette),
             [Some(1i128 << 64), Some((1i128 << 64) + 1)]
         );
-        assert_eq!(values.width(palette), Some(65));
+        assert_eq!(values.width(palette), Some(1));
         for (variant, _) in values.members(palette).unwrap() {
             assert_eq!(
                 values.value(palette, *variant),
@@ -378,7 +380,7 @@ fn helper_lengths_report_collisions_once_before_or_after_normalization() {
 }
 
 #[test]
-fn negative_discriminants_keep_initializer_spans_across_normalization() {
+fn clashing_discriminants_keep_initializer_spans_across_normalization() {
     for (operand, initially_known) in [
         ("[10]", true),
         ("\"a\"", true),
@@ -388,7 +390,7 @@ fn negative_discriminants_keep_initializer_spans_across_normalization() {
         let source = format!(
             "module model;
             fn first() -> integer {{ return 0 - {operand}::length; }}
-            enum Palette {{ Low = first(), High }}"
+            enum Palette {{ High = 18446744073709551615, Low = first(), Next }}"
         );
         let (mut modules, resolved) = parse(&[
             &source,
@@ -401,7 +403,11 @@ fn negative_discriminants_keep_initializer_spans_across_normalization() {
         let palette = owner(&modules, &resolved, "Palette");
         assert_eq!(
             numbers(&typed.enum_values, palette),
-            [initially_known.then_some(-1), initially_known.then_some(0)]
+            [
+                Some(i128::from(u64::MAX)),
+                initially_known.then_some(-1),
+                initially_known.then_some(0)
+            ]
         );
         assert_eq!(
             sink.diagnostics().len(),
@@ -411,7 +417,10 @@ fn negative_discriminants_keep_initializer_spans_across_normalization() {
         );
         fold_value_lengths(&mut modules, &resolved, &typed);
         refresh_enum_values(&modules, &resolved, &mut typed, &mut sink);
-        assert_eq!(numbers(&typed.enum_values, palette), [Some(-1), Some(0)]);
+        assert_eq!(
+            numbers(&typed.enum_values, palette),
+            [Some(i128::from(u64::MAX)), Some(-1), Some(0)]
+        );
         assert_eq!(
             sink.diagnostics().len(),
             1,
@@ -420,13 +429,15 @@ fn negative_discriminants_keep_initializer_spans_across_normalization() {
         );
         let error = &sink.diagnostics()[0];
         assert_eq!(error.code, Some(codes::TYPE_MISMATCH));
-        assert!(error.message.contains("negative discriminant -1"));
+        assert!(error.message.contains(
+            "`Palette` has discriminants from -1 (`Low`) to 18446744073709551615 (`High`)"
+        ));
         let Item::Enum(declaration) = &modules[0].items[1] else {
             panic!("enum");
         };
         assert_eq!(
             error.primary,
-            declaration.variants[0].value.as_ref().map(expr_span)
+            declaration.variants[1].value.as_ref().map(expr_span)
         );
         refresh_enum_values(&modules, &resolved, &mut typed, &mut sink);
         assert_eq!(sink.diagnostics().len(), 1);
@@ -445,7 +456,7 @@ fn normalized_enum_diagnostics_keep_source_order() {
             "module model;
             fn count() -> integer {{ return {operand}::length; }}
             enum Duplicate {{ First = count(), Second = 2 }}
-            enum Negative {{ First = 0 - count() }}"
+            enum Clash {{ First = 0 - count(), Last = 18446744073709551615 }}"
         );
         let (mut modules, resolved) = parse(&[
             &source,
@@ -478,4 +489,25 @@ fn normalized_enum_diagnostics_keep_source_order() {
         refresh_enum_values(&modules, &resolved, &mut typed, &mut sink);
         assert_eq!(codes(&sink), expected, "{operand}: no repeated diagnostics");
     }
+}
+
+#[test]
+fn negative_discriminants_are_numbers_and_count_towards_the_width() {
+    let (modules, resolved) = parse(&[
+        "module model;
+        enum Level { Low = -5, High = 5, Next }
+        enum Far { Least = -9223372036854775808, Most = 9223372036854775807 }",
+        include_str!("../../../core/primitive.siox"),
+    ]);
+    let mut sink = DiagnosticSink::default();
+    let typed = check(&modules, &resolved, &mut sink);
+    assert!(sink.diagnostics().is_empty(), "{:?}", sink.diagnostics());
+    let values = &typed.enum_values;
+    let level = owner(&modules, &resolved, "Level");
+    assert_eq!(numbers(values, level), [Some(-5), Some(5), Some(6)]);
+    assert_eq!(values.width(level), Some(2));
+    let low = values.members(level).unwrap()[0].0;
+    assert_eq!(values.value(level, low), Some(-5i64 as u64));
+    let far = owner(&modules, &resolved, "Far");
+    assert_eq!(values.width(far), Some(1));
 }

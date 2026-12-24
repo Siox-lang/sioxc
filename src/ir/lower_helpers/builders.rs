@@ -106,6 +106,23 @@ pub(in crate::ir) fn integer_const(text: &str) -> Option<Expr> {
     Some(words_const(words))
 }
 
+/// `value` as a word of `width` bits holds it.
+pub(in crate::ir) fn const_of_width(value: i64, width: u32) -> Expr {
+    if width < 64 {
+        return Expr::Const(value as u64 & ((1 << width) - 1));
+    }
+    if width == 64 || value >= 0 {
+        return Expr::Const(value as u64);
+    }
+    // Sign-extended through every word, the top one cut to the width.
+    let mut words = vec![u64::MAX; width.div_ceil(64) as usize];
+    words[0] = value as u64;
+    if !width.is_multiple_of(64) {
+        *words.last_mut().expect("over one word") &= (1 << (width % 64)) - 1;
+    }
+    Expr::WideConst(words)
+}
+
 /// A constant from low-word-first words, narrowing to [`Expr::Const`] when
 /// one word suffices.
 pub(in crate::ir) fn words_const(mut words: Vec<u64>) -> Expr {
@@ -461,6 +478,7 @@ pub(in crate::ir) fn eval_range_order_fns(
     .ok()
 }
 
+/// A constant call's value as it is stored: an enum's as its code.
 pub(in crate::ir) fn eval_call_fns(
     callee: &ast::Expr,
     arguments: &[ast::Expr],
@@ -470,7 +488,12 @@ pub(in crate::ir) fn eval_call_fns(
 ) -> Option<i64> {
     let value =
         consteval::evaluate_call(callee, arguments, &WordConstants::words(env, fns), depth).ok()?;
-    fns.constant_source().word(value)
+    let owner = value.enum_owner();
+    let word = fns.constant_source().word(value)?;
+    match owner {
+        Some(owner) => fns.enum_code(owner, word as u64).map(|code| code as i64),
+        None => Some(word),
+    }
 }
 
 /// Evaluate a pure function body through the shared constant interpreter.

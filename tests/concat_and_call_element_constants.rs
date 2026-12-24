@@ -5,8 +5,8 @@
 //! slice of a call's result (`const F1: Logic = wd()[1];`) was E-P021 too.
 //! Both now fold in the evaluator, and hardware constants, hardware
 //! initializers, generate branches and the testbench read the same value,
-//! metavalues included. A constant hardware reads but cannot fold is
-//! reported at the constant, not as an unknown name.
+//! metavalues included. A constant the evaluator does not fold is computed
+//! where it is read.
 
 #![cfg(feature = "llvm")]
 
@@ -175,11 +175,10 @@ impl Probe {
     assert_line(&lines, "rest", &["'1'", "'1'", "1", "true"]);
 }
 
-/// A constant the checker accepts and hardware reads but cannot fold is
-/// reported at the constant (E-P021), naming the read, never as an unknown
-/// name at the read alone.
+/// A constant the shared evaluator does not fold (arithmetic on a
+/// concatenation) is computed where hardware reads it, as in the testbench.
 #[test]
-fn an_unfolded_constant_is_reported_at_its_declaration() {
+fn an_unfolded_constant_has_its_value_in_hardware() {
     let source = r#"module ccat_unfolded;
 
 use std::bits::unsigned;
@@ -193,17 +192,8 @@ impl Top { a = K; b = K; }
 impl Probe {
     let a: unsigned<8>; let b: unsigned<8>;
     let top: Top = { .a = a, .b = b };
+    run: process { await 1ns; print!("k {} {} {}", a, b, K); }
 }
 "#;
-    let (dir, compilation) = compile("unfolded", source);
-    let _ = std::fs::remove_dir_all(&dir);
-    let text = compilation.render_diagnostics();
-    assert!(!compilation.succeeded(), "{text}");
-    assert!(
-        text.contains("E-P021") && text.contains("the value of `K` has no hardware form"),
-        "{text}"
-    );
-    assert!(text.contains("input.siox:5:24"), "{text}");
-    assert_eq!(text.matches("has no hardware form").count(), 1, "{text}");
-    assert!(!text.contains("no value named"), "{text}");
+    assert_line(&run("unfolded", source), "k", &["171", "171", "171"]);
 }

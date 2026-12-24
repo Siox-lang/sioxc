@@ -28,6 +28,32 @@ pub(super) fn emit_format_integer<'ctx>(
     )?;
     let i32 = context.i32_type();
     let i64 = context.i64_type();
+    // One word goes by value.
+    if width <= super::super::ABI_WORD_BITS {
+        let name = if signed {
+            "sx_runtime_format_signed_word"
+        } else {
+            "sx_runtime_format_unsigned_word"
+        };
+        let runtime = module.get_function(name).unwrap_or_else(|| {
+            module.add_function(
+                name,
+                context
+                    .void_type()
+                    .fn_type(&[i64.into(), i32.into()], false),
+                Some(Linkage::External),
+            )
+        });
+        let word = fit(builder, emitted, super::super::ABI_WORD_BITS)?;
+        builder
+            .build_call(
+                runtime,
+                &[word.into(), i32.const_int(u64::from(width), false).into()],
+                "",
+            )
+            .ok()?;
+        return Some(());
+    }
     let pointer = context.ptr_type(AddressSpace::default());
     let word_count = super::super::words_for(width);
     let array = i64.array_type(word_count);
@@ -218,7 +244,50 @@ pub(super) fn emit_process_format<'ctx>(
         })
     };
     let i32 = context.i32_type();
+    // Adjacent constant parts, text and constant strings, are one append:
+    // the index of the first and their text.
+    let mut pending: Option<(usize, String)> = None;
+    let flush = |pending: &mut Option<(usize, String)>| -> Option<()> {
+        let Some((first, text)) = pending.take().filter(|(_, text)| !text.is_empty()) else {
+            return Some(());
+        };
+        let global = private_string(
+            context,
+            module,
+            &format!(
+                "sx.process.format.{}.{}.{}.{}",
+                process.0, block.0, instruction, first
+            ),
+            &text,
+        );
+        // By length: a `\0` in the text is a character (#908).
+        let length = context.i64_type().const_int(text.len() as u64, false);
+        builder
+            .build_call(append_bytes, &[global.into(), length.into()], "")
+            .ok()?;
+        Some(())
+    };
     for (part_index, part) in format.iter().enumerate() {
+        let text = match part {
+            ProcessFormatPart::Text(text) => Some(text.as_str()),
+            ProcessFormatPart::Value {
+                value,
+                kind: ProcessDisplayKind::String,
+                ..
+            } => process_string(design, *value),
+            _ => None,
+        };
+        if let Some(text) = text {
+            if let ProcessFormatPart::Value { value, .. } = part {
+                debug::literal_value(module, builder, design, *value, index_sites, cache)?;
+            }
+            pending
+                .get_or_insert_with(|| (part_index, String::new()))
+                .1
+                .push_str(text);
+            continue;
+        }
+        flush(&mut pending)?;
         match part {
             ProcessFormatPart::Open {
                 fill,
@@ -284,36 +353,6 @@ pub(super) fn emit_process_format<'ctx>(
                 builder.build_call(notation, &arguments, "").ok()?;
             }
             _ => {}
-        }
-        let text = match part {
-            ProcessFormatPart::Text(text) => Some(text.as_str()),
-            ProcessFormatPart::Value {
-                value,
-                kind: ProcessDisplayKind::String,
-                ..
-            } => process_string(design, *value),
-            _ => None,
-        };
-        if let Some(text) = text {
-            let text_length = text.len();
-            if let ProcessFormatPart::Value { value, .. } = part {
-                debug::literal_value(module, builder, design, *value, index_sites, cache)?;
-            }
-            let text = private_string(
-                context,
-                module,
-                &format!(
-                    "sx.process.format.{}.{}.{}.{}",
-                    process.0, block.0, instruction, part_index
-                ),
-                text,
-            );
-            // By length: a `\0` in the text is a character (#908).
-            let length = context.i64_type().const_int(text_length as u64, false);
-            builder
-                .build_call(append_bytes, &[text.into(), length.into()], "")
-                .ok()?;
-            continue;
         }
         let ProcessFormatPart::Value { value, kind, .. } = part else {
             return None;
@@ -482,6 +521,7 @@ pub(super) fn emit_process_format<'ctx>(
             }
         }
     }
+    flush(&mut pending)?;
     let end = module
         .get_function("sx_runtime_format_end")
         .unwrap_or_else(|| {
@@ -499,6 +539,106 @@ pub(super) fn emit_process_format<'ctx>(
         inkwell::values::ValueKind::Basic(value) => Some(value.into_pointer_value()),
         _ => None,
     }
+}
+
+/// Give a runtime declaration the function attributes `names`, which its C
+/// implementation must allow.
+pub(super) fn add_function_attributes<'ctx>(
+    context: &'ctx Context,
+    function: FunctionValue<'ctx>,
+    names: &[&str],
+) {
+    for name in names {
+        let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(name);
+        debug_assert_ne!(kind, 0, "LLVM provides the `{name}` attribute");
+        function.add_attribute(
+            inkwell::attributes::AttributeLoc::Function,
+            context.create_enum_attribute(kind, 0),
+        );
+    }
+}
+
+/// Weigh a conditional branch: almost always to its `then` target when
+/// `then_likely`, else to its `else` target. LLVM lays out the other one
+/// out of line.
+pub(super) fn expect_taken<'ctx>(
+    context: &'ctx Context,
+    branch: inkwell::values::InstructionValue<'ctx>,
+    then_likely: bool,
+) -> Option<()> {
+    let i32 = context.i32_type();
+    let (then_weight, else_weight) = if then_likely { (2000, 1) } else { (1, 2000) };
+    let weights = context.metadata_node(&[
+        context.metadata_string("branch_weights").into(),
+        i32.const_int(then_weight, false).into(),
+        i32.const_int(else_weight, false).into(),
+    ]);
+    branch
+        .set_metadata(weights, context.get_kind_id("prof"))
+        .ok()
+}
+
+/// The text of `format` when every part is known at compile time: literal
+/// text and constant strings, with no padding or number to render.
+fn constant_format_text(design: &Design, format: &[ProcessFormatPart]) -> Option<String> {
+    let mut text = String::new();
+    for part in format {
+        match part {
+            ProcessFormatPart::Text(part) => text.push_str(part),
+            ProcessFormatPart::Value {
+                value,
+                kind: ProcessDisplayKind::String,
+                ..
+            } => text.push_str(process_string(design, *value)?),
+            _ => return None,
+        }
+    }
+    Some(text)
+}
+
+/// A runtime instruction's message as a C string: one private constant when
+/// every part is known, else formatted at run time.
+#[allow(clippy::too_many_arguments)]
+fn runtime_message<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    process: ProcessId,
+    block: siox::ir::ProcessBlockId,
+    instruction: usize,
+    format: &[ProcessFormatPart],
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<PointerValue<'ctx>> {
+    let Some(text) = constant_format_text(design, format) else {
+        return emit_process_format(
+            context,
+            module,
+            builder,
+            design,
+            process,
+            block,
+            instruction,
+            format,
+            index_sites,
+            cache,
+        );
+    };
+    for part in format {
+        if let ProcessFormatPart::Value { value, .. } = part {
+            debug::literal_value(module, builder, design, *value, index_sites, cache)?;
+        }
+    }
+    Some(private_string(
+        context,
+        module,
+        &format!(
+            "sx.process.runtime.message.{}.{}.{}",
+            process.0, block.0, instruction
+        ),
+        &text,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -521,7 +661,7 @@ pub(super) fn emit_runtime_instruction<'ctx>(
 ) -> Option<()> {
     if matches!(operation, ProcessRuntimeOp::Print) {
         let message = match format {
-            Some(format) => emit_process_format(
+            Some(format) => runtime_message(
                 context,
                 module,
                 builder,
@@ -599,28 +739,6 @@ pub(super) fn emit_runtime_instruction<'ctx>(
         cache,
     )
     .and_then(|value| as_condition(builder, value))?;
-    let formatted_continuation = format.as_ref().map(|_| {
-        let report = context.append_basic_block(
-            function,
-            &format!("bb{}.runtime{}.report", block.0, instruction),
-        );
-        let continuation = context.append_basic_block(
-            function,
-            &format!("bb{}.runtime{}.continue", block.0, instruction),
-        );
-        builder
-            .build_conditional_branch(condition, continuation, report)
-            .ok()?;
-        builder.position_at_end(report);
-        Some(continuation)
-    });
-    let formatted_continuation = match formatted_continuation {
-        Some(continuation) => Some(continuation?),
-        None => None,
-    };
-    let condition_byte = builder
-        .build_int_z_extend(condition, context.i8_type(), "process.runtime.condition")
-        .ok()?;
     let fallback = match operation {
         ProcessRuntimeOp::Assert => "assertion failed",
         ProcessRuntimeOp::Warn => "warning",
@@ -628,8 +746,35 @@ pub(super) fn emit_runtime_instruction<'ctx>(
             return None;
         }
     };
+    // A message given as a call stays a source call for the debugger,
+    // evaluated where the check is, as before the report moved aside.
+    let literal_message = arguments
+        .get(1)
+        .filter(|_| format.is_none())
+        .filter(|id| process_string(design, **id).is_some());
+    if let Some(message) = literal_message {
+        debug::literal_value(module, builder, design, *message, index_sites, cache)?;
+    }
+    // A check that holds costs its compare and a branch. The report is
+    // built only when it fails, on a cold path: an assert's never comes
+    // back, so what follows has one predecessor and keeps what it knew.
+    let report = context.append_basic_block(
+        function,
+        &format!("bb{}.runtime{}.report", block.0, instruction),
+    );
+    let continuation = context.append_basic_block(
+        function,
+        &format!("bb{}.runtime{}.continue", block.0, instruction),
+    );
+    let branch = builder
+        .build_conditional_branch(condition, continuation, report)
+        .ok()?;
+    expect_taken(context, branch, true)?;
+    builder.position_at_end(report);
+    // What the report computes does not dominate the continuation.
+    let dominating = cache.dominating_values();
     let message = match format {
-        Some(format) => emit_process_format(
+        Some(format) => runtime_message(
             context,
             module,
             builder,
@@ -642,12 +787,6 @@ pub(super) fn emit_runtime_instruction<'ctx>(
             cache,
         )?,
         None => {
-            if let Some(message) = arguments
-                .get(1)
-                .filter(|id| process_string(design, **id).is_some())
-            {
-                debug::literal_value(module, builder, design, *message, index_sites, cache)?;
-            }
             let message = arguments
                 .get(1)
                 .and_then(|message| process_string(design, *message))
@@ -663,82 +802,54 @@ pub(super) fn emit_runtime_instruction<'ctx>(
             )
         }
     };
+    let i8 = context.i8_type();
     let i32 = context.i32_type();
+    // The check failed: the runtime reports it.
     let arguments = &[
-        condition_byte.into(),
+        i8.const_zero().into(),
         message.into(),
         i32.const_int(u64::from(span.file.0), false).into(),
         i32.const_int(u64::from(span.start), false).into(),
     ];
+    let parameters = [
+        i8.into(),
+        context.ptr_type(AddressSpace::default()).into(),
+        i32.into(),
+        i32.into(),
+    ];
     match operation {
         ProcessRuntimeOp::Assert => {
+            // `sx_runtime_assert` of a failed check always reports failure.
             let runtime = module.get_function("sx_runtime_assert").unwrap_or_else(|| {
-                module.add_function(
+                let runtime = module.add_function(
                     "sx_runtime_assert",
-                    context.i8_type().fn_type(
-                        &[
-                            context.i8_type().into(),
-                            context.ptr_type(AddressSpace::default()).into(),
-                            i32.into(),
-                            i32.into(),
-                        ],
-                        false,
-                    ),
+                    i8.fn_type(&parameters, false),
                     Some(Linkage::External),
-                )
+                );
+                add_function_attributes(context, runtime, &["cold", "nounwind"]);
+                runtime
             });
-            let failed = match builder
-                .build_call(runtime, arguments, "process.runtime.assert")
-                .ok()?
-                .try_as_basic_value()
-            {
-                inkwell::values::ValueKind::Basic(value) => value.into_int_value(),
-                _ => return None,
-            };
-            let failed = builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    failed,
-                    context.i8_type().const_zero(),
-                    "process.runtime.assert.failed",
-                )
-                .ok()?;
-            let continuation = formatted_continuation.unwrap_or_else(|| {
-                context.append_basic_block(
-                    function,
-                    &format!("bb{}.runtime{}.continue", block.0, instruction),
-                )
-            });
-            builder
-                .build_conditional_branch(failed, failed_block, continuation)
-                .ok()?;
-            builder.position_at_end(continuation);
+            builder.build_call(runtime, arguments, "").ok()?;
+            builder.build_unconditional_branch(failed_block).ok()?;
         }
         ProcessRuntimeOp::Warn => {
             let runtime = module.get_function("sx_runtime_warn").unwrap_or_else(|| {
-                module.add_function(
+                let runtime = module.add_function(
                     "sx_runtime_warn",
-                    context.void_type().fn_type(
-                        &[
-                            context.i8_type().into(),
-                            context.ptr_type(AddressSpace::default()).into(),
-                            i32.into(),
-                            i32.into(),
-                        ],
-                        false,
-                    ),
+                    context.void_type().fn_type(&parameters, false),
                     Some(Linkage::External),
-                )
+                );
+                add_function_attributes(context, runtime, &["cold", "nounwind"]);
+                runtime
             });
             builder.build_call(runtime, arguments, "").ok()?;
-            if let Some(continuation) = formatted_continuation {
-                builder.build_unconditional_branch(continuation).ok()?;
-                builder.position_at_end(continuation);
-            }
+            builder.build_unconditional_branch(continuation).ok()?;
         }
         ProcessRuntimeOp::Print | ProcessRuntimeOp::Seed | ProcessRuntimeOp::Call(_) => {
             return None;
         }
     }
+    cache.retain_dominating(&dominating);
+    builder.position_at_end(continuation);
     Some(())
 }
