@@ -20633,6 +20633,10 @@ fn truncate_process_values(context: &mut LoweringContext<'_>, length: usize) {
     context.shown_calls.truncate(length);
     let selected = &mut context.selected_operator_calls;
     selected.truncate(selected.partition_point(|(call, _)| (call.0 as usize) < length));
+    // A call lowered for a dropped attempt is lowered again: its number is
+    // soon that of another value, even one that reads it.
+    let kept = |value: &mut ProcessValueId| (value.0 as usize) < length;
+    context.shared_calls.retain(|_, value| kept(value));
     context.process_ir.values.truncate(length);
     context.process_ir.value_layouts.truncate(length);
     // Shared bodies and recorded calls built in the removed range go too.
