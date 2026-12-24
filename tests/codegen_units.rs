@@ -6,34 +6,40 @@
 
 use siox::compiler::{Compilation, CompileRequest, Compiler, Emit, SourceInput};
 
-/// Independent clocked entities, each its own process functions, so the
-/// optimized module has several similar-sized functions to divide.
+/// Clocked entities that differ in width and in what they compute, so no two
+/// share code and the optimized module keeps several functions to divide.
 fn design(entities: usize) -> String {
     let mut source = String::from("module units;\nuse std::bits::unsigned;\n");
+    let width = |k: usize| 8 + k % 25;
     for k in 0..entities {
+        let (w, last, seed, step) = (width(k), width(k) - 1, k % 200, k % 100 + 1);
         source += &format!(
-            "entity Mix{k} {{ clk: Bit in, seed: unsigned<64> in, q: unsigned<64> out }}
+            "entity Mix{k} {{ clk: Logic in, a: unsigned<{w}> in, q: unsigned<{w}> out }}
 impl Mix{k} {{
-    let acc: unsigned<64> = {};
-    step: process {{ if clk.rising() {{ acc = acc * {} + seed + {k}; }} }}
-    q = acc;
+    let s: unsigned<{w}> = {seed};
+    let t: unsigned<{w}> = 0;
+    process {{ if clk.rising() {{
+        if s > a {{ s = s * 3 + a; t = t + s / 3; }} else {{ s = s + {step}; t = t - a; }}
+        for i in 0..{last} {{ if a[i] == '1' {{ t[i] = s[i]; }} }}
+    }} }}
+    q = s + t;
 }}
-",
-            k + 1,
-            2 * k + 3
+"
         );
     }
-    source += "#[test]\nentity Units {}\nimpl Units {\n    let clk: Bit = '0';\n    let seed: unsigned<64> = 5;\n";
+    source += "#[test]\nentity Units {}\nimpl Units {\n    let clk: Logic = '0';\n";
     for k in 0..entities {
         source += &format!(
-            "    let o{k}: unsigned<64>;\n    let m{k}: Mix{k} = {{ .clk = clk, .seed = seed, .q = o{k} }};\n"
+            "    let a{k}: unsigned<{}> = {};\n    let m{k}: Mix{k} = {{ .clk = clk, .a = a{k} }};\n",
+            width(k),
+            k % 7 + 1
         );
     }
-    source += "    clk = not clk after 5ns;\n    await 95ns;\n";
+    source += "    process {\n        for i in 0..20 { await 1ns; clk = not clk; }\n";
     for k in 0..entities {
-        source += &format!("    print!(\"{k} {{}}\", o{k});\n");
+        source += &format!("        print!(\"{k} {{}}\", m{k}.q);\n");
     }
-    source + "}\n"
+    source + "    }\n}\n"
 }
 
 fn build(dir: &std::path::Path, source: &str, units: usize) -> (Compilation, std::path::PathBuf) {
@@ -66,7 +72,7 @@ fn parallel_codegen_splits_and_matches_serial() {
     let dir = std::env::temp_dir().join(format!("siox_codegen_units_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let source = design(40);
+    let source = design(30);
 
     let (compilation, serial) = build(&dir, &source, 1);
     // The design is large enough to divide: four units give several objects.
