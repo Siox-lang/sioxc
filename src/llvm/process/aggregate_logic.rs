@@ -125,8 +125,8 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                 if !matches!(state, ProcessSignalState::Event) =>
             {
                 let mut result = ty.const_zero();
-                let mut offset = 0u32;
-                for signal in signals {
+                let leaves = signal_group(self.design, signals, Some(layout))?;
+                for (signal, leaf) in signals.iter().zip(&leaves) {
                     let signal_width = self.design.signal_width(*signal)?;
                     if let Some(companion) = self.design.meta_of.get(&signal.0) {
                         let part = cached_signal_value(
@@ -139,11 +139,22 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                             companion_width(signal_width)?,
                             self.cache,
                         )?;
-                        result = insert_companion(self.builder, result, part, offset)?;
+                        let active = group_leaf_active(
+                            self.context,
+                            self.module,
+                            self.builder,
+                            self.design,
+                            signals,
+                            leaf,
+                            *state,
+                            self.cache,
+                        )?;
+                        let with = insert_companion(self.builder, result, part, leaf.offset)?;
+                        result = where_active(self.builder, active, with, result)?;
                     }
-                    offset = offset.checked_add(signal_width)?;
                 }
-                (offset == elements).then_some(result)
+                (signal_group_width(self.design, signals, Some(layout)) == Some(elements))
+                    .then_some(result)
             }
             ProcessValueKind::Array(elements) => {
                 let LayoutKind::Array {
@@ -473,9 +484,7 @@ pub(super) fn process_value_meta_supported(
         }
         ProcessValueKind::Signal { signals, state } => {
             !matches!(state, ProcessSignalState::Event)
-                && signals.iter().try_fold(0u32, |total, signal| {
-                    total.checked_add(design.signal_width(*signal)?)
-                }) == Some(elements)
+                && signal_group_width(design, signals, Some(layout)) == Some(elements)
         }
         ProcessValueKind::Array(elements) => match &layout.kind {
             LayoutKind::Array {

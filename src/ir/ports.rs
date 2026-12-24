@@ -18,9 +18,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::types::Ty;
+
 use super::{
-    Design, LayoutDirection, ProcessCfg, ProcessId, ProcessInstruction, ProcessIr, ProcessRegion,
-    ProcessSensitivity, ProcessSignalState, ProcessValueId, ProcessValueKind, SignalId,
+    Design, LayoutDirection, LayoutKind, ProcessCfg, ProcessId, ProcessInstruction, ProcessIr,
+    ProcessRegion, ProcessSensitivity, ProcessSignalState, ProcessValueId, ProcessValueKind,
+    SignalId,
 };
 
 impl Design {
@@ -31,9 +34,49 @@ impl Design {
     }
 }
 
+/// Give each value that signals hold together, where a payload enum is or is
+/// in it, its declared layout and that layout's width: the fields of the
+/// variants share its bits, so it is narrower than its signals are together.
+/// The declaration is found by their names, so before connected signals
+/// take the names of others.
+fn size_payload_enums(design: &mut Design) {
+    let ir = &mut design.process_ir;
+    ir.value_layouts.resize(ir.values.len(), None);
+    for (value, layout) in ir.values.iter_mut().zip(&mut ir.value_layouts) {
+        let ProcessValueKind::Signal { signals, state } = &value.kind else {
+            continue;
+        };
+        if signals.len() < 2 || *state == ProcessSignalState::Event {
+            continue;
+        }
+        if layout.is_none() {
+            // Of a struct whose one field is an enum both hold these signals:
+            // the one the value's type names, or else the innermost.
+            let path = design.signals[signals[0].0 as usize].path.as_str();
+            let mut declared = (path.rmatch_indices(['.', '[']))
+                .filter_map(|(at, _)| design.source_layouts.get(&path[..at]))
+                .filter(|layout| layout.leaf_count() == Some(signals.len() as u64))
+                .filter(|layout| layout.holds_overlay());
+            let innermost = declared.clone().next();
+            let named = declared.find(|layout| match (&layout.kind, &value.ty) {
+                (LayoutKind::Struct { owner, .. }, Some(Ty::Named(definition, _))) => {
+                    owner.is_some_and(|(owner, _)| owner == *definition)
+                }
+                (LayoutKind::Array { .. }, Some(Ty::Array { .. })) => true,
+                _ => false,
+            });
+            *layout = named.or(innermost).cloned();
+        }
+        if let Some(layout) = layout.as_ref().filter(|layout| layout.holds_overlay()) {
+            value.bit_width = layout.packed_width();
+        }
+    }
+}
+
 /// Make each signal that only a port connection writes the signal it is
 /// connected to.
 pub(crate) fn share_connected_signals(design: &mut Design) {
+    size_payload_enums(design);
     let mut writes = vec![0u32; design.signals.len()];
     // What a hardware item writes is known by the signal: the place
     // `cells[k].value` names every signal of every cell.
