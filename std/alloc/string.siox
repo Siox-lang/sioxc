@@ -3,8 +3,7 @@ module std::alloc::string;
 // `String`: growable text, as Rust's `alloc::string::String`. Fixed text is
 // `Char[N]` (a literal `"abc"` is a `Char[3]`); a `Char[N]` assigns into a
 // `String`, never the reverse. Its characters live in the simulator, so a
-// `String` is testbench storage with no hardware form. See
-// `docs/proposals/alloc.md`.
+// `String` is testbench storage with no hardware form.
 
 pub struct String {}
 

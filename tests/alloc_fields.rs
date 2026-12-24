@@ -1,4 +1,4 @@
-//! A struct holds a `Vec` or `String` field (`docs/proposals/alloc.md`): the
+//! A struct holds a `Vec` or `String` field: the
 //! field is its runtime handle, and copying the struct copies the vector, so
 //! structs stay values.
 

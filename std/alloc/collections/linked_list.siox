@@ -3,7 +3,7 @@ module std::alloc::collections::linked_list;
 // `LinkedList<T>`: a list with both ends open, as Rust's
 // `alloc::collections::LinkedList`. siox has no pointers, so it is a
 // `VecDeque` underneath; its API is Rust's. Testbench storage with no
-// hardware form. See `docs/proposals/alloc.md`.
+// hardware form.
 
 use std::alloc::vec::VecIter;
 use std::alloc::collections::vec_deque::VecDeque;

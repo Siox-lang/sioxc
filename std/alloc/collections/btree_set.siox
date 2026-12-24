@@ -2,8 +2,7 @@ module std::alloc::collections::btree_set;
 
 // `BTreeSet<T>`: an ordered set, as Rust's `alloc::collections::BTreeSet`.
 // Elements are kept in order and need `Ord`; iterating reproduces run to
-// run. Testbench storage with no hardware form. See
-// `docs/proposals/alloc.md`.
+// run. Testbench storage with no hardware form.
 //
 // ponytail: a sorted vector with a linear search, O(n) per operation; a
 // B-tree or binary search if a testbench holds many elements.
