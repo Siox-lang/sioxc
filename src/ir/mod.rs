@@ -1,18 +1,9 @@
 //! Unified execution and digital simulation IR for siox Phase 1 (spec Stage 6).
 //!
-//! [`Design::process_ir`] owns independently scheduled process CFGs, locals,
-//! suspension, activation, and test descriptors. Source hardware lowers into
-//! this same canonical product before scheduler decomposition. Explicit event
-//! dependencies, combinational drivers, and sequential next-state updates in
-//! the `Driver`/`EventBlock` view are derived compatibility optimizations.
-//! `'event` and `'old` are explicit IR operations.
-//!
-//! Current compatibility forms:
-//! ```text
-//! Driver(signal, expression, condition)              // combinational
-//! OnEvent(event_condition): next(signal) = expression // sequential
-//! ```
-//! and `Rising(clk)` lowers to
+//! [`Design::process_ir`] owns the processes: their CFGs, locals, suspension,
+//! activation, and test descriptors. The hardware of the source, the ports it
+//! connects and the signals several processes drive are all processes there.
+//! `'event` and `'old` are explicit IR operations: `Rising(clk)` lowers to
 //! `Event(clk) && Old(clk) == '0' && Current(clk) == '1'`.
 //!
 //! The IR data types are deliberately **language-neutral** — they use their own
@@ -29,18 +20,18 @@ use std::collections::{HashMap, HashSet};
 use crate::diag::DiagnosticSink;
 use crate::elab::Hierarchy;
 use crate::resolve::{DefId, Resolved};
-use crate::syntax::ast::{self, BinOp as AstBinOp};
+use crate::syntax::ast;
 use crate::syntax::Module;
 
 mod companions;
-pub(crate) mod derive;
 pub(crate) mod design;
-mod element_loops;
 pub(crate) mod expr;
 mod functions;
 pub(crate) mod item_facts;
 mod known_locals;
 pub(crate) mod layout;
+// Without LLVM only part of it has a caller.
+#[cfg_attr(not(feature = "llvm"), allow(dead_code))]
 pub(crate) mod logic_planes;
 mod lower;
 mod lower_helpers;
@@ -51,10 +42,10 @@ pub(crate) mod query;
 mod reduce;
 pub(crate) mod sensitivity;
 pub(crate) mod storage;
+#[cfg_attr(not(feature = "llvm"), allow(dead_code))]
+pub(crate) mod wiring;
 
-pub(crate) use derive::derive_scheduler_forms;
 pub use design::*;
-pub(crate) use element_loops::merge_element_loops;
 pub use expr::*;
 pub(crate) use functions::{ConstMember, SelectedOperator};
 pub use functions::{FunctionIndex, Intrinsic};
@@ -68,11 +59,14 @@ pub use lower_helpers::{
     eval_const_stmts, loop_range, subst_expr_paths, subst_stmt_paths,
 };
 pub use passes::call_fn_key;
-use passes::*;
+#[cfg(feature = "llvm")]
+pub(crate) use ports::remove_processes;
 pub(crate) use ports::share_connected_signals;
 pub use process::*;
-pub use query::{read_set, IndexSite, Process, ProcessKind};
+pub use query::IndexSite;
 pub(crate) use reduce::reduce_processes;
+#[cfg(feature = "llvm")]
+pub(crate) use reduce::{reduce_changed_processes, retarget};
 pub use storage::companion_width;
 
 /// The resolved owner an implementation is selected by: its target's

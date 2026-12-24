@@ -272,3 +272,56 @@ fn a_whole_value_is_checked_against_the_ranges_of_its_place() {
     );
     assert!(output.contains("\n7 7 7 300 8 300\n"), "{output}");
 }
+
+/// What a function passes itself, a sum type by the payload it has, and the
+/// integers in the structs of a runtime array (#975).
+#[test]
+fn recursion_payloads_and_arrays_of_structs_are_checked() {
+    let declarations = "\
+fn down(b: Byte, k: integer) -> integer { if k == 0 { return b; } return down(b + 100, k - 1); }
+fn loops(b: Byte, k: integer) -> integer { let s: integer = 0; if k == 0 { return b; } for i in 1..2 { s = s + loops(b + 100, k - 1); } return s; }
+fn wraps(o: Option<Byte>, k: integer) -> integer { if k == 0 { return o.unwrap(); } return wraps(Some(o.unwrap() + 100), k - 1); }
+";
+    let run = |name: &str, body: &str| {
+        run_source(
+            name,
+            format!(
+                "{DECLARATIONS}{declarations}#[test] entity T {{}}\nimpl T {{ process {{ \
+                 let y: integer = 3; let x: integer = 300; let o: Option<integer> = Some(y); let b: Option<Byte> = None; \
+                 let v: Vec<Pair<integer>> = [Pair<integer> {{ .a = y, .n = x }}, Pair<integer> {{ .a = y, .n = x }}]; \
+                 {body} }} }}\n"
+            ),
+        )
+    };
+    for (name, body, value) in [
+        ("recursive", "let r: integer = down(y, 3);", 303),
+        ("recursive_loop", "let r: integer = loops(y, 3);", 303),
+        ("recursive_payload", "let r: integer = wraps(o, 3);", 303),
+        (
+            "payload",
+            "o = Some(x); b = o; let r: integer = b.unwrap();",
+            300,
+        ),
+        (
+            "struct_in_array",
+            "v[1].a = x; let w: Vec<Pair<Byte>> = v; let r: integer = w[0].a;",
+            300,
+        ),
+    ] {
+        let output = run(name, &format!("{body} print!(\"reached {{}}\", r);"));
+        assert!(
+            output.contains(&format!("value {value} is outside declared range 0..255"))
+                && !output.lines().any(|line| line.starts_with("reached")),
+            "{name}: {output}"
+        );
+    }
+    let output = run(
+        "all_inside",
+        "b = o; let c: Option<Byte> = b; o = None; b = o; let w: Vec<Pair<Byte>> = v; \
+         print!(\"{} {} {} {} {} {} {}\", down(y, 2), loops(y, 2), wraps(c, 2), c, b, w[1].a, w[1].n);",
+    );
+    assert!(
+        output.contains("\n203 812 203 Some(3) None 3 300\n"),
+        "{output}"
+    );
+}

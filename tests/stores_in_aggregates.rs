@@ -161,19 +161,23 @@ impl T { process {
 }
 
 /// A type that holds itself through a `Vec` has no finite expansion of its
-/// `eq`: an error, where the handles were compared.
+/// `eq`, which was an error, and before that a comparison of the handles. It is
+/// a function that calls itself, as in VHDL over access types.
 #[test]
-fn a_type_that_holds_itself_is_not_compared_by_handle() {
-    let (_, result) = compile(
+fn a_type_that_holds_itself_is_compared_by_value() {
+    prints(
         "tree",
         r#"#[derive(Eq)] struct Node { pub v: integer, pub kids: Vec<Node> }
 #[test] entity T {}
 impl T { process {
-    let leaf: Node = Node { .v = 2, .kids = [] }; let a: Node = Node { .v = 1, .kids = [leaf] }; let b: Node = Node { .v = 1, .kids = [leaf] };
-    print!("{}", a == b);
+    let leaf: Node = Node { .v = 2, .kids = [] }; let other: Node = Node { .v = 3, .kids = [] };
+    let a: Node = Node { .v = 1, .kids = [leaf] }; let b: Node = Node { .v = 1, .kids = [leaf] }; let c: Node = Node { .v = 1, .kids = [other] };
+    let d: Node = Node { .v = 1, .kids = [leaf, a] }; let e: Node = Node { .v = 1, .kids = [leaf, b] }; let f: Node = Node { .v = 1, .kids = [leaf, c] };
+    print!("{} {} {}", a == b, a == c, a == leaf);
+    print!("{} {} {}", d == e, d == f, d != a);
 } }"#,
+        &["true false false", "true false true"],
     );
-    assert!(result.is_err_and(|error| error.contains("E-P038")));
 }
 
 /// What a C function writes through a pointer reaches the element of a

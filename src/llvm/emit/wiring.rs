@@ -1,0 +1,402 @@
+//! The part of a commit that carries values on through the wiring: see
+//! `siox::ir::wiring`.
+
+use inkwell::module::Linkage;
+use inkwell::values::{ArrayValue, FunctionValue, IntValue, PointerValue, ValueKind};
+use inkwell::IntPredicate;
+use siox::ir::{ProcessActivation, ProcessId, ProcessSensitivity};
+
+use super::Codegen;
+
+/// Whether the wiring has yet to run since the last reset, and the root that
+/// was reset.
+const FRESH: &str = "sx.wiring.fresh";
+const ROOT: &str = "sx.wiring.root";
+/// The wires a change woke, and those a reset did.
+const READY: &str = "sx.wiring.ready";
+const START: &str = "sx.wiring.start";
+/// Runs the wiring of a commit, and gives the storages their values.
+const RUN: &str = "sx.process.wiring";
+const RUN_READY: &str = "sx.wiring.run";
+
+impl<'ctx> Codegen<'ctx, '_> {
+    pub(super) fn declare_wiring(&self) {
+        if self.canonical.wiring.is_empty() {
+            return;
+        }
+        let (byte, word) = (self.ctx.i8_type(), self.ctx.i32_type());
+        for (name, ty) in [(FRESH, byte), (ROOT, word)] {
+            let global = self.module.add_global(ty, None, name);
+            global.set_initializer(&ty.const_zero());
+            global.set_linkage(Linkage::Internal);
+        }
+        let ty = self.ctx.void_type().fn_type(&[], false);
+        (self.module).add_function(RUN, ty, Some(Linkage::Internal));
+    }
+
+    /// Have the next commit run all the wiring of `root`, which reset.
+    pub(super) fn reset_wiring(&self, root: IntValue<'ctx>) {
+        if self.canonical.wiring.is_empty() {
+            return;
+        }
+        for (name, value) in [
+            (FRESH, self.ctx.i8_type().const_int(1, false)),
+            (ROOT, root),
+        ] {
+            let global = self.module.get_global(name).expect("declared wiring state");
+            (self.builder.build_store(global.as_pointer_value(), value)).unwrap();
+        }
+    }
+
+    /// Give the storages of tests, and the wiring, the values just committed.
+    pub(super) fn commit_storages_and_wiring(&self) {
+        let name = match self.canonical.wiring.is_empty() {
+            true => "sx.process.commit.storage",
+            false => RUN,
+        };
+        let function = self
+            .module
+            .get_function(name)
+            .expect("declared commit part");
+        self.builder.build_call(function, &[], "").unwrap();
+    }
+
+    /// Emit what [`Self::declare_wiring`] declares, once the processes are.
+    ///
+    /// Few signals change in one commit, so the wires to run come from the
+    /// list of changes and not from a test of each. A wire's bit is its place
+    /// in the order, and it only wakes later ones: one pass from the lowest
+    /// bit runs each once. All that differs from wire to wire is in tables.
+    pub(super) fn emit_wiring(&self) {
+        let Some(function) = self.module.get_function(RUN) else {
+            return;
+        };
+        let (word, i64) = (self.ctx.i32_type(), self.i64t());
+        // The wires that wait for the storages start a word of their own.
+        let first_late = self.canonical.wiring.signals.len().div_ceil(64);
+        let mut places: Vec<Option<ProcessId>> =
+            (self.canonical.wiring.signals.iter().copied().map(Some)).collect();
+        places.resize(first_late * 64, None);
+        places.extend(self.canonical.wiring.storages.iter().copied().map(Some));
+        let words = places.len().div_ceil(64);
+        let run_ready = self.emit_run_ready(&places, words);
+
+        // After a reset every wire runs. One that reads a storage always does:
+        // the storages say what changed only after the signals have.
+        let mut all = vec![0u64; words];
+        let mut always = vec![0u64; words];
+        for (place, id) in places.iter().enumerate() {
+            let Some(id) = id else { continue };
+            let bit = 1 << (place % 64);
+            all[place / 64] |= bit;
+            if (self.wire_reads(*id).iter())
+                .any(|read| matches!(read, ProcessSensitivity::Storage(_)))
+            {
+                always[place / 64] |= bit;
+            }
+        }
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(function, "entry"));
+        self.builder.unset_current_debug_location();
+        let byte = self.ctx.i8_type();
+        let fresh_pointer = self.wiring_global(FRESH);
+        let fresh = (self.builder.build_load(byte, fresh_pointer, "fresh"))
+            .unwrap()
+            .into_int_value();
+        let fresh = (self.builder)
+            .build_int_compare(IntPredicate::NE, fresh, byte.const_zero(), "fresh")
+            .unwrap();
+        let start = self.ctx.append_basic_block(function, "start");
+        let wake = self.ctx.append_basic_block(function, "wake");
+        let run = self.ctx.append_basic_block(function, "run");
+        (self.builder.build_conditional_branch(fresh, start, wake)).unwrap();
+        for (block, name, bits, set) in [
+            (start, "sx.wiring.all", all, START),
+            (wake, "sx.wiring.always", always, READY),
+        ] {
+            self.builder.position_at_end(block);
+            if bits.iter().any(|bits| *bits != 0) {
+                let bits: Vec<_> = bits
+                    .iter()
+                    .map(|bits| i64.const_int(*bits, false))
+                    .collect();
+                let bits = self.wiring_table(name, i64.const_array(&bits));
+                let end = word.const_int(words as u64, false);
+                self.each(function, word.const_zero(), end, |index| {
+                    let bits = self.bits_at(bits, index).1;
+                    self.add_bits(set, index, bits);
+                });
+            }
+            self.builder.build_unconditional_branch(run).unwrap();
+        }
+        self.builder.position_at_end(run);
+        self.builder
+            .build_store(fresh_pointer, byte.const_zero())
+            .unwrap();
+        let pass = |from: usize, to: usize, seen: IntValue<'ctx>| {
+            let bounds = [from, to].map(|bound| word.const_int(bound as u64, false).into());
+            match (self.builder)
+                .build_call(run_ready, &[bounds[0], bounds[1], seen.into()], "seen")
+                .unwrap()
+                .try_as_basic_value()
+            {
+                ValueKind::Basic(seen) => seen.into_int_value(),
+                _ => unreachable!("it returns the changes seen"),
+            }
+        };
+        let seen = pass(0, first_late, word.const_zero());
+        let storages = (self.module.get_function("sx.process.commit.storage"))
+            .expect("process storage commit declaration");
+        self.builder.build_call(storages, &[], "").unwrap();
+        if words > first_late {
+            pass(first_late, words, seen);
+        }
+        self.builder.build_return(None).unwrap();
+    }
+
+    fn wiring_global(&self, name: &str) -> PointerValue<'ctx> {
+        (self.module.get_global(name))
+            .expect("declared wiring state")
+            .as_pointer_value()
+    }
+
+    fn wire_reads(&self, id: ProcessId) -> &[ProcessSensitivity] {
+        match &self.design.process_ir.processes[id.0 as usize].activation {
+            ProcessActivation::Reactive { sensitivity } => sensitivity,
+            _ => unreachable!("wiring is reactive"),
+        }
+    }
+
+    /// Declare the constant `name` of the wiring.
+    fn wiring_table(&self, name: &str, values: ArrayValue<'ctx>) -> PointerValue<'ctx> {
+        let global = self.module.add_global(values.get_type(), None, name);
+        global.set_initializer(&values);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Internal);
+        global.as_pointer_value()
+    }
+
+    /// Declare the lists `name`: where each starts, and what is in them.
+    fn wiring_lists(&self, name: &str, lists: &[Vec<u32>]) -> [PointerValue<'ctx>; 2] {
+        let word = self.ctx.i32_type();
+        let mut starts = vec![0];
+        for list in lists {
+            starts.push(starts[starts.len() - 1] + list.len() as u32);
+        }
+        [
+            (format!("{name}.offsets"), starts),
+            (name.to_string(), lists.concat()),
+        ]
+        .map(|(name, values)| {
+            let values: Vec<_> = (values.iter())
+                .map(|value| word.const_int(u64::from(*value), false))
+                .collect();
+            self.wiring_table(&name, word.const_array(&values))
+        })
+    }
+
+    /// Word `index` of a set of wires, and where it is.
+    fn bits_at(
+        &self,
+        set: PointerValue<'ctx>,
+        index: IntValue<'ctx>,
+    ) -> (PointerValue<'ctx>, IntValue<'ctx>) {
+        let at = self.element(self.i64t().into(), set, index);
+        let bits = self.builder.build_load(self.i64t(), at, "bits").unwrap();
+        (at, bits.into_int_value())
+    }
+
+    fn add_bits(&self, set: &str, index: IntValue<'ctx>, bits: IntValue<'ctx>) {
+        let (at, before) = self.bits_at(self.wiring_global(set), index);
+        let bits = self.builder.build_or(before, bits, "bits").unwrap();
+        self.builder.build_store(at, bits).unwrap();
+    }
+
+    /// Emit `i32 (from, to, seen)`: run the ready wires of the words `from` up
+    /// to `to`, and those they wake. `seen` counts the changes looked at, and
+    /// is returned as it then is.
+    fn emit_run_ready(&self, places: &[Option<ProcessId>], words: usize) -> FunctionValue<'ctx> {
+        let (word, i64) = (self.ctx.i32_type(), self.i64t());
+        for name in [READY, START] {
+            let ty = i64.array_type(words as u32);
+            let set = self.module.add_global(ty, None, name);
+            set.set_initializer(&ty.const_zero());
+            set.set_linkage(Linkage::Internal);
+        }
+        let sources = self.n as usize + self.design.process_ir.storages.len();
+        let mut wakes: Vec<Vec<u32>> = vec![Vec::new(); sources];
+        let mut targets = Vec::with_capacity(places.len());
+        for (place, id) in (0u32..).zip(places) {
+            let Some(id) = *id else {
+                targets.push(Vec::new());
+                continue;
+            };
+            for read in self.wire_reads(id) {
+                if let ProcessSensitivity::Signal(signal) = read {
+                    let wakes = &mut wakes[self.design.stored(*signal).0 as usize];
+                    if wakes.last() != Some(&place) {
+                        wakes.push(place);
+                    }
+                }
+            }
+            let process = &self.design.process_ir.processes[id.0 as usize];
+            targets.push(self.design.written_signals(process).into_iter().collect());
+        }
+        let [wakes_offsets, wakes] = self.wiring_lists("sx.wiring.wakes", &wakes);
+        let [target_offsets, targets] = self.wiring_lists("sx.wiring.targets", &targets);
+        let processes: Vec<_> = (places.iter())
+            .map(|id| word.const_int(id.map_or(0, |id| u64::from(id.0)), false))
+            .collect();
+        let processes = self.wiring_table("sx.wiring.processes", word.const_array(&processes));
+
+        let ty = word.fn_type(&[word.into(); 3], false);
+        let function = (self.module).add_function(RUN_READY, ty, Some(Linkage::Internal));
+        let argument = |at| function.get_nth_param(at).unwrap().into_int_value();
+        let block = |name| self.ctx.append_basic_block(function, name);
+        let [entry, head, wake, change, pick, run] =
+            ["entry", "word", "wake", "change", "pick", "run"].map(block);
+        let [ours, next, done] = ["ours", "next", "done"].map(block);
+        let one = word.const_int(1, false);
+        let add = |value, more| self.builder.build_int_add(value, more, "sum").unwrap();
+        let list = |offsets, at| {
+            let start = self.word_at(offsets, at);
+            (start, self.word_at(offsets, add(at, one)))
+        };
+        self.builder.position_at_end(entry);
+        self.builder.unset_current_debug_location();
+        self.builder.build_unconditional_branch(head).unwrap();
+
+        self.builder.position_at_end(head);
+        let at = self.builder.build_phi(word, "at").unwrap();
+        let before = self.builder.build_phi(word, "seen").unwrap();
+        at.add_incoming(&[(&argument(0), entry)]);
+        before.add_incoming(&[(&argument(2), entry)]);
+        let at_word = at.as_basic_value().into_int_value();
+        let more = (self.builder)
+            .build_int_compare(IntPredicate::ULT, at_word, argument(1), "more")
+            .unwrap();
+        (self.builder.build_conditional_branch(more, wake, done)).unwrap();
+
+        // Take in what changed since the last look.
+        self.builder.position_at_end(wake);
+        let seen = self.builder.build_phi(word, "seen").unwrap();
+        seen.add_incoming(&[(&before.as_basic_value(), head)]);
+        let seen_count = seen.as_basic_value().into_int_value();
+        let count = self.wiring_global("sx_process_change_count");
+        let count = self.word_at(count, word.const_zero());
+        let more = (self.builder)
+            .build_int_compare(IntPredicate::ULT, seen_count, count, "more")
+            .unwrap();
+        (self.builder.build_conditional_branch(more, change, pick)).unwrap();
+        self.builder.position_at_end(change);
+        let source = self.word_at(self.wiring_global("sx_process_changes"), seen_count);
+        let (start, end) = list(wakes_offsets, source);
+        self.each(function, start, end, |index| {
+            let place = self.word_at(wakes, index);
+            let (six, low) = (word.const_int(6, false), word.const_int(63, false));
+            let of = (self.builder.build_right_shift(place, six, false, "of")).unwrap();
+            let bit = self.builder.build_and(place, low, "bit").unwrap();
+            let bit = (self.builder)
+                .build_left_shift(i64.const_int(1, false), self.fit(bit, i64), "bit")
+                .unwrap();
+            self.add_bits(READY, of, bit);
+        });
+        let looked = add(seen_count, one);
+        seen.add_incoming(&[(&looked, self.builder.get_insert_block().unwrap())]);
+        self.builder.build_unconditional_branch(wake).unwrap();
+
+        self.builder.position_at_end(pick);
+        let (ready_at, ready) = self.bits_at(self.wiring_global(READY), at_word);
+        let (start_at, start) = self.bits_at(self.wiring_global(START), at_word);
+        let bits = self.builder.build_or(ready, start, "bits").unwrap();
+        let none = (self.builder)
+            .build_int_compare(IntPredicate::EQ, bits, i64.const_zero(), "none")
+            .unwrap();
+        (self.builder.build_conditional_branch(none, next, run)).unwrap();
+
+        self.builder.position_at_end(run);
+        let negated = self.builder.build_int_neg(bits, "negated").unwrap();
+        let lowest = self.builder.build_and(bits, negated, "lowest").unwrap();
+        // A wire a reset runs, and no change, gives its target the value it
+        // starts with: that is no event.
+        let woken = self.builder.build_and(ready, lowest, "woken").unwrap();
+        let woken = (self.builder)
+            .build_int_compare(IntPredicate::NE, woken, i64.const_zero(), "woken")
+            .unwrap();
+        let others = self.builder.build_not(lowest, "others").unwrap();
+        for (at, bits) in [(ready_at, ready), (start_at, start)] {
+            let rest = self.builder.build_and(bits, others, "rest").unwrap();
+            self.builder.build_store(at, rest).unwrap();
+        }
+        let known = self.ctx.bool_type().const_all_ones();
+        let bit = self.fit(self.intrinsic("llvm.cttz", bits, &[known]), word);
+        let size = word.const_int(64, false);
+        let base = self.builder.build_int_mul(at_word, size, "base").unwrap();
+        let place = add(base, bit);
+        let process = self.word_at(processes, place);
+        // A test's own connections are of the test that runs.
+        let root = self.word_at(self.wiring_global(ROOT), word.const_zero());
+        let roots = self.word_at(self.wiring_global("sx_process_roots"), process);
+        let owner = self.word_at(self.wiring_global("sx_process_owners"), process);
+        let is = |predicate, left, right| {
+            (self.builder.build_int_compare(predicate, left, right, "is")).unwrap()
+        };
+        let or = |left, right| self.builder.build_or(left, right, "or").unwrap();
+        let mine = or(
+            is(IntPredicate::NE, owner, roots),
+            or(
+                is(IntPredicate::EQ, root, roots),
+                is(IntPredicate::EQ, root, word.const_all_ones()),
+            ),
+        );
+        seen.add_incoming(&[(&seen_count, run)]);
+        (self.builder.build_conditional_branch(mine, ours, wake)).unwrap();
+
+        self.builder.position_at_end(ours);
+        let pointer = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let entries = self.wiring_global("sx_process_entries");
+        let code = self.element(pointer.into(), entries, process);
+        let code = (self.builder.build_load(pointer, code, "code"))
+            .unwrap()
+            .into_pointer_value();
+        let first = self.word_at(self.wiring_global("sx_process_initial_blocks"), process);
+        let byte = self.ctx.i8_type();
+        (self.builder)
+            .build_indirect_call(
+                byte.fn_type(&[word.into()], false),
+                code,
+                &[first.into()],
+                "",
+            )
+            .unwrap();
+        let (start, end) = list(target_offsets, place);
+        self.each(function, start, end, |index| {
+            let signal = self.word_at(targets, index);
+            let valid_pointer = self.valid_ptr(signal);
+            let valid = (self.builder.build_load(byte, valid_pointer, "valid"))
+                .unwrap()
+                .into_int_value();
+            let staged = self.ctx.append_basic_block(function, "staged");
+            let after = self.ctx.append_basic_block(function, "committed");
+            let valid = is(IntPredicate::NE, valid, byte.const_zero());
+            (self.builder.build_conditional_branch(valid, staged, after)).unwrap();
+            self.builder.position_at_end(staged);
+            (self.builder.build_store(valid_pointer, byte.const_zero())).unwrap();
+            self.commit_signal(function, signal, Some(woken));
+            self.builder.build_unconditional_branch(after).unwrap();
+            self.builder.position_at_end(after);
+        });
+        seen.add_incoming(&[(&seen_count, self.builder.get_insert_block().unwrap())]);
+        self.builder.build_unconditional_branch(wake).unwrap();
+
+        self.builder.position_at_end(next);
+        at.add_incoming(&[(&add(at_word, one), next)]);
+        before.add_incoming(&[(&seen_count, next)]);
+        self.builder.build_unconditional_branch(head).unwrap();
+        self.builder.position_at_end(done);
+        self.builder
+            .build_return(Some(&before.as_basic_value()))
+            .unwrap();
+        function
+    }
+}

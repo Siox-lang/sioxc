@@ -113,8 +113,7 @@ pub(in crate::llvm) fn declare_state<'ctx>(
         }
     }
     for process in &design.process_ir.processes {
-        // A shared body keeps its own.
-        if !bodies.contains(process.id) {
+        if !bodies.keeps_state(process) {
             for (name, width) in process_state(design, process) {
                 add_state(&name, width);
             }
@@ -1372,8 +1371,48 @@ pub(super) fn latch_emitted() {
 }
 
 /// Set by a write to a ranged local or testbench storage that left the
-/// range: it takes effect at once, so its process stops after it.
-pub(super) const RANGE_STOP: &str = "range_stop";
+/// range, which takes effect at once, so its process stops after it; and by an
+/// assert that failed in a body, for what called it.
+const PROCESS_STOP: &str = "process_stop";
+
+pub(super) fn process_stop<'ctx>(module: &Module<'ctx>) -> PointerValue<'ctx> {
+    let stop = module.get_global(PROCESS_STOP).unwrap_or_else(|| {
+        let i32 = module.get_context().i32_type();
+        let stop = module.add_global(i32, None, PROCESS_STOP);
+        stop.set_initializer(&i32.const_zero());
+        stop.set_linkage(Linkage::Internal);
+        stop
+    });
+    stop.as_pointer_value()
+}
+
+/// Have what called the body being written leave too.
+pub(super) fn stop_process<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+) -> Option<()> {
+    let set = context.i32_type().const_int(1, false);
+    builder.build_store(process_stop(module), set).ok()?;
+    Some(())
+}
+
+/// Give the next test a stop of its own, once every process is emitted: one
+/// left set ended that test at its first check, and passed it.
+pub(super) fn reset_process_stop(context: &Context, module: &Module<'_>) {
+    let Some(stop) = module.get_global(PROCESS_STOP) else {
+        return;
+    };
+    let end = module
+        .get_function("sx.process.reset")
+        .and_then(|reset| reset.get_last_basic_block()?.get_terminator())
+        .expect("the reset is emitted before the processes");
+    let builder = context.create_builder();
+    builder.position_before(&end);
+    builder
+        .build_store(stop.as_pointer_value(), context.i32_type().const_zero())
+        .unwrap();
+}
 
 /// Leave the entry through `failed` when an index or arithmetic check has
 /// latched, or a write that takes effect at once left its range: a later
@@ -1388,7 +1427,7 @@ pub(super) fn exit_on_latched_failure<'ctx>(
 ) -> Option<()> {
     let i32 = context.i32_type();
     let mut any = None;
-    for name in ["index_error", "arith_error", RANGE_STOP] {
+    for name in ["index_error", "arith_error", PROCESS_STOP] {
         let Some(global) = module.get_global(name) else {
             continue;
         };
@@ -1732,6 +1771,7 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             } => !index_never_fails(design, *index, (*left).min(*right), (*left).max(*right)),
             ProcessValueKind::ForeignCall { .. }
             | ProcessValueKind::HostCall { .. }
+            | ProcessValueKind::BodyCall { .. }
             | ProcessValueKind::Format { .. } => true,
             ProcessValueKind::Parameter { .. } => false,
             kind if arithmetic_can_fail(design, kind) => true,
@@ -1839,6 +1879,7 @@ pub(super) fn effect_sensitive_process_values(design: &Design) -> Vec<bool> {
                 kind,
                 ProcessValueKind::ForeignCall { .. }
                     | ProcessValueKind::HostCall { .. }
+                    | ProcessValueKind::BodyCall { .. }
                     | ProcessValueKind::Format { .. }
             ) || selected_call(design, kind)
                 || operands.iter().any(|&operand| {
@@ -1868,6 +1909,7 @@ pub(super) fn place_free_process_values(design: &Design) -> Vec<bool> {
                 | ProcessValueKind::StorageState { .. }
                 | ProcessValueKind::Parameter { .. }
                 | ProcessValueKind::HostCall { .. }
+                | ProcessValueKind::BodyCall { .. }
                 | ProcessValueKind::ForeignCall { .. }
         ) && !selected_call(design, &value.kind);
         siox::ir::for_each_process_value_dependency(&value.kind, |dependency| {

@@ -388,10 +388,8 @@ pub struct CompilationStats {
     pub roots: Option<usize>,
     /// Signals in the lowered design; `None` if lowering did not run.
     pub signals: Option<usize>,
-    /// Combinational drivers in the lowered design.
-    pub drivers: Option<usize>,
-    /// Event blocks in the lowered design.
-    pub event_blocks: Option<usize>,
+    /// Processes in the lowered design.
+    pub processes: Option<usize>,
 }
 
 /// Result of one request, including useful partial products on failure.
@@ -1101,7 +1099,7 @@ impl Compiler {
         }
 
         let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
-        let (design, process_result) = crate::ir::lower_in(
+        let design = crate::ir::lower_in(
             &result.modules,
             resolved,
             typed,
@@ -1112,26 +1110,9 @@ impl Compiler {
             request.debug,
         );
         result.stats.signals = Some(design.signals.len());
-        result.stats.drivers = Some(design.drivers.len());
-        result.stats.event_blocks = Some(design.event_blocks.len());
+        result.stats.processes = Some(design.process_ir.processes.len());
         result.hierarchy = Some(hierarchy);
         result.design = Some(design);
-        if let Err(error) = process_result {
-            // After a reported error the projection failure is its echo, and
-            // a generic root analysed without parameters has no full view.
-            let parametric = result
-                .design
-                .as_ref()
-                .is_some_and(|design| design.parametric);
-            if !result.diagnostics.has_errors() && !parametric {
-                result.failure = Some(CompileFailure::new(
-                    FailureKind::Validation,
-                    format!("cannot derive hardware scheduling forms from Process IR: {error}"),
-                ));
-            }
-            return result;
-        }
-
         if request.emit == Emit::Ir {
             result.artifact = result
                 .design
@@ -1162,26 +1143,9 @@ impl Compiler {
         if request.emit == Emit::Metadata || result.diagnostics.has_errors() {
             return result;
         }
-        // A debugger steps through a loop as it is written.
-        if let Some(design) = result.design.as_mut().filter(|_| !request.debug) {
-            if let Err(error) = crate::ir::merge_element_loops(design) {
-                result.failure = Some(CompileFailure::new(
-                    FailureKind::Validation,
-                    format!("cannot derive hardware scheduling forms from Process IR: {error}"),
-                ));
-                return result;
-            }
-        }
-
         #[cfg(feature = "llvm")]
         if let Some(design) = result.design.as_mut() {
-            if let Err(error) = crate::llvm::choose_calls(design, request.calls, request.debug) {
-                result.failure = Some(CompileFailure::new(
-                    FailureKind::Validation,
-                    format!("cannot derive hardware scheduling forms from Process IR: {error}"),
-                ));
-                return result;
-            }
+            crate::llvm::choose_calls(design, request.calls, request.debug);
         }
         match request.emit {
             Emit::LlvmIr => self.emit_llvm_ir(&mut result, request.debug, request.tests),

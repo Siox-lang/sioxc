@@ -1494,6 +1494,62 @@ after the call (`element_for_c`).
 
 `print!("{}", t == u)` of tuples printed `1`; it is a `Bool`.
 
+## 2026-12-24 - Bob (function calls): shared functions with equal bodies are one
+
+`src/llvm/calls/merge.rs`: lowering builds a shared function per signature, and
+a literal argument, which has no layout, gave another signature than a variable.
+The step that chooses the calls first makes functions with equal bodies one, by
+the number of what each value does: its operation, width, type, layout and, for
+a value that reports where it is, its place in the source. A debug build keeps
+each copy.
+
+An `integer<0..9>` passed to a shared function did not compile ("declares
+packed width 64, but its layout requires 4"): the parameter has the whole width
+of its type and now has it in its layout too.
+
+## 2026-12-24 - Bob (function calls): the step decides which functions are worth calling
+
+`SHARE_ABOVE_VALUES` is gone. Lowering lists every call that could be one of a
+shared function, except of a body no larger than the call, and
+`src/llvm/calls.rs` compares: one copy and its calls against the expansions,
+in values computed at run time and as often as blocks compute them. A call over
+constants runs in place, where the builder folds it. A call whose argument or
+result is an aggregate built in place is never made.
+
+A function that reads an attribute of its receiver's signal (`self::event`) is
+no longer shared: a parameter is a value.
+
+With `-g` a function is called when its body is worth a frame, however often it
+is called, as before; that rule is now in the step too.
+
+## 2026-12-24 - Bob (function calls): a range stop ends with its test
+
+- Found while giving asserts in called functions the same way out: the flag a
+  ranged local's failed check sets (`range_stop`) was never cleared, so the
+  next test in the program ended at its first index or division check and was
+  reported as passed, whatever came after it. `sx.process.reset` clears it now
+  (`tests/ranged_local_write.rs`).
+
+## 2026-12-24 - Bob (function calls): functions with loops are called
+
+A function the value graph cannot hold was expanded into every process that
+calls it. In a testbench its first call of a signature now builds a body: a
+`ProcessCfg` the scheduler never runs (`ProcessActivation::Called`, after all
+other processes), over locals that stand for its parameters. A call is a
+`ProcessValueKind::BodyCall`, only ever what a `Declare` starts with, so it
+runs once and where it is written. Native code has one internal function per
+body, its locals in its activation.
+
+- A body reads and writes nothing but its own locals, never waits and drives
+  nothing; it may assert, warn and print. Others are expanded as before, and
+  so is everything in hardware and with `-g`.
+- `src/llvm/calls/bodies.rs` puts the blocks back in place where that is less
+  code, by the sizes the value functions are judged by.
+- A failed check ends the body, and each caller leaves by the same latch.
+- `mark_known_locals` follows calls: a parameter only ever given known
+  elements keeps no codes.
+- The tables of the runtime list only the processes it runs.
+
 ## 2026-12-24 - Bob: calls shared by a tuple comparison go with their attempt
 
 `draw() == (a, a) and draw() == (b, b)` crashed the compiler, and a third one
@@ -1577,6 +1633,115 @@ were. A runtime array is tested by `sx_runtime_array_in_range`
 any type are checked, not only integers. A value whose own ranges already fit
 (`ranges::own_layout`) is not tested, so a `push` does not read the array again.
 
-Open: a recursive value call does not check the arguments it passes itself, and
-neither a sum type copied whole (`Option<integer>` to `Option<Byte>`) nor a
-runtime array of structs (`Vec<Pair<integer>>` to `Vec<Pair<Byte>>`) is checked.
+## 2026-12-24 - Bob (function calls): merged with one body for equal instances
+
+A called body is written as a shared one is: its function is
+`sx.process.body.N` and keeps its own state in slots (`keeps_state`), so
+`declare_state` and the reset have nothing of it. The comparison of
+`shared.rs` leaves it out: no entry stands for it. Two processes that call are
+equal when they call the same body. `sx_settle` runs scheduled processes only.
+
+## 2026-12-24 - Bob (function calls): recursion with loops is native
+
+A call of a function whose body is being built calls that body
+(`CalledBodies.building`), if its type arguments and what it takes are the
+same. Such a body asks for stack room first, as a recursive value function
+does, and is never put in place. So a type that holds itself through a `Vec`
+compares by value; a body may read through runtime handles, not write.
+
+The frame stack stays, for recursion that waits, drives, calls C or writes a
+parameter, and for `-g`. There a body, without debug information, runs only
+what no frame can. Recursion with loops now ends at the native stack (about
+320000 deep for a small function, was 500000), and the message names the
+function.
+
+## 2026-12-24 - Bob (function calls): written receivers and parameters
+
+A called body may write its parameters and the arrays they hold. It returns
+what it leaves in each beside its result, as fields `result` and `written.N` of
+one struct, and the caller assigns those right after the call. No value hides a
+write that way: the reducer and the emitter see a call and assignments. Expanded
+are a call that writes a signal, a place with a range, an element of a runtime
+array, or a place another argument reads too, and a recursion that writes.
+
+A procedure without a result, called as a statement, runs its body too
+(`run_procedure_body`). Bodies are found by layouts without their spans
+(`shape`): each `let` writes its type anew.
+
+## 2026-12-24 - Bob (wiring): connections and resolution are processes from the start
+
+Lowering made a list of `Driver`s for whole-signal connections and resolved
+signals, and `ir/derive.rs` turned it into processes. Nothing else came from
+it: `event_blocks` was never filled. `source_processes/wiring.rs` now builds
+those processes itself, from `ItemBody::Copy` and `ItemBody::Resolution`, and
+the lints read `ItemFacts`, which every item has. Gone are `Design::drivers`,
+`event_blocks`, `processes()`, `ir/derive.rs`, `element_loops` and
+`element_order`. A vector resolves in one step on its planes
+(`ProcessBinaryOp::Resolve`), a scalar through a table, a type's own `Resolve`
+by its body.
+
+The evaluator (the expression side of `Lowering`: `calls.rs`,
+`expressions.rs`, `values.rs`, `writes.rs`, `source_operators.rs`,
+`source_array_ops.rs`, `source_values/reconstruct.rs` and more) has no caller
+after this. It goes in the next commit. For the RTL conversion
+(`docs/proposals/one-pipeline.md`): `6f96a75b` is the last commit where it
+runs, driver list included; this one, "Build connections and resolved signals
+as processes", is the last that still has its code.
+
+## 2026-12-24 - Bob (wiring): the evaluator is gone
+
+Only a removal: code that nothing called since `05a68312`, the tests that had
+only that code as their subject, and the `Lowering` tables that were filled and
+never read. `05a68312` is the last commit that has the code, `6f96a75b` the
+last where it runs; the RTL conversion can take it from there.
+
+## 2026-12-24 - Bob (wiring): connections take no delta cycle
+
+A port connected to a part of a signal or a conversion of it (`.a = b[3..0]`,
+`.a = signed<8>(b)`) got its value a delta after the signal, so a clock
+through `.clk = ck[3]` came later than the data it samples. VHDL has a port
+association in the update of the signal itself (NVC: `SOURCE_PORT` in
+`rt/model.c`). `sx_process_commit` now runs those processes, whole connections
+that are not shared and resolutions (`ProcessRegion::Wiring`) after it
+published the signals, each after those that write what it reads
+(`ir/wiring.rs` for the order, `llvm/emit/wiring.rs` for the code). The wires
+to run come from the commit's list of changes. `sx_settle` does the same.
+
+An expression, `.a = b + 1`, is a process and keeps its delta, as in VHDL. A
+loop of wiring runs as processes do, so the delta limit catches it. The new
+activation code 4, "run by the commit", raises the process ABI (24).
+
+All wires share one piece of code; what differs between them is in tables
+(`sx.wiring.*`). A new thing the commit must know of a wire goes there.
+
+## 2026-12-24 - Bob (function calls): merged with the wiring
+
+A connection that is one call (`.a = f(b)`) is wiring, so the commit runs it,
+outside any process. That is no matter for a called body, but the frame stack
+(recursion that waits, drives or writes, and all of it with `-g`) belonged to
+the current process and refused: wires now have the last stack together, since
+none waits with a frame in use. The scheduler's view, which `choose_calls`
+derived again, is gone, so it returns nothing.
+
+## 2026-12-24 - Bob (function calls): what the first gate of written parameters found
+
+- A slice of an unpacked array (`swap(arr[0..1], arr[2..3])`) is a parameter
+  written back by elements: such a call is expanded.
+- `store_layout` (was `store_field_layout`) knows a local by its layout too: the
+  `self` of a body has the type of a runtime array of unknown elements.
+- A match warns of a metavalue in a body too, if its caller is a process
+  (`CalledBodies.warns`); since bodies came it did not.
+- `standalone_body` refuses a field that its parameter does not lay out, a
+  view's: with `--calls called` that had no native code.
+
+## 2026-12-24 - Bob (ranges): ranges and called functions merged (#975)
+
+What a function passes itself is checked where the call is lowered: such a call
+is never expanded, which is where any other's arguments are. A sum type copied
+whole is checked by its tag (`ranges::payload_in_range`), and a runtime array of
+structs by the place of each integer in an element (`ranges::placed`;
+`ArrayInRange` takes a first bit and a width). The compares of a range check are
+`Bool`: untyped, one kept over a call had a local without a width.
+
+Open: in a runtime array, a sum type (`Vec<Option<integer>>` to
+`Vec<Option<Byte>>`) and an array held by a struct are not checked.

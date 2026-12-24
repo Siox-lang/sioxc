@@ -737,7 +737,8 @@ pub(super) fn emit_source_locations<'ctx>(
 /// All lists use offset + flattened-value tables, avoiding generated symbols
 /// whose shape changes per test. Process sensitivity kinds are encoded as
 /// `0 = signal` and `1 = persistent storage`; process activation is `0 = once
-/// at time zero`, `1 = reactive`, `2 = reset initialization`. The counts make the sentinel elements of
+/// at time zero`, `1 = reactive`, `2 = reset initialization`, `4 =
+/// wiring`, which the commit runs. The counts make the sentinel elements of
 /// logically empty arrays unobservable.
 pub(in crate::llvm) fn emit_metadata<'ctx>(
     context: &'ctx Context,
@@ -749,6 +750,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     debug: Option<&DebugInfo<'ctx, '_>>,
 ) {
     let process_ir = &design.process_ir;
+    let wired: std::collections::HashSet<_> = facts.wiring.all().collect();
     let supported_values = &facts.supported;
     let activity_values = &facts.activity_sensitive;
     emit_state_helpers(
@@ -774,12 +776,8 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         "sx_test_count",
         process_ir.tests.len() as u32,
     );
-    u32_global(
-        context,
-        module,
-        "sx_process_count",
-        process_ir.processes.len() as u32,
-    );
+    let (scheduled, _) = scheduled_processes(design);
+    u32_global(context, module, "sx_process_count", scheduled.len() as u32);
     test_name_table(context, module, design);
     process_entry_table(
         context,
@@ -790,6 +788,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         activity_values,
         debug,
     );
+    reset_process_stop(context, module);
 
     let test_roots = process_ir
         .tests
@@ -812,28 +811,26 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     );
     u32_table(context, module, "sx_test_process_ids", &test_process_ids);
 
-    let roots = process_ir
-        .processes
+    let roots = scheduled
         .iter()
         .map(|process| process.root.0)
         .collect::<Vec<_>>();
-    let owners = process_ir
-        .processes
+    let owners = scheduled
         .iter()
         .map(|process| process.owner.0)
         .collect::<Vec<_>>();
-    let initial_blocks = process_ir
-        .processes
+    let initial_blocks = scheduled
         .iter()
         .map(|process| process.entry.0)
         .collect::<Vec<_>>();
-    let activations = process_ir
-        .processes
+    let activations = scheduled
         .iter()
         .map(|process| match process.activation {
+            _ if wired.contains(&process.id) => 4,
             ProcessActivation::Initialization => 2,
             ProcessActivation::TimeZero => 0,
             ProcessActivation::Reactive { .. } => 1,
+            ProcessActivation::Called { .. } => unreachable!("a body is not scheduled"),
         })
         .collect::<Vec<_>>();
     let signals = design.signals.len();
@@ -842,10 +839,13 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         ProcessSensitivity::Storage(storage) => signals + storage.0 as usize,
     };
     let mut waiting = vec![Vec::new(); signals + process_ir.storages.len()];
-    for (process, waiter) in process_ir.processes.iter().zip(0u32..) {
+    for (process, waiter) in scheduled.iter().zip(0u32..) {
         let ProcessActivation::Reactive { sensitivity } = &process.activation else {
             continue;
         };
+        if wired.contains(&process.id) {
+            continue;
+        }
         for item in sensitivity {
             waiting[source(item)].push(waiter);
         }

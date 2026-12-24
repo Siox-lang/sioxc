@@ -2723,7 +2723,7 @@ fn host_call_value<'ctx>(
         }
         ProcessHostValueOp::ArrayInRange => (
             "sx_runtime_array_in_range",
-            i64.fn_type(&[i64.into(); 4], false),
+            i64.fn_type(&[i64.into(); 6], false),
             (arguments.iter())
                 .map(|argument| scalar_argument(*argument, cache))
                 .collect::<Option<_>>()?,

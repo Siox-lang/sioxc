@@ -603,7 +603,7 @@ fn leading_values(
 
 /// Bit width of `layout` in process-local storage, including 64-bit runtime
 /// handles (`String`, `Vec<T>`) and aggregates containing them (#848).
-fn layout_storage_width(layout: &SourceLayout) -> Option<u32> {
+pub(super) fn layout_storage_width(layout: &SourceLayout) -> Option<u32> {
     if let Some(width) = layout.packed_width() {
         return Some(width);
     }
@@ -653,8 +653,7 @@ fn result_local(
         ProcessValueKind::Match { ref arms, .. } => arms.iter().map(|arm| arm.value).collect(),
         _ => Vec::new(),
     };
-    let layout = process_value_source_layout(source, context.process_ir)
-        .cloned()
+    let layout = operand_source_layout(source, process, context)
         .or_else(|| {
             arms.iter().find_map(|arm| {
                 process_value_source_layout(*arm, context.process_ir)
@@ -817,9 +816,16 @@ fn inline_call(
     *block = start_block;
     *memo = saved_memo.clone();
     context.frame_functions.insert(function);
-    let framed = inline_call_once(call, callee, arguments, block, process, context, memo);
+    let mut run = inline_call_once(call, callee, arguments, block, process, context, memo);
     context.frame_functions.remove(&function);
-    match framed {
+    if run.is_none() && context.keep_calls && context.body_functions.insert(function) {
+        rollback(process, context);
+        *block = start_block;
+        *memo = saved_memo.clone();
+        run = inline_call_once(call, callee, arguments, block, process, context, memo);
+        context.body_functions.remove(&function);
+    }
+    match run {
         Some(result) => {
             // The plain attempt's recursion is solved; drop its reports.
             context.recursive_calls.borrow_mut().truncate(recursions);
@@ -834,7 +840,69 @@ fn inline_call(
     }
 }
 
-fn inline_call_once(
+/// Run the statement `callee(arguments)`, a call of `procedure`, by its body:
+/// where the process goes on after it. `None`, with nothing done, when it is to
+/// be expanded.
+pub(super) fn run_procedure_body(
+    procedure: &ast::FnDecl,
+    callee: &ast::Expr,
+    arguments: &[ast::Expr],
+    span: crate::diag::Span,
+    block: ProcessBlockId,
+    process: &mut ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessBlockId> {
+    if context.keep_calls || !context.called_bodies.borrow().enabled {
+        return None;
+    }
+    let original = process.blocks[block.0 as usize].clone();
+    let (blocks, locals, inline_calls) = (
+        process.blocks.len(),
+        process.locals.len(),
+        process.inline_calls.len(),
+    );
+    let values = context.process_ir.values.len();
+    let call = ast::Expr::Call {
+        callee: Box::new(callee.clone()),
+        type_args: Vec::new(),
+        qualifier: None,
+        args: arguments.to_vec(),
+        bang: false,
+        span,
+    };
+    let value = value_ref(&call, process, context);
+    let node = &mut context.process_ir.values[value.0 as usize];
+    node.ty = Some(crate::types::Ty::Integer);
+    node.bit_width = Some(64);
+    let mut after = block;
+    if let ProcessValueKind::Call {
+        callee, arguments, ..
+    } = node.kind.clone()
+    {
+        context.only_body = Some(procedure.span);
+        let run = inline_call_once(
+            value,
+            callee,
+            &arguments,
+            &mut after,
+            process,
+            context,
+            &mut HashMap::new(),
+        );
+        context.only_body = None;
+        if run.is_some() {
+            return Some(after);
+        }
+    }
+    process.blocks.truncate(blocks);
+    process.locals.truncate(locals);
+    process.inline_calls.truncate(inline_calls);
+    process.blocks[block.0 as usize] = original;
+    truncate_process_values(context, values);
+    None
+}
+
+pub(super) fn inline_call_once(
     call: ProcessValueId,
     callee: ProcessValueId,
     arguments: &[ProcessValueId],
@@ -938,6 +1006,61 @@ fn inline_call_once(
     let key = operator
         .map_or_else(|| InlineFunctionKey::plain(function), FunctionInstance::key)
         .of_store(store.as_ref());
+    let parameters = function
+        .params
+        .iter()
+        .filter(|parameter| !parameter.is_self)
+        .collect::<Vec<_>>();
+    let complete = parameters.len() == arguments.len()
+        && function.params.iter().any(|parameter| parameter.is_self) == receiver.is_some();
+    let mut arguments = std::borrow::Cow::Borrowed(arguments);
+    let mut receiver = receiver;
+    let expand = std::mem::take(&mut context.building_body);
+    let only_body = context.only_body.take();
+    if only_body.is_some_and(|procedure| procedure != function.span) {
+        return None;
+    }
+    if complete
+        && !expand
+        && !context.frame_functions.contains(&function.span)
+        && bodies::calls_bodies(key, process, context)
+    {
+        // Evaluated here either way, each before a call in a later one.
+        let count = receiver.iter().len();
+        let mut operands: Vec<_> = receiver.into_iter().chain(arguments.to_vec()).collect();
+        for index in 0..operands.len() {
+            let value = normalize_value(operands[index], true, block, process, context, memo)?;
+            let later = (index + 1..operands.len()).any(|next| has_call(operands[next], context));
+            operands[index] = match later {
+                true => capture_call_argument(value, context, process, *block),
+                false => value,
+            };
+        }
+        let called = bodies::BodyCall {
+            function,
+            key,
+            operator,
+            call,
+            callee,
+            receiver,
+        };
+        // What a call passes out of range is reported at that call.
+        let mut passed = operands.clone();
+        for (argument, parameter) in passed[count..].iter_mut().zip(&parameters) {
+            if !function_writes_parameter(function, Some(parameter)) {
+                *argument = ranges::declared(*argument, parameter.ty.as_ref(), process, context);
+            }
+        }
+        if let Some(result) = bodies::call_body(&called, &passed, process, *block, context) {
+            return Some(result);
+        }
+        arguments = operands.split_off(count).into();
+        receiver = operands.pop();
+    }
+    if only_body.is_some() {
+        return None;
+    }
+    let arguments = arguments.as_ref();
     if context.active_function(key) {
         if let Some(frame) = context
             .frames
@@ -960,14 +1083,7 @@ fn inline_call_once(
         ));
         return None;
     }
-    let parameters = function
-        .params
-        .iter()
-        .filter(|parameter| !parameter.is_self)
-        .collect::<Vec<_>>();
-    if parameters.len() != arguments.len()
-        || function.params.iter().any(|parameter| parameter.is_self) != receiver.is_some()
-    {
+    if !complete {
         return None;
     }
     let receiver = match receiver {
@@ -1000,7 +1116,8 @@ fn inline_call_once(
             lowered_arguments.to_mut()[position] = argument;
         }
         let written = function_writes_parameter(function, Some(parameter)) || owned;
-        let argument = if written {
+        // A body's parameter was checked by its caller.
+        let argument = if written || expand {
             argument
         } else {
             ranges::declared(argument, parameter.ty.as_ref(), process, context)
@@ -1116,6 +1233,9 @@ fn inline_call_once(
             .packed_width()
             .or_else(|| runtime_handle_width(Some(&layout)));
         context.process_ir.value_layouts[result.0 as usize] = Some(layout);
+    }
+    if expand {
+        bodies::returns(result, process, context);
     }
     declare_result(result, process, *block, context);
     let resume = process.push_block();

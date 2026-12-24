@@ -427,10 +427,6 @@ fn const_context_ir_queries_keep_enum_parameters_and_boolean_encodings() {
         eval_const_fns(&constants[0].value, &env, &functions, 0),
         Some(10)
     );
-    let ast::Expr::Call { callee, args, .. } = &constants[0].value else {
-        panic!("call")
-    };
-    assert_eq!(eval_call_fns(callee, args, &env, &functions, 0), Some(10));
     assert_eq!(
         eval_const_fns(&constants[1].value, &env, &functions, 0),
         Some(5)

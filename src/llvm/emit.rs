@@ -13,6 +13,8 @@ use inkwell::IntPredicate;
 
 use siox::ir::{Design, SignalId};
 
+mod wiring;
+
 /// LLVM's `IntegerType::MAX_INT_BITS` (from `llvm/IR/DerivedTypes.h`).
 /// This is a backend capability, not a siox language/container limit.
 pub(crate) const LLVM_MAX_INT_BITS: u32 = 1 << 23;
@@ -60,14 +62,11 @@ mod bitpack_tests {
         };
         let design = Design {
             signals: (0..65).map(signal).collect(),
-            drivers: vec![],
-            event_blocks: vec![],
             process_ir: Default::default(),
             process_labels: Default::default(),
             procedural_items: Vec::new(),
             test_connections: Vec::new(),
             parametric: false,
-            resolved_process_labels: Default::default(),
             enum_syms: Default::default(),
             enum_bases: Default::default(),
             new_defaults: Default::default(),
@@ -249,6 +248,7 @@ pub(crate) fn build_module_guarded<'ctx>(
         &bodies,
         debug_info.as_ref(),
     );
+    cg.emit_wiring();
     if !test_executable {
         cg.settle();
     }
@@ -1113,8 +1113,13 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let global = self.module.add_global(bytes, None, "sx.process.valid");
         global.set_initializer(&bytes.const_zero());
         global.set_linkage(Linkage::Internal);
-        let sources = self.n + self.design.process_ir.storages.len() as u32;
+        // A signal that wiring writes beside others may change twice.
+        let wired = (self.canonical.wiring.all())
+            .map(|id| &self.design.process_ir.processes[id.0 as usize])
+            .map(|process| self.design.written_signals(process).len() as u32);
+        let sources = self.n + self.design.process_ir.storages.len() as u32 + wired.sum::<u32>();
         super::process::declare_changes(self.ctx, &self.module, sources);
+        self.declare_wiring();
         let values = self.ctx.i64_type().array_type(self.n.max(1));
         let global = self
             .module
@@ -1478,7 +1483,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .builder
                 .build_int_add(first, self.fit(lowest, word), "process.signal")
                 .unwrap();
-            self.commit_signal(commit, signal);
+            self.commit_signal(commit, signal, None);
             let less = self
                 .builder
                 .build_int_sub(bits, self.i64t().const_int(1, false), "less")
@@ -1493,15 +1498,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .unwrap();
             self.builder.position_at_end(done);
         });
-        self.builder
-            .build_call(
-                self.module
-                    .get_function("sx.process.commit.storage")
-                    .expect("process storage commit declaration"),
-                &[],
-                "",
-            )
-            .unwrap();
+        self.commit_storages_and_wiring();
         let count = self
             .builder
             .build_load(word, change_count, "process.change.total")
@@ -1524,14 +1521,29 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     }
 
     /// Publish what was staged for `signal`, and record whether it changed.
-    fn commit_signal(&self, commit: FunctionValue<'ctx>, signal: IntValue<'ctx>) {
+    /// Wiring gives in `woken` whether that is an event, of which the signal
+    /// may have had one in this commit.
+    fn commit_signal(
+        &self,
+        commit: FunctionValue<'ctx>,
+        signal: IntValue<'ctx>,
+        woken: Option<IntValue<'ctx>>,
+    ) {
         self.for_shape(commit, signal, &self.shapes(), |slot| {
             if self.shape(slot.like).1 {
                 self.check_staged_range(signal);
             }
             let changed = self.publish(slot);
             // Event is one bit regardless of the signal's packed width.
-            self.store("event", slot, self.zext(changed));
+            let event = match woken {
+                None => self.zext(changed),
+                Some(woken) => {
+                    let event = self.builder.build_and(changed, woken, "event").unwrap();
+                    let before = self.fit(self.load("event", slot), self.i64t());
+                    (self.builder.build_or(before, self.zext(event), "event")).unwrap()
+                }
+            };
+            self.store("event", slot, event);
             super::process::record_change(self.ctx, &self.module, &self.builder, signal, changed);
         });
     }
@@ -1901,6 +1913,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 "",
             )
             .unwrap();
+        self.reset_wiring(f.get_first_param().expect("reset root").into_int_value());
         self.builder.build_return(None).unwrap();
 
         // void sx_reset(void): reset every process-storage root for external
@@ -2594,7 +2607,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .expect("a global of the process ABI")
                 .as_pointer_value()
         };
-        let processes = self.design.process_ir.processes.len() as u32;
+        let processes = super::process::scheduled_count(self.design);
         let flags = byte.array_type(processes.max(1));
         let ready = self.module.add_global(flags, None, "sx.settle.ready");
         ready.set_linkage(Linkage::Internal);
@@ -2637,6 +2650,9 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.store("event", id, self.zext(changed));
             let signal = word.const_int(u64::from(signal), false);
             super::process::record_change(self.ctx, &self.module, &self.builder, signal, changed);
+        }
+        if let Some(wiring) = self.module.get_function("sx.process.wiring") {
+            self.builder.build_call(wiring, &[], "").unwrap();
         }
         let first = self
             .builder

@@ -226,7 +226,7 @@ int main(void) {{
 
 /// `sx_settle` goes on until nothing changes: through a chain of statements
 /// written last first, and through a clock that a register divides. Each
-/// register sees each edge once.
+/// register sees each edge once, also where its clock is a part of a signal.
 #[cfg(feature = "llvm")]
 #[test]
 fn object_settle_follows_chains_and_derived_clocks() {
@@ -242,9 +242,17 @@ fn object_settle_follows_chains_and_derived_clocks() {
     let binary = dir.join("cascade");
     let source = "module cascade;\n\
         use std::bits::unsigned;\n\
+        use std::logic::Logic;\n\
+        entity Reg { c: Logic in, d: unsigned<8> in, q: unsigned<8> out }\n\
+        impl Reg { process { if c.rising() { q = d; } } }\n\
+        entity Deep { v: unsigned<2> in, d: unsigned<8> in, q: unsigned<8> out }\n\
+        impl Deep { let r: Reg = { .c = v[1], .d = d, .q = q }; }\n\
         entity Dut { clock: Bit in, a: unsigned<8> in, y: unsigned<8> out, \
-        fast: unsigned<8> out, slow: unsigned<8> out }\n\
+        fast: unsigned<8> out, slow: unsigned<8> out, ck: unsigned<3> in, \
+        one: unsigned<8> out, two: unsigned<8> out }\n\
         impl Dut {\n\
+        let first: Reg = { .c = ck[1], .d = a, .q = one };\n\
+        let second: Deep = { .v = ck[1..0], .d = one, .q = two };\n\
         let p: unsigned<8>; let q: unsigned<8>; let half: Bit = '0';\n\
         y = q + 1; q = p + 1; p = a + 1;\n\
         process { if clock.rising() { half = not half; fast = fast + 1; } }\n\
@@ -271,6 +279,7 @@ fn object_settle_follows_chains_and_derived_clocks() {
     };
     let (clock, a, y) = (id(".clock"), id(".a"), id(".y"));
     let (fast, slow) = (id(".fast"), id(".slow"));
+    let (ck, one, two) = (id("Dut.ck"), id("Dut.one"), id("Dut.two"));
     std::fs::write(
         &harness,
         format!(
@@ -288,6 +297,12 @@ int main(void) {{
         sx_set({a}, 40);
         sx_settle();
         if (sx_read({y}) != 43) return 2;
+        sx_set({ck}, 0); sx_settle();
+        sx_set({ck}, 2); sx_settle();
+        if (sx_read({one}) != 40 || sx_read({two}) == 40) return 5;
+        sx_set({ck}, 0); sx_settle();
+        sx_set({ck}, 2); sx_settle();
+        if (sx_read({two}) != 40) return 6;
         for (int cycle = 0; cycle < 10; ++cycle) {{
             sx_set({clock}, 1); sx_settle(); sx_settle();
             sx_set({clock}, 0); sx_settle();
@@ -349,7 +364,7 @@ static int changed(uint32_t source) {
 }
 
 int main(void) {
-    if (sx_process_abi_version != 23 || sx_process_count == 0) return 5;
+    if (sx_process_abi_version != 24 || sx_process_count == 0) return 5;
     if (!sx_process_entries[0]) return 6;
     sx_reset();
     sx_set(V, 7);

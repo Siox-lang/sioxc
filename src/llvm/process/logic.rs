@@ -29,6 +29,8 @@ pub(in crate::llvm) fn meta_free_process_values(design: &Design) -> Vec<bool> {
                         .iter()
                         .all(|signal| !design.meta_of.contains_key(&signal.0))
             }
+            // The local it initializes takes its codes.
+            ProcessValueKind::BodyCall { .. } => false,
             ProcessValueKind::Local { process, local } => {
                 local_meta_width(design, *process, *local).is_none()
             }
@@ -184,7 +186,7 @@ pub(super) fn counted_bits<'ctx>(
     let free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
     let packed = process_value_layout(design, id)
         .and_then(|layout| Some((layout, packed_logic_layout(design, layout)?)))
-        .filter(|_| !cache.plain_planes && !free);
+        .filter(|_| !free);
     let Some((layout, (elements, encoding))) = packed else {
         return Some(plane);
     };
@@ -370,7 +372,10 @@ fn process_packed_meta_uncached<'ctx>(
             left,
             right,
         } => match operation {
-            ProcessBinaryOp::And | ProcessBinaryOp::Or | ProcessBinaryOp::Xor => elementwise_meta(
+            ProcessBinaryOp::And
+            | ProcessBinaryOp::Or
+            | ProcessBinaryOp::Xor
+            | ProcessBinaryOp::Resolve => elementwise_meta(
                 context,
                 module,
                 builder,
@@ -794,7 +799,7 @@ pub(super) fn process_packed_plane<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<Option<IntValue<'ctx>>> {
     let free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
-    if cache.plain_planes || free {
+    if free {
         return Some(None);
     }
     let Some((width, encoding)) = packed_logic_layout(design, layout) else {
@@ -828,7 +833,10 @@ pub(super) fn process_packed_plane<'ctx>(
             operation: ProcessUnaryOp::Not,
             ..
         } | ProcessValueKind::Binary {
-            operation: ProcessBinaryOp::And | ProcessBinaryOp::Or | ProcessBinaryOp::Xor,
+            operation: ProcessBinaryOp::And
+                | ProcessBinaryOp::Or
+                | ProcessBinaryOp::Xor
+                | ProcessBinaryOp::Resolve,
             ..
         }
     );

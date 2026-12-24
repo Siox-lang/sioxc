@@ -2,20 +2,18 @@
 
 use std::collections::HashMap;
 
-use super::{Expr, LookupTable, ProcessIr, SourceLayout};
+use super::{LookupTable, ProcessIr, SourceLayout};
 
-/// One hardware item (`process { .. }` or a concurrent statement) of the
-/// instance at `path`, found again by its source span.
+/// One hardware item of the instance at `path`, simulated as a process.
 #[derive(Clone, Debug)]
 pub struct ProceduralItem {
     /// The owning instance's hierarchical path.
     pub path: String,
-    /// The item's span: the process block or the statement.
+    /// The item's span: the process block, the statement, or the value a port
+    /// is connected to.
     pub span: crate::diag::Span,
-    /// The assignment a port connection is (`.a = x + 1`), which no
-    /// statement at `span` writes: from what the port is connected to to the
-    /// port, or from an output to its place.
-    pub connection: Option<crate::syntax::ast::Stmt>,
+    /// What its process does.
+    pub body: ItemBody,
     /// Its qualified label, if it has one.
     pub label: Option<String>,
     /// The loop values of the generates that built it, outermost first:
@@ -52,6 +50,43 @@ pub struct ProceduralItem {
     pub neutral: Vec<NeutralStart>,
 }
 
+/// What the process of a [`ProceduralItem`] does.
+#[derive(Clone, Debug)]
+pub enum ItemBody {
+    /// The `process { .. }` or the concurrent statement at the item's span.
+    Source,
+    /// A port connection that is not of a whole port to a whole signal.
+    Connection {
+        /// The assignment it is, which no statement writes: from what the
+        /// port is connected to to the port, or from an output to its place.
+        assignment: Box<crate::syntax::ast::Stmt>,
+        /// Whether it takes no delta cycle, as VHDL has it: it selects parts
+        /// or converts (`.a = x[3..0]`, `.a = signed<8>(x)`). One that
+        /// computes (`.a = x + 1`) is a process of its own.
+        wiring: bool,
+    },
+    /// A whole port connected to a whole signal: `to` has the value of `from`.
+    Copy {
+        /// What is written.
+        to: SignalId,
+        /// What it has the value of.
+        from: SignalId,
+    },
+    /// A signal that several items drive has what their values resolve to.
+    Resolution(Resolution),
+}
+
+/// How a signal gets its value from the items that drive it.
+#[derive(Clone, Debug)]
+pub struct Resolution {
+    /// The signal.
+    pub signal: SignalId,
+    /// Its bits `(high, low)`, lowest first, that the same items write, and
+    /// the signal that has what each of those drives. One is the value; what
+    /// several drive folds through the type's `Resolve`.
+    pub runs: Vec<((u32, u32), Vec<SignalId>)>,
+}
+
 /// Elements an activation of a procedural item starts by releasing.
 #[derive(Clone, Debug)]
 pub struct NeutralStart {
@@ -76,11 +111,8 @@ impl Design {
 
 /// A lowered design, ready to simulate.
 ///
-/// Hardware behavior appears in two deliberately separate forms: combinational
-/// [`Driver`]s that settle to a fixed point within a delta cycle, and
-/// [`EventBlock`]s that compute next state from pre-commit values and commit
-/// together. Preserving that split gives Process lowering one unambiguous
-/// meaning for `clk.rising()`.
+/// All its behavior is processes: what the source writes, its connections and
+/// the resolution of what several of them drive.
 ///
 /// A `Logic` vector additionally carries a discriminant companion plane, keyed
 /// by [`Design::meta_of`], so `'X'` and `'Z'` survive operations that a single
@@ -89,36 +121,21 @@ impl Design {
 pub struct Design {
     /// Every scalar storage leaf, indexed by [`SignalId`].
     pub signals: Vec<Signal>,
-    /// Combinational writes. These settle to a fixed point each delta cycle.
-    pub drivers: Vec<Driver>,
-    /// Event-controlled next-state writes, applied together after settling.
-    pub event_blocks: Vec<EventBlock>,
-    /// Canonical independently scheduled behavior. Test CFGs enter from typed
-    /// source; hardware CFGs are constructed by source hardware lowering.
-    /// Finalized drivers/event blocks are derived from these CFGs, never kept
-    /// as an independent executable source of truth. Private source
-    /// normalization drafts never leave the lowering pass.
+    /// Every process: the hardware's items, their wiring and the tests.
     pub process_ir: ProcessIr,
     /// Driver-context labels retained from `name: process { ... }`, qualified
     /// by instance path for diagnostics and backend tracing.
     pub process_labels: HashMap<u32, String>,
-    /// Hardware processes and concurrent statements whose loops do not
-    /// unroll (a bound that is not constant): Process lowering simulates
-    /// each as a procedural CFG instead of a driver graph.
+    /// The hardware's processes, concurrent statements, connections and
+    /// resolved signals, each of which becomes a process.
     pub procedural_items: Vec<ProceduralItem>,
     /// The computed connections of the tests' instances (`.a = x + 1`), which
     /// read what a test declares: simulated as every other connection, but
     /// lowered with the tests.
     pub test_connections: Vec<ProceduralItem>,
     /// A generic root was lowered without values for its parameters (`check`
-    /// analysing a library on its own). Its scheduler view is incomplete by
-    /// construction, so a projection failure there is not an error.
+    /// analysing a library on its own), so parts of it may not fold.
     pub parametric: bool,
-    /// Labels from every source context folded into one resolved
-    /// combinational target. Resolution replaces those context drivers with a
-    /// normalized driver, so target ownership must survive independently of
-    /// the replacement driver's synthetic context id.
-    pub resolved_process_labels: HashMap<u32, Vec<String>>,
     /// Enum name -> (stored code -> variant symbol), over every module
     /// (including `std`). Consumers render a `Signal::enum_type` value as its
     /// symbol (`'X'`, `Idle`) instead of a bare number.
@@ -360,81 +377,4 @@ pub struct Signal {
     /// `Bit`, a user FSM `State`). Lets consumers render the stored
     /// discriminant as its variant symbol (`'X'`, `Idle`) instead of a number.
     pub enum_type: Option<String>,
-}
-
-/// A combinational driver: `signal = expr` under `cond` (spec 3.14 source-order
-/// override is resolved during lowering into a priority chain).
-#[derive(Clone, Debug)]
-pub struct Driver {
-    /// The signal this driver writes.
-    pub target: SignalId,
-    /// Guard for a conditional write. `None` drives unconditionally.
-    pub cond: Option<Expr>,
-    /// The value driven onto `target`.
-    pub expr: Expr,
-    /// Driver context (spec 3.14): one per source process, bare concurrent
-    /// statement, or port connection.
-    /// Within a context later drivers override; a signal driven from several
-    /// contexts folds via its type's `Resolve` impl (or errors without one).
-    pub ctx: u32,
-    /// The assignment this driver came from, when one statement produced it.
-    /// `None` for drivers the lowering synthesized rather than read (a port
-    /// connection, a metavalue companion), which have no line to point at.
-    /// A dynamic range failure anchors its report here in preference to the
-    /// signal's declaration.
-    pub span: Option<crate::diag::Span>,
-    /// The bits of a packed signal this driver writes, as `(high, low)`
-    /// ranges; empty when it writes the whole signal. Only lowering reads it,
-    /// to tell writers of separate elements from conflicting ones; finalized
-    /// IR always has none here.
-    pub part: Vec<(u32, u32)>,
-}
-
-/// An event-controlled block: on `condition`, queue `next(target) = expr`
-/// (spec 3.13 next-state semantics).
-///
-/// Keeping this separate from [`Driver`] is the central distinction in the IR.
-/// Combinational writes settle to a fixed point within a delta cycle, while
-/// these compute from pre-commit state and are applied together, so
-/// simultaneous updates never observe each other.
-///
-/// ```mermaid
-/// flowchart LR
-///     src["clk.rising()"] --> ev["Event(clk)"]
-///     src --> old["Old(clk) == '0'"]
-///     src --> cur["Current(clk) == '1'"]
-///     ev --> cond["EventBlock::condition"]
-///     old --> cond
-///     cur --> cond
-///     cond --> upd["NextUpdate:<br/>next(target) = expr"]
-/// ```
-#[derive(Clone, Debug)]
-pub struct EventBlock {
-    /// When to fire. An edge lowers to `Event(clk) && Old(clk)=='0' &&
-    /// Current(clk)=='1'` rather than to a dedicated edge node.
-    pub condition: Expr,
-    /// The next-state writes queued when `condition` holds.
-    pub updates: Vec<NextUpdate>,
-    /// The driver context that lowered this block — one per source process, the
-    /// same identity `Driver::ctx` carries (spec 3.14: override within a
-    /// context, resolution across). Several blocks share it when one impl
-    /// writes from more than one event, or when a generate loop unrolls a
-    /// single clocked statement, and a partial write in a later block merges
-    /// over what the earlier ones in that context left behind.
-    pub ctx: u32,
-}
-
-/// One queued next-state write inside an [`EventBlock`].
-#[derive(Clone, Debug)]
-pub struct NextUpdate {
-    /// The signal to update when the block fires.
-    pub target: SignalId,
-    /// Guard for a conditional update within the firing block.
-    pub cond: Option<Expr>,
-    /// The next-state value, computed from pre-commit state.
-    pub expr: Expr,
-    /// The assignment this update came from — see [`Driver::span`].
-    pub span: Option<crate::diag::Span>,
-    /// The bits it writes — see [`Driver::part`].
-    pub part: Vec<(u32, u32)>,
 }

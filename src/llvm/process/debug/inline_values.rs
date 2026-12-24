@@ -1507,10 +1507,7 @@ pub(in crate::llvm::process) fn frames_numbers(
     };
     let meta_free = cache.meta_free.get(id.0 as usize).copied().unwrap_or(false);
     let effects = debug.value_effects.get(id.0 as usize).copied();
-    !cache.plain_planes
-        && !meta_free
-        && effects == Some(false)
-        && packed_logic_layout(design, layout).is_some()
+    !meta_free && effects == Some(false) && packed_logic_layout(design, layout).is_some()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1628,7 +1625,6 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         let mut body_cache = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
-        body_cache.plain_planes = cache.plain_planes;
         body_cache.debug_arguments = Some(ValueArguments::new(design, source));
         let returned = inline_body(
             module,

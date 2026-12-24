@@ -155,12 +155,6 @@ impl Lowering<'_> {
         self.free_fns.constant_source().enum_type(bound, None)
     }
 
-    /// Whether `expression` is a constant of an enum.
-    pub(super) fn is_enum_constant(&self, expression: &ast::Expr) -> bool {
-        eval_applied_constant(expression, None, &self.cur_env, &self.free_fns, &[])
-            .is_some_and(|value| self.constant_enum(&value).is_some())
-    }
-
     /// The enum an evaluated scalar is of, through the newtypes around it.
     fn constant_enum(&self, value: &Value) -> Option<DefId> {
         let mut value = value;

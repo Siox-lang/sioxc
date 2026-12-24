@@ -848,6 +848,7 @@ pub(super) fn process_binary<'ctx>(
         | ProcessBinaryOp::FloatLe
         | ProcessBinaryOp::FloatGt
         | ProcessBinaryOp::FloatGe
+        | ProcessBinaryOp::Resolve
         | ProcessBinaryOp::Custom(_) => return None,
     };
     fit(builder, result, result_width)

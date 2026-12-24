@@ -43,9 +43,7 @@ default features and do not need LLVM; see the
 Native execution has one path: canonical Process IR is emitted through LLVM
 and linked with the fixed runtime; no design-specific C is generated. Typed
 hardware and source/test processes lower directly under `ir/lower` into that
-product. Hardware CFGs are constructed before scheduler decomposition;
-`Driver`/`EventBlock` compatibility forms are derived from the canonical CFGs,
-not imported back into them.
+product, and so do port connections and resolved signals.
 See the [architecture status](https://github.com/Siox-lang/siox-paper/blob/main/docs/architecture.md#current-process-ir-ingress-boundary).
 
 ## Write your first circuit

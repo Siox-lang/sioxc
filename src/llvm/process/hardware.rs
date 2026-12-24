@@ -2,10 +2,12 @@
 
 use super::*;
 
-/// Per-object facts, not a second hardware expression representation.
+/// What the code of an object asks of its design.
 pub(in crate::llvm) struct HardwareValueFacts {
     pub(super) supported: ProcessValueSupport,
     pub(super) activity_sensitive: Vec<bool>,
+    /// The processes a commit runs itself.
+    pub(in crate::llvm) wiring: siox::ir::wiring::WiringOrder,
 }
 
 impl HardwareValueFacts {
@@ -13,6 +15,7 @@ impl HardwareValueFacts {
         Self {
             supported: supported_process_values(design),
             activity_sensitive: activity_sensitive_process_values(design),
+            wiring: design.wiring_order(),
         }
     }
 }

@@ -1552,7 +1552,7 @@ fn emits_runtime_discovery_metadata() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(llvm.contains("@sx_process_abi_version = constant i32 23"));
+    assert!(llvm.contains("@sx_process_abi_version = constant i32 24"));
     assert!(llvm.contains("define i8 @sx_process_commit()"));
     assert!(llvm.contains("@sx_process_change_count = global i32 0"));
     assert!(llvm.contains("@sx_process_changes = global [1 x i32]"));
@@ -2128,7 +2128,6 @@ fn guarded_writes_share_pure_values_through_dominators() {
         else_block: ProcessBlockId(else_block),
     };
     let mut process = scheduled_process(0, &[]);
-    process.region = ProcessRegion::Combinational;
     process.blocks = vec![
         block(0, Vec::new(), branch(1, 2)),
         block(
