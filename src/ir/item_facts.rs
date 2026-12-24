@@ -81,6 +81,31 @@ pub(crate) struct Outside {
 }
 
 impl ItemFacts {
+    /// Of a connection that gives `to` the value of `from`.
+    pub(crate) fn copy(
+        to: SignalId,
+        from: SignalId,
+        span: crate::diag::Span,
+        design: &Design,
+    ) -> Self {
+        let bits = (signal_high(design, to.0), 0);
+        let written = BTreeMap::from([(to.0, vec![bits])]);
+        Self {
+            writes: vec![ItemWrite {
+                signal: to,
+                bits,
+                exact: true,
+                clocked: false,
+                reads: vec![(from.0, signal_high(design, from.0), 0)],
+                span,
+            }],
+            always: written.clone(),
+            reached: written,
+            reads: BTreeSet::from([from.0]),
+            ..Self::default()
+        }
+    }
+
     /// The signals written under a clock edge.
     pub(crate) fn registers(&self) -> Vec<SignalId> {
         let registers: BTreeSet<u32> = (self.writes.iter())

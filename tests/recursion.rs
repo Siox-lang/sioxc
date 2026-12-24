@@ -1,6 +1,8 @@
 //! Recursion in testbenches. A pure recursive function (one value, built from
-//! `if`/`return` and operators) calls its shared native copy. Any other is
-//! expanded once with a runtime frame stack: a recursive call saves the
+//! `if`/`return` and operators) calls its shared native copy, and one with loops
+//! that keeps to its own locals calls its body. Any other, one that waits,
+//! drives, calls C or writes a parameter, and in a debug build each with loops,
+//! is expanded once with a runtime frame stack: a recursive call saves the
 //! activation's locals, jumps back to the body, and restores them on return.
 //! A frame saves each local with its X/Z plane and copies written parameters
 //! back to local arguments on return, as a plain call writes through them.
@@ -273,5 +275,56 @@ fn recursion_too_deep_for_the_stack_fails_the_test() {
         report.contains("recursion in `depth` is too deep for the native stack"),
         "{report}"
     );
+    assert!(!report.contains("big="), "{report}");
+}
+
+/// A function with loops calls itself natively, each activation with locals of
+/// its own: an outer loop goes on where it was. A check that fails at any depth
+/// is reported at its place, and one that recurses too deep by its name.
+#[cfg(feature = "llvm")]
+#[test]
+fn recursion_with_loops_runs_natively() {
+    let (compilation, binary) = compile(
+        "native",
+        "module r;\nuse std::bits::unsigned;\n\
+         fn fibl(n: integer) -> integer { if n < 2 { return n; } let a: integer = 0; for i in 1..2 { a = a + fibl(n - i); } return a; }\n\
+         fn odd(n: integer) -> Bool { let t: integer = n; while t > 1 { t = t - 2; if t == 7 { return even(6); } } return t == 1; }\n\
+         fn even(n: integer) -> Bool { for i in 0..0 { if n == 0 { return true; } } return odd(n - 1); }\n\
+         fn keepx(n: integer, v: unsigned<4>) -> unsigned<4> {\n\
+             let l: unsigned<4> = v; if n == 0 { return l; }\n\
+             for i in 0..1 { l[i] = v[i + 2]; }\n\
+             let below: unsigned<4> = keepx(n - 1, l); l[3] = below[0]; return l;\n\
+         }\n\
+         fn divides(n: integer) -> integer { let t: integer = 0; for i in 0..0 { t = 100 / n; } return t + divides(n - 1); }\n\
+         fn deep(n: integer) -> integer { let t: integer = 1; for i in 0..0 { if n == 0 { return 0; } } return t + deep(n - 1); }\n\
+         #[test] entity T {}\n\
+         impl T { check: process { let x: unsigned<4> = 5; x[2] = 'X';\n\
+             print!(\"|{} {} {} {} {}\", fibl(10), even(8), odd(9), keepx(2, x)[3] == 'X', keepx(3, x)[0] == 'X'); } }\n\
+         #[test] entity U {}\n\
+         impl U { check: process { print!(\"{}\", divides(5)); print!(\"unreached\"); } }\n\
+         #[test] entity V {}\n\
+         impl V { check: process { print!(\"small={}\", deep(10000)); print!(\"big={}\", deep(100000000)); } }\n",
+    );
+    assert!(
+        compilation.succeeded(),
+        "{} {:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    let output = std::process::Command::new(&binary).output().unwrap();
+    let report = String::from_utf8_lossy(&output.stdout).to_string()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    for part in [
+        "|55 true true ",
+        "division by zero",
+        "native.siox:11:77",
+        "small=10000",
+        "recursion in `deep` is too deep for the native stack",
+        "1 passed; 2 failed",
+    ] {
+        assert!(report.contains(part), "{part:?} in {report}");
+    }
+    assert!(!report.contains("unreached"), "{report}");
     assert!(!report.contains("big="), "{report}");
 }

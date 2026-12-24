@@ -3,11 +3,9 @@
 use super::*;
 
 impl<'a> Lowering<'a> {
-    /// Record the build facts of one instance array — its declared and
-    /// populated extents — so IR diagnostics can report a partially
-    /// populated array against its declaration rather than against the
-    /// flattened leaves that survive elaboration.
-    pub(super) fn collect_instance_array_facts(
+    /// Record which children of the instance at `path`, and of those in it,
+    /// elaboration built.
+    pub(super) fn collect_built_children(
         &mut self,
         hierarchy: &Hierarchy,
         id: crate::elab::InstanceId,
@@ -22,13 +20,9 @@ impl<'a> Lowering<'a> {
                 .map(|&child| hierarchy.instance(child).name.clone())
                 .collect(),
         );
-        if !instance.instance_arrays.is_empty() {
-            self.instance_array_facts
-                .insert(path.to_string(), instance.instance_arrays.clone());
-        }
         for &child in &instance.children {
             let child_instance = hierarchy.instance(child);
-            self.collect_instance_array_facts(
+            self.collect_built_children(
                 hierarchy,
                 child,
                 &format!("{path}.{}", child_instance.name),
@@ -43,38 +37,23 @@ impl<'a> Lowering<'a> {
             resolved,
             expr_types: HashMap::new(),
             literal_elements: HashMap::new(),
-            promotions: HashMap::new(),
             conversions: HashMap::new(),
-            array_from_calls: None,
             specialized_calls: None,
-            widening: std::cell::RefCell::new(HashSet::new()),
             base_dir: std::path::PathBuf::new(),
             impls: HashMap::new(),
-            inherent_impls: HashMap::new(),
             implemented_traits: HashMap::new(),
             entity_params: HashMap::new(),
             explicit_defaults: HashMap::new(),
             encoded_enum_owners: Default::default(),
-            default_logic_key: None,
             op_impls: Default::default(),
-            suffix_impls: HashMap::new(),
             free_fns: FunctionIndex::new(resolved),
-            inline_depth: std::cell::Cell::new(0),
-            inlining_methods: std::cell::RefCell::new(Vec::new()),
-            meta_temps: std::cell::RefCell::new(MetaTemps::inline_only()),
             code_elements: HashMap::new(),
             composite_elements: HashMap::new(),
-            composite_inputs: std::collections::HashSet::new(),
-            compare_companions: HashMap::new(),
             expanding_structs: std::cell::RefCell::new(std::collections::HashSet::new()),
-            depth_exceeded: std::cell::RefCell::new(Vec::new()),
             parametric_unknown: std::cell::Cell::new(false),
             procedural_driven: HashSet::new(),
             item_contexts: Vec::new(),
             item_facts: Vec::new(),
-            standin_contexts: HashSet::new(),
-            combined: HardwareDraft::default(),
-            combined_contexts: HashSet::new(),
             port_aliases: HashMap::new(),
             procedural_bounds: HashSet::new(),
             endless_calls: HashSet::new(),
@@ -82,20 +61,10 @@ impl<'a> Lowering<'a> {
             unresolved_names: std::cell::RefCell::new(Vec::new()),
             unfolded_constants: std::collections::HashSet::new(),
             unsupported_exprs: std::cell::RefCell::new(Vec::new()),
-            instance_array_facts: HashMap::new(),
             built_children: HashMap::new(),
             cur_instance_path: String::new(),
             test_wiring: false,
-            self_signal: std::cell::Cell::new(None),
-            self_part: std::cell::Cell::new(None),
-            param_types: std::cell::RefCell::new(HashMap::new()),
-            param_integers: std::cell::RefCell::new(HashSet::new()),
-            param_widths: std::cell::RefCell::new(HashMap::new()),
-            local_type_saves: std::cell::RefCell::new(Vec::new()),
-            source_shapes: std::cell::RefCell::new(Vec::new()),
             const_values: HashMap::new(),
-            const_arrays: HashMap::new(),
-            const_layouts: HashMap::new(),
             folded_bits: std::cell::RefCell::new(None),
             cur_env: HashMap::new(),
             cur_type_env: HashMap::new(),
@@ -103,23 +72,13 @@ impl<'a> Lowering<'a> {
             plain_out_ports: Vec::new(),
             undriven_lets: Vec::new(),
             unbuilt: std::collections::HashSet::new(),
-            element_of: HashMap::new(),
             unused_lets: Vec::new(),
             out: Design::default(),
-            hardware: HardwareDraft::default(),
             locals: HashMap::new(),
-            local_enum: HashMap::new(),
-            local_struct: HashMap::new(),
-            local_struct_repr: HashSet::new(),
-            local_char: std::collections::HashSet::new(),
             local_array: HashMap::new(),
-            bad_operators: std::cell::RefCell::new(Vec::new()),
-            bad_conversions: std::cell::RefCell::new(Vec::new()),
             instance_arrays: HashSet::new(),
-            cur_span: None,
             reported_oob: HashSet::new(),
             reported_generated_dead_assignments: HashSet::new(),
-            local_numeric: HashMap::new(),
             array_families: std::collections::HashSet::new(),
             cur_ctx: 0,
             last_ctx: 0,
@@ -163,9 +122,6 @@ impl<'a> Lowering<'a> {
                                 }
                             }
                         }
-                        if let Some(owner) = self.free_fns.impl_owner(&im.target) {
-                            self.inherent_impls.entry(owner).or_default().push(im);
-                        }
                         if let Some(id) = type_def_id(&im.target, self.resolved) {
                             self.impls.entry(id).or_default().push(im);
                         }
@@ -192,23 +148,7 @@ impl<'a> Lowering<'a> {
                         }
                         self.register_static_fns(im);
                         if let (Some(tr), Some(_)) = (trait_key.as_ref(), target.as_ref()) {
-                            if tr == "Suffix" {
-                                let symbol = im.trait_args.first().and_then(|a| match a {
-                                    ast::GenericArg::Positional(ast::Expr::StrLit {
-                                        text, ..
-                                    }) => Some(text.clone()),
-                                    _ => None,
-                                });
-                                if let Some(symbol) = symbol {
-                                    for it in &im.items {
-                                        if let ast::ImplItem::Fn(f) = it {
-                                            if f.name.text == "suffix" {
-                                                self.suffix_impls.insert(symbol.clone(), (im, f));
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
+                            if tr != "Suffix" {
                                 // An operator keys by its symbol: a named trait
                                 // (`impl Add<integer, _> for T`) by its own, a
                                 // `BinaryOperator<"xor", _, _>` by its first
@@ -436,13 +376,11 @@ impl<'a> Lowering<'a> {
             // declarations.
             let saved_consts = self.free_fns.constant_words.clone();
             let saved_const_values = self.const_values.clone();
-            let saved_const_arrays = self.const_arrays.clone();
             self.fold_impl_constants(entity_id, &env);
             self.persist_testbench_layouts(entity_id, root_path, &env);
             self.lower_testbench_duts(entity_id, root_path, &env);
             self.free_fns.constant_words = saved_consts;
             self.const_values = saved_const_values;
-            self.const_arrays = saved_const_arrays;
             return;
         }
         // A top-level DUT: signals are entity-qualified (`Counter.count`), and
@@ -705,6 +643,7 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+        let path = std::mem::replace(&mut self.cur_instance_path, name.into());
         for (tbname, ports) in &bindings {
             // A tristate net needs one shared node that folds each driver's
             // *expression*; the entity path builds one, this path has no
@@ -756,29 +695,10 @@ impl<'a> Lowering<'a> {
                     path: path.clone(),
                     ..template
                 });
-                // Its type, which decides how its drivers resolve.
-                if let Some(ty) = self.sig_type.get(&outs[0].0).cloned() {
-                    self.sig_type.insert(net.0, ty);
-                }
-                if let Some(element) = self.out.array_element_enums.get(&outs[0].0).cloned() {
-                    self.out.array_element_enums.insert(net.0, element);
-                }
-                if let Some(elements) = self.code_elements.get(&outs[0].0).cloned() {
-                    self.code_elements.insert(net.0, elements);
-                }
-                if let Some(elements) = self.composite_elements.get(&outs[0].0).cloned() {
-                    self.composite_elements.insert(net.0, elements);
-                }
+                self.type_like(net, outs[0]);
                 for &out in &outs {
-                    let ctx = self.next_ctx();
-                    self.hardware.drivers.push(Driver {
-                        span: self.cur_span,
-                        target: net,
-                        cond: None,
-                        expr: Expr::Current(out),
-                        ctx,
-                        part: Vec::new(),
-                    });
+                    self.next_ctx();
+                    self.connect_whole(net, out);
                 }
                 self.out.testbench_nets.insert(path, net);
             }
@@ -789,19 +709,13 @@ impl<'a> Lowering<'a> {
             // name then fold through the type's Resolve (or error), exactly
             // like parallel drivers anywhere else.
             for &o in &outs {
-                let ctx = self.next_ctx();
+                self.next_ctx();
                 for &i in &ins {
-                    self.hardware.drivers.push(Driver {
-                        span: self.cur_span,
-                        target: i,
-                        cond: None,
-                        expr: Expr::Current(o),
-                        ctx,
-                        part: Vec::new(),
-                    });
+                    self.connect_whole(i, o);
                 }
             }
         }
+        self.cur_instance_path = path;
     }
 
     /// Lower entity `ename`'s body, naming signals under `path` (the instance
@@ -836,8 +750,7 @@ impl<'a> Lowering<'a> {
     /// Whether a constant is already folded, whole or as leaves (`K.a`,
     /// `M[0][1]`).
     pub(super) fn has_const_leaves(&self, owner: DefId) -> bool {
-        self.const_arrays.contains_key(&owner)
-            || self.const_values.keys().any(|(key, _)| *key == owner)
+        self.const_values.keys().any(|(key, _)| *key == owner)
             || self
                 .free_fns
                 .constant_words
@@ -851,8 +764,6 @@ impl<'a> Lowering<'a> {
         self.free_fns
             .constant_words
             .retain(|(key, _), _| *key != owner);
-        self.const_arrays.remove(&owner);
-        self.const_layouts.remove(&owner);
     }
 
     /// The arrays of vectors or structs among a folded constant's leaves, whole
@@ -895,30 +806,18 @@ impl<'a> Lowering<'a> {
         let mut found = Vec::new();
         arrays(&layout, String::new(), &mut found);
         for (member, array) in found {
-            let Some((elements, words)) = self.stored_const_array(owner, &member, array) else {
-                continue;
-            };
-            // Its elements as a table, where each is one value.
-            if let (Some(values), Some(range)) = (elements, array.index_range()) {
-                let table = member.strip_prefix('.').unwrap_or(&member).to_owned();
-                (self.const_arrays.entry(owner).or_default().entry(table))
-                    .or_insert_with(|| ConstArray::new(values, Some((range.left, range.right))));
-            }
             // The constant itself is read element by element.
             if member.is_empty() {
                 continue;
             }
-            let coded = (array.composite_element())
-                .is_some_and(|element| self.stored_codes(element, &words, array.field()));
+            let Some(words) = self.stored_const_array(owner, &member, array) else {
+                continue;
+            };
             let whole = Val::Scalar(words_const(words));
             if let Val::Scalar(whole) = self.bind_value_layout(whole, array.clone(), span) {
-                if let (true, Expr::Canonical { value: id, .. }) = (coded, &whole) {
-                    self.source_values.borrow_mut().leaf_known.insert(*id);
-                }
                 self.const_values.entry((owner, member)).or_insert(whole);
             }
         }
-        self.const_layouts.insert(owner, layout);
     }
 
     /// Record one folded member: its exact value and, when it has one, its
@@ -940,115 +839,14 @@ impl<'a> Lowering<'a> {
         owner: DefId,
         leaves: Vec<(String, Expr)>,
     ) -> bool {
-        let mut tables: HashMap<String, Vec<(i64, Expr)>> = HashMap::new();
         for (leaf, value) in leaves {
             let separator = if leaf.starts_with('[') { "" } else { "." };
             let member = format!("{separator}{leaf}");
-            if let Some((table, label)) = leaf
-                .strip_suffix(']')
-                .and_then(|rest| rest.rsplit_once('['))
-                .and_then(|(table, label)| Some((table, label.parse::<i64>().ok()?)))
-            {
-                tables
-                    .entry(table.to_string())
-                    .or_default()
-                    .push((label, value.clone()));
-            }
             // A leaf bound through its layout is canonical, not a bare
             // `Const`, and was left out: `M[0][1] + 1` named nothing (#701).
             self.insert_const_member(owner, member, value);
         }
-        for (table, elements) in tables {
-            let Some(((left, _), (right, _))) = elements.first().zip(elements.last()) else {
-                continue;
-            };
-            let bounds = (*left, *right);
-            let step = if left <= right { 1 } else { -1 };
-            // Sparse projections keep their leaves, not a fabricated complete array.
-            if elements
-                .windows(2)
-                .all(|pair| pair[0].0.checked_add(step) == Some(pair[1].0))
-            {
-                self.const_arrays.entry(owner).or_default().insert(
-                    table,
-                    ConstArray::new(
-                        elements.into_iter().map(|(_, value)| value).collect(),
-                        Some(bounds),
-                    ),
-                );
-            }
-        }
         true
-    }
-
-    /// Resolve the table's source owner once; field names and labels are
-    /// projections inside that specific declaration, not declaration keys.
-    pub(super) fn const_array_for(&self, expression: &ast::Expr) -> Option<&ConstArray> {
-        fn projection(e: &ast::Expr, resolved: &Resolved, path: &mut String) -> Option<DefId> {
-            match e {
-                ast::Expr::Path(root) => {
-                    let owner = resolved.resolved(root.span)?;
-                    (resolved.kind_of(owner) == Some(crate::resolve::DefKind::Const))
-                        .then_some(owner)
-                }
-                ast::Expr::Field { base, field, .. } => {
-                    let owner = projection(base, resolved, path)?;
-                    if !path.is_empty() {
-                        path.push('.');
-                    }
-                    path.push_str(&field.text);
-                    Some(owner)
-                }
-                ast::Expr::Index { base, index, .. } => {
-                    use std::fmt::Write as _;
-                    let owner = projection(base, resolved, path)?;
-                    let label = crate::types::consteval::integer(index, |_| None).ok()?;
-                    write!(path, "[{label}]").ok()?;
-                    Some(owner)
-                }
-                _ => None,
-            }
-        }
-        let mut path = String::new();
-        let owner = projection(expression, self.resolved, &mut path)?;
-        self.const_arrays.get(&owner)?.get(&path)
-    }
-
-    /// A constant table indexed by constants: the elements a slice selects,
-    /// in written order (`Ok`), or the one element an index picks (`Err`).
-    pub(super) fn const_table_index(
-        &self,
-        expression: &ast::Expr,
-        scope: &HashMap<String, i64>,
-    ) -> Option<Result<Vec<Expr>, Expr>> {
-        let ast::Expr::Index { base, index, .. } = expression else {
-            return None;
-        };
-        let table = self.const_array_for(base)?;
-        let slice = |left, right| {
-            table.get(left)?;
-            table.get(right)?;
-            loop_range(left, right)
-                .into_iter()
-                .map(|label| table.get(label).cloned())
-                .collect::<Option<Vec<_>>>()
-                .map(Ok)
-        };
-        match index.as_ref() {
-            ast::Expr::Range { lo, hi, .. } => {
-                slice(self.eval_const(lo, scope)?, self.eval_const(hi, scope)?)
-            }
-            // `TABLE[2..]`: an open end is the table's own (#357).
-            ast::Expr::PartialRange { lo, hi, .. } => {
-                let bound = |given: &Option<Box<ast::Expr>>, open: i64| match given {
-                    Some(given) => self.eval_const(given, scope),
-                    None => Some(open),
-                };
-                let range = table.range?;
-                slice(bound(lo, range.left)?, bound(hi, range.right)?)
-            }
-            single => table.get(self.eval_const(single, scope)?).cloned().map(Err),
-        }
     }
 
     /// Fold control flow through the source Boolean contract, not an integer flag.
@@ -1094,7 +892,7 @@ fn connection_is_place(expression: &ast::Expr) -> bool {
 /// Whether a test's connection reads nothing the test declares, so that it can
 /// be lowered with the hardware. This is deliberately conservative: a call or a
 /// struct update is lowered with the test.
-fn connection_value_is_static(expression: &ast::Expr, resolved: &Resolved) -> bool {
+pub(super) fn connection_value_is_static(expression: &ast::Expr, resolved: &Resolved) -> bool {
     match expression {
         ast::Expr::Int { .. }
         | ast::Expr::SuffixLit { .. }
@@ -1197,52 +995,6 @@ mod tests {
     }
 
     #[test]
-    fn constant_array_labels_keep_direction_and_reject_invalid_extents() {
-        for (left, right, outside) in [
-            (i64::MIN, i64::MIN + 1, i64::MAX),
-            (i64::MAX, i64::MAX - 1, i64::MIN),
-        ] {
-            let table = ConstArray::new(vec![Expr::Const(3), Expr::Const(7)], Some((left, right)));
-            assert_eq!(
-                table.labelled().map(|(label, _)| label).collect::<Vec<_>>(),
-                [left, right]
-            );
-            assert!(matches!(table.get(left), Some(Expr::Const(3))));
-            assert!(matches!(table.get(right), Some(Expr::Const(7))));
-            assert!(table.get(outside).is_none());
-        }
-        let empty = ConstArray::new(Vec::new(), None);
-        assert!(empty.labelled().next().is_none());
-        assert!(empty.get(0).is_none());
-        let malformed = ConstArray::new(vec![Expr::Const(3)], Some((0, 1)));
-        assert!(malformed.labelled().next().is_none());
-        assert!(malformed.get(0).is_none());
-
-        let mut sink = DiagnosticSink::default();
-        let mut modules = [crate::syntax::parse_module(
-            crate::diag::FileId(0),
-            "module bounds; const widths: [integer; 8..7] = [12, 6];",
-            &mut sink,
-        )];
-        let resolved = crate::resolve::resolve(&mut modules, &mut sink);
-        let ast::Item::Const(widths) = &modules[0].items[0] else {
-            panic!("expected a constant");
-        };
-        let owner = resolved.declared(widths.name.span).unwrap();
-        let mut lowering = Lowering::new(&mut sink, &resolved);
-        lowering.insert_const_leaves(
-            owner,
-            vec![
-                ("[8]".into(), Expr::Const(12)),
-                ("[7]".into(), Expr::Const(6)),
-            ],
-        );
-        assert_eq!(lowering.free_fns.constant_word(owner, "[8]"), Some(12));
-        assert_eq!(lowering.free_fns.constant_word(owner, "[7]"), Some(6));
-        assert_eq!(lowering.free_fns.constant_word(owner, "[0]"), None);
-    }
-
-    #[test]
     fn literal_array_of_records_fallback_uses_written_labels() {
         let source = "module records; struct Entry { pub value: integer }
             const Desc: [Entry; 5..4] = [Entry { .value = 19 }, Entry { .value = 23 }];
@@ -1306,14 +1058,11 @@ mod tests {
                 })
                 .zip([3, 7])
             {
-                let ast::Expr::Index { base, .. } = &item.value else {
-                    panic!("table read")
-                };
-                let row = lowering.const_array_for(base).expect("resolved table row");
-                let value = row.get(0).expect("first row element");
+                let owner = lowering.free_fns.constant_decl_owner(item).unwrap();
+                let words = &lowering.free_fns.constant_words;
                 assert_eq!(
-                    lowering.constant_expr(value),
-                    Some(expected),
+                    words.get(&(owner, String::new())),
+                    Some(&expected),
                     "{}",
                     item.name.text
                 );
@@ -1387,43 +1136,28 @@ mod tests {
                     2.5
                 };
                 for item in &module.items {
-                    match item {
-                        ast::Item::Const(constant) => {
-                            let owner = lowering.free_fns.constant_decl_owner(constant).unwrap();
-                            let key = (owner, String::new());
-                            assert!(lowering.has_const_leaves(owner));
-                            let expected = if constant.name.text == "NEG" {
-                                -0.5
-                            } else {
-                                value
-                            };
-                            assert_eq!(
-                                real_value(&lowering, &lowering.const_values[&key]),
-                                Some(expected)
-                            );
-                            if constant.name.text == "VALUE" {
-                                lowering.const_values.remove(&key);
-                                assert!(lowering.fold_const(owner, constant, &HashMap::new()));
-                                assert_eq!(
-                                    real_value(&lowering, &lowering.const_values[&key]),
-                                    Some(expected)
-                                );
-                            }
-                        }
-                        ast::Item::Fn(function) => {
-                            let Some(ast::Stmt::Return {
-                                value: Some(expression),
-                                ..
-                            }) = function.body.as_ref().and_then(|body| body.stmts.first())
-                            else {
-                                panic!("return");
-                            };
-                            assert_eq!(
-                                real_value(&lowering, &lowering.lower_expr(expression)),
-                                Some(value)
-                            );
-                        }
-                        _ => {}
+                    let ast::Item::Const(constant) = item else {
+                        continue;
+                    };
+                    let owner = lowering.free_fns.constant_decl_owner(constant).unwrap();
+                    let key = (owner, String::new());
+                    assert!(lowering.has_const_leaves(owner));
+                    let expected = if constant.name.text == "NEG" {
+                        -0.5
+                    } else {
+                        value
+                    };
+                    assert_eq!(
+                        real_value(&lowering, &lowering.const_values[&key]),
+                        Some(expected)
+                    );
+                    if constant.name.text == "VALUE" {
+                        lowering.const_values.remove(&key);
+                        assert!(lowering.fold_const(owner, constant, &HashMap::new()));
+                        assert_eq!(
+                            real_value(&lowering, &lowering.const_values[&key]),
+                            Some(expected)
+                        );
                     }
                 }
             }
@@ -1539,17 +1273,12 @@ mod tests {
                     }
                 };
                 assert!(std::ptr::eq(
-                    lowering.find_method(owner, "measure", None).unwrap(),
-                    function("measure")
-                ));
-                assert!(std::ptr::eq(
                     lowering
                         .free_fns
                         .get_associated_of(Some(owner), "tag")
                         .unwrap(),
                     function("tag")
                 ));
-                assert!(lowering.find_method(owner, "absent", None).is_none());
             }
             assert_eq!(trait_owners.into_iter().collect::<HashSet<_>>().len(), 2);
             drop(lowering);

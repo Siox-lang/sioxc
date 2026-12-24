@@ -207,12 +207,17 @@ pub(super) fn immediate_dominators(process: &ProcessCfg) -> Vec<Option<usize>> {
     idom
 }
 
+/// The block a process or body leaves by when a check has failed.
+pub(super) const RUNTIME_FAILED: &std::ffi::CStr = c"runtime.failed";
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_entry<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
     process: &ProcessCfg,
+    function: FunctionValue<'ctx>,
+    shared_body: bool,
     index_sites: &HashMap<IndexSite, u32>,
     range_sites: &HashMap<siox::diag::Span, u32>,
     (activity_values, effect_values, planes): (&[bool], &[bool], &StatePlanes),
@@ -220,14 +225,19 @@ pub(super) fn process_entry<'ctx>(
     supported_values: &ProcessValueSupport,
     schedule_sites: &HashMap<(ProcessId, siox::ir::ProcessBlockId, usize), ScheduleSite>,
     debug: Option<&DebugInfo<'ctx, '_>>,
-) -> FunctionValue<'ctx> {
+) {
     let i8 = context.i8_type();
     let i32 = context.i32_type();
-    let function = module.add_function(
-        &format!("sx.process.{}", process.id.0),
-        i8.fn_type(&[i32.into()], false),
-        Some(Linkage::Internal),
-    );
+    let called = is_called(process);
+    // A body has no status to return: `reject_unlowered_returns` knows this.
+    let unsupported = |builder: &Builder<'ctx>| {
+        if called {
+            builder.build_unreachable().unwrap();
+        } else {
+            let status = i8.const_int(u64::from(PROCESS_UNSUPPORTED), false);
+            builder.build_return(Some(&status)).unwrap();
+        }
+    };
     let builder = context.create_builder();
     let dispatch = context.append_basic_block(function, "dispatch");
     let invalid = context.append_basic_block(function, "invalid");
@@ -239,11 +249,22 @@ pub(super) fn process_entry<'ctx>(
         .collect::<Vec<_>>();
 
     builder.position_at_end(dispatch);
+    if shared_body {
+        shared::declare_slots(context, &builder, design, process);
+    }
     let scope = debug.map(|debug| debug.process(module, design, process, function, &builder));
-    let resume = function
-        .get_first_param()
-        .expect("process entry has a resume block")
-        .into_int_value();
+    if called {
+        enter_body(
+            context,
+            module,
+            &builder,
+            design,
+            process,
+            function,
+            runtime_failed,
+        )
+        .expect("a body's parameters are its locals");
+    }
     // The runtime enters at the initial block or where a suspension resumes,
     // nowhere else. Dispatching to every block made each one an entry, so
     // no block dominated another and none could reuse its dominator's values.
@@ -273,19 +294,25 @@ pub(super) fn process_entry<'ctx>(
             builder.build_unconditional_branch(*entry).unwrap();
         }
         _ => {
+            let resume = function
+                .get_first_param()
+                .expect("process entry has a resume block")
+                .into_int_value();
             builder.build_switch(resume, invalid, &cases).unwrap();
         }
     }
 
     builder.position_at_end(invalid);
-    builder
-        .build_return(Some(&i8.const_int(u64::from(PROCESS_UNSUPPORTED), false)))
-        .unwrap();
+    unsupported(&builder);
 
     builder.position_at_end(runtime_failed);
-    builder
-        .build_return(Some(&i8.const_int(u64::from(PROCESS_STOPPED), false)))
-        .unwrap();
+    if called {
+        abandon_body(&builder, function);
+    } else {
+        builder
+            .build_return(Some(&i8.const_int(u64::from(PROCESS_STOPPED), false)))
+            .unwrap();
+    }
 
     // A block starts from what its immediate dominator computed, when the
     // process cannot change a place-free value between them. A fresh cache
@@ -319,9 +346,7 @@ pub(super) fn process_entry<'ctx>(
         let inline = debug.and_then(|_| process.block_inline_call(block.id));
         builder.position_at_end(*llvm);
         if !block_is_supported(design, process, block, supported_values) {
-            builder
-                .build_return(Some(&i8.const_int(u64::from(PROCESS_UNSUPPORTED), false)))
-                .unwrap();
+            unsupported(&builder);
             continue;
         }
         if let (Some(debug), Some(scope)) = (debug, scope) {
@@ -334,8 +359,6 @@ pub(super) fn process_entry<'ctx>(
             cache.deferred = Some(Deferred::new(effect_values));
         }
         cache.planes = Some(planes);
-        // Hardware lowering writes each plane of a vector out in the IR.
-        cache.plain_planes = !matches!(process.region, siox::ir::ProcessRegion::Procedural);
         cache.debug = debug;
         cache.debug_root = Some(process.root.0);
         if !dominators.is_empty() {
@@ -387,6 +410,18 @@ pub(super) fn process_entry<'ctx>(
                     initializer,
                     span,
                 } => local_width(design, process.id, *local).and_then(|width| {
+                    let called = match initializer {
+                        Some(call) if is_body_call(design, *call) => Some(body_call(
+                            context,
+                            module,
+                            &builder,
+                            design,
+                            *call,
+                            index_sites,
+                            &mut cache,
+                        )?),
+                        _ => None,
+                    };
                     let metadata = design
                         .process_ir
                         .processes
@@ -394,6 +429,7 @@ pub(super) fn process_entry<'ctx>(
                         .locals
                         .get(local.0 as usize)?;
                     let value = match initializer {
+                        _ if called.is_some() => called?.0,
                         Some(initializer) => {
                             if let Some(layout) = metadata.layout.as_ref() {
                                 process_value_in_layout(
@@ -436,7 +472,7 @@ pub(super) fn process_entry<'ctx>(
                     let metadata = metadata.layout.as_ref().and_then(|layout| {
                         let meta_width = local_meta_width(design, process.id, *local)?;
                         let value = match initializer {
-                            Some(initializer) => process_value_meta_in_layout(
+                            Some(initializer) if called.is_none() => process_value_meta_in_layout(
                                 context,
                                 module,
                                 &builder,
@@ -447,10 +483,13 @@ pub(super) fn process_entry<'ctx>(
                                 index_sites,
                                 &mut cache,
                             )?,
-                            None => context
-                                .custom_width_int_type(std::num::NonZeroU32::new(meta_width)?)
-                                .ok()?
-                                .const_zero(),
+                            _ => match called.and_then(|(_, codes)| codes) {
+                                Some(codes) => codes,
+                                None => context
+                                    .custom_width_int_type(std::num::NonZeroU32::new(meta_width)?)
+                                    .ok()?
+                                    .const_zero(),
+                            },
                         };
                         Some((meta_width, value))
                     });
@@ -476,7 +515,7 @@ pub(super) fn process_entry<'ctx>(
                     let ranged = super::metadata::ranged_places(design)
                         .iter()
                         .any(|(id, _, _)| *id == root);
-                    if let Some(initializer) = initializer.filter(|_| ranged) {
+                    if let Some(initializer) = initializer.filter(|_| ranged && called.is_none()) {
                         let assigned_width = design
                             .process_ir
                             .values
@@ -564,11 +603,10 @@ pub(super) fn process_entry<'ctx>(
                         } else {
                             width
                         };
-                        // A procedural write of a signal with a companion
+                        // A write of a signal with a companion
                         // keeps the lowest bit of each code in the value, as
                         // a place's write does: an `X` there is not a `1`.
-                        let coded = design.meta_of.contains_key(&signal.0)
-                            && matches!(process.region, siox::ir::ProcessRegion::Procedural);
+                        let coded = design.meta_of.contains_key(&signal.0);
                         // So is an aggregate: a struct is laid out by its
                         // declaration.
                         let aggregate =
@@ -622,7 +660,6 @@ pub(super) fn process_entry<'ctx>(
                             module,
                             &builder,
                             design,
-                            process.id,
                             signal,
                             *target,
                             assigned,
@@ -667,7 +704,6 @@ pub(super) fn process_entry<'ctx>(
                                 module,
                                 &builder,
                                 design,
-                                process.id,
                                 *signal,
                                 *target,
                                 assigned,
@@ -680,7 +716,6 @@ pub(super) fn process_entry<'ctx>(
                                 module,
                                 &builder,
                                 design,
-                                process.id,
                                 signals,
                                 *target,
                                 assigned,
@@ -887,9 +922,7 @@ pub(super) fn process_entry<'ctx>(
             || matches!(block.terminator, ProcessTerminator::Match { .. })
                 && match_scrutinee.is_none()
         {
-            builder
-                .build_return(Some(&i8.const_int(u64::from(PROCESS_UNSUPPORTED), false)))
-                .unwrap();
+            unsupported(&builder);
             continue;
         }
         if dominating.contains(&(block.id.0 as usize)) {
@@ -914,7 +947,7 @@ pub(super) fn process_entry<'ctx>(
                     process.blocks[target.0 as usize].terminator,
                     ProcessTerminator::For { .. }
                 ) && !dominates(&loop_dominators, target.0 as usize, block.id.0 as usize)
-                    && module.get_global(&active).is_some()
+                    && state_slot(module, &builder, &active).is_some()
                 {
                     store_state(
                         module,
@@ -1158,11 +1191,7 @@ pub(super) fn process_entry<'ctx>(
                         loop_entries.insert(block.id, entries);
                     }
                     None => {
-                        builder
-                            .build_return(Some(
-                                &i8.const_int(u64::from(PROCESS_UNSUPPORTED), false),
-                            ))
-                            .unwrap();
+                        unsupported(&builder);
                     }
                 }
             }
@@ -1186,15 +1215,28 @@ pub(super) fn process_entry<'ctx>(
                 )
                 .is_none()
                 {
-                    builder
-                        .build_return(Some(&i8.const_int(u64::from(PROCESS_UNSUPPORTED), false)))
-                        .unwrap();
+                    unsupported(&builder);
                 }
             }
-            ProcessTerminator::Return { value: Some(_), .. } => {
-                builder
-                    .build_return(Some(&i8.const_int(u64::from(PROCESS_UNSUPPORTED), false)))
-                    .unwrap();
+            ProcessTerminator::Return {
+                value: Some(result),
+                ..
+            } => {
+                let left = called.then(|| {
+                    leave_body(
+                        context,
+                        module,
+                        &builder,
+                        design,
+                        process,
+                        *result,
+                        index_sites,
+                        &mut cache,
+                    )
+                });
+                if left.flatten().is_none() {
+                    unsupported(&builder);
+                }
             }
         }
     }
@@ -1265,7 +1307,6 @@ pub(super) fn process_entry<'ctx>(
             }
         }
     }
-    function
 }
 
 pub(super) fn scheduled_value_from_words<'ctx>(
@@ -1496,6 +1537,7 @@ pub(super) fn process_entry_table<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
+    bodies: &SharedBodies,
     supported_values: &ProcessValueSupport,
     activity_values: &[bool],
     debug: Option<&DebugInfo<'ctx, '_>>,
@@ -1522,28 +1564,47 @@ pub(super) fn process_entry_table<'ctx>(
     let place_free = place_free_process_values(design);
     let effect_values = effect_sensitive_process_values(design);
     let planes = StatePlanes::new(design);
-    let values = design
-        .process_ir
-        .processes
-        .iter()
+    let write = |process: &ProcessCfg, function, debug| {
+        process_entry(
+            context,
+            module,
+            design,
+            process,
+            function,
+            bodies.keeps_state(process),
+            &index_sites,
+            &range_sites,
+            (activity_values, &effect_values, &planes),
+            &place_free,
+            supported_values,
+            &schedule_by_location,
+            debug,
+        );
+    };
+    // A call shows whether its body can fail, so the bodies come first, each
+    // after those it calls.
+    let (scheduled, called) = scheduled_processes(design);
+    for body in called {
+        let function = body_function(context, module, design, body);
+        let function = function.expect("a body has a signature");
+        // A debugger steps over it: a source call it shows is an expansion.
+        write(body, function, None);
+        shared::clear_slots(context, function);
+    }
+    let values = (scheduled.iter())
         .map(|process| {
-            process_entry(
-                context,
-                module,
-                design,
-                process,
-                &index_sites,
-                &range_sites,
-                (activity_values, &effect_values, &planes),
-                &place_free,
-                supported_values,
-                &schedule_by_location,
-                debug,
-            )
-            .as_global_value()
-            .as_pointer_value()
+            let entry = module.add_function(
+                &shared::entry_name(process.id),
+                (context.i8_type()).fn_type(&[context.i32_type().into()], false),
+                Some(Linkage::Internal),
+            );
+            if let Some(function) = bodies.body(context, module, process) {
+                write(process, function, debug);
+            }
+            entry.as_global_value().as_pointer_value()
         })
         .collect::<Vec<_>>();
+    bodies.emit_entries(context, module);
     let fallback = [pointer.const_null()];
     let initializer = pointer.const_array(if values.is_empty() {
         &fallback

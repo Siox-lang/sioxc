@@ -2429,7 +2429,7 @@ fn host_call_value<'ctx>(
                 design.process_ir.values.get(saved.0 as usize)?.kind
             {
                 let name = local_meta_name(process, local);
-                if let Some(meta_width) = state_global_width(module, &name) {
+                if let Some(meta_width) = state_width(module, builder, &name) {
                     let meta = state_value(context, module, builder, &name, meta_width)?;
                     emit_frame_words(context, module, builder, meta)?;
                 }
@@ -2447,7 +2447,7 @@ fn host_call_value<'ctx>(
                 return None;
             };
             let meta_name = local_meta_name(process, local);
-            if let Some(meta_width) = state_global_width(module, &meta_name) {
+            if let Some(meta_width) = state_width(module, builder, &meta_name) {
                 let meta = emit_frame_pop(context, module, builder, meta_width)?;
                 store_state(module, builder, &meta_name, meta_width, meta)?;
             }
@@ -2721,6 +2721,13 @@ fn host_call_value<'ctx>(
                 ],
             )
         }
+        ProcessHostValueOp::ArrayInRange => (
+            "sx_runtime_array_in_range",
+            i64.fn_type(&[i64.into(); 6], false),
+            (arguments.iter())
+                .map(|argument| scalar_argument(*argument, cache))
+                .collect::<Option<_>>()?,
+        ),
         ProcessHostValueOp::FramePop => {
             let restored = emit_frame_pop(context, module, builder, width)?;
             emit_host_read_check(context, module, builder, value.span)?;
@@ -2821,6 +2828,7 @@ fn host_call_value<'ctx>(
             | ProcessHostValueOp::ReadSymbols
             | ProcessHostValueOp::ArrayCopy
             | ProcessHostValueOp::ArraySlice
+            | ProcessHostValueOp::ArrayInRange
     ) {
         emit_host_read_check(context, module, builder, value.span)?;
     }

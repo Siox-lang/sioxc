@@ -307,8 +307,7 @@ fn renamed_range_provider_keeps_its_identity_in_generated_index_arguments() {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-        let mut design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
-        expand_fixture_expressions(&mut design);
+        let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
         assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
         assert!(design.validate().is_empty(), "{:?}", design.validate());
         let written = written_to(&design, "E.y");
@@ -539,7 +538,7 @@ fn lowers_signals_driver_and_event_block() {
 /// Nested instances lower with their port connections resolved.
 fn lowers_nested_instances_with_connections() {
     // Add2 instantiates two Add1s wired through `mid`. Each instance must
-    // get its own signals, and every port connection must become a driver.
+    // get its own signals, and every port must be connected.
     let src = "module m;\n\
             entity Add1 { a: unsigned<8> in, y: unsigned<8> out }\n\
             impl Add1 { y = a + 1; }\n\
@@ -565,13 +564,11 @@ fn lowers_nested_instances_with_connections() {
     // Two distinct Add1 instances, each with its own signals.
     assert!(id("T.dut.s1.a").is_some() && id("T.dut.s1.y").is_some());
     assert!(id("T.dut.s2.a").is_some() && id("T.dut.s2.y").is_some());
-    // Every connection is a driver: `in` ports read the parent, `out`
-    // ports drive it.
+    // Every connection is a process that copies, `in` ports from the parent
+    // and `out` ports to it, or the two are one signal.
     let wired = |target: &str, source: &str| {
         let (t, s) = (id(target).unwrap(), id(source).unwrap());
-        d.drivers
-            .iter()
-            .any(|dr| dr.target == t && matches!(&dr.expr, Expr::Current(x) if *x == s))
+        d.stored(t) == d.stored(s) || matches!(written(&d, t), Some(Expr::Current(x)) if x == s)
     };
     assert!(wired("T.dut.s1.a", "T.dut.a"), "s1.a <- a");
     assert!(wired("T.dut.mid", "T.dut.s1.y"), "mid <- s1.y");
@@ -606,7 +603,7 @@ fn testbench_value_connections_become_processes() {
             let written = item.writes.first();
             written.is_some_and(|signal| design.signals[signal.0 as usize].path == port)
         });
-        item.is_some_and(|item| item.connection.is_some())
+        item.is_some_and(|item| matches!(item.body, ItemBody::Connection { .. }))
     };
     assert!(
         connected("T.dut.input"),
@@ -761,62 +758,72 @@ fn range_sites_indexes_only_blamable_assignments() {
         init: vec![0],
         enum_type: None,
     };
-    let driver = |target: u32, at: Option<crate::diag::Span>| Driver {
-        target: SignalId(target),
-        cond: None,
-        expr: Expr::Const(0),
-        ctx: 0,
-        span: at,
-        part: Vec::new(),
+    let write = |target: u32, at: u32| ProcessInstruction::Assign {
+        semantics: ProcessAssignment::StagedSignal,
+        driver_context: None,
+        target: ProcessValueId(target),
+        value: ProcessValueId(2),
+        span: span(at),
     };
-    let design = Design {
+    let value = |kind| ProcessValue {
+        span: span(0),
+        ty: None,
+        bit_width: Some(8),
+        kind,
+    };
+    let place = |signal: u32| {
+        value(ProcessValueKind::Signal {
+            signals: vec![SignalId(signal)],
+            state: ProcessSignalState::Current,
+        })
+    };
+    let mut design = Design {
         // 0 is ranged, 1 is not.
         signals: vec![signal(Some((0, 10))), signal(None)],
-        drivers: vec![
-            driver(0, Some(span(100))),
-            // A driver the lowering synthesized -- a port connection has no
-            // line of its own, and must not take an index.
-            driver(0, None),
-            // An unranged target can never fail this way.
-            driver(1, Some(span(200))),
-            // The same statement lowered twice (one body, two instances)
-            // is one site, rather than two indistinguishable diagnostics.
-            driver(0, Some(span(100))),
-            driver(0, Some(span(300))),
-        ],
-        event_blocks: vec![EventBlock {
-            condition: Expr::Const(1),
-            updates: vec![
-                NextUpdate {
-                    target: SignalId(0),
-                    cond: None,
-                    expr: Expr::Const(0),
-                    span: Some(span(400)),
-                    part: Vec::new(),
-                },
-                NextUpdate {
-                    target: SignalId(1),
-                    cond: None,
-                    expr: Expr::Const(0),
-                    span: Some(span(500)),
-                    part: Vec::new(),
-                },
-            ],
-            ctx: 0,
-        }],
         ..Design::default()
     };
+    design.process_ir.values = vec![
+        place(0),
+        place(1),
+        value(ProcessValueKind::Number(ProcessNumber::Integer(vec![0]))),
+    ];
+    design.process_ir.processes.push(ProcessCfg {
+        id: ProcessId(0),
+        root: crate::elab::InstanceId(0),
+        owner: crate::elab::InstanceId(0),
+        label: None,
+        span: span(0),
+        activation: ProcessActivation::TimeZero,
+        region: ProcessRegion::Procedural,
+        entry: ProcessBlockId(0),
+        inline_calls: Vec::new(),
+        locals: Vec::new(),
+        blocks: vec![ProcessBlock {
+            id: ProcessBlockId(0),
+            instructions: vec![
+                write(0, 100),
+                // An unranged target can never fail this way.
+                write(1, 200),
+                // The same statement lowered twice (one body, two instances)
+                // is one site, rather than two indistinguishable diagnostics.
+                write(0, 100),
+                write(0, 300),
+            ],
+            terminator: ProcessTerminator::Return {
+                value: None,
+                span: None,
+            },
+        }],
+    });
     let sites = design.range_sites();
     assert_eq!(
         sites,
-        vec![span(100), span(300), span(400)],
-        "drivers first in lowering order, then event updates"
+        vec![span(100), span(300)],
+        "the writes in lowering order"
     );
-    // Drivers with no span, and spans on unranged targets, are absent --
-    // which is what leaves site 0 free to mean "fall back to the
-    // declaration".
+    // Spans on unranged targets are absent -- which is what leaves site 0
+    // free to mean "fall back to the declaration".
     assert!(!sites.contains(&span(200)));
-    assert!(!sites.contains(&span(500)));
 }
 
 #[test]
@@ -1132,6 +1139,43 @@ fn process_assignment_snapshot_requires_capturable_operands() {
         .any(|issue| issue.contains("invalid allocation ranges")));
     ir.processes[0].inline_calls.clear();
 
+    // What a debugger shows of an inlined call names values that exist.
+    let binding = |value: Option<u32>| ProcessValueBinding {
+        name: "aggregate".into(),
+        span,
+        scope: None,
+        layout: None,
+        value: None,
+        fields: vec![("retained".into(), value.map(ProcessValueId))],
+    };
+    let inlined = |value: Option<u32>| ProcessValue {
+        span,
+        ty: None,
+        bit_width: Some(8),
+        kind: ProcessValueKind::InlineCall {
+            operand: ProcessValueId(3),
+            source: Box::new(ProcessValueInline {
+                name: "identity".into(),
+                function: span,
+                call: span,
+                result_span: span,
+                result_layout: None,
+                aggregate: None,
+                branches: Vec::new(),
+                parameters: vec![binding(value)],
+                locals: Vec::new(),
+            }),
+        },
+    };
+    ir.values.push(inlined(Some(3)));
+    assert!(ir.validate(0).is_empty(), "{:#?}", ir.validate(0));
+    *ir.values.last_mut().unwrap() = inlined(Some(99));
+    assert!(ir
+        .validate(0)
+        .iter()
+        .any(|issue| issue.contains("invalid source binding aggregate")));
+    ir.values.pop();
+
     ir.values[3].bit_width = None;
     let issues = ir.validate(0);
     assert!(
@@ -1169,119 +1213,30 @@ fn validate_accepts_good_and_flags_bad_ir() {
         init: vec![0],
         enum_type: None,
     };
-    // Out-of-range signal id, an Unknown, a bad slice, and a width-0 signal.
-    let bad = Design {
-        signals: vec![sig(0)], // width 0 -> flagged
-        drivers: vec![Driver {
-            span: None,
-            target: SignalId(9), // out of range
-            cond: Some(Expr::Unknown),
-            expr: Expr::Slice {
-                base: Box::new(Expr::Current(SignalId(0))),
-                hi: 1,
-                lo: 3,
-            },
-            ctx: 0,
-            part: Vec::new(),
-        }],
-        event_blocks: vec![],
-        process_ir: Default::default(),
-        process_labels: Default::default(),
-        procedural_items: Vec::new(),
-        test_connections: Vec::new(),
-        parametric: false,
-        resolved_process_labels: Default::default(),
-        enum_bases: HashMap::new(),
-        enum_syms: HashMap::new(),
-        new_defaults: Default::default(),
-        logic_encodings: Default::default(),
-        enum_numbers: Default::default(),
-        lookup_tables: Default::default(),
-        base_dir: Default::default(),
-        meta_of: Default::default(),
-        metavalue_temps: Default::default(),
-        connected: Default::default(),
-        testbench_nets: Default::default(),
-        array_element_enums: Default::default(),
-        array_element_of_family: Default::default(),
-        signed_families: Default::default(),
-        bool_discriminants: Default::default(),
-        source_layouts: Default::default(),
-        type_layouts: Default::default(),
-        arithmetic_sites: Default::default(),
+    // A process reads a signal of width 0, and one that does not exist.
+    let read = |signal: u32| ProcessValue {
+        span: crate::diag::Span::new(crate::diag::FileId(0), 0..0),
+        ty: None,
+        bit_width: Some(1),
+        kind: ProcessValueKind::Signal {
+            signals: vec![SignalId(signal)],
+            state: ProcessSignalState::Current,
+        },
     };
-    let issues = bad.validate();
-    assert!(
-        issues.iter().any(|i| i.contains("unknown width")),
-        "{issues:?}"
-    );
-    assert!(
-        issues.iter().any(|i| i.contains("out of range")),
-        "{issues:?}"
-    );
-    assert!(issues.iter().any(|i| i.contains("Unknown")), "{issues:?}");
-    assert!(
-        issues.iter().any(|i| i.contains("slice bounds")),
-        "{issues:?}"
-    );
-    // Each issue names the signal it concerns. A driver's index in the
-    // vector is an artefact of lowering: "driver 0 expr" sent the reader
-    // to an IR dump to find out which line of their design it meant.
-    assert!(
-        issues
-            .iter()
-            .all(|i| i.contains("`s`") || i.contains("signal id")),
-        "every issue names a signal: {issues:?}"
-    );
-}
-
-#[test]
-/// Packed logic tables are interned into compact lookups, with identical
-/// tables shared.
-fn packed_logic_tables_are_interned_as_compact_lookups() {
-    let table = HashMap::from([((0, 0), 1), ((0, 1), 0), ((1, 0), 2), ((1, 1), 3)]);
-    let lookup =
-        |left, right| logic_binary_table_result(Expr::Current(left), Expr::Current(right), &table);
-    let mut design = Design {
-        drivers: vec![
-            Driver {
-                target: SignalId(2),
-                cond: None,
-                expr: lookup(SignalId(0), SignalId(1)),
-                ctx: 0,
-                span: None,
-                part: Vec::new(),
-            },
-            Driver {
-                target: SignalId(3),
-                cond: None,
-                expr: lookup(SignalId(1), SignalId(0)),
-                ctx: 0,
-                span: None,
-                part: Vec::new(),
-            },
-        ],
+    let mut bad = Design {
+        signals: vec![sig(0)],
         ..Design::default()
     };
-
-    compact_lookup_writes(
-        &mut design.drivers,
-        &mut design.event_blocks,
-        &mut design.lookup_tables,
+    bad.process_ir.values = vec![read(0), read(9)];
+    let issues = bad.validate();
+    assert!(
+        issues.iter().any(|i| i.contains("`s` has unknown width")),
+        "{issues:?}"
     );
-
-    assert_eq!(design.lookup_tables.len(), 1);
-    assert_eq!(design.lookup_tables[0].element_width, 4);
-    assert_eq!(design.lookup_tables[0].values, vec![1, 0, 2, 3]);
-    for driver in &design.drivers {
-        assert!(matches!(
-            driver.expr,
-            Expr::TableLookup {
-                table: LookupTableId(0),
-                ..
-            }
-        ));
-    }
+    assert!(
+        issues.iter().any(|i| i.contains("SignalId(9)")),
+        "{issues:?}"
+    );
 }
 
 #[test]
@@ -1376,14 +1331,15 @@ fn resolved_process_keeps_every_contributing_label() {
             .position(|signal| signal.path == "E.q")
             .unwrap() as u32,
     );
-    let process = d
-        .processes()
-        .into_iter()
-        .find(|process| process.writes == [target])
+    let resolution = d
+        .procedural_items
+        .iter()
+        .find(|item| matches!(item.body, ItemBody::Resolution(_)) && item.writes == [target])
         .unwrap();
-    assert_eq!(process.labels, ["E::bit_one", "E::bit_two"]);
+    let label = Some("E::bit_one + E::bit_two");
+    assert_eq!(resolution.label.as_deref(), label);
     let rendered = d.to_ir_string();
-    assert!(rendered.contains("[E::bit_one, E::bit_two]"), "{rendered}");
+    assert!(rendered.contains("[E::bit_one + E::bit_two]"), "{rendered}");
 }
 
 #[test]
@@ -1443,49 +1399,10 @@ fn concurrent_resolved_slices_lower_without_expression_explosion() {
         "three resolved slice contexts expanded to {} bytes",
         expressions.len()
     );
-    // One place per write plus the expanded tree is an upper bound, not an
-    // equality: canonical metadata/resolution builders share operand IDs.
-    // Sensitivity/test metadata must not expand that DAG a second time.
-    let mut expected_nodes = d.drivers.len();
-    let mut pending = d
-        .drivers
-        .iter()
-        .flat_map(|driver| std::iter::once(&driver.expr).chain(driver.cond.iter()))
-        .collect::<Vec<_>>();
-    while let Some(expression) = pending.pop() {
-        expected_nodes += 1;
-        match expression {
-            Expr::Canonical { .. } => panic!("legacy shape fixture was not expanded"),
-            Expr::Unary { rhs, .. }
-            | Expr::Slice { base: rhs, .. }
-            | Expr::TableLookup { index: rhs, .. } => pending.push(rhs),
-            Expr::Binary { lhs, rhs, .. } => pending.extend([lhs.as_ref(), rhs.as_ref()]),
-            Expr::Select { cond, then, els } => {
-                pending.extend([cond.as_ref(), then.as_ref(), els.as_ref()])
-            }
-            Expr::CheckedIndex { index, valid, .. } => {
-                pending.extend([index.as_ref(), valid.as_ref()])
-            }
-            Expr::MetaCmp {
-                inner, operands, ..
-            } => {
-                pending.push(inner);
-                pending.extend(operands);
-            }
-            Expr::CCall { args, .. } => pending.extend(args),
-            Expr::Const(_)
-            | Expr::WideConst(_)
-            | Expr::Real(_)
-            | Expr::Logic(_)
-            | Expr::Current(_)
-            | Expr::Old(_)
-            | Expr::Event(_)
-            | Expr::Unknown => {}
-        }
-    }
     assert!(
-        d.process_ir.values.len() <= expected_nodes,
-        "canonical construction must remain linear in normalized source writes"
+        d.process_ir.values.len() < 100,
+        "three resolved slices take {} values",
+        d.process_ir.values.len()
     );
     // Nothing computed is left unused. A write that goes to its
     // contribution leaves the place it named behind, the signal and its

@@ -378,10 +378,16 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
         );
     }
     let (input, output) = (find("dut.a"), find("dut.y"));
-    let drivers = (design.drivers.iter())
-        .filter(|driver| driver.target.0 as usize == output)
+    let resolutions = (design.procedural_items.iter())
+        .filter(|item| match &item.body {
+            siox::ir::ItemBody::Resolution(resolution) => resolution.signal.0 as usize == output,
+            _ => false,
+        })
         .count();
-    assert_eq!(drivers, 1, "one resolution of the contributions expected");
+    assert_eq!(
+        resolutions, 1,
+        "one resolution of the contributions expected"
+    );
     let values = &design.process_ir.values;
     let writes = |process: &siox::ir::ProcessCfg, signal: siox::ir::SignalId| {
         (process.blocks.iter())
@@ -399,12 +405,6 @@ fn clean_connected_test_arrays_reserve_runtime_planes_before_hardware_lowering()
     while let Some(signal) = pending.pop() {
         if !seen.insert(signal) {
             continue;
-        }
-        for driver in (design.drivers.iter()).filter(|driver| driver.target == signal) {
-            let siox::ir::Expr::Canonical { reads, .. } = &driver.expr else {
-                panic!("derived driver must retain canonical reads");
-            };
-            pending.extend(reads.iter().copied());
         }
         for process in (design.process_ir.processes.iter()).filter(|p| writes(p, signal)) {
             if let siox::ir::ProcessActivation::Reactive { sensitivity } = &process.activation {
@@ -568,12 +568,14 @@ fn hardware_float_inline_retains_shared_values_and_lexical_types() {
     let _ = std::fs::remove_dir_all(dir);
     let rendered = compilation.render_diagnostics();
     assert!(compilation.succeeded(), "{rendered}");
-    let design = compilation.design.unwrap();
+    let mut design = compilation.design.unwrap();
     assert!(design.validate().is_empty(), "{:?}", design.validate());
-    // 2,133 when measured (2026-12-21); the evaluator's drivers took under
-    // 2,000.
+    // The expansion itself, without the bodies that calls of it could share:
+    // 637 when measured (2026-12-24).
+    design.process_ir.functions.clear();
+    design.process_ir.calls.clear();
     assert!(
-        used_values(&design) < 2_200,
+        used_values(&design) < 700,
         "hardware multiply expanded to {} values",
         used_values(&design)
     );

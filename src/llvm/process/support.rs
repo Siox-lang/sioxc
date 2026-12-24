@@ -495,7 +495,10 @@ pub(super) fn process_packed_meta_supported(
         } => match operation {
             // Each operand in its own layout: a narrower one zero-extends,
             // as in hardware (#322).
-            ProcessBinaryOp::And | ProcessBinaryOp::Or | ProcessBinaryOp::Xor => {
+            ProcessBinaryOp::And
+            | ProcessBinaryOp::Or
+            | ProcessBinaryOp::Xor
+            | ProcessBinaryOp::Resolve => {
                 packed_arithmetic_operand_layout(design, layout, *left).is_some_and(|left_layout| {
                     process_packed_meta_supported(design, *left, &left_layout, supported)
                 }) && packed_arithmetic_operand_layout(design, layout, *right).is_some_and(
@@ -734,6 +737,9 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                     })
             }
             ProcessValueKind::Parameter { .. } => packed_width,
+            ProcessValueKind::BodyCall { body, arguments } => {
+                body_call_supported(design, *body, arguments, &supported)
+            }
             ProcessValueKind::ForeignCall {
                 arguments,
                 float_arguments,
@@ -820,6 +826,9 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                     }
                     (ProcessHostValueOp::ArraySlice, [handle, left, right]) => {
                         scalar(*handle) && scalar(*left) && scalar(*right)
+                    }
+                    (ProcessHostValueOp::ArrayInRange, arguments) => {
+                        arguments.iter().all(|argument| scalar(*argument))
                     }
                     (ProcessHostValueOp::ArrayText, [handle, kind, width, debug]) => {
                         scalar(*handle) && scalar(*kind) && scalar(*width) && scalar(*debug)

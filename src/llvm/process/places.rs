@@ -786,7 +786,6 @@ pub(super) fn assignment_metadata<'ctx>(
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
-    owner: Option<ProcessId>,
     root: StaticPlaceRoot,
     target: ProcessValueId,
     assigned: ProcessValueId,
@@ -795,14 +794,9 @@ pub(super) fn assignment_metadata<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<Option<IntValue<'ctx>>> {
     // A signal keeps codes only in a companion: without one, it has none.
-    // Hardware lowered to drivers writes its companions with drivers of
-    // their own; a procedural process writes them beside its values. Codes
-    // that cannot be worked out leave the companion as it is.
+    // Codes that cannot be worked out leave the companion as it is.
     if let StaticPlaceRoot::Signal(signal) = root {
-        let procedural = owner
-            .and_then(|owner| design.process_ir.processes.get(owner.0 as usize))
-            .is_some_and(|process| matches!(process.region, siox::ir::ProcessRegion::Procedural));
-        if !procedural || !design.meta_of.contains_key(&signal.0) {
+        if !design.meta_of.contains_key(&signal.0) {
             return Some(None);
         }
         return Some(

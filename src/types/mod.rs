@@ -247,11 +247,6 @@ pub(crate) fn is_signed_word(resolved: &Resolved, family: DefId) -> bool {
     numeric_rung(resolved, family) == Some((1, true))
 }
 
-/// Whether a family is either integer word (`unsigned` or `signed`).
-pub(crate) fn is_integer_word(resolved: &Resolved, family: DefId) -> bool {
-    numeric_rung(resolved, family).is_some_and(|(rung, _)| rung == 1)
-}
-
 /// The scheduler's delay operand follows the registered duration type.
 pub(crate) fn is_time_operand(operand: &Expr, ty: Option<&Ty>, resolved: &Resolved) -> bool {
     if let Some(time) = resolved.lang("time") {

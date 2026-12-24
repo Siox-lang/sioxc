@@ -31,6 +31,7 @@ mod aggregate_logic;
 mod binary;
 mod bindings;
 mod blocks;
+mod bodies;
 mod checks;
 mod composites;
 mod debug;
@@ -46,6 +47,7 @@ mod metadata;
 mod names;
 mod places;
 mod planes;
+mod shared;
 mod slices;
 mod state;
 mod support;
@@ -61,6 +63,8 @@ use binary::*;
 use bindings::*;
 use blocks::*;
 pub(super) use blocks::{reject_unlowered_returns, reject_unsupported_blocks};
+pub(super) use bodies::scheduled_count;
+use bodies::*;
 use checks::*;
 use composites::*;
 pub(super) use debug::DebugInfo;
@@ -79,6 +83,8 @@ pub(super) use metadata::emit_metadata;
 use names::*;
 use places::*;
 use planes::*;
+pub(super) use shared::SharedBodies;
+use shared::{range_operand, signal_operand, state_slot};
 use slices::*;
 pub(super) use state::arithmetic_can_fail;
 pub(super) use state::declare_state;
@@ -96,7 +102,7 @@ use writes::*;
 /// This is deliberately a data version rather than the compiler package
 /// version: the reusable native runtime only needs to change when one of the
 /// exported table layouts, encodings or runtime call signatures changes.
-const PROCESS_ABI_VERSION: u32 = 22;
+const PROCESS_ABI_VERSION: u32 = 24;
 
 /// A process returned normally and has no pending resume.
 const PROCESS_COMPLETED: u8 = 0;

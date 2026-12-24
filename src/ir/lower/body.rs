@@ -62,12 +62,7 @@ impl<'a> Lowering<'a> {
         // Save the caller's scope; give this body a fresh one.
         let saved_instance_path = std::mem::replace(&mut self.cur_instance_path, path.to_string());
         let saved_locals = std::mem::take(&mut self.locals);
-        let saved_enum = std::mem::take(&mut self.local_enum);
-        let saved_struct = std::mem::take(&mut self.local_struct);
-        let saved_struct_repr = std::mem::take(&mut self.local_struct_repr);
-        let saved_char = std::mem::take(&mut self.local_char);
         let saved_array = std::mem::take(&mut self.local_array);
-        let saved_numeric = std::mem::take(&mut self.local_numeric);
         let saved_instance_arrays = std::mem::take(&mut self.instance_arrays);
         // A Rust-style binder may rename: `impl<M: integer> Counter<M>` calls
         // the entity's first parameter `M` inside its own body. Every lookup
@@ -115,7 +110,6 @@ impl<'a> Lowering<'a> {
         // with no elements at all.
         let saved_consts = self.free_fns.constant_words.clone();
         let saved_const_values = self.const_values.clone();
-        let saved_const_arrays = self.const_arrays.clone();
         self.fold_impl_constants(entity_id, &renamed);
         let env = &renamed;
         let type_env = &renamed_types;
@@ -731,15 +725,8 @@ impl<'a> Lowering<'a> {
                         Some(ast::Direction::Out) => (parent, child),
                         _ => (child, parent),
                     };
-                    let ctx = self.next_ctx_at(span);
-                    self.hardware.drivers.push(Driver {
-                        span: self.cur_span,
-                        target,
-                        cond: None,
-                        expr: Expr::Current(source),
-                        ctx,
-                        part: Vec::new(),
-                    });
+                    self.next_ctx_at(span);
+                    self.connect_whole(target, source);
                 }
             }
         }
@@ -786,18 +773,12 @@ impl<'a> Lowering<'a> {
         // Restore the caller's scope.
         self.lower_stack.pop();
         self.locals = saved_locals;
-        self.local_enum = saved_enum;
-        self.local_struct = saved_struct;
-        self.local_struct_repr = saved_struct_repr;
-        self.local_char = saved_char;
         self.local_array = saved_array;
-        self.local_numeric = saved_numeric;
         self.instance_arrays = saved_instance_arrays;
         self.cur_env = saved_env;
         self.cur_type_env = saved_type_env;
         self.free_fns.constant_words = saved_consts;
         self.const_values = saved_const_values;
-        self.const_arrays = saved_const_arrays;
         self.cur_instance_path = saved_instance_path;
         ports
     }

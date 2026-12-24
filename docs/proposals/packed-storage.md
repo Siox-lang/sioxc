@@ -109,16 +109,14 @@ vector (`unsigned<8>`) is one variable of digits.
 ## Elements of one signal
 
 Elements that share a signal still behave as signals of their own. What each
-write says about the bits it covers (`Driver::part`, `NextUpdate::part`) makes
-that possible:
+process says about the bits it writes (`ItemFacts`) makes that possible:
 
 - **Writers.** Two processes, instances or statements that write different
   elements do not conflict. `element_writers.rs` joins them into one driver and
   one event block. Only an element that two of them write is an error, and the
   message names it: `E.y[3]`. An index known only at run time covers them all.
-- **Order.** `c[i]` may depend on `c[i - 1]`. Elements that feed one another
-  get a signal of their own for the calculation (`element_order.rs`), so a
-  carry chain settles in one pass and is not reported as a loop.
+- **Order.** `c[i]` may depend on `c[i - 1]`. The lints follow bits, so a carry
+  chain is not reported as a loop.
 - **Holding.** An element no path writes keeps its value, unless drivers of its
   type resolve: a vector of `Logic` lets go of it (`'Z'`), as it always has.
 - **Events.** `y[3]::event` is an event of the signal in which that element
@@ -201,7 +199,7 @@ at run time reads or writes one field.
 
 The array has no companion of its own, as an array of enums has none. The
 elements of one signal still behave as signals of their own, through the bits
-each write covers (`Driver::part`): a write of a leaf covers its bits, of an
+each write covers: a write of a leaf covers its bits, of an
 element its field.
 
 The testbench engine keeps a variable of such an array in the same stored form
@@ -254,10 +252,6 @@ vectors and `read<Vec<T>>` of such elements take the elements' bits side by
 side, first lowest, and the runtime puts each where its field is
 (`storage::file_segments`, `sx_runtime_read_array_fields`). A runtime array
 made of a fixed one takes the elements' values the same way.
-
-A loop that does the same to every element, `y[k] = not a[k]`, becomes one
-operation on whole words (`src/ir/element_loops.rs`), in builds without debug
-information.
 
 ## Steps
 

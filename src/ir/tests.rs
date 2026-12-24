@@ -208,50 +208,12 @@ fn lower_src(src: &str) -> Design {
     let resolved = resolve_fixture(modules, &mut sink);
     let typed = crate::types::check(modules, &resolved, &mut sink);
     let hier = crate::elab::elaborate(modules, &resolved, &typed, &mut sink);
-    let mut design = lower(modules, &resolved, &typed, &hier, &mut sink);
-    expand_fixture_expressions(&mut design);
-    design
+    lower(modules, &resolved, &typed, &hier, &mut sink)
 }
 
-fn expand_fixture_expressions(design: &mut Design) {
-    // These historical unit fixtures inspect normalized expression shapes.
-    // Expand only in this test helper; compiler products retain arena IDs.
-    let expand = |expression: &mut Expr| {
-        if let Expr::Canonical { value, .. } = expression {
-            *expression = super::derive::materialize_digital_expression(&design.process_ir, *value)
-                .expect("normalized fixture expression");
-        }
-    };
-    for driver in &mut design.drivers {
-        for expression in driver
-            .cond
-            .iter_mut()
-            .chain(std::iter::once(&mut driver.expr))
-        {
-            expand(expression);
-        }
-    }
-    for block in &mut design.event_blocks {
-        expand(&mut block.condition);
-        for update in &mut block.updates {
-            for expression in update
-                .cond
-                .iter_mut()
-                .chain(std::iter::once(&mut update.expr))
-            {
-                expand(expression);
-            }
-        }
-    }
-}
-
-/// What the design writes to the whole of `signal`, as an expression: the
-/// driver of a wire (a connection, a resolution), or else the last whole write
-/// of the first hardware process that writes it.
+/// What the design writes to the whole of `signal`, as an expression: the last
+/// whole write of the first hardware process that writes it.
 fn written(design: &Design, signal: SignalId) -> Option<Expr> {
-    if let Some(driver) = (design.drivers.iter()).find(|driver| driver.target == signal) {
-        return Some(driver.expr.clone());
-    }
     let ir = &design.process_ir;
     ir.processes.iter().find_map(|process| {
         let mut last = None;
@@ -278,7 +240,7 @@ fn written(design: &Design, signal: SignalId) -> Option<Expr> {
             } if fields.len() == 1 => fields[0].value?,
             _ => last?,
         };
-        super::derive::materialize_digital_expression(ir, value).ok()
+        super::lower::digital_expression(ir, value).ok()
     })
 }
 
@@ -287,32 +249,29 @@ fn reachable_values(design: &Design) -> std::collections::HashSet<ProcessValueId
     design.process_ir.reachable_values()
 }
 
-/// Whether a wire's driver or a hardware process writes `signal`, alone or
+/// Whether a hardware process writes `signal`, alone or
 /// in a group of signals written as one.
 fn writes(design: &Design, signal: SignalId) -> bool {
     let ir = &design.process_ir;
-    (design.drivers.iter()).any(|driver| driver.target == signal)
-        || (ir.processes.iter())
-            .flat_map(|process| &process.blocks)
-            .flat_map(|block| &block.instructions)
-            .any(|instruction| {
-                let ProcessInstruction::Assign { target, .. } = instruction else {
-                    return false;
-                };
-                let mut at = *target;
-                loop {
-                    match &ir.values[at.0 as usize].kind {
-                        ProcessValueKind::Signal { signals, .. } => {
-                            return signals.contains(&signal)
-                        }
-                        ProcessValueKind::Index { base, .. }
-                        | ProcessValueKind::Field { base, .. }
-                        | ProcessValueKind::BitSlice { base, .. }
-                        | ProcessValueKind::PackedSlice { base, .. } => at = *base,
-                        _ => return false,
-                    }
+    (ir.processes.iter())
+        .flat_map(|process| &process.blocks)
+        .flat_map(|block| &block.instructions)
+        .any(|instruction| {
+            let ProcessInstruction::Assign { target, .. } = instruction else {
+                return false;
+            };
+            let mut at = *target;
+            loop {
+                match &ir.values[at.0 as usize].kind {
+                    ProcessValueKind::Signal { signals, .. } => return signals.contains(&signal),
+                    ProcessValueKind::Index { base, .. }
+                    | ProcessValueKind::Field { base, .. }
+                    | ProcessValueKind::BitSlice { base, .. }
+                    | ProcessValueKind::PackedSlice { base, .. } => at = *base,
+                    _ => return false,
                 }
-            })
+            }
+        })
 }
 
 /// [`written`], of the signal whose path is `path`, or ends with it when it

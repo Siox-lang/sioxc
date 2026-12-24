@@ -24,20 +24,6 @@ pub(crate) const WIDEST_PACKED_FIELD: u32 = 64;
 /// The bits of a logic element's code.
 pub const CODE_BITS: u32 = 4;
 
-/// Whether the value plane of elements none of which is unknown is the number
-/// they count as: it has the value of a binary code and the lowest bit of any
-/// other, which every code but an unknown one has to be its value.
-pub(crate) fn known_planes_count(encoding: &LogicEncoding) -> bool {
-    let counts = |(code, bit): (&u64, &bool)| {
-        let plane = match encoding.binary.contains(code) {
-            true => *bit,
-            false => code & 1 == 1,
-        };
-        encoding.unknown.contains(code) || plane == *bit
-    };
-    encoding.value_bits.iter().all(counts)
-}
-
 /// The groups a companion is in, one after another: one for each bit of a
 /// code above the lowest, which the value plane has, one bit per element.
 pub const GROUPS: u32 = CODE_BITS - 1;
@@ -88,6 +74,7 @@ pub(crate) fn group_parts(
 
 /// The words that have ones where a value of `groups` has what belongs to the
 /// `width` elements from `offset` on, of `total`.
+#[cfg(feature = "llvm")]
 pub(crate) fn group_mask(groups: u32, total: u32, offset: u32, width: u32) -> Vec<u64> {
     let bits = groups as usize * total as usize;
     let mut words = vec![0u64; bits.div_ceil(64).max(1)];
@@ -227,6 +214,7 @@ fn push_leaves(
 /// beyond its value planes, `(offset, width)` from its lowest bit: the
 /// companion of each leaf that has one, and those of the elements of an array
 /// in one signal that is a leaf (`d: [unsigned<4>; 2]` in a struct).
+#[cfg(feature = "llvm")]
 pub fn companion_spans(
     layout: &SourceLayout,
     holds_codes: &dyn Fn(&str) -> bool,
