@@ -36,21 +36,25 @@ pub fn parse_module(
 ) -> Module {
     let tokens = lexer::Lexer::new(file, src).tokenize(sink);
     let operators = parser::discover_custom_operators(src, &tokens);
+    let operators = [(file, operators.into())].into();
     parser::Parser::new(src, tokens, sink)
         .with_custom_operators(&operators)
         .parse_module()
 }
 
-/// Parse with a precomputed custom textual-operator table.
-pub fn parse_module_with_operators(
+/// Parse a file generated for the file `like`, whose custom operators it sees.
+pub fn parse_module_like(
     file: crate::diag::FileId,
     src: &str,
-    operators: &std::collections::HashMap<String, u8>,
+    like: crate::diag::FileId,
+    operators: &parser::FileOperators,
     sink: &mut crate::diag::DiagnosticSink,
 ) -> Module {
     let tokens = lexer::Lexer::new(file, src).tokenize(sink);
+    let operators = operators.get(&like).map(|seen| (file, seen.clone()));
+    let operators = operators.into_iter().collect();
     parser::Parser::new(src, tokens, sink)
-        .with_custom_operators(operators)
+        .with_custom_operators(&operators)
         .parse_module()
 }
 

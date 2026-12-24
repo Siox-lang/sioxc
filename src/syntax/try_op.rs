@@ -27,6 +27,7 @@ use std::collections::HashMap;
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
 use crate::syntax::ast::*;
+use crate::syntax::item_names::{module_name, type_name, ItemNames};
 use crate::syntax::walk;
 
 /// Which family a function returns, and so which early return a `?` makes.
@@ -36,71 +37,66 @@ enum Family {
     Result,
 }
 
-/// Resolve a function return type through `type` aliases to `Option` or `Result` (#841).
-fn resolve_family(ty: &Type, aliases: &HashMap<String, Type>, depth: usize) -> Option<Family> {
-    if depth > 16 {
-        return None;
-    }
-    match ty {
-        Type::Generic { base, .. } => match base.as_ref() {
-            Type::Path(path) => match path.segments.last().map(|s| s.text.as_str()) {
-                Some("Option") => Some(Family::Option),
-                Some("Result") => Some(Family::Result),
-                Some(name) => aliases
-                    .get(name)
-                    .and_then(|target| resolve_family(target, aliases, depth + 1)),
-                None => None,
-            },
-            _ => None,
-        },
-        Type::Path(path) => path
-            .segments
-            .last()
-            .and_then(|s| aliases.get(s.text.as_str()))
-            .and_then(|target| resolve_family(target, aliases, depth + 1)),
-        _ => None,
+/// Every `type` alias, with what each module's type names mean: a
+/// dependency's `type Out = integer;` is not the module's own
+/// `type Out = Option<integer>;`, nor the one it imports (#913).
+struct Aliases {
+    types: HashMap<(String, String), Type>,
+    names: ItemNames,
+}
+
+impl Aliases {
+    /// Resolve a function return type module `at` writes through `type`
+    /// aliases to `Option` or `Result` (#841).
+    fn family(&self, at: &str, ty: &Type, depth: usize) -> Option<Family> {
+        if depth > 16 {
+            return None;
+        }
+        let path = match ty {
+            Type::Generic { base, .. } => {
+                let Type::Path(path) = base.as_ref() else {
+                    return None;
+                };
+                match path.segments.last()?.text.as_str() {
+                    "Option" => return Some(Family::Option),
+                    "Result" => return Some(Family::Result),
+                    _ => path,
+                }
+            }
+            Type::Path(path) => path,
+            _ => return None,
+        };
+        let alias = self.names.resolve_path(at, &path.segments)?;
+        self.family(&alias.0, self.types.get(&alias)?, depth + 1)
     }
 }
 
 /// Lower every `e?` in `modules`.
 pub fn lower(modules: &mut [Module], sink: &mut DiagnosticSink) {
-    // Each module's own aliases, and another module's where its name is
-    // unique: a dependency's `type Out = integer;` overrode the module's own
-    // `type Out = Option<integer>;` in one flat table (#913).
-    let own: Vec<HashMap<String, Type>> = modules
-        .iter()
-        .map(|module| {
-            module
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    Item::Using(Using {
-                        kind: UsingKind::Alias { name, ty, .. },
-                        ..
-                    }) => Some((name.text.clone(), ty.clone())),
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
-    let mut shared: HashMap<String, Option<Type>> = HashMap::new();
-    for (name, ty) in own.iter().flatten() {
-        shared
-            .entry(name.clone())
-            .and_modify(|seen| *seen = None)
-            .or_insert_with(|| Some(ty.clone()));
+    let mut aliases = Aliases {
+        types: HashMap::new(),
+        names: ItemNames::new(modules, type_name),
+    };
+    for module in modules.iter() {
+        for item in &module.items {
+            if let Item::Using(Using {
+                kind: UsingKind::Alias { name, ty, .. },
+                ..
+            }) = item
+            {
+                let key = (module_name(module), name.text.clone());
+                aliases.types.insert(key, ty.clone());
+            }
+        }
     }
     let mut lowering = Lowering {
         sink,
-        aliases: HashMap::new(),
+        aliases,
+        module: String::new(),
         next: 0,
     };
-    for (module, own) in modules.iter_mut().zip(own) {
-        lowering.aliases = shared
-            .iter()
-            .filter_map(|(name, ty)| Some((name.clone(), ty.clone()?)))
-            .chain(own)
-            .collect();
+    for module in modules.iter_mut() {
+        lowering.module = module_name(module);
         for item in &mut module.items {
             match item {
                 Item::Fn(function) => lowering.function(function),
@@ -164,7 +160,9 @@ fn take_marker(e: &mut Expr) -> Option<(Span, Expr)> {
 
 struct Lowering<'a> {
     sink: &'a mut DiagnosticSink,
-    aliases: HashMap<String, Type>,
+    aliases: Aliases,
+    /// The module being lowered.
+    module: String,
     next: usize,
 }
 
@@ -239,7 +237,7 @@ impl Lowering<'_> {
         let family = function
             .ret
             .as_ref()
-            .and_then(|ret| resolve_family(ret, &self.aliases, 0));
+            .and_then(|ret| self.aliases.family(&self.module, ret, 0));
         let (Some(family), Some(body)) = (family, &mut function.body) else {
             return;
         };

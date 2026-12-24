@@ -127,6 +127,7 @@ pub fn lower_tuples(
         span,
         macro_args: Default::default(),
         derived_files: Vec::new(),
+        block_uses: Vec::new(),
     });
     typed.shared_calls.extend(shared);
 }
