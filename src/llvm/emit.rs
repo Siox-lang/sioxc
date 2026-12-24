@@ -220,7 +220,13 @@ pub(crate) fn build_module_guarded<'ctx>(
     if guard.is_some() {
         super::process::reject_unsupported_blocks(design, guard, &cg.canonical)?;
     }
-    super::process::declare_state(ctx, &cg.module, design);
+    // A debugger shows a process under its own function and locals.
+    let bodies = if debug {
+        super::process::SharedBodies::default()
+    } else {
+        super::process::SharedBodies::new(design, &cg.canonical)
+    };
+    super::process::declare_state(ctx, &cg.module, design, &bodies);
     cg.declare();
     *cg.debug.borrow_mut() = if debug {
         Some(super::process::DebugInfo::new(
@@ -240,13 +246,14 @@ pub(crate) fn build_module_guarded<'ctx>(
         design,
         sources,
         &cg.canonical,
+        &bodies,
         debug_info.as_ref(),
     );
     if !test_executable {
         cg.settle();
     }
     if guard.is_some() {
-        super::process::reject_unlowered_returns(&cg.module, design, guard)?;
+        super::process::reject_unlowered_returns(&cg.module, design, &bodies, guard)?;
     }
     if let Some(debug) = debug_info.as_ref() {
         debug.finish(&cg.module, design);

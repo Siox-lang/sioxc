@@ -1511,3 +1511,21 @@ image.
 
 `sx_set`, `sx_read`, `sx_set_word` and `sx_settle` still have code for each
 signal; a test executable does not contain them.
+
+## 2026-12-24 - Bob (one body for equal instances): equal hardware processes share a body
+
+`src/llvm/process/shared.rs` compares the hardware processes on the Process IR,
+with their values and signals numbered in the order they are first reached.
+Equal ones have one function, `sx.process.body.N`, which gets the signals that
+differ as `i32` ids. `sx.process.N` of each is a call of it. Constants, widths,
+ranges, companions and the places failures are reported at are part of the
+comparison. Processes that wait or have a delayed write do not share, and a
+`-g` build shares nothing.
+
+Code for a process must therefore get a signal's id from `signal_operand`, and
+the place of a local from `state_slot`, never as a constant or a global of its
+own. `process_state` is the one list of what a process keeps.
+
+The strings of a table are written once each, and signals of one enum share
+their list of waveform symbols. The process ABI is 22: `sx_wave_signal_symbols`
+gives the list of each signal.

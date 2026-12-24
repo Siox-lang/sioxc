@@ -36,6 +36,51 @@ pub(in crate::llvm) fn validate_metadata_widths(design: &Design) -> Result<(), S
     Ok(())
 }
 
+/// The type a state of `width` bits is kept in.
+pub(super) fn state_type(context: &Context, width: u32) -> inkwell::types::IntType<'_> {
+    context
+        .custom_width_int_type(std::num::NonZeroU32::new(width).expect("nonzero state width"))
+        .expect("validated process state width")
+}
+
+/// What `process` keeps of its own, by name and width: its locals with their
+/// companions, and where each of its loops is.
+pub(super) fn process_state(design: &Design, process: &ProcessCfg) -> Vec<(String, u32)> {
+    let mut state = Vec::new();
+    for local in &process.locals {
+        if let Some(width) = local_width(design, process.id, local.id) {
+            state.push((local_state_name(process.id, local.id), width));
+        }
+        if let Some(width) = local_meta_width(design, process.id, local.id) {
+            state.push((local_meta_name(process.id, local.id), width));
+        }
+    }
+    for block in &process.blocks {
+        let ProcessTerminator::For { iterable, .. } = &block.terminator else {
+            continue;
+        };
+        let dynamic_string = dynamic_string_value(design, *iterable);
+        let array = array_loop_shape(design, *iterable);
+        if range_loop_bounds(design, *iterable).is_none() && array.is_none() && !dynamic_string {
+            continue;
+        }
+        state.push((loop_active_name(process.id, block.id), 1));
+        state.push((loop_cursor_name(process.id, block.id), 64));
+        state.push((loop_end_name(process.id, block.id), 64));
+        if let Some(ArrayLoop { layout, .. }) = array {
+            if let Some(width) = layout_width(layout) {
+                state.push((loop_iterable_name(process.id, block.id), width));
+            }
+            if let Some(width) = layout_meta_width(design, layout) {
+                state.push((loop_iterable_meta_name(process.id, block.id), width));
+            }
+        } else if dynamic_string {
+            state.push((loop_iterable_name(process.id, block.id), 64));
+        }
+    }
+    state
+}
+
 /// Declare exact-width process frames before the design ABI is emitted. The
 /// design reset/commit functions call the two internal helpers whose bodies
 /// are filled after all Process IR metadata is available.
@@ -43,11 +88,10 @@ pub(in crate::llvm) fn declare_state<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
+    bodies: &SharedBodies,
 ) {
     let add_state = |name: &str, width: u32| {
-        let ty = context
-            .custom_width_int_type(std::num::NonZeroU32::new(width).expect("nonzero state width"))
-            .expect("validated process state width");
+        let ty = state_type(context, width);
         let global = module.add_global(ty, None, name);
         global.set_initializer(&ty.const_zero());
         global.set_linkage(Linkage::Internal);
@@ -69,37 +113,10 @@ pub(in crate::llvm) fn declare_state<'ctx>(
         }
     }
     for process in &design.process_ir.processes {
-        for local in &process.locals {
-            if let Some(width) = local_width(design, process.id, local.id) {
-                add_state(&local_state_name(process.id, local.id), width);
-            }
-            if let Some(width) = local_meta_width(design, process.id, local.id) {
-                add_state(&local_meta_name(process.id, local.id), width);
-            }
-        }
-        for block in &process.blocks {
-            let ProcessTerminator::For { iterable, .. } = &block.terminator else {
-                continue;
-            };
-            let dynamic_string = dynamic_string_value(design, *iterable);
-            if range_loop_bounds(design, *iterable).is_none()
-                && array_loop_shape(design, *iterable).is_none()
-                && !dynamic_string
-            {
-                continue;
-            }
-            add_state(&loop_active_name(process.id, block.id), 1);
-            add_state(&loop_cursor_name(process.id, block.id), 64);
-            add_state(&loop_end_name(process.id, block.id), 64);
-            if let Some(ArrayLoop { layout, .. }) = array_loop_shape(design, *iterable) {
-                if let Some(width) = layout_width(layout) {
-                    add_state(&loop_iterable_name(process.id, block.id), width);
-                }
-                if let Some(width) = layout_meta_width(design, layout) {
-                    add_state(&loop_iterable_meta_name(process.id, block.id), width);
-                }
-            } else if dynamic_string {
-                add_state(&loop_iterable_name(process.id, block.id), 64);
+        // A shared body keeps its own.
+        if !bodies.contains(process.id) {
+            for (name, width) in process_state(design, process) {
+                add_state(&name, width);
             }
         }
     }
@@ -896,10 +913,7 @@ pub(super) fn signal_value<'ctx>(
             .build_call(
                 read,
                 &[
-                    context
-                        .i32_type()
-                        .const_int(u64::from(signal.0), false)
-                        .into(),
+                    signal_operand(builder, *signal).into(),
                     context.i32_type().const_int(u64::from(word), false).into(),
                 ],
                 "pv.word",
@@ -949,6 +963,22 @@ impl StatePlanes {
     }
 }
 
+/// The entry of the signal `operand` in the table `name`, as an `i64`.
+fn signal_entry<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    name: &str,
+    operand: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let i32 = operand.get_type();
+    let table = module.get_global(name)?.as_pointer_value();
+    // SAFETY: the table has an entry for each signal.
+    let entry =
+        unsafe { builder.build_in_bounds_gep(i32, table, &[operand], "pv.entry.ptr") }.ok()?;
+    let entry = builder.build_load(i32, entry, "pv.entry").ok()?;
+    fit(builder, entry.into_int_value(), 64)
+}
+
 /// Read `signal`'s `state` where it lies, as the integer of its own width.
 /// A slot wider than the signal holds zeros above it (every writer extends
 /// with zeros), which the load tells LLVM. Through `sx_read_word` it was a
@@ -977,9 +1007,24 @@ fn signal_in_place<'ctx>(
             return None;
         };
         let slot = planes.get_field_type_at_index(signal.0)?.into_int_type();
-        let pointer = builder
-            .build_struct_gep(planes, plane.as_pointer_value(), signal.0, "pv.slot")
-            .ok()?;
+        let operand = signal_operand(builder, signal);
+        let pointer = if operand.is_const() {
+            builder
+                .build_struct_gep(planes, plane.as_pointer_value(), signal.0, "pv.slot")
+                .ok()?
+        } else {
+            let offset = signal_entry(module, builder, "sx.signal.offset", operand)?;
+            // SAFETY: the table has the offset of a field of the plane.
+            unsafe {
+                builder.build_in_bounds_gep(
+                    context.i8_type(),
+                    plane.as_pointer_value(),
+                    &[offset],
+                    "pv.slot",
+                )
+            }
+            .ok()?
+        };
         let value = builder
             .build_load(slot, pointer, "pv.signal")
             .ok()?
@@ -1002,18 +1047,45 @@ fn signal_in_place<'ctx>(
         let inkwell::types::AnyTypeEnum::ArrayType(words) = plane.get_value_type() else {
             return None;
         };
-        let (first, shift) = match state {
-            ProcessSignalState::Event => (signal.0 / 64, signal.0 % 64),
-            _ => *planes.slots.get(signal.0 as usize)?,
-        };
         let i64 = context.i64_type();
-        let word = |index: u32| -> Option<IntValue<'ctx>> {
+        let constant = |value: u32| i64.const_int(u64::from(value), false);
+        let operand = signal_operand(builder, signal);
+        // The word and the bit in it, the table's entry being both in one.
+        // A signal of more than a word starts one.
+        let (first, shift) = match (operand.is_const(), state) {
+            (true, ProcessSignalState::Event) => (constant(signal.0 / 64), constant(signal.0 % 64)),
+            (true, _) => {
+                let (first, shift) = *planes.slots.get(signal.0 as usize)?;
+                (constant(first), constant(shift))
+            }
+            (false, _) => {
+                let place = match state {
+                    ProcessSignalState::Event => fit(builder, operand, 64)?,
+                    _ => signal_entry(module, builder, "sx.signal.place", operand)?,
+                };
+                let first = builder
+                    .build_right_shift(place, constant(6), false, "pv.word.at")
+                    .ok()?;
+                let shift = match bits {
+                    0..=64 => builder.build_and(place, constant(63), "pv.bit").ok()?,
+                    _ => constant(0),
+                };
+                (first, shift)
+            }
+        };
+        let word = |chunk: u32| -> Option<IntValue<'ctx>> {
+            let index = match chunk {
+                0 => first,
+                _ => builder
+                    .build_int_add(first, constant(chunk), "pv.word.at")
+                    .ok()?,
+            };
             // SAFETY: the signal's words lie within the plane.
             let pointer = unsafe {
                 builder.build_in_bounds_gep(
                     words,
                     plane.as_pointer_value(),
-                    &[i64.const_zero(), i64.const_int(u64::from(index), false)],
+                    &[i64.const_zero(), index],
                     "pv.word.ptr",
                 )
             }
@@ -1027,7 +1099,7 @@ fn signal_in_place<'ctx>(
         };
         let mut value = None;
         for chunk in 0..bits.div_ceil(64) {
-            let part = fit(builder, word(first + chunk)?, bits.max(64))?;
+            let part = fit(builder, word(chunk)?, bits.max(64))?;
             let part = match chunk {
                 0 => part,
                 _ => builder
@@ -1043,15 +1115,10 @@ fn signal_in_place<'ctx>(
                 None => part,
             });
         }
-        let value = match shift {
-            0 => value?,
+        let value = match shift.get_zero_extended_constant() {
+            Some(0) => value?,
             _ => builder
-                .build_right_shift(
-                    value?,
-                    i64.const_int(u64::from(shift), false),
-                    false,
-                    "pv.down",
-                )
+                .build_right_shift(value?, shift, false, "pv.down")
                 .ok()?,
         };
         // The signal's bits alone: those above belong to its neighbours.
@@ -1153,7 +1220,7 @@ pub(super) fn state_value<'ctx>(
         .ok()?;
     Some(
         builder
-            .build_load(ty, module.get_global(name)?.as_pointer_value(), "pv.state")
+            .build_load(ty, state_slot(module, builder, name)?.0, "pv.state")
             .ok()?
             .into_int_value(),
     )
@@ -1237,15 +1304,9 @@ pub(super) fn store_state<'ctx>(
 ) -> Option<()> {
     let value = fit(builder, value, width)?;
     builder
-        .build_store(module.get_global(name)?.as_pointer_value(), value)
+        .build_store(state_slot(module, builder, name)?.0, value)
         .ok()?;
     Some(())
-}
-
-/// `signal` as the helpers that stage a write to it take it.
-pub(super) fn signal_operand<'ctx>(module: &Module<'ctx>, signal: SignalId) -> IntValue<'ctx> {
-    let ty = module.get_context().i32_type();
-    ty.const_int(u64::from(signal.0), false)
 }
 
 pub(super) fn stage_signal<'ctx>(
@@ -1256,7 +1317,7 @@ pub(super) fn stage_signal<'ctx>(
 ) -> Option<()> {
     let width = value.get_type().get_bit_width();
     let stage = module.get_function(&format!("sx.process.stage.i{width}"))?;
-    let signal = signal_operand(module, signal);
+    let signal = signal_operand(builder, signal);
     builder
         .build_call(stage, &[signal.into(), value.into()], "")
         .ok()?;
@@ -1275,7 +1336,7 @@ pub(super) fn stage_signal_masked<'ctx>(
 ) -> Option<IntValue<'ctx>> {
     let width = value.get_type().get_bit_width();
     let function = module.get_function(&format!("sx.process.stage.masked.i{width}"))?;
-    let signal = signal_operand(module, signal);
+    let signal = signal_operand(builder, signal);
     match builder
         .build_call(
             function,
@@ -1551,7 +1612,7 @@ pub(super) fn latch_range_failure<'ctx>(
         .build_call(
             stage,
             &[
-                signal_operand(module, signal).into(),
+                signal_operand(builder, signal).into(),
                 value.into(),
                 context
                     .i32_type()

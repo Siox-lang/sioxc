@@ -125,6 +125,7 @@ pub(super) fn emit_state_helpers<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
+    bodies: &SharedBodies,
     supported_values: &ProcessValueSupport,
     activity_values: &[bool],
 ) {
@@ -162,92 +163,13 @@ pub(super) fn emit_state_helpers<'ctx>(
         )
         .unwrap();
     for process in &design.process_ir.processes {
-        for local in &process.locals {
-            let Some(width) = local_width(design, process.id, local.id) else {
-                continue;
-            };
-            let ty = context
-                .custom_width_int_type(std::num::NonZeroU32::new(width).unwrap())
-                .expect("validated local width");
-            store_state(
-                module,
-                &builder,
-                &local_state_name(process.id, local.id),
-                width,
-                ty.const_zero(),
-            )
-            .expect("declared process local state");
-            if let Some(meta_width) = local_meta_width(design, process.id, local.id) {
-                let meta_ty = context
-                    .custom_width_int_type(std::num::NonZeroU32::new(meta_width).unwrap())
-                    .expect("validated local metadata width");
-                store_state(
-                    module,
-                    &builder,
-                    &local_meta_name(process.id, local.id),
-                    meta_width,
-                    meta_ty.const_zero(),
-                )
-                .expect("declared process local metadata");
-            }
+        // A shared body keeps its own, and hands nothing on.
+        if bodies.contains(process.id) {
+            continue;
         }
-        for block in &process.blocks {
-            let ProcessTerminator::For { iterable, .. } = &block.terminator else {
-                continue;
-            };
-            let array = array_loop_shape(design, *iterable);
-            let dynamic_string = dynamic_string_value(design, *iterable);
-            if range_loop_bounds(design, *iterable).is_none() && array.is_none() && !dynamic_string
-            {
-                continue;
-            }
-            for (name, width) in [
-                (loop_active_name(process.id, block.id), 1),
-                (loop_cursor_name(process.id, block.id), 64),
-                (loop_end_name(process.id, block.id), 64),
-            ] {
-                let ty = context
-                    .custom_width_int_type(std::num::NonZeroU32::new(width).unwrap())
-                    .expect("validated loop state width");
-                store_state(module, &builder, &name, width, ty.const_zero())
-                    .expect("declared process loop state");
-            }
-            if let Some(ArrayLoop { layout, .. }) = array {
-                let width = layout_width(layout).expect("declared array loop state width");
-                let ty = context
-                    .custom_width_int_type(std::num::NonZeroU32::new(width).unwrap())
-                    .expect("validated array loop state width");
-                store_state(
-                    module,
-                    &builder,
-                    &loop_iterable_name(process.id, block.id),
-                    width,
-                    ty.const_zero(),
-                )
-                .expect("declared process array-loop state");
-                if let Some(width) = layout_meta_width(design, layout) {
-                    let ty = context
-                        .custom_width_int_type(std::num::NonZeroU32::new(width).unwrap())
-                        .expect("validated array loop metadata width");
-                    store_state(
-                        module,
-                        &builder,
-                        &loop_iterable_meta_name(process.id, block.id),
-                        width,
-                        ty.const_zero(),
-                    )
-                    .expect("declared process array-loop metadata");
-                }
-            } else if dynamic_string {
-                store_state(
-                    module,
-                    &builder,
-                    &loop_iterable_name(process.id, block.id),
-                    64,
-                    context.i64_type().const_zero(),
-                )
-                .expect("declared process dynamic-string loop state");
-            }
+        for (name, width) in process_state(design, process) {
+            let zero = state_type(context, width).const_zero();
+            store_state(module, &builder, &name, width, zero).expect("declared process state");
         }
     }
     let mut cache = ProcessValueCache::new(activity_values, &supported_values.meta_free);

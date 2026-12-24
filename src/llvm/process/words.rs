@@ -106,7 +106,7 @@ impl<'ctx> Words<'ctx> {
                 count,
             } => {
                 let i32 = index.get_type();
-                let signal = i32.const_int(u64::from(signal.0), false);
+                let signal = signal_operand(builder, signal);
                 // A run-time word of a signal of whole words, at its address.
                 if let Some(at) = at.filter(|_| {
                     index.get_zero_extended_constant().is_none() && super::super::whole_words(width)
@@ -191,6 +191,7 @@ impl<'ctx> Words<'ctx> {
 /// bits in `layout`, its own: read from its state in memory.
 pub(super) fn memory_words<'ctx>(
     module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
     design: &Design,
     value: ProcessValueId,
     layout: &SourceLayout,
@@ -210,7 +211,7 @@ pub(super) fn memory_words<'ctx>(
         return None;
     }
     Some(Words::Memory {
-        pointer: module.get_global(&name)?.as_pointer_value(),
+        pointer: state_slot(module, builder, &name)?.0,
         count: super::super::words_for(width),
     })
 }
@@ -1719,7 +1720,7 @@ pub(super) fn stage_signal_value<'ctx>(
     let Some((stage_word, patched)) = patched else {
         return stage_signal(module, builder, signal, value);
     };
-    let operand = signal_operand(module, signal);
+    let operand = signal_operand(builder, signal);
     // Written whole first (`y = a; y[i] = v;`), it is staged already.
     let rest = reassembled(plain(patched.rest));
     if !staged_already(builder, operand, rest) {
