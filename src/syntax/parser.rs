@@ -3327,6 +3327,11 @@ impl<'a> Parser<'a> {
             TokenKind::CharacterLit => {
                 let t = self.bump();
                 let ch = char_literal_value(self.text_of(t.span));
+                // `'a'..'z'`, as `('a')..'z'` already read (#979).
+                if self.at(TokenKind::DotDot) {
+                    let lo = Expr::CharLit { ch, span: t.span };
+                    return self.finish_range_pattern(t.span, Some(lo));
+                }
                 Pattern::CharLit { ch, span: t.span }
             }
             // A bare-string bit pattern `"1-1-0000"` (spec 3.22): each char is
@@ -3989,7 +3994,11 @@ impl<'a> Parser<'a> {
                         && self.matched_angle_end(self.pos).is_some_and(|end| {
                             self.kind_at(end) == &TokenKind::ColonColon
                                 && self.kind_at(end + 1) == &TokenKind::Ident
-                                && self.kind_at(end + 2) == &TokenKind::LParen
+                                && (self.kind_at(end + 2) == &TokenKind::LParen
+                                    // `Box1<integer>::pair<Bit>(..)`: arguments
+                                    // of the function's own (#946).
+                                    || self.kind_at(end + 2) == &TokenKind::Lt
+                                        && self.angle_then_lparen(end + 2))
                         }) =>
                 {
                     e = self.applied_type_call(e, start);
@@ -4104,13 +4113,18 @@ impl<'a> Parser<'a> {
             path.segments.push(self.parse_ident());
         }
         path.span = self.cover_span(start, self.prev_span());
+        let type_args = if self.at(TokenKind::Lt) {
+            self.parse_call_generic_args()
+        } else {
+            Vec::new()
+        };
         if !self.at(TokenKind::LParen) {
             self.error_here("expected `(`: a type with arguments heads a call");
         }
         let args = self.parse_call_args();
         Expr::Call {
             callee: Box::new(Expr::Path(path)),
-            type_args: Vec::new(),
+            type_args,
             qualifier: Some(Box::new(qualifier)),
             args,
             bang: false,
@@ -4120,19 +4134,7 @@ impl<'a> Parser<'a> {
 
     /// `e<..>(..)`, after `e`.
     fn generic_call(&mut self, e: Expr, start: Span) -> Expr {
-        // A name-shaped argument (`string`, `unsigned<8>`) is a
-        // type here; a value (`32`) stays an expression.
-        let type_args = self
-            .parse_generic_args()
-            .into_iter()
-            .map(|arg| match arg {
-                GenericArg::Positional(_) => match arg.as_type() {
-                    Some(ty) => GenericArg::PositionalType(ty),
-                    None => arg,
-                },
-                other => other,
-            })
-            .collect();
+        let type_args = self.parse_call_generic_args();
         let args = self.parse_call_args();
         Expr::Call {
             callee: Box::new(e),
@@ -4142,6 +4144,21 @@ impl<'a> Parser<'a> {
             bang: false,
             span: self.cover_span(start, self.prev_span()),
         }
+    }
+
+    /// The `<..>` of a call. A name-shaped argument (`string`, `unsigned<8>`)
+    /// is a type here; a value (`32`) stays an expression.
+    fn parse_call_generic_args(&mut self) -> Vec<GenericArg> {
+        self.parse_generic_args()
+            .into_iter()
+            .map(|arg| match arg {
+                GenericArg::Positional(_) => match arg.as_type() {
+                    Some(ty) => GenericArg::PositionalType(ty),
+                    None => arg,
+                },
+                other => other,
+            })
+            .collect()
     }
 
     /// `e!(..)`, `e![..]` or `e!{..}`, after `e`.
