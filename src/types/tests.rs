@@ -25,8 +25,16 @@ mod writes;
 
 const CORE_OPS: &str = include_str!("../../core/ops.siox");
 /// What `core::ops` takes from `core::option`.
-const CORE_OPTION: &str = "module core::option; pub enum Option<T> { None, Some(T) }";
-const CORE_CONVERT: &str = include_str!("../../core/convert.siox");
+const CORE_OPTION: &str = "module core::option; pub enum Option<T> { None, Some(T) } \
+                           attr lang for Option = \"option\";";
+/// `From` and `Into` as `core::convert` declares them, without the fallible
+/// conversions after them, which name other modules.
+fn core_convert() -> String {
+    let source = include_str!("../../core/convert.siox");
+    let start = source.find("// Explicit conversion").unwrap();
+    let end = source.find("// A conversion that can fail").unwrap();
+    format!("module core::convert;\n{}", &source[start..end])
+}
 
 const VEC: &str = "\n\
         enum Bit { '0', '1' }\n\

@@ -27,6 +27,11 @@ assertions, and VCD export — predates this changelog. See
   one out until `--ignored` or `--include-ignored` asks for it.
 - **`assert_eq!`, `assert_ne!`, `matches!`, `unreachable!`, `todo!`**, and
   `write!` on a `String`. `assert_eq!` prints both values when it fails.
+- **More of Rust's library.** `TryFrom`/`TryInto`, `String::parse`,
+  `from_str_radix`, `checked_*` and `overflowing_*`, the rest of the methods of
+  `Option`, `Result`, `Char` and `String` that take no closure, methods of fixed
+  arrays (`contains`, `sum`, `sort`, ...) that mostly work in hardware too, more
+  `real` functions, and `mem::take`.
 - **Connected ports share their signal.** A port connected to a whole signal
   of its type is that signal, as in VHDL, instead of a copy one delta cycle
   later, so a clock reaches every level of the hierarchy in the same delta.
@@ -260,6 +265,14 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **Initial values that were "not a constant".** A struct literal may leave out a
+  field of any type (`unsigned<16>`, a ranged integer, a struct, an enum), which
+  then starts as an unset signal does; `Some(5)`, `None` and a generic struct are
+  initial values too.
+- **Ranged numbers inside a value.** `{:?}` of a struct or array holding one
+  compiles, and those of an unset array of structs start inside their range.
+- **Widths inside functions.** `x + y < 0`, `(x + y) >> 1` and `not max` of packed
+  numbers were computed at the wrong width.
 - Printing a runtime string (`read<string>`) printed nothing (#100).
 - A runtime array element write compiled and was dropped (#95).
 - Long testbench loops grew the native stack until the test crashed (#94).

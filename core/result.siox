@@ -49,4 +49,93 @@ impl<T, E> Result<T, E> {
         }
         return self.Err.v0;
     }
+
+    // Its value; an error stops the test with `message` and the error.
+    pub fn expect(message: [Char]) -> T {
+        match self {
+            Result::Ok(value) => { return value; }
+            Result::Err(error) => { error!("{}: {:?}", message, error); }
+        }
+        return self.Ok.v0;
+    }
+
+    // Its error; an `Ok` stops the test with `message` and the value.
+    pub fn expect_err(message: [Char]) -> E {
+        match self {
+            Result::Err(error) => { return error; }
+            Result::Ok(value) => { error!("{}: {:?}", message, value); }
+        }
+        return self.Err.v0;
+    }
+
+    // Its value, or its type's default (what a `let` without a value holds)
+    // when it holds an error.
+    pub fn unwrap_or_default() -> T {
+        match self {
+            Result::Ok(value) => { return value; }
+            Result::Err(_) => { return T::default(); }
+        }
+    }
+
+    // Its value as a `Some`; an error is dropped.
+    pub fn ok() -> Option<T> {
+        match self {
+            Result::Ok(value) => { return Some(value); }
+            Result::Err(_) => { return None; }
+        }
+    }
+
+    // Its error as a `Some`; a value is dropped.
+    pub fn err() -> Option<E> {
+        match self {
+            Result::Ok(_) => { return None; }
+            Result::Err(error) => { return Some(error); }
+        }
+    }
+
+    // `other` when this holds a value, else this error.
+    pub fn and<U>(other: Result<U, E>) -> Result<U, E> {
+        match self {
+            Result::Ok(_) => { return other; }
+            Result::Err(error) => { return Err(error); }
+        }
+    }
+
+    // This value, or `other` when this holds an error.
+    pub fn or<F>(other: Result<T, F>) -> Result<T, F> {
+        match self {
+            Result::Ok(value) => { return Ok(value); }
+            Result::Err(_) => { return other; }
+        }
+    }
+}
+
+// A result of a result, one level less.
+impl<T, E> Result<Result<T, E>, E> {
+    pub fn flatten() -> Result<T, E> {
+        match self {
+            Result::Ok(inner) => { return inner; }
+            Result::Err(error) => { return Err(error); }
+        }
+    }
+}
+
+// Equal when both hold equal values, or both hold equal errors.
+impl<T: Eq<T>, E: Eq<E>> Eq<Result<T, E>> for Result<T, E> {
+    fn eq(rhs: Result<T, E>) -> Bool {
+        match self {
+            Result::Ok(a) => {
+                match rhs {
+                    Result::Ok(b) => { return a == b; }
+                    Result::Err(_) => { return false; }
+                }
+            }
+            Result::Err(a) => {
+                match rhs {
+                    Result::Ok(_) => { return false; }
+                    Result::Err(b) => { return a == b; }
+                }
+            }
+        }
+    }
 }

@@ -542,7 +542,8 @@ impl<'a> Checker<'a> {
                             .as_deref()
                             .map(|qualifier| self.ast_ty(qualifier))
                             .or_else(|| self.associated_owner_ty(path))
-                            .and_then(|applied| self.specialized_static(&applied, name));
+                            .and_then(|applied| self.specialized_static(&applied, name))
+                            .or_else(|| self.static_overload(owner, name, args, sym));
                         match specialized
                             .or_else(|| owner.and_then(|owner| self.method(owner, name)))
                         {
@@ -557,7 +558,8 @@ impl<'a> Checker<'a> {
                                     {
                                         applied
                                     } else {
-                                        self.ast_ty_for_method(ret, &applied, method)
+                                        let result = self.ast_ty_for_method(ret, &applied, method);
+                                        sized_as(result, &applied)
                                     }
                                 }
                                 Some(ret) => self.ast_ty_for_method(
@@ -852,5 +854,48 @@ impl Checker<'_> {
             _ => left.abs_diff(right) as i128 + 1,
         };
         Some(Some((int(value), result)))
+    }
+}
+
+/// `ty` with each unsized word of `applied`'s family as `applied`: the
+/// `unsigned` of `-> Option<unsigned>` in `unsigned<8>::f(x)`, as that of
+/// `-> unsigned` is.
+pub(crate) fn sized_as(ty: Ty, applied: &Ty) -> Ty {
+    let Ty::Array {
+        family: Some(family),
+        len: len @ 1..,
+        low,
+        ..
+    } = applied
+    else {
+        return ty;
+    };
+    match ty {
+        Ty::Array {
+            family: Some(own),
+            len: 0,
+            elem,
+            ..
+        } if own == *family => Ty::Array {
+            elem,
+            len: *len,
+            family: Some(own),
+            low: *low,
+        },
+        Ty::Named(id, Some(arguments)) => {
+            let arguments = (arguments.iter().cloned())
+                .map(|(slot, argument)| match argument {
+                    TypeArgument::Type(ty) => (slot, TypeArgument::Type(sized_as(ty, applied))),
+                    value => (slot, value),
+                })
+                .collect();
+            Ty::Named(id, Some(arguments))
+        }
+        Ty::Tuple(elements) => Ty::Tuple(
+            (elements.into_iter())
+                .map(|element| sized_as(element, applied))
+                .collect(),
+        ),
+        ty => ty,
     }
 }

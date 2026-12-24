@@ -387,6 +387,12 @@ impl<'a> Checker<'a> {
         self.resolved.lang("vec").map(|id| (id, None))
     }
 
+    /// The method owner of fixed arrays (the `array` lang item), when it is
+    /// loaded: `[T; N]` takes its methods as a runtime array takes `Vec`'s.
+    pub(super) fn array_owner(&self) -> Option<MethodOwner> {
+        self.resolved.lang("array").map(|id| (id, None))
+    }
+
     /// Methods on a view retain the uniquely selected original backing owner.
     pub(super) fn method_head(&self, t: &Ty) -> Option<MethodOwner> {
         // A runtime store of elements (`Vec<T>`, `[T]`) takes `Vec`'s methods,
@@ -402,6 +408,9 @@ impl<'a> Checker<'a> {
             if let Some(owner) = self.vec_owner() {
                 return Some(owner);
             }
+        }
+        if matches!(t, Ty::Array { family: None, .. }) {
+            return self.array_owner();
         }
         let head = self.checked_nominal_owner(t)?;
         if let Some((backing, _)) = self

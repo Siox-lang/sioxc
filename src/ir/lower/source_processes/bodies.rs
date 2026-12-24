@@ -408,6 +408,9 @@ fn taken(
         process,
         context,
         span,
+        context.process_ir.values[called.call.0 as usize]
+            .ty
+            .as_ref(),
     );
     types.sort_by_key(|(parameter, _)| parameter.0);
     let mut taken = format!("{types:?}");

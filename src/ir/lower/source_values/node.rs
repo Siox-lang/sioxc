@@ -186,7 +186,7 @@ fn digital_binary(operation: &ProcessBinaryOp) -> Result<BinOp, String> {
         ProcessBinaryOp::FloatMul => BinOp::FMul,
         ProcessBinaryOp::FloatDiv => BinOp::FDiv,
         ProcessBinaryOp::FloatRem => BinOp::FRem,
-        ProcessBinaryOp::FloatPow => BinOp::FPow,
+        ProcessBinaryOp::FloatCall(function) => BinOp::FCall(*function),
         ProcessBinaryOp::FloatEq => BinOp::FEq,
         ProcessBinaryOp::FloatNe => BinOp::FNe,
         ProcessBinaryOp::FloatLt => BinOp::FLt,

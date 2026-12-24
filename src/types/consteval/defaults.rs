@@ -24,6 +24,15 @@ impl<'a> Interpreter<'a> {
         let normalized = source
             .normalized_type(&ty)
             .ok_or_else(|| fail(Reason::Unsupported))?;
+        if let Some(value) = self.vector_default(&normalized, receiver, depth, span)? {
+            return Ok(value);
+        }
+        if let Some(base) = source.ranged_base(&normalized) {
+            return match self.range_start(&normalized, depth)? {
+                Some(start) => Ok(Value::Integer(start)),
+                None => self.default_value(&base, receiver, depth + 1, span),
+            };
+        }
         match normalized.as_ref() {
             Type::Indexed {
                 base,
@@ -62,8 +71,13 @@ impl<'a> Interpreter<'a> {
             }
             _ => {}
         }
+        // `Option<unsigned<8>>`, or a tuple's struct, by the type applied.
+        let applied = match normalized.as_ref() {
+            Type::Generic { base, .. } => base.as_ref(),
+            plain => plain,
+        };
         let owner = source
-            .type_id(&normalized, receiver)
+            .type_id(applied, receiver)
             .ok_or_else(|| fail(Reason::Unsupported))?;
         if let Some(selected) = source.default_function(owner).map_err(fail)? {
             return self.invoke_selected(selected, vec![], depth + 1, span);
@@ -90,18 +104,84 @@ impl<'a> Interpreter<'a> {
                 fields: Arc::from([value]),
             });
         }
-        let structure = source
-            .structure(owner)
-            .filter(|structure| structure.params.params.is_empty() && structure.base.is_none())
+        let (owner, types) = source
+            .structure_fields(&normalized, receiver)
             .ok_or_else(|| fail(Reason::Unsupported))?;
-        let fields = structure
-            .fields
+        let fields = types
             .iter()
-            .map(|field| self.default_value(&field.ty, Some(owner), depth + 1, span))
+            .map(|ty| self.default_value(ty, Some(owner), depth + 1, span))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Value::Record {
             owner,
             fields: fields.into(),
         })
+    }
+
+    /// What a signal of a sized vector type starts at when nothing
+    /// initializes it: zero, or the element's default where an element has no
+    /// `'0'`. `None` for any other type.
+    fn vector_default(
+        &mut self,
+        ty: &Type,
+        receiver: Option<DefId>,
+        depth: u32,
+        span: Span,
+    ) -> Result<Option<Value>, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let source = self.environment.source().ok_or_else(fail)?;
+        if matches!(source.packed_word_index(ty), Some((Some(_), _))) {
+            return Ok(Some(Value::Integer(0)));
+        }
+        let Some((family, index)) = source.vector_family_index(ty) else {
+            return Ok(None);
+        };
+        let element = source.family_element_type(family).ok_or_else(fail)?;
+        let zero = source
+            .family_element(family)
+            .and_then(|element| self.environment.enum_literal('0', element));
+        let value = match zero {
+            Some(zero) => zero,
+            None => self.default_value(&element, receiver, depth + 1, span)?,
+        };
+        let (len, left, descending) =
+            self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+        let element = Arc::new(self.contract(&element, receiver, depth + 1)?);
+        let values = vec![value; usize::try_from(len).map_err(|_| fail())?];
+        Ok(Some(Value::Record {
+            owner: family,
+            fields: Arc::from([Value::Array {
+                element,
+                values: values.into(),
+                left,
+                descending,
+            }]),
+        }))
+    }
+
+    /// The value nearest zero of a ranged `integer` that leaves zero out, as
+    /// [`crate::ir::range_start`] gives a signal.
+    fn range_start(&mut self, ty: &Type, depth: u32) -> Result<Option<i128>, NotConstant> {
+        let Type::Generic { args, .. } = ty else {
+            return Ok(None);
+        };
+        let [GenericArg::Positional(Expr::Range { lo, hi, .. })] = args.as_slice() else {
+            return Ok(None);
+        };
+        let mut bound = |bound: &Expr| {
+            let value = self.expression(bound, None, depth + 1)?;
+            Ok(match value {
+                Value::Integer(value) => Some(value),
+                Value::Natural(value) => Some(i128::from(value)),
+                _ => None,
+            })
+        };
+        let (Some(left), Some(right)) = (bound(lo)?, bound(hi)?) else {
+            return Ok(None);
+        };
+        let (low, high) = (left.min(right), left.max(right));
+        Ok(Some(if low > 0 { low } else { high.min(0) }))
     }
 }

@@ -265,7 +265,35 @@ impl Sqrt for real {
 
 // Real math the compiler builds in (`core::intrinsics`, LLVM's own `sqrt`,
 // `sin`, …), as a VHDL simulator builds in `ieee.math_real`.
+// `log` is the natural logarithm, as C's and VHDL's; `ln` is Rust's name for it.
 pub use core::intrinsics::{sin, cos, exp, log, pow, floor, ceil, round};
+pub use core::intrinsics::{tan, asin, acos, atan, atan2, sinh, cosh, tanh};
+pub use core::intrinsics::{log10, log2, cbrt, hypot, trunc};
+
+pub fn ln(x: real) -> real {
+    return intrinsics::log(x);
+}
+
+// What `trunc` takes off, with the sign of `x`.
+pub fn fract(x: real) -> real {
+    return x - intrinsics::trunc(x);
+}
+
+// 1.0 or -1.0 by the sign bit, so -1.0 for `-0.0`; NaN for NaN.
+pub fn signum(x: real) -> real {
+    if x != x { return x; }
+    if intrinsics::to_bits(x) >= 0x8000000000000000 { return -1.0; }
+    return 1.0;
+}
+
+// An angle in radians, in degrees; and back.
+pub fn to_degrees(x: real) -> real {
+    return x * 57.29577951308232;
+}
+
+pub fn to_radians(x: real) -> real {
+    return x * 0.017453292519943295;
+}
 
 pub const PI: real = 3.141592653589793;
 pub const E: real = 2.718281828459045;

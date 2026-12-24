@@ -942,7 +942,14 @@ pub(super) fn process_value<'ctx>(
     value
 }
 
-/// [`process_value`] once its request is recorded.
+/// Whether `kind` formats values, which it can read only where it is
+/// selected: the fields of a sum type's other variants share their bits, and
+/// `Err(3)` has no string that `Ok(text)` could print.
+fn formats_values(kind: &ProcessValueKind) -> bool {
+    matches!(kind, ProcessValueKind::Format { parts }
+        if parts.iter().any(|part| matches!(part, ProcessFormatPart::Value { .. })))
+}
+
 /// The packed vector layout a text literal of `width` bits fills: the
 /// characters are its elements' codes, metavalues included.
 pub(super) fn text_vector_layout(
@@ -964,6 +971,7 @@ pub(super) fn text_vector_layout(
         })
 }
 
+/// [`process_value`] once its request is recorded.
 #[allow(clippy::too_many_arguments)]
 fn process_value_built<'ctx>(
     context: &'ctx Context,
@@ -1006,12 +1014,9 @@ fn process_value_built<'ctx>(
     if let Some(active) = active.filter(|_| {
         matches!(
             value.kind,
-            ProcessValueKind::ForeignCall { .. }
-                | ProcessValueKind::HostCall { .. }
-                // The text of one variant reads what only it holds: a
-                // `String` handle in the bits of another failed.
-                | ProcessValueKind::Format { .. }
-        ) || selected_call(design, &value.kind)
+            ProcessValueKind::ForeignCall { .. } | ProcessValueKind::HostCall { .. }
+        ) || formats_values(&value.kind)
+            || selected_call(design, &value.kind)
     }) {
         if let Some(value) = cache.evaluated_calls.get(&(id, Some(active))).copied() {
             return Some(value);

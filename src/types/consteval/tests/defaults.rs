@@ -53,7 +53,14 @@ fn default_constructor_applications_keep_arguments_and_reject_runtime_places() {
                         }
                     );
                 }
-                "VALUE" => assert_eq!(value, Ok(Value::Integer(1))),
+                // `integer<1..3>` starts at the value of its range nearest zero.
+                "VALUE" | "BOUNDED" => assert_eq!(value, Ok(Value::Integer(1))),
+                "NOMINAL" => {
+                    let Value::Record { fields, .. } = value.unwrap() else {
+                        panic!("a struct")
+                    };
+                    assert_eq!(fields.as_ref(), [Value::Integer(0)]);
+                }
                 _ => {
                     assert!(
                         value.is_err(),
@@ -285,6 +292,12 @@ fn unsupported_default_overrides_never_fall_back_to_structural_zero() {
                     values.is_empty(),
                     "no element default body is called for an empty array"
                 );
+            } else if constant.name.text == "GENERIC" {
+                // It has no `Default` of its own, so its fields' stand.
+                let Value::Record { fields, .. } = value.unwrap() else {
+                    panic!("a struct")
+                };
+                assert_eq!(fields.as_ref(), [Value::Integer(0)]);
             } else {
                 let error = value.unwrap_err();
                 assert!(error.span.start < error.span.end);

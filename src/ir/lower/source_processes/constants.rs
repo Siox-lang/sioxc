@@ -150,6 +150,7 @@ pub(super) fn selected_call(
             owner: Some(owner),
             trait_: Some(trait_id),
             name: function.name.text.clone(),
+            self_type: None,
         },
         context,
     );

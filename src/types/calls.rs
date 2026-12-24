@@ -947,6 +947,17 @@ impl<'a> Checker<'a> {
         let Some(name) = p.segments.last() else {
             return;
         };
+        // Every type has a default, also the one a parameter stands for.
+        if let [.., owner, _] = p.segments.as_slice() {
+            let parameter = (self.resolved.resolved(owner.span))
+                .and_then(|id| self.resolved.parameter_kind(id));
+            if name.text == "default"
+                && args.is_empty()
+                && parameter == Some(crate::resolve::ParameterKind::Type)
+            {
+                return;
+            }
+        }
         if let Some(owner) = self.associated_owner_key(p) {
             if self.has_method(owner, &name.text)
                 || (matches!(name.text.as_str(), "default" | "new")

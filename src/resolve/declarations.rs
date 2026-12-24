@@ -71,9 +71,24 @@ impl<'a> AppliedArguments<'a> {
         }
     }
 
-    pub(crate) fn value(&self, parameter: DefId) -> Option<&'a crate::syntax::ast::Expr> {
+    /// The same, holding its own copy of each value.
+    pub(crate) fn into_owned(self) -> AppliedArguments<'static> {
+        let own = |argument| match argument {
+            substitute::Argument::Type(ty) => substitute::Argument::Type(ty),
+            substitute::Argument::Value(value) => {
+                substitute::Argument::Value(Cow::Owned(value.into_owned()))
+            }
+        };
+        AppliedArguments {
+            bindings: (self.bindings.into_iter())
+                .map(|(parameter, argument)| (parameter, own(argument)))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn value(&self, parameter: DefId) -> Option<&crate::syntax::ast::Expr> {
         match self.bindings.get(&parameter)? {
-            substitute::Argument::Value(value) => Some(*value),
+            substitute::Argument::Value(value) => Some(value),
             substitute::Argument::Type(_) => None,
         }
     }
@@ -697,6 +712,20 @@ impl<'a> DeclarationIndex<'a> {
         }
     }
 
+    /// The type `owner`'s impl of a trait names for the associated type
+    /// `item`, which `syntax::assoc` declares beside the impl as the hidden
+    /// alias `app.IntSrc$app.Source$Item` (#901, #947).
+    pub(crate) fn projection(&self, owner: DefId, item: &str) -> Option<&'a Type> {
+        let owner = self.resolved.qualified_name_str(owner)?;
+        let key = format!("{}${item}", owner.replace("::", "."));
+        let alias = self
+            .resolved
+            .defs()
+            .iter()
+            .position(|def| def.kind == DefKind::TypeAlias && def.name == key)?;
+        self.alias_target(DefId(u32::try_from(alias).ok()?))
+    }
+
     pub(crate) fn alias_target(&self, id: DefId) -> Option<&'a Type> {
         match self.declarations.get(&id)? {
             Declaration::Alias(_, target) => Some(*target),
@@ -815,6 +844,14 @@ impl<'a> DeclarationIndex<'a> {
         'a: 't,
     {
         match ty {
+            // `S::Item` of a parameter stays as written until `S` is bound.
+            Type::Path(path)
+                if matches!(path.segments.as_slice(), [parameter, _]
+                    if self.resolved.resolved(parameter.span)
+                        .is_some_and(|id| self.resolved.parameter_kind(id).is_some())) =>
+            {
+                Some(Cow::Borrowed(ty))
+            }
             Type::Path(path) => {
                 let id = self.type_path_id(path)?;
                 let Some(Declaration::Alias(params, target)) = self.declarations.get(&id) else {

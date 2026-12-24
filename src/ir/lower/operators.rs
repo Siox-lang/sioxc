@@ -168,7 +168,7 @@ impl<'a> Lowering<'a> {
                         | BinOp::FMul
                         | BinOp::FDiv
                         | BinOp::FRem
-                        | BinOp::FPow
+                        | BinOp::FCall(_)
                 )
             }
             Expr::Select { then, els, .. } => self.is_real_expr(then) || self.is_real_expr(els),

@@ -1,0 +1,102 @@
+module core::char;
+
+// A character's own methods, as rustc's `core::char`. `Char` is the kernel's
+// type: a Unicode code point.
+//
+// Letters and their case are those of ASCII and Latin-1 (up to `'ÿ'`), the
+// characters VHDL's `character` has.
+// ponytail: a letter past `'ÿ'` is no letter here; add the Unicode tables if
+// a testbench reads such text.
+
+fn within(code: integer, low: integer, high: integer) -> Bool {
+    return code >= low and code <= high;
+}
+
+impl Char {
+    // Its value as a digit of `radix` (2 to 36, letters of either case for 10
+    // and up), or `None` when it is no such digit.
+    pub fn to_digit(radix: integer) -> Option<integer> {
+        let code: integer = integer(self);
+        let digit: integer = 99;
+        if within(code, 48, 57) { digit = code - 48; }
+        if within(code, 65, 90) { digit = code - 55; }
+        if within(code, 97, 122) { digit = code - 87; }
+        if digit >= radix { return None; }
+        return Some(digit);
+    }
+
+    // Whether it is a digit of `radix`.
+    pub fn is_digit(radix: integer) -> Bool {
+        return self.to_digit(radix).is_some();
+    }
+
+    // The digit `n` of `radix`, in lower case, or `None` when there is none.
+    pub static fn from_digit(n: integer, radix: integer) -> Option<Char> {
+        if n < 0 or n >= radix or n > 35 { return None; }
+        if n < 10 { return Some(Char(48 + n)); }
+        return Some(Char(87 + n));
+    }
+
+    // An upper-case letter.
+    pub fn is_uppercase() -> Bool {
+        let code: integer = integer(self);
+        return within(code, 65, 90) or (within(code, 192, 222) and code != 215);
+    }
+
+    // A lower-case letter.
+    pub fn is_lowercase() -> Bool {
+        let code: integer = integer(self);
+        return within(code, 97, 122) or (within(code, 223, 255) and code != 247)
+            or code == 170 or code == 181 or code == 186;
+    }
+
+    // A letter.
+    pub fn is_alphabetic() -> Bool {
+        return self.is_uppercase() or self.is_lowercase();
+    }
+
+    // A letter or a number: `'0'` to `'9'`, and Latin-1's superscripts and
+    // fractions.
+    pub fn is_alphanumeric() -> Bool {
+        let code: integer = integer(self);
+        return self.is_alphabetic() or within(code, 48, 57)
+            or within(code, 178, 179) or code == 185 or within(code, 188, 190);
+    }
+
+    // White space, as Unicode has it: the space, tab and line breaks, and the
+    // wider and unbreakable spaces.
+    pub fn is_whitespace() -> Bool {
+        let code: integer = integer(self);
+        return code == 32 or within(code, 9, 13) or code == 133 or code == 160
+            or code == 5760 or within(code, 8192, 8202) or within(code, 8232, 8233)
+            or code == 8239 or code == 8287 or code == 12288;
+    }
+
+    // The letter in upper case; any other character is itself. One `Char`,
+    // so `'ß'` stays (Rust gives the two of `"SS"`).
+    pub fn to_uppercase() -> Char {
+        let code: integer = integer(self);
+        if within(code, 97, 122) or (within(code, 224, 254) and code != 247) {
+            return Char(code - 32);
+        }
+        if code == 255 { return Char(376); }
+        if code == 181 { return Char(924); }
+        return self;
+    }
+
+    // The letter in lower case; any other character is itself.
+    pub fn to_lowercase() -> Char {
+        if self.is_uppercase() { return Char(integer(self) + 32); }
+        return self;
+    }
+}
+
+// The number is no Unicode code point: past `1114111`, negative, or one of
+// the surrogates 55296 to 57343.
+pub enum CharTryFromError { OutOfRange }
+
+impl Display for CharTryFromError {
+    fn fmt(f: Formatter) {
+        write!(f, "converted integer out of range for `char`");
+    }
+}

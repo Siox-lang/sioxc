@@ -1841,3 +1841,32 @@ elsewhere does not compile until it is added to that list too. One `mod` line in
 deleted; what they leave is on the board. The format lists the new fields
 (`ImplDecl::associated`, `Typed::change_reads`, `Typed::outside`). Its test also found
 that `associated` was filled in hash order, so two builds differed; it is ordered now.
+
+## 2026-12-24 - Bob (std): the missing library items of rust-core-std
+
+Branch `feat/finish-std`. Owns `core/option.siox`, `core/result.siox`,
+`core/convert.siox` (`TryFrom`), `core/intrinsics.siox`, `std/bits.siox`,
+`std/math.siox`, `std/mem.siox`, `std/text.siox`, `std/alloc/string.siox`, and
+adds methods at the end of `Vec`'s impl. Array methods get a new `std` module.
+It also changes the compiler where the library showed a gap: `static_overload`
+in `src/types/members.rs`, `src/resolve.rs` (inherent impls on kernel types in
+core and std), and in `src/ir/lower/source_processes.rs` the width of an inlined
+`let` over a parameter's length, of an operator's result and of a literal beside
+an open `signed`.
+
+## 2026-12-24 - Bob (std): methods of fixed arrays
+
+`core::array` declares `Array<T>` with `attr lang for Array = "array"`: a fixed
+array takes its methods as a runtime array takes those of `Vec` (`contains`,
+`position`, `count`, `reverse`, `fill`, `swap`, `sum`, `min`, `max`, `sort`,
+`binary_search`). `Vec` gained the ones it lacked, at the end of its impls.
+Compiler: a literal passed to a parameter written `T` has the type the receiver
+or another argument gives `T`; an enum satisfies `Eq`.
+
+## 2026-12-24 - Bob: std finished, `rust-core-std.md` deleted
+
+`feat/finish-foundations` holds `feat/finish-std` as well, so all three partly done
+proposals are finished. The channel between testbench processes moved to
+`multiprocess.md`. Two parts were written twice and are one now: the copy of a `Vec`
+inside an enum's payload (`copy_stores_where`) and `Option<Self::Item>` in a
+trait's signatures (`OwnProjections`).

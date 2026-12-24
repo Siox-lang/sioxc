@@ -2670,6 +2670,15 @@ impl<'a> Resolver<'a> {
         let display = self
             .impl_owner_display(owner)
             .unwrap_or_else(|| definition.name.clone());
+        // The library is the kernel types' home, as it is `char`'s in Rust.
+        let kernel = definition.kind == DefKind::Builtin
+            && self
+                .current_module
+                .as_deref()
+                .is_some_and(is_library_module);
+        if kernel {
+            return;
+        }
         if !matches!(
             definition.kind,
             DefKind::Struct | DefKind::View | DefKind::Enum | DefKind::Entity
@@ -3881,8 +3890,12 @@ impl<'a> Resolver<'a> {
                         self.check_public_type(&a.ty, "public attribute")
                     }
                     Item::Using(u) if u.is_pub => {
-                        if let UsingKind::Alias { ty, .. } = &u.kind {
-                            self.check_public_type(ty, "public type alias");
+                        // `$`: `syntax::assoc`'s record of an associated type,
+                        // which no source names.
+                        if let UsingKind::Alias { name, ty, .. } = &u.kind {
+                            if !name.text.contains('$') {
+                                self.check_public_type(ty, "public type alias");
+                            }
                         }
                     }
                     Item::Impl(im)

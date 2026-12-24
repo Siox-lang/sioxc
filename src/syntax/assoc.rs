@@ -137,7 +137,20 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
                 (&implementation.trait_, &implementation.target)
             {
                 let of = traits.resolve_path(&at, &path.segments);
-                if let (Some(key), Some(of)) = (types.resolve_path(&at, &target.segments), of) {
+                // A kernel type (`impl FromStr for integer`) has no module.
+                let kernel = || match target.segments.as_slice() {
+                    [only]
+                        if matches!(
+                            only.text.as_str(),
+                            "integer" | "natural" | "real" | "Char"
+                        ) =>
+                    {
+                        Some((String::new(), only.text.clone()))
+                    }
+                    _ => None,
+                };
+                let key = types.resolve_path(&at, &target.segments).or_else(kernel);
+                if let (Some(key), Some(of)) = (key, of) {
                     for (name, ty) in &named {
                         let Some(ident) = names.get(name) else {
                             continue;
@@ -171,33 +184,54 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
         }
     }
     // `S::Nope` of `fn f<S: Source>`: `Source` declares no `Nope` (#901).
-    for module in modules.iter_mut() {
+    // The same for a method and for its impl's parameters.
+    for (m, module) in modules.iter_mut().enumerate() {
         let at = module_name(module);
-        for item in &mut module.items {
-            let Item::Fn(function) = item else {
-                continue;
-            };
-            let bounds: HashMap<String, Bound> = function
-                .generics
-                .params
-                .iter()
+        let bounds_of = |params: &Params| -> HashMap<String, Bound> {
+            (params.params.iter())
                 .filter_map(|param| {
-                    let Some(Type::Path(bound)) = &param.bound else {
+                    let bound = match &param.bound {
+                        Some(Type::Generic { base, .. }) => base.as_ref(),
+                        other => other.as_ref()?,
+                    };
+                    let Type::Path(bound) = bound else {
                         return None;
                     };
                     let key = traits.resolve_path(&at, &bound.segments)?;
                     let names = declared.get(&key)?.clone();
                     Some((param.name.text.clone(), (key, names)))
                 })
-                .collect();
-            if bounds.is_empty() {
-                continue;
+                .collect()
+        };
+        for (i, item) in module.items.iter_mut().enumerate() {
+            match item {
+                Item::Fn(function) => {
+                    let bounds = bounds_of(&function.generics);
+                    parameter_projections(function, &bounds, sink);
+                }
+                Item::Impl(implementation) => {
+                    let outer = bounds_of(&implementation.params);
+                    for named in impls
+                        .get_mut(&(m, i))
+                        .into_iter()
+                        .flat_map(BTreeMap::values_mut)
+                    {
+                        let mut check = UndeclaredProjections {
+                            bounds: &outer,
+                            sink: &mut *sink,
+                        };
+                        crate::syntax::walk::visit_type(named, &mut check);
+                    }
+                    for member in &mut implementation.items {
+                        if let ImplItem::Fn(function) = member {
+                            let mut bounds = outer.clone();
+                            bounds.extend(bounds_of(&function.generics));
+                            parameter_projections(function, &bounds, sink);
+                        }
+                    }
+                }
+                _ => {}
             }
-            let mut check = UndeclaredProjections {
-                bounds: &bounds,
-                sink: &mut *sink,
-            };
-            crate::syntax::walk::visit_fn(function, &mut check);
         }
     }
     // Each concrete impl's types also stay as hidden aliases, which the
@@ -248,7 +282,10 @@ pub fn substitute(modules: &mut [Module], sink: &mut DiagnosticSink) {
         let mut projected: HashMap<String, Type> = HashMap::new();
         let mut ambiguous: Vec<String> = Vec::new();
         for found in &owned {
-            if types.resolve(&at, &found.target.1).as_ref() != Some(&found.target) {
+            let meant = types.resolve(&at, &found.target.1);
+            if meant.as_ref().is_some_and(|meant| *meant != found.target)
+                || meant.is_none() && !found.target.0.is_empty()
+            {
                 continue;
             }
             let name = format!("{}::{}", found.target.1, found.name.text);
@@ -398,7 +435,10 @@ type Bound = ((String, String), Vec<String>);
 
 /// A declaration's qualified name inside a hidden alias's.
 pub(crate) fn hidden_name((module, name): &(String, String)) -> String {
-    format!("{module}::{name}").replace("::", ".")
+    match module.as_str() {
+        "" => name.clone(),
+        module => format!("{module}::{name}").replace("::", "."),
+    }
 }
 
 /// `S::Item` with `S: Source` as the checker looks it up: the trait's `Item`.
@@ -423,6 +463,18 @@ pub(crate) fn implemented(ty: &Type, implementation: &ImplDecl) -> Type {
     let mut ty = ty.clone();
     replace(&mut ty, &named);
     ty
+}
+
+/// The projections on `function`'s bounded parameters, wherever it names a
+/// type, and an error for one its bound does not declare.
+fn parameter_projections(
+    function: &mut FnDecl,
+    bounds: &HashMap<String, Bound>,
+    sink: &mut DiagnosticSink,
+) {
+    if !bounds.is_empty() {
+        crate::syntax::walk::visit_fn(function, &mut UndeclaredProjections { bounds, sink });
+    }
 }
 
 /// The projections in `named` throughout an item.

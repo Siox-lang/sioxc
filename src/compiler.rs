@@ -1987,6 +1987,9 @@ const CORE: &[(&str, &str)] = &[
     ("macros", include_str!("../core/macros.siox")),
     ("fmt", include_str!("../core/fmt.siox")),
     ("intrinsics", include_str!("../core/intrinsics.siox")),
+    ("char", include_str!("../core/char.siox")),
+    ("array", include_str!("../core/array.siox")),
+    ("num", include_str!("../core/num.siox")),
     ("option", include_str!("../core/option.siox")),
     ("result", include_str!("../core/result.siox")),
 ];

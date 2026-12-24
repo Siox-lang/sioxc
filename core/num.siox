@@ -1,0 +1,85 @@
+module core::num;
+
+// The errors of number conversions, as rustc's `core::num`.
+
+// Why a number could not be made: from text (`ParseIntError`) or from
+// another number (`TryFromIntError`).
+pub enum IntErrorKind {
+    // There was no text.
+    Empty,
+    // A character that is no digit of the radix.
+    InvalidDigit,
+    // Above the target's largest value.
+    PosOverflow,
+    // Below the target's smallest value.
+    NegOverflow
+}
+
+// A checked conversion between number types failed: the value is not one of
+// the target's.
+pub struct TryFromIntError {
+    reason: IntErrorKind
+}
+
+impl TryFromIntError {
+    pub static fn new(reason: IntErrorKind) -> TryFromIntError {
+        return TryFromIntError { .reason = reason };
+    }
+
+    pub fn kind() -> IntErrorKind { return self.reason; }
+}
+
+impl Eq<TryFromIntError> for TryFromIntError {
+    fn eq(rhs: TryFromIntError) -> Bool { return self.reason == rhs.reason; }
+}
+
+impl Display for TryFromIntError {
+    fn fmt(f: Formatter) {
+        write!(f, "out of range integral type conversion attempted");
+    }
+}
+
+// Text that is no integer: of `parse` and `from_str_radix`.
+pub struct ParseIntError {
+    reason: IntErrorKind
+}
+
+impl ParseIntError {
+    pub static fn new(reason: IntErrorKind) -> ParseIntError {
+        return ParseIntError { .reason = reason };
+    }
+
+    pub fn kind() -> IntErrorKind { return self.reason; }
+}
+
+impl Eq<ParseIntError> for ParseIntError {
+    fn eq(rhs: ParseIntError) -> Bool { return self.reason == rhs.reason; }
+}
+
+// A function, as a `fmt` body itself takes no branches.
+fn int_message(reason: IntErrorKind) -> [Char] {
+    match reason {
+        IntErrorKind::Empty => { return "cannot parse integer from empty string"; }
+        IntErrorKind::InvalidDigit => { return "invalid digit found in string"; }
+        IntErrorKind::PosOverflow => { return "number too large to fit in target type"; }
+        IntErrorKind::NegOverflow => { return "number too small to fit in target type"; }
+    }
+}
+
+impl Display for ParseIntError {
+    fn fmt(f: Formatter) { write!(f, "{}", int_message(self.reason)); }
+}
+
+// Text that is no `real`.
+pub enum ParseFloatError { Empty, Invalid }
+
+fn float_message(reason: ParseFloatError) -> [Char] {
+    match reason {
+        ParseFloatError::Empty => { return "cannot parse float from empty string"; }
+        ParseFloatError::Invalid => { return "invalid float literal"; }
+    }
+}
+
+impl Display for ParseFloatError {
+    fn fmt(f: Formatter) { write!(f, "{}", float_message(self)); }
+}

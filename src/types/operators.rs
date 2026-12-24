@@ -422,6 +422,14 @@ impl<'a> Checker<'a> {
         {
             return true;
         }
+        // `a == Some(3)`, `a == None`: what a constructor leaves open is the
+        // other operand's.
+        if matches!((left, right), (Ty::Named(a, applied), Ty::Named(b, written))
+            if a == b && applied != written && written.as_ref().is_none_or(|_| right.contains_error()))
+            && self.assignable(left, rhs, sym)
+        {
+            return self.operator_accepts(symbol, left, left, false);
+        }
         let contextual_rhs = Self::is_contextual_literal(rhs) && self.assignable(left, rhs, sym);
         let numeric_kernel_coercion = matches!(
             (left, right),

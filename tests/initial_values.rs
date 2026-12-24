@@ -176,3 +176,117 @@ impl T {{ let p: Pair; let r: [unsigned<8>; 2]; let t: E = {{ .in_p = p, .in_row
         assert!(out.contains("E-P021"), "{name}: {out}");
     }
 }
+
+/// A field a literal leaves out starts where an unset signal of its type does,
+/// whatever the type: `b: unsigned<16>` was "not a constant".
+#[test]
+fn a_field_left_out_starts_like_an_unset_signal() {
+    let fields = [
+        "unsigned<16>",
+        "signed<100>",
+        "unsigned<11..4>",
+        "[unsigned<8>; 2]",
+        "ufixed<8, 4>",
+        "Word<5>",
+        "integer<2..5>",
+        "integer<-5..-2>",
+        "integer<-3..5>",
+        "Inner",
+        "[Inner; 2]",
+        "One",
+        "Option<unsigned<8>>",
+        "(unsigned<4>, integer)",
+    ];
+    let mut source = String::from(
+        "module omitted;
+use std::bits::{signed, unsigned};
+use std::fixed::ufixed;
+#[vector] pub struct Word([Logic]);
+pub struct Inner { pub p: unsigned<3>, pub q: Bool, pub r: integer<2..5> }
+pub enum One { No, Yes(unsigned<8>) }
+",
+    );
+    let mut tests = String::new();
+    let mut prints = String::new();
+    for (i, ty) in fields.iter().enumerate() {
+        source += &format!(
+            "pub struct S{i} {{ pub a: integer, pub b: {ty} }}
+entity E{i} {{ o: {ty} out, u: {ty} out, a: integer out }}
+impl E{i} {{ let r: S{i} = S{i} {{ .a = 3 }}; let unset: {ty}; o = r.b; u = unset; a = r.a; }}
+"
+        );
+        tests += &format!(
+            "    let o{i}: {ty}; let u{i}: {ty}; let a{i}: integer;
+    let e{i}: E{i} = {{ .o = o{i}, .u = u{i}, .a = a{i} }};\n"
+        );
+        prints += &format!("print!(\"{i} {{}}: {{:?}} = {{:?}}\", a{i}, o{i}, u{i}); ");
+    }
+    source += &format!(
+        "#[test] entity T {{}}\nimpl T {{\n{tests}    process {{ await 1ns; {prints} }}\n}}\n"
+    );
+    let out = run("omitted", &source);
+    for (i, ty) in fields.iter().enumerate() {
+        let start = format!("{i} 3: ");
+        let line = (out.lines())
+            .find_map(|line| line.strip_prefix(&start))
+            .unwrap_or_else(|| panic!("{ty}: {out}"));
+        let (left_out, unset) = line.split_once(" = ").unwrap();
+        assert_eq!(left_out, unset, "{ty}");
+    }
+}
+
+/// So does the payload of the variants an enum value is not.
+#[test]
+fn a_payload_enum_starts_as_the_variant_given() {
+    let out = run(
+        "variants",
+        r#"module variants;
+use std::bits::{signed, unsigned};
+pub enum One { No, Yes(unsigned<8>) }
+pub enum Two { A(integer), B { x: signed<9>, y: Logic } }
+entity E { o: integer out }
+impl E {
+    let one: One = One::No;
+    let two: Two = Two::A(4);
+    let some: Option<unsigned<8>> = Some(5);
+    let none: Option<unsigned<8>> = None;
+    let n: integer; n = match one { One::Yes(v) => integer(v) + 5, One::No => 1 };
+    let m: integer; m = match two { Two::A(v) => v, Two::B { x, y } => 0 };
+    let k: integer; k = match some { Option::Some(v) => integer(v), Option::None => 0 };
+    let l: integer; l = match none { Option::Some(v) => 0, Option::None => 7 };
+    o = n * 1000 + m * 100 + k * 10 + l;
+}
+#[test] entity T {}
+impl T { let o: integer; let e: E = { .o = o }; process { await 1ns; print!("got {}", o); } }
+"#,
+    );
+    assert!(out.contains("got 1457"), "{out}");
+}
+
+/// A generic type's literal and constructors take the declared arguments.
+#[test]
+fn a_generic_value_starts_with_what_it_is_given() {
+    let out = run(
+        "generic",
+        r#"module generic;
+use std::bits::unsigned;
+pub struct Pair<A> { pub a: A, pub n: integer }
+impl<A> Pair<A> {
+    pub static fn of(a: A) -> Pair<A> { return Pair { .a = a, .n = 2 }; }
+    pub static fn unset() -> Pair<A> { return Pair { .n = 3 }; }
+}
+entity E { o: integer out }
+impl E {
+    let literal: Pair<unsigned<8>> = Pair { .a = 200, .n = 1 };
+    let of: Pair<integer> = Pair::of(-5);
+    let applied: Pair<integer> = Pair<integer>::of(6);
+    let unset: Pair<unsigned<4>> = Pair::unset();
+    o = integer(literal.a) * 1000 + (of.a + applied.a) * 100 + applied.n * 10
+        + unset.n + integer(unset.a);
+}
+#[test] entity T {}
+impl T { let o: integer; let e: E = { .o = o }; process { await 1ns; print!("got {}", o); } }
+"#,
+    );
+    assert!(out.contains("got 200123"), "{out}");
+}

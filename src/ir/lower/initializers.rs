@@ -37,6 +37,50 @@ impl<'a> Lowering<'a> {
                 signal.init = vec![start];
             }
         }
+        for (&id, (element, field)) in &self.composite_elements {
+            let mut starts = Vec::new();
+            for position in 0..self.out.signals[id as usize].width / field {
+                self.part_starts(element, position * field, &mut starts);
+            }
+            let init = &mut self.out.signals[id as usize].init;
+            for (at, width, start) in starts {
+                let zero = (at..at + width).all(|bit| {
+                    init.get(bit as usize / 64)
+                        .is_none_or(|word| word >> (bit % 64) & 1 == 0)
+                });
+                if zero {
+                    place_bits(init, at, &[start], width);
+                }
+            }
+        }
+    }
+
+    /// The parts of an element stored from bit `at` on whose range leaves zero
+    /// out: the lowest bit, the width and the start of each.
+    fn part_starts(&self, element: &SourceLayout, at: u32, starts: &mut Vec<(u32, u32, u64)>) {
+        for leaf in self.element_leaves(element) {
+            let at = at + leaf.offset;
+            match &leaf.layout.kind {
+                LayoutKind::Scalar {
+                    width,
+                    value_range: Some(range),
+                    ..
+                } => starts.extend(
+                    crate::ir::range_start(*range, *width).map(|start| (at, *width, start)),
+                ),
+                LayoutKind::Packed {
+                    width,
+                    field,
+                    element: Some(inner),
+                    ..
+                } => {
+                    for position in 0..width / field {
+                        self.part_starts(inner, at + position * field, starts);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// A `read<T>("path")` initializer's requested type and literal path.

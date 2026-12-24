@@ -36,8 +36,8 @@ impl BlanketArrayOperator<'_> {
 pub enum Intrinsic {
     /// A one-argument `real` function.
     Real(crate::ir::RealFunction),
-    /// `pow(x, y)`.
-    Pow,
+    /// A two-argument one.
+    RealPair(crate::ir::RealPairFunction),
     /// `to_bits(x)`: a real's IEEE-754 bit pattern, as a `natural`.
     ToBits,
     /// `array_push(xs, v)`: one more element in a runtime array.
@@ -67,6 +67,9 @@ pub struct FunctionIndex<'a> {
     /// Associated functions and methods by resolved owner, then member
     /// name, so a lookup borrows both.
     associated: HashMap<AssociatedOwner, HashMap<String, &'a ast::FnDecl>>,
+    /// The static members several impls of one trait give one owner, by the
+    /// type of their first parameter (`TryFrom<integer>`, `TryFrom<signed>`).
+    static_overloads: HashMap<(AssociatedOwner, String), Vec<(ConversionHead, &'a ast::FnDecl)>>,
     /// Concrete operator implementations, keyed by source symbol and resolved
     /// owner type. Each candidate retains the impl's declared input type for
     /// overload selection; the function body remains ordinary Siox source and
@@ -130,6 +133,7 @@ impl<'a> FunctionIndex<'a> {
             enum_values: None,
             specialized_calls: None,
             associated: HashMap::new(),
+            static_overloads: HashMap::new(),
             operators: OperatorImpls::default(),
             blanket_array_operators: HashMap::new(),
             conversions: HashMap::new(),
@@ -201,22 +205,7 @@ impl<'a> FunctionIndex<'a> {
 
     /// Select the exact source/target conversion body.
     pub(crate) fn get_conversion(&self, target: &Ty, source: &Ty) -> Option<&'a ast::FnDecl> {
-        let target = match target {
-            Ty::Array {
-                elem,
-                len: 0,
-                family: None,
-                ..
-            } => {
-                let role = if matches!(elem.as_ref(), Ty::Char) {
-                    "String"
-                } else {
-                    "vec"
-                };
-                ConversionHead::Definition(self.resolved.lang(role)?)
-            }
-            _ => self.conversion_head(target)?,
-        };
+        let target = self.source_head(target)?;
         self.lookup_conversion(&target, source)
     }
 
@@ -236,6 +225,33 @@ impl<'a> FunctionIndex<'a> {
             .get(&source)
             .or_else(|| candidates.get(&ConversionHead::Any))
             .copied()
+    }
+
+    /// [`Self::conversion_head`], where a runtime array is the `String` or
+    /// `Vec` it is, not the fixed array of its elements.
+    fn source_head(&self, ty: &Ty) -> Option<ConversionHead> {
+        let Ty::Array {
+            elem,
+            len: 0,
+            family: None,
+            ..
+        } = ty
+        else {
+            return self.conversion_head(ty);
+        };
+        let role = match elem.as_ref() {
+            Ty::Char => "String",
+            _ => "vec",
+        };
+        Some(ConversionHead::Definition(self.resolved.lang(role)?))
+    }
+
+    /// The declaration of a kernel, nominal or packed type.
+    pub(crate) fn type_definition(&self, ty: &Ty) -> Option<DefId> {
+        match self.conversion_head(ty)? {
+            ConversionHead::Definition(id) => Some(id),
+            _ => None,
+        }
     }
 
     fn conversion_head(&self, ty: &Ty) -> Option<ConversionHead> {
@@ -279,11 +295,12 @@ impl<'a> FunctionIndex<'a> {
             return None;
         }
         match function.name.text.as_str() {
-            "pow" => Some(Intrinsic::Pow),
             "to_bits" => Some(Intrinsic::ToBits),
             "array_push" => Some(Intrinsic::ArrayPush),
             "array_resize" => Some(Intrinsic::ArrayResize),
-            name => crate::ir::RealFunction::from_name(name).map(Intrinsic::Real),
+            name => crate::ir::RealFunction::from_name(name)
+                .map(Intrinsic::Real)
+                .or_else(|| crate::ir::RealPairFunction::from_name(name).map(Intrinsic::RealPair)),
         }
     }
 
@@ -463,6 +480,47 @@ impl<'a> FunctionIndex<'a> {
             .entry(owner)
             .or_default()
             .insert(function.name.text.clone(), function);
+    }
+
+    /// Register a trait impl's static function among those of the same name
+    /// the trait's other impls give `owner`.
+    pub(crate) fn insert_static_overload(
+        &mut self,
+        owner: AssociatedOwner,
+        function: &'a ast::FnDecl,
+    ) {
+        let head = (function.params.first())
+            .filter(|parameter| !parameter.is_self)
+            .and_then(|parameter| parameter.ty.as_ref())
+            .and_then(|ty| ConversionHead::written(&self.declarations, ty));
+        if let Some(head) = head {
+            (self.static_overloads)
+                .entry((owner, function.name.text.clone()))
+                .or_default()
+                .push((head, function));
+        }
+    }
+
+    /// The member `name` of `owner` whose first parameter is of type
+    /// `argument`, where several impls of a trait declare one.
+    pub(crate) fn get_static_overload(
+        &self,
+        owner: ImplOwner,
+        name: &str,
+        argument: &Ty,
+    ) -> Option<&'a ast::FnDecl> {
+        let candidates = (self.static_overloads).get(&((Some(owner), None), name.to_string()))?;
+        if candidates.len() < 2 {
+            return None;
+        }
+        let taking = |wanted: &ConversionHead| {
+            (candidates.iter()).find_map(|(head, function)| (head == wanted).then_some(*function))
+        };
+        (self.source_head(argument).as_ref().and_then(taking))
+            .or_else(|| {
+                (*argument == Ty::Natural).then(|| taking(&self.conversion_head(&Ty::Integer)?))?
+            })
+            .or_else(|| taking(&ConversionHead::Any))
     }
 
     pub(crate) fn set_specialized_calls(&mut self, calls: &'a HashMap<crate::diag::Span, DefId>) {
@@ -902,8 +960,7 @@ impl<'a> FunctionIndex<'a> {
     /// Look up an associated declaration after the caller has resolved the
     /// receiver/owner type, as Process lowering does for ordinary method
     /// syntax, whose callee is a field expression rather than a path.
-    /// `None` (an owner no declaration names, such as a fixed array) has the
-    /// blanket impls' only.
+    /// `None` (an owner no declaration names) has the blanket impls' only.
     pub(crate) fn get_associated_of(
         &self,
         owner: Option<ImplOwner>,
@@ -1329,7 +1386,12 @@ impl<'a> FunctionIndex<'a> {
             )
             .then_some(id)
         };
+        // A kernel type's too, where an impl gives it the member
+        // (`integer::try_from(x)`).
+        let kernel =
+            (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Builtin)).then_some(id);
         nominal(id)
+            .or(kernel)
             .filter(|owner| {
                 self.associated_of(Some((*owner, None)), &function.text)
                     .is_some()

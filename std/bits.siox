@@ -2,6 +2,7 @@ module std::bits;
 
 use std::logic::Logic;
 use std::numeric::clog2;
+use core::num::{IntErrorKind, ParseIntError, TryFromIntError};
 
 // `unsigned` and `signed` are ordinary library types, not compiler-magic
 // names. Deriving from `Logic[]` supplies their array representation. The
@@ -389,6 +390,126 @@ impl From<unsigned> for signed {
     }
 }
 
+// --- conversions that can fail ------------------------------------------------
+
+// The bits of `x` as an `unsigned` of its own length.
+fn word_of(x: signed) -> unsigned {
+    let word: unsigned<x::length> = { x };
+    return word;
+}
+
+// `x` is below zero: its top bit is a `'1'`.
+fn negative(x: signed) -> Bool {
+    return word_of(x) >> (x::length - 1) != 0;
+}
+
+// The value of `x`, which must be one `integer` has: a negative one is minus
+// its complement less one, so neither step leaves the range.
+fn value_of(x: signed) -> integer {
+    if negative(x) { return -integer(not word_of(x)) - 1; }
+    return integer(word_of(x));
+}
+
+fn above() -> TryFromIntError { return TryFromIntError::new(IntErrorKind::PosOverflow); }
+fn below() -> TryFromIntError { return TryFromIntError::new(IntErrorKind::NegOverflow); }
+
+impl TryFrom<integer> for unsigned {
+    type Error = TryFromIntError;
+    static fn try_from(v: integer) -> Result<unsigned, TryFromIntError> {
+        if v < 0 { return Err(below()); }
+        if Self::length < 63 {
+            if (v >> Self::length) != 0 { return Err(above()); }
+        }
+        let word: unsigned<Self::length> = v;
+        return Ok(word);
+    }
+}
+
+impl TryFrom<integer> for signed {
+    type Error = TryFromIntError;
+    static fn try_from(v: integer) -> Result<signed, TryFromIntError> {
+        if Self::length < 64 {
+            let limit: integer = 1 << (Self::length - 1);
+            if v >= limit { return Err(above()); }
+            if v < -limit { return Err(below()); }
+        }
+        return Ok(signed<Self::length>(v));
+    }
+}
+
+impl TryFrom<unsigned> for unsigned {
+    type Error = TryFromIntError;
+    static fn try_from(v: unsigned) -> Result<unsigned, TryFromIntError> {
+        if v::length > Self::length {
+            if (v >> Self::length) != 0 { return Err(above()); }
+        }
+        return Ok(resize(v, Self::length));
+    }
+}
+
+impl TryFrom<unsigned> for signed {
+    type Error = TryFromIntError;
+    static fn try_from(v: unsigned) -> Result<signed, TryFromIntError> {
+        if v::length >= Self::length {
+            if (v >> (Self::length - 1)) != 0 { return Err(above()); }
+        }
+        return Ok(signed<Self::length>(v));
+    }
+}
+
+impl TryFrom<signed> for unsigned {
+    type Error = TryFromIntError;
+    static fn try_from(v: signed) -> Result<unsigned, TryFromIntError> {
+        if negative(v) { return Err(below()); }
+        if v::length > Self::length {
+            if (word_of(v) >> Self::length) != 0 { return Err(above()); }
+        }
+        return Ok(resize(word_of(v), Self::length));
+    }
+}
+
+impl TryFrom<signed> for signed {
+    type Error = TryFromIntError;
+    static fn try_from(v: signed) -> Result<signed, TryFromIntError> {
+        if v::length > Self::length {
+            // The bits above the sign are all its copies: none left once a
+            // negative value is complemented.
+            let word: unsigned<v::length> = word_of(v);
+            if negative(v) {
+                word = not word;
+                if (word >> (Self::length - 1)) != 0 { return Err(below()); }
+            } else if (word >> (Self::length - 1)) != 0 {
+                return Err(above());
+            }
+        }
+        return Ok(signed<Self::length>(v));
+    }
+}
+
+impl TryFrom<unsigned> for integer {
+    type Error = TryFromIntError;
+    static fn try_from(v: unsigned) -> Result<integer, TryFromIntError> {
+        if v::length > 63 {
+            if (v >> 63) != 0 { return Err(above()); }
+        }
+        return Ok(integer(v));
+    }
+}
+
+impl TryFrom<signed> for integer {
+    type Error = TryFromIntError;
+    static fn try_from(v: signed) -> Result<integer, TryFromIntError> {
+        if v::length > 64 {
+            if negative(v) {
+                if ((not word_of(v)) >> 63) != 0 { return Err(below()); }
+            } else if (word_of(v) >> 63) != 0 {
+                return Err(above());
+            }
+        }
+        return Ok(value_of(v));
+    }
+}
+
 // --- bit methods (Rust's integer methods) ------------------------------------
 
 // The left index is the MSB and the right the LSB, whichever way the range
@@ -616,6 +737,96 @@ impl unsigned {
         if self != 0 and (self * rhs) / self != rhs { return None; }
         return Some(self * rhs);
     }
+
+    // `self * rhs`, or the largest value when that overflows.
+    pub fn saturating_mul(rhs: unsigned) -> unsigned {
+        let product: (unsigned, Bool) = self.overflowing_mul(rhs);
+        let max: unsigned<self::length> = 0;
+        if product.1 { return not max; }
+        return product.0;
+    }
+
+    // `self + rhs` as `+` has it, and whether it overflowed.
+    pub fn overflowing_add(rhs: unsigned) -> (unsigned, Bool) {
+        let sum: unsigned<self::length> = self + rhs;
+        return (sum, sum < self);
+    }
+
+    // `self - rhs` as `-` has it, and whether it went below zero.
+    pub fn overflowing_sub(rhs: unsigned) -> (unsigned, Bool) {
+        let difference: unsigned<self::length> = self - rhs;
+        return (difference, self < rhs);
+    }
+
+    // `self * rhs` as `*` has it, and whether it overflowed: the product at
+    // twice the width has a `'1'` in its upper half.
+    pub fn overflowing_mul(rhs: unsigned) -> (unsigned, Bool) {
+        let wide: unsigned<2 * self::length> = resize(self, 2 * self::length);
+        wide = wide * resize(rhs, 2 * self::length);
+        let product: unsigned<self::length> = resize(wide, self::length);
+        return (product, (wide >> self::length) != 0);
+    }
+
+    // `self / rhs`, or `None` when `rhs` is zero.
+    pub fn checked_div(rhs: unsigned) -> Option<unsigned> {
+        if rhs == 0 { return None; }
+        return Some(self / rhs);
+    }
+
+    // `self % rhs`, or `None` when `rhs` is zero.
+    pub fn checked_rem(rhs: unsigned) -> Option<unsigned> {
+        if rhs == 0 { return None; }
+        return Some(self % rhs);
+    }
+
+    // `-self`, or `None` for any value but zero.
+    pub fn checked_neg() -> Option<unsigned> {
+        if self != 0 { return None; }
+        return Some(self);
+    }
+
+    // `self << n`, or `None` when `n` is not below the length.
+    pub fn checked_shl(n: integer) -> Option<unsigned> {
+        if n < 0 or n >= self::length { return None; }
+        return Some(self << n);
+    }
+
+    // `self >> n`, or `None` when `n` is not below the length.
+    pub fn checked_shr(n: integer) -> Option<unsigned> {
+        if n < 0 or n >= self::length { return None; }
+        return Some(self >> n);
+    }
+
+    // `self` to the power `exp`, or `None` when that overflows.
+    pub fn checked_pow(exp: integer) -> Option<unsigned> {
+        let result: unsigned<self::length> = 1;
+        let k: integer = 0;
+        while k < exp {
+            let next: (unsigned, Bool) = result.overflowing_mul(self);
+            if next.1 { return None; }
+            result = next.0;
+            k = k + 1;
+        }
+        return Some(result);
+    }
+
+    // The number `src` writes in `radix` (2 to 36), after an optional `+`.
+    pub static fn from_str_radix(src: String, radix: integer) -> Result<unsigned, ParseIntError> {
+        if radix < 2 or radix > 36 { error!("from_str_radix: radix must lie in the range 2..36"); }
+        if src::length == 0 { return Err(ParseIntError::new(IntErrorKind::Empty)); }
+        let at: integer = 0;
+        if src::length > 1 and src[0] == '+' { at = 1; }
+        // Room for one digit more than fits.
+        let word: unsigned<Self::length + 6> = 0;
+        while at < src::length {
+            let digit: integer = src[at].to_digit(radix).unwrap_or(-1);
+            if digit < 0 { return Err(ParseIntError::new(IntErrorKind::InvalidDigit)); }
+            word = word * radix + digit;
+            if (word >> Self::length) != 0 { return Err(ParseIntError::new(IntErrorKind::PosOverflow)); }
+            at = at + 1;
+        }
+        return Ok(resize(word, Self::length));
+    }
 }
 
 impl signed {
@@ -726,6 +937,120 @@ impl signed {
         if rhs < 0 and self > max + rhs { return max; }
         if rhs > 0 and self < min + rhs { return min; }
         return self - rhs;
+    }
+
+    // `self * rhs`, or the nearest bound when that overflows.
+    pub fn saturating_mul(rhs: signed) -> signed {
+        let product: (signed, Bool) = self.overflowing_mul(rhs);
+        if not product.1 { return product.0; }
+        let min: signed<self::length> = 1;
+        min = min << (self::length - 1);
+        if negative(self) != negative(rhs) { return min; }
+        return min - 1;
+    }
+
+    // `self + rhs` as `+` has it, and whether it overflowed: two operands of
+    // one sign have a sum of the other.
+    pub fn overflowing_add(rhs: signed) -> (signed, Bool) {
+        let sum: signed<self::length> = self + rhs;
+        return (sum, (self < 0) == (rhs < 0) and (sum < 0) != (self < 0));
+    }
+
+    // `self - rhs` as `-` has it, and whether it overflowed.
+    pub fn overflowing_sub(rhs: signed) -> (signed, Bool) {
+        let difference: signed<self::length> = self - rhs;
+        return (difference, (self < 0) != (rhs < 0) and (difference < 0) != (self < 0));
+    }
+
+    // `self * rhs` as `*` has it, and whether it overflowed: the product at
+    // twice the width is another number.
+    pub fn overflowing_mul(rhs: signed) -> (signed, Bool) {
+        let wide: signed<2 * self::length> = signed<2 * self::length>(self);
+        wide = wide * signed<2 * self::length>(rhs);
+        let product: signed<self::length> = signed<self::length>(wide);
+        return (product, signed<2 * self::length>(product) != wide);
+    }
+
+    // `self / rhs`, or `None` when `rhs` is zero or the quotient overflows
+    // (the smallest value by -1).
+    pub fn checked_div(rhs: signed) -> Option<signed> {
+        if rhs == 0 { return None; }
+        if rhs == -1 { return self.checked_neg(); }
+        return Some(self / rhs);
+    }
+
+    // `self % rhs`, or `None` when `rhs` is zero or the quotient overflows.
+    pub fn checked_rem(rhs: signed) -> Option<signed> {
+        if rhs == 0 { return None; }
+        let opposite: signed<self::length> = -self;
+        if rhs == -1 and self < 0 and opposite < 0 { return None; }
+        return Some(self % rhs);
+    }
+
+    // `-self`, or `None` for the smallest value, which has none.
+    pub fn checked_neg() -> Option<signed> {
+        let opposite: signed<self::length> = -self;
+        if self < 0 and opposite < 0 { return None; }
+        return Some(opposite);
+    }
+
+    // The magnitude, or `None` for the smallest value, which has none.
+    pub fn checked_abs() -> Option<signed> {
+        if self < 0 { return self.checked_neg(); }
+        return Some(self);
+    }
+
+    // `self << n`, or `None` when `n` is not below the length.
+    pub fn checked_shl(n: integer) -> Option<signed> {
+        if n < 0 or n >= self::length { return None; }
+        return Some(self << n);
+    }
+
+    // `self >> n`, or `None` when `n` is not below the length.
+    pub fn checked_shr(n: integer) -> Option<signed> {
+        if n < 0 or n >= self::length { return None; }
+        return Some(self >> n);
+    }
+
+    // `self` to the power `exp`, or `None` when that overflows.
+    pub fn checked_pow(exp: integer) -> Option<signed> {
+        let result: signed<self::length> = 1;
+        let k: integer = 0;
+        while k < exp {
+            let next: (signed, Bool) = result.overflowing_mul(self);
+            if next.1 { return None; }
+            result = next.0;
+            k = k + 1;
+        }
+        return Some(result);
+    }
+
+    // The number `src` writes in `radix` (2 to 36), after an optional sign.
+    pub static fn from_str_radix(src: String, radix: integer) -> Result<signed, ParseIntError> {
+        if radix < 2 or radix > 36 { error!("from_str_radix: radix must lie in the range 2..36"); }
+        if src::length == 0 { return Err(ParseIntError::new(IntErrorKind::Empty)); }
+        let at: integer = 0;
+        let minus: Bool = false;
+        if src::length > 1 {
+            minus = src[0] == '-';
+            if minus or src[0] == '+' { at = 1; }
+        }
+        // The magnitude, with room for one digit more than fits.
+        let word: unsigned<Self::length + 6> = 0;
+        let limit: unsigned<Self::length + 6> = 1;
+        limit = limit << (Self::length - 1);
+        while at < src::length {
+            let digit: integer = src[at].to_digit(radix).unwrap_or(-1);
+            if digit < 0 { return Err(ParseIntError::new(IntErrorKind::InvalidDigit)); }
+            word = word * radix + digit;
+            if minus and word > limit { return Err(ParseIntError::new(IntErrorKind::NegOverflow)); }
+            if not minus and word >= limit { return Err(ParseIntError::new(IntErrorKind::PosOverflow)); }
+            at = at + 1;
+        }
+        let zero: unsigned<Self::length + 6> = 0;
+        if minus { word = zero - word; }
+        let bits: signed<Self::length> = { resize(word, Self::length) };
+        return Ok(bits);
     }
 }
 
