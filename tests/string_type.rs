@@ -1,4 +1,4 @@
-//! `std::string::String`, growable text (`docs/proposals/alloc.md`, step 1):
+//! `std::string::String`, growable text:
 //! a `[Char; N]` assigns into it, never the reverse, and it has no hardware
 //! form.
 

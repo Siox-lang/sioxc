@@ -1,5 +1,5 @@
 //! `std::collections::BTreeMap<K, V>` and `Vec`'s `insert`, `remove` and
-//! `truncate` (`docs/proposals/alloc.md`), written in std. A map keeps its
+//! `truncate`, written in std. A map keeps its
 //! keys in order, replaces a repeated key's value, and hands out copies.
 
 use std::process::Command;

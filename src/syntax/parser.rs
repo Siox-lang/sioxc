@@ -808,8 +808,9 @@ impl<'a> Parser<'a> {
             }
             let t = self.bump();
             let abi = self.text_of(t.span).trim_matches('"').to_string();
-            // "intrinsic" is the compiler's own: `core::intrinsics`.
-            if abi != "C" && abi != "intrinsic" {
+            // "intrinsic" is the compiler's own (`core::intrinsics`), and
+            // "runtime" the simulator's (`std::sim`, `std::fs`).
+            if !matches!(abi.as_str(), "C" | "intrinsic" | "runtime") {
                 self.error_at(t.span, "only the \"C\" ABI is supported");
             }
             self.expect(TokenKind::LBrace, "to open an extern block");
@@ -1113,11 +1114,14 @@ impl<'a> Parser<'a> {
             }
             let value = if self.eat(TokenKind::Eq) {
                 let value = self.parse_expr(false);
-                if name.segments.len() == 1 && name.segments[0].text == "test" {
+                if name.segments.len() == 1 && is_test_directive(&name.segments[0].text) {
                     self.sink.emit(
                         Diagnostic::error("a directive takes no value")
                             .at(expr_span(&value))
-                            .help("write `#[test]`, or remove it"),
+                            .help(format!(
+                                "write `#[{}]`, or remove it",
+                                name.segments[0].text
+                            )),
                     );
                 }
                 Some(value)
@@ -1135,8 +1139,8 @@ impl<'a> Parser<'a> {
         attrs
     }
 
-    /// `#[...]` is for compiler directives only, and `#[test]` is the one
-    /// there is. Metadata in it is reported with the binding that replaces it;
+    /// `#[...]` is for compiler directives only: `#[test]` and the ones that
+    /// say how a test runs. Metadata in it is reported with the binding that replaces it;
     /// the attribute stays in the tree so later stages still see it.
     fn reject_metadata(
         &mut self,
@@ -1147,7 +1151,7 @@ impl<'a> Parser<'a> {
     ) {
         for attr in attrs {
             let name = attr.name.segments.last().map_or("", |s| s.text.as_str());
-            if name == "test" || is_inline_directive(attr) {
+            if is_test_directive(name) || is_inline_directive(attr) {
                 continue;
             }
             let path = attr
@@ -1932,6 +1936,7 @@ impl<'a> Parser<'a> {
                 trait_args: head_args.unwrap_or_default(),
                 target,
                 items,
+                associated: Vec::new(),
                 span: self.cover_span(start, self.prev_span()),
             };
         }
@@ -1983,6 +1988,7 @@ impl<'a> Parser<'a> {
             trait_args: Vec::new(),
             target,
             items,
+            associated: Vec::new(),
             span: self.cover_span(start, self.prev_span()),
         }
     }
@@ -4219,8 +4225,7 @@ impl<'a> Parser<'a> {
 
     /// Whether `callee` names one of the compiler's built-in macros.
     fn is_builtin_macro(callee: &Expr) -> bool {
-        matches!(callee, Expr::Path(p) if p.segments.len() == 1
-            && matches!(p.segments[0].text.as_str(), "assert" | "print" | "warn" | "write" | "format"))
+        is_builtin_macro(callee)
     }
 
     /// Read a macro call's delimited arguments, from the opening delimiter

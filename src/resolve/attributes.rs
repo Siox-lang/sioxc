@@ -124,6 +124,8 @@ fn declarations(modules: &[Module], resolved: &Resolved) -> HashMap<DefId, Decla
     let mut out = HashMap::new();
     for (name, targets) in [
         ("test", &["entity"][..]),
+        ("should_fail", &["entity"][..]),
+        ("ignore", &["entity"][..]),
         ("keep", &["let", "port"][..]),
         ("library", &["entity"][..]),
         ("name", &["entity"][..]),

@@ -19,4 +19,14 @@ extern "intrinsic" {
     // constructor converts a real by value (`unsigned<8>(3.7)` is 3); this
     // is how its raw bits are read (#568).
     pub fn to_bits(x: real) -> natural;
+
+    // The length of a runtime array `[T]`, which its own operations (`a[i]`,
+    // `a::length`, `a[l..r]`, `for`, assignment) leave alone. `std::vec::Vec`
+    // is the public face. Both change `array`, which is a place.
+    //
+    // Appends one element; growing doubles the space.
+    pub fn array_push<T>(array: [T], value: T);
+    // Keeps the first `length` elements. Added ones are zero bits, whatever
+    // `T`'s default is: write them.
+    pub fn array_resize<T>(array: [T], length: integer);
 }

@@ -1792,3 +1792,28 @@ gone from `docs/proposals`, as the owner asked; `git log -- docs/proposals` has
 them. Open points moved to `rtl-interface.md` ("Open questions") and the board.
 `alloc.md`, `rust-core-std.md` and `compiler-foundations.md` follow when their
 work lands. A comment says what the code does, not which proposal it came from.
+
+## 2026-12-24 - Bob (test environment): starting
+
+On `feat/finish-harness`: `now()`, `assert_eq!`/`assert_ne!`, `matches!`,
+`unreachable!`, `todo!`, `fs::write`/`append`, `std::env::arg`,
+`#[should_fail]`/`#[ignore]`, `write!` on a `String`. Touches
+`core/macros.siox`, `std/{sim,fs,env}.siox`, `runtime/`, the macro expander and
+the runtime-call part of the process lowerer. The process ABI becomes 25,
+shared with the runtime array work.
+
+## 2026-12-24 - Bob (test environment): items done, gate to come
+
+`extern "runtime"` declares a function of the simulation runtime in `std`
+(symbol `sx_runtime_<module>_<name>`); a failing argument of one stops the
+process before the call. `lower_tuples` also splits the comparison of
+`assert_eq!` and turns `write!` on a `String` into an assignment. The process
+ABI is 25. Fixed on the way: the text of an enum value evaluated every
+variant's text, and names a `match` arm binds and assigns shared one span.
+
+## 2026-12-24 - Bob (vec): `Vec` over store intrinsics, `next()` returning `Option`
+
+Touching `core/intrinsics.siox`, `core/ops.siox` (`Iterator`), `std/alloc/vec.siox`
+(`push`, `pop`, `truncate`, `clear`, `VecIter`), the collections' iterators, the
+runtime array of `runtime/process.c`, and its lowering (`lower_call`,
+`lower_iterator_for`, `ranges.rs`). Process ABI: 25.

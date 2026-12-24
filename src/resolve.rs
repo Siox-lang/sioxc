@@ -145,11 +145,36 @@ pub(crate) fn is_compiler_trait(resolved: &Resolved, id: DefId) -> bool {
 /// this check here gives type checking, elaboration, digital IR and test
 /// planning one rule.
 pub(crate) fn is_enabled_std_test_attribute(resolved: &Resolved, attr: &Attr) -> bool {
+    is_directive(resolved, attr, "test")
+}
+
+/// Whether an applied attribute is the built-in directive `name`.
+fn is_directive(resolved: &Resolved, attr: &Attr, name: &str) -> bool {
     attr.directive
         && attr.value.is_none()
         && resolved
             .resolved(attr.name.span)
-            .is_some_and(|id| resolved.lang_of(id) == Some("test"))
+            .is_some_and(|id| resolved.lang_of(id) == Some(name))
+}
+
+/// What the directives beside `#[test]` ask of the test runner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TestDirectives {
+    /// `#[should_fail]`: the test passes exactly when it fails.
+    pub should_fail: bool,
+    /// `#[ignore]`: the test is counted, and runs only when asked for.
+    pub ignore: bool,
+}
+
+impl TestDirectives {
+    /// The directives in an entity's attributes.
+    pub(crate) fn of(resolved: &Resolved, attrs: &[Attr]) -> Self {
+        let has = |name| attrs.iter().any(|attr| is_directive(resolved, attr, name));
+        Self {
+            should_fail: has("should_fail"),
+            ignore: has("ignore"),
+        }
+    }
 }
 
 mod identity;
@@ -1265,6 +1290,8 @@ impl<'a> Resolver<'a> {
         // std::attrs metadata attributes (spec 3.5).
         for name in [
             "test",
+            "should_fail",
+            "ignore",
             "keep",
             "library",
             "name",
@@ -1279,8 +1306,8 @@ impl<'a> Resolver<'a> {
             if matches!(name, "keep" | "library" | "name" | "precedence") {
                 self.seed_lang(&format!("metadata_{name}"), id);
             }
-            if name == "test" {
-                self.seed_lang("test", id);
+            if is_test_directive(name) {
+                self.seed_lang(name, id);
             }
         }
     }
@@ -1896,6 +1923,8 @@ impl<'a> Resolver<'a> {
                     continue;
                 };
                 let name = &trait_.name.text;
+                let role =
+                    (self.out.declared(trait_.name.span)).and_then(|id| self.out.lang_of(id));
                 if let Err(error) = declarations.arguments(&trait_.params, &im.trait_args) {
                     use declarations::ArgumentError;
                     let (message, span, parameter) = match error {
@@ -1949,14 +1978,21 @@ impl<'a> Resolver<'a> {
                     let method = &f.name.text;
                     let Some(declared) = trait_.items.iter().find(|d| d.name.text == *method)
                     else {
-                        self.sink.emit(
-                            Diagnostic::error(format!(
-                                "`{method}` is not a method of trait `{name}`"
-                            ))
-                            .with_code(codes::TYPE_MISMATCH)
-                            .at(f.name.span)
-                            .label(trait_.name.span, "trait declared here"),
-                        );
+                        let error = Diagnostic::error(format!(
+                            "`{method}` is not a method of trait `{name}`"
+                        ))
+                        .with_code(codes::TYPE_MISMATCH)
+                        .at(f.name.span)
+                        .label(trait_.name.span, "trait declared here");
+                        // Until 2026-12-24 an iterator had `done()` as well.
+                        let ends = method == "done" && role == Some("iterator");
+                        self.sink.emit(match ends {
+                            true => error.help(
+                                "an iterator ends when `next()` returns `None`: write \
+                                 `fn next() -> Option<..>` and leave `done()` out",
+                            ),
+                            false => error,
+                        });
                         continue;
                     };
                     let problem = if receiver(declared) != receiver(f) {
@@ -2974,14 +3010,14 @@ impl<'a> Resolver<'a> {
         let last = segs.last().map(|s| s.text.as_str()).unwrap_or("");
         // `#[test]` is a built-in directive, like rustc's: found by name,
         // never by an `attr` in scope.
-        if a.directive && last == "test" {
+        if a.directive && is_test_directive(last) {
             if segs.len() > 1 {
                 self.error(
                     codes::UNKNOWN_NAME,
                     a.name.span,
-                    "directives are built in and have no path; write `#[test]`".to_string(),
+                    format!("directives are built in and have no path; write `#[{last}]`"),
                 );
-            } else if let Some(&id) = self.out.builtin_attrs.get("test") {
+            } else if let Some(&id) = self.out.builtin_attrs.get(last) {
                 self.out.uses.insert(a.name.span, id);
             }
             return;
@@ -3335,7 +3371,10 @@ impl<'a> Resolver<'a> {
     fn resolve_attribute_use(&mut self, attr: &Ident) {
         if !SYS_ATTRS.contains(&attr.text.as_str()) && !PHASE2_ATTRS.contains(&attr.text.as_str()) {
             if let Some(id) = self.lookup_attr(&attr.text) {
-                if self.out.builtin_attribute("test") != Some(id) {
+                if !TEST_DIRECTIVES
+                    .iter()
+                    .any(|name| self.out.builtin_attribute(name) == Some(id))
+                {
                     self.record_qualified_use(attr.span, id);
                 }
             }

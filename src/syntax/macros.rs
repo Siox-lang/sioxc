@@ -256,6 +256,11 @@ impl Index {
                             imports.leaves.insert(binding, (full, *is_pub));
                         }
                     }
+                    Item::ExternBlock { fns, .. } => {
+                        let names = fns.iter().map(|function| function.name.text.clone());
+                        let items = index.items.entry(here.clone()).or_default();
+                        items.extend(names);
+                    }
                     other => {
                         if let Some(name) = item_name(other) {
                             index.items.entry(here.clone()).or_default().insert(name);
@@ -1151,9 +1156,7 @@ impl Expander<'_> {
                 ..
             } => {
                 if *bang {
-                    let builtin = matches!(callee.as_ref(), Expr::Path(p)
-                        if p.segments.len() == 1
-                            && matches!(p.segments[0].text.as_str(), "assert" | "print" | "warn" | "write" | "format"));
+                    let builtin = is_builtin_macro(callee);
                     match self.take_args(*span) {
                         // `builtin # …`: a bang call with no argument tokens.
                         // Only `core`'s macro bodies may write it, and it
@@ -1186,8 +1189,21 @@ impl Expander<'_> {
                     }
                 }
                 self.expr(callee, depth);
-                for arg in args {
+                for arg in args.iter_mut() {
                     self.expr(arg, depth);
+                }
+                // `builtin # concat("text: ", $message)`: one literal, where
+                // the message is written. Anything but a literal is left as
+                // it is, for the check of the macro it is given to.
+                let joined =
+                    *bang && matches!(callee.as_ref(), Expr::Path(p) if p.is_name("concat"));
+                if let (true, [Expr::StrLit { text: lead, .. }, message]) =
+                    (joined, args.as_mut_slice())
+                {
+                    if let Expr::StrLit { text, .. } = message {
+                        text.insert_str(0, lead);
+                    }
+                    *expression = message.clone();
                 }
             }
             Expr::Construct { args, spread, .. } => {

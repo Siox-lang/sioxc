@@ -1079,9 +1079,46 @@ impl<'a> Checker<'a> {
         {
             return false;
         }
-        self.implements_trait(ty, trait_id)
+        self.implements_trait(ty, trait_id) && self.meets_impl_bounds(ty, trait_id)
             || (!matches!(ty, Ty::Named(..)) && builtin)
             || self.is_string(ty) && self.resolved.lang_of(trait_id) == Some("eq")
+    }
+
+    /// Whether the arguments of the generic `ty` meet the bounds of an impl of
+    /// the trait for it: `impl<T: Eq> Eq for Vec<T>` is none for a `Vec<Raw>`
+    /// whose `Raw` has no `Eq`. True where no such impl is written.
+    fn meets_impl_bounds(&self, ty: &Ty, trait_id: DefId) -> bool {
+        let Ty::Named(owner, Some(_)) = ty else {
+            return true;
+        };
+        let equality = self.resolved.lang_of(trait_id) == Some("eq");
+        let mut implementations = (self.declarations.implementations_for(*owner))
+            .filter(|implementation| {
+                (implementation.trait_.as_ref())
+                    .and_then(|path| self.resolved.resolved(path.span))
+                    .is_some_and(|id| id == trait_id)
+            })
+            .peekable();
+        if implementations.peek().is_none() {
+            return true;
+        }
+        implementations.any(|implementation| {
+            let met = self.with_impl_scope(ty, implementation, || {
+                implementation.params.params.iter().all(|parameter| {
+                    let argument = (self.resolved.declared(parameter.name.span))
+                        .and_then(|id| self.type_bindings.borrow().get(&id).cloned());
+                    let bound = (parameter.bound.as_ref()).and_then(|it| self.trait_type_id(it));
+                    let (Some(argument), Some(bound)) = (argument, bound) else {
+                        return true;
+                    };
+                    argument.contains_error()
+                        || self.satisfies(&argument, bound)
+                        || equality && self.enum_operand_name(&argument).is_some()
+                })
+            });
+            // One whose arguments are not found is not known to be unmet.
+            met.unwrap_or(true)
+        })
     }
 }
 

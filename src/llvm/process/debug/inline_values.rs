@@ -3626,6 +3626,7 @@ mod demand_tests {
                 c_result: None,
                 pointer_arguments: Vec::new(),
                 aggregate_result: false,
+                runtime: false,
             },
             ProcessValueKind::CheckedIndex {
                 index: ProcessValueId(0),

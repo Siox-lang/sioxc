@@ -1,7 +1,7 @@
 # What siox can take from Rust's `core` and `std`
 
-Status: **survey** (2026-11-24). [`alloc.md`](alloc.md) covered Rust's `alloc`
-crate and is largely implemented; this covers the rest of `core` and `std`,
+Status: **survey** (2026-11-24). Rust's `alloc` crate
+is implemented (`std::alloc`); this covers the rest of `core` and `std`,
 module by module, against what siox has. Nothing here is decided: each item
 says what it would give siox, and the decisions are listed at the end.
 

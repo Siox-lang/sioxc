@@ -325,3 +325,62 @@ fn wraps(o: Option<Byte>, k: integer) -> integer { if k == 0 { return o.unwrap()
         "{output}"
     );
 }
+
+/// Whatever its elements are: a sum, or a struct, tuple or array that holds
+/// arrays itself, at any depth.
+#[test]
+fn what_a_runtime_array_holds_is_checked() {
+    const TYPES: &str = r#"
+struct Many<T> { pub v: Vec<T> }
+struct Deep<T> { pub n: integer, pub o: Option<Many<T>>, pub a: [Vec<T>; 2] }
+enum Cases<T> { None, One(T), Rest(integer, Vec<T>) }
+fn count(v: Vec<Option<Byte>>) -> integer { return v.len(); }
+fn changed(x: integer) -> Vec<Many<Byte>> { let v: Vec<Many<integer>> = [Many { .v = [x] }]; v.push(Many { .v = [1] }); return v; }
+fn same(v: Vec<Option<integer>>) -> Vec<Option<Byte>> { return v; }
+fn negative(v: Vec<Option<integer<-4..-1>>>) -> integer { return v[0].unwrap(); }
+"#;
+    let run = |name: &str, body: &str| {
+        let source = format!(
+            "{}{TYPES}#[test] entity T {{}}\nimpl T {{ process {{ let x: integer = 300; await 1ns; {body} }} }}\n",
+            DECLARATIONS.replace("use std::numeric::Byte;", "use std::numeric::Byte;\nuse std::collections::VecDeque;")
+        );
+        run_source(name, source)
+    };
+    for (name, body) in [
+        ("sum", "let a: Vec<Option<integer>> = [None, Some(x)]; let b: Vec<Option<Byte>> = a;"),
+        ("sum_assigned", "let a: Vec<Option<integer>> = [Some(x)]; let b: Vec<Option<Byte>>; b = a;"),
+        ("sum_passed", "let a: Vec<Option<integer>> = [Some(x)]; print!(\"{}\", count(a));"),
+        ("sum_returned", "let a: Vec<Option<integer>> = [Some(x)]; let b: Vec<Option<Byte>> = same(a);"),
+        ("sum_nested", "let a: Vec<Vec<Option<integer>>> = [[None], [Some(x)]]; let b: Vec<Vec<Option<Byte>>> = a;"),
+        ("sum_of_array", "let a: Vec<Option<Vec<integer>>> = [None, Some([1, x])]; let b: Vec<Option<Vec<Byte>>> = a;"),
+        ("cases", "let a: Vec<Cases<integer>> = [Cases::None, Cases::Rest(900, [1, x])]; let b: Vec<Cases<Byte>> = a;"),
+        ("holder", "let a: Vec<Many<integer>> = [Many { .v = [1, x] }]; let b: Vec<Many<Byte>> = a;"),
+        ("holder_returned", "let b: Vec<Many<Byte>> = changed(x);"),
+        ("holder_extended", "let a: Vec<Many<integer>> = [Many { .v = [x] }]; let b: Vec<Many<Byte>>; b.extend(a);"),
+        ("deep_sum", "let a: Deep<integer>; a.o = Some(Many { .v = [x] }); let v: Vec<Deep<integer>> = [a]; let b: Vec<Deep<Byte>> = v;"),
+        ("deep_array", "let a: Deep<integer>; a.a[1].push(x); let v: Vec<Deep<integer>> = [a]; let b: Vec<Deep<Byte>> = v;"),
+        ("tuple", "let a: Vec<(integer, integer)> = [(x, 1), (1, x)]; let b: Vec<(integer, Byte)> = a;"),
+        ("deque", "let a: VecDeque<Option<integer>>; a.push_back(Some(x)); let b: VecDeque<Option<Byte>> = a;"),
+    ] {
+        let out = run(name, body);
+        assert!(out.contains("value 300 is outside declared range 0..255"), "{name}: {out}");
+    }
+    let out = run(
+        "signs",
+        "let a: Vec<Option<integer>> = [Some(0)]; print!(\"{}\", negative(a));",
+    );
+    assert!(
+        out.contains("value 0 is outside declared range -4..-1"),
+        "{out}"
+    );
+    // What lies in its range, or in a part without one, passes.
+    let out = run(
+        "in_range",
+        "let a: Vec<Cases<integer>> = [Cases::None, Cases::Rest(x, [0, 255]), Cases::One(7)]; let b: Vec<Cases<Byte>> = a; \
+         let c: Deep<integer>; c.n = x; c.o = Some(Many { .v = [3] }); c.a[1].push(4); \
+         let v: Vec<Deep<integer>> = [c]; let d: Vec<Deep<Byte>> = v; \
+         let n: Vec<Option<integer>> = [Some(-4)]; \
+         print!(\"passed {} {} {} {} {}\", b.len(), d[0].n, d[0].a[1], d[0].o.unwrap().v, negative(n));",
+    );
+    assert!(out.contains("passed 3 300 [4] [3] -4"), "{out}");
+}

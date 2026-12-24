@@ -139,9 +139,11 @@ impl<'a> Checker<'a> {
                 let (Some(expected_type), Some(actual_type)) = (&expected.ty, &actual.ty) else {
                     continue;
                 };
+                let expected_type =
+                    crate::syntax::assoc::implemented(expected_type, implementation);
                 let Some(expected_type) = self
                     .declarations
-                    .instantiate_type(&arguments, expected_type)
+                    .instantiate_type(&arguments, &expected_type)
                 else {
                     continue;
                 };
@@ -167,8 +169,9 @@ impl<'a> Checker<'a> {
             }
             match (&required.ret, &function.ret) {
                 (Some(expected), Some(actual)) => {
+                    let written = crate::syntax::assoc::implemented(expected, implementation);
                     let Some(expected_type) =
-                        self.declarations.instantiate_type(&arguments, expected)
+                        self.declarations.instantiate_type(&arguments, &written)
                     else {
                         continue;
                     };
@@ -182,9 +185,9 @@ impl<'a> Checker<'a> {
                             Diagnostic::error(format!(
                                 "`{}` returns `{}` in `{}`, not `{}`",
                                 function.name.text,
-                                self.ty_display(&expected_type),
+                                self.signature_type(&expected_type, &written),
                                 contract.name.text,
-                                self.ty_display(&actual_type)
+                                self.signature_type(&actual_type, actual)
                             ))
                             .with_code(codes::TYPE_MISMATCH)
                             .at(type_span(actual))
@@ -214,6 +217,14 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
+        }
+    }
+
+    /// `ty` for a message: with its arguments as `written` when it has any.
+    fn signature_type(&self, ty: &Ty, written: &Type) -> String {
+        match ty {
+            Ty::Named(_, Some(_)) => crate::syntax::pretty::type_str(written),
+            _ => self.ty_display(ty),
         }
     }
 

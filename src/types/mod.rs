@@ -116,7 +116,7 @@ impl Ty {
     }
 
     /// An aggregate may retain known components after another component failed.
-    fn contains_error(&self) -> bool {
+    pub(crate) fn contains_error(&self) -> bool {
         match self {
             Self::Error => true,
             Self::Array { elem, .. } => elem.contains_error(),
@@ -469,6 +469,8 @@ pub use expand::{
     fold_metadata_constants, fold_type_attributes, fold_value_lengths, inline_loop_ranges,
     type_instance_slots,
 };
+pub(crate) use tuples::call_spans;
+use tuples::format_call;
 pub use tuples::{lower_tuples, tuple_struct_arity, tuple_struct_name};
 
 /// Type-check resolved modules.
@@ -702,6 +704,9 @@ struct Checker<'a> {
     /// `extern "C"` functions taking a struct or array by pointer, which only
     /// a testbench can call (hardware holds an aggregate as separate leaves).
     aggregate_extern_fns: HashSet<DefId>,
+    /// Functions of an `extern "runtime"` block (`std::sim`'s `now`): the
+    /// simulator answers them, so only a testbench calls them.
+    runtime_fns: HashSet<DefId>,
     /// The function whose body is being checked, if any.
     current_fn: std::cell::Cell<Option<DefId>>,
     /// Functions whose bodies call an operation only a testbench can run
@@ -710,8 +715,9 @@ struct Checker<'a> {
     /// The functions each function body calls.
     fn_callees: std::cell::RefCell<HashMap<DefId, Vec<DefId>>>,
     /// Calls from hardware to functions, checked once every body has been
-    /// seen against `testbench_only_fns`.
-    hardware_fn_calls: std::cell::RefCell<Vec<(DefId, Span, String)>>,
+    /// seen against `testbench_only_fns`, and whether each is in a signal
+    /// initializer, which elaboration runs.
+    hardware_fn_calls: std::cell::RefCell<Vec<(DefId, Span, String, bool)>>,
     /// Literal suffix -> original implementations, including input and target.
     /// Interpret after family discovery; more than one is ambiguous at use.
     suffix_types: HashMap<String, Vec<&'a ImplDecl>>,

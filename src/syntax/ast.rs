@@ -196,6 +196,11 @@ impl Path {
         }
     }
 
+    /// Whether this is the single name `name`.
+    pub(crate) fn is_name(&self, name: &str) -> bool {
+        matches!(self.segments.as_slice(), [only] if only.text == name)
+    }
+
     /// A parser-created Boolean literal, not an equal-spelled user declaration.
     pub(crate) fn is_boolean_literal(&self) -> bool {
         matches!(self.segments.as_slice(), [owner, _] if owner.text == BOOLEAN_LITERAL)
@@ -227,7 +232,8 @@ pub enum Item {
     /// callable from siox: `real` maps to `double`, integer-shaped types to
     /// 64-bit words. Native binaries resolve the named symbols while linking.
     ExternBlock {
-        /// The ABI string after `extern`; only `"C"` is accepted in Phase 1.
+        /// The ABI string after `extern`: `"C"`, or `"intrinsic"` in `core`
+        /// and `"runtime"` in `std`.
         abi: String,
         /// Bodiless signatures declared in the block.
         fns: Vec<FnDecl>,
@@ -583,6 +589,9 @@ pub struct ImplDecl {
     pub target: Type,
     /// The block's members, in source order.
     pub items: Vec<ImplItem>,
+    /// The associated types the impl names (`type Item = T;`), which
+    /// `syntax::assoc` takes out of `items`.
+    pub associated: Vec<(Ident, Type)>,
     /// `impl` keyword through the closing brace.
     pub span: Span,
 }
@@ -1694,4 +1703,45 @@ pub fn is_reserved_operator(sym: &str) -> bool {
 /// Whether `sym` is one of the six comparison operators.
 pub fn is_comparison_operator(sym: &str) -> bool {
     matches!(sym, "<" | ">" | "==" | "!=" | "<=" | ">=")
+}
+
+/// The compiler primitives `core`'s built-in macros are written over
+/// (`builtin # assert(..)`), which report where the outermost macro is called.
+pub const BUILTIN_MACROS: [&str; 7] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "format",
+    "print",
+    "warn",
+    "write",
+];
+
+/// Whether `callee` names one of the [`BUILTIN_MACROS`].
+pub fn is_builtin_macro(callee: &Expr) -> bool {
+    matches!(callee, Expr::Path(p) if p.segments.len() == 1
+        && BUILTIN_MACROS.contains(&p.segments[0].text.as_str()))
+}
+
+/// What the statement `write!(place, "..", args);` appends to: the output of a
+/// `Display::fmt`, or a `String`, which it assigns.
+pub fn write_target(statement: &Expr) -> Option<&Expr> {
+    match statement {
+        Expr::Call {
+            callee,
+            args,
+            bang: true,
+            ..
+        } if matches!(callee.as_ref(), Expr::Path(p) if p.is_name("write")) => args.first(),
+        _ => None,
+    }
+}
+
+/// The directives of a test entity: `#[test]` makes it one, `#[should_fail]`
+/// has it pass by failing and `#[ignore]` leaves it out of an ordinary run.
+pub const TEST_DIRECTIVES: [&str; 3] = ["test", "should_fail", "ignore"];
+
+/// Whether `name` is one of the [`TEST_DIRECTIVES`].
+pub fn is_test_directive(name: &str) -> bool {
+    TEST_DIRECTIVES.contains(&name)
 }

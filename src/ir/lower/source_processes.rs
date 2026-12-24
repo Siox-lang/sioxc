@@ -27,6 +27,7 @@ use crate::types::Typed;
 mod bodies;
 mod cfg_calls;
 mod constants;
+mod elements;
 mod ranges;
 mod wiring;
 
@@ -172,6 +173,9 @@ struct LoweringContext<'a> {
     /// The value of each call a split tuple comparison reads more than once,
     /// in the statement being lowered: one evaluation (#917).
     shared_calls: std::collections::HashMap<crate::diag::Span, ProcessValueId>,
+    /// The operands an `assert_eq!` took into locals, by span: its comparison
+    /// and its message read those (`lower_equality_assertion`).
+    captured: std::collections::HashMap<crate::diag::Span, ProcessValueId>,
     /// A value carrying the format a family `From` impl is building, which
     /// its body reads as `Self'high` (`lower_process_family_from`).
     self_formats: Vec<ProcessValueId>,
@@ -727,6 +731,28 @@ fn packed_element_type(
         _ => None,
     }
     .map(crate::types::Ty::named)
+}
+
+/// The type of `base`'s `field` when `base` is of a generic struct whose
+/// arguments are known.
+fn applied_field_type(
+    base: ProcessValueId,
+    field: &str,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    let crate::types::Ty::Named(owner, Some(arguments)) = process_value_type(base, context)? else {
+        return None;
+    };
+    let declaration = context.functions.declarations().structure(owner)?;
+    let field = (declaration.fields.iter()).find(|declared| declared.name.text == field)?;
+    let source = DeclaredTypes {
+        resolved: context.resolved,
+        functions: context.functions,
+        typed: context.typed,
+        parameters: context.parameters,
+        arguments: &arguments,
+    };
+    declared_source_type(&field.ty, &source).filter(|ty| !ty.contains_error())
 }
 
 /// Recover the checked value shape from the declaration-owned layout. This is
@@ -1435,6 +1461,7 @@ impl<'a> Procedures<'a> {
             qualified_arguments: Vec::new(),
             family_locals: std::collections::HashMap::new(),
             shared_calls: std::collections::HashMap::new(),
+            captured: std::collections::HashMap::new(),
             self_formats: Vec::new(),
             widening: std::collections::HashSet::new(),
             inline_self_values: Vec::new(),
@@ -1895,6 +1922,7 @@ impl<'a> Procedures<'a> {
                 root: test.root,
                 qualified_name: test.qualified_name.clone(),
                 span: test.span,
+                directives: test.directives,
                 processes: test_processes,
             });
         }
@@ -3970,6 +3998,18 @@ fn lower_statement_inner(
                 if let (Some(target), Some(value)) = (target, value) {
                     let ty = context.inline_return_types.last().cloned().flatten();
                     let value = value_ref_with_type(value, process, context, ty.as_ref());
+                    // `return [x]` of a `Vec<T>` makes one, as a `let` does.
+                    let literal = matches!(
+                        context.process_ir.values[value.0 as usize].kind,
+                        ProcessValueKind::Array(_)
+                    );
+                    let handle = context.process_ir.values[target.0 as usize].bit_width == Some(64);
+                    let value = if literal && handle && runtime_array_element(ty.as_ref()).is_some()
+                    {
+                        runtime_array_copy(value, ty.as_ref(), context)
+                    } else {
+                        value
+                    };
                     // `return P { .. }` of `-> P<integer>`: the literal (or
                     // an inlined constructor's) names the generic struct
                     // without its arguments and has no width; it takes the
@@ -3977,6 +4017,7 @@ fn lower_statement_inner(
                     give_construct_result_layout(target, value, context);
                     // `-> Logic[]`: the result has the shape the body returns.
                     adopt_returned_layout(target, value, process, context);
+                    let value = ranges::written(target, value, process, context);
                     process.blocks[block.0 as usize].instructions.push(
                         ProcessInstruction::Assign {
                             semantics: ProcessAssignment::ImmediateLocal,
@@ -4632,6 +4673,203 @@ fn ufcs_method(
     ))
 }
 
+/// The runtime-array intrinsic a call is, with the array and the other argument.
+/// A method of one statement, an intrinsic called with its own parameters
+/// (`fn push(value: T) { array_push(self, value); }`), is that intrinsic: the
+/// call takes no locals of its own, and fails at the caller's line.
+fn array_intrinsic<'e>(
+    callee: &'e ast::Expr,
+    arguments: &'e [ast::Expr],
+    context: &LoweringContext<'e>,
+) -> Option<(crate::ir::Intrinsic, &'e ast::Expr, &'e ast::Expr)> {
+    use crate::ir::Intrinsic;
+    let selected = |callee: &ast::Expr| {
+        let ast::Expr::Path(_) = callee else {
+            return None;
+        };
+        (context.functions.intrinsic(context.functions.get(callee)?))
+            .filter(|it| matches!(it, Intrinsic::ArrayPush | Intrinsic::ArrayResize))
+    };
+    let ast::Expr::Field { base, field, .. } = callee else {
+        let [array, value] = arguments else {
+            return None;
+        };
+        return Some((selected(callee)?, array, value));
+    };
+    let vec = (context.resolved.lang("vec")).map(|id| context.functions.impl_owner_of(id))?;
+    let method = context
+        .functions
+        .get_associated_of(Some(vec), &field.text)?;
+    let [Stmt::Expr(ast::Expr::Call { callee, args, .. })] = method.body.as_ref()?.stmts.as_slice()
+    else {
+        return None;
+    };
+    let intrinsic = selected(callee)?;
+    let formals = method.params.iter().filter(|parameter| !parameter.is_self);
+    let formals: Vec<_> = formals.map(|it| it.name.as_ref()).collect();
+    let passed = |argument: &'e ast::Expr| match argument {
+        ast::Expr::Path(path) => {
+            let [name] = path.segments.as_slice() else {
+                return None;
+            };
+            if name.text == "self" {
+                return Some(base.as_ref());
+            }
+            let at = (formals.iter()).position(|it| it.is_some_and(|it| it.text == name.text))?;
+            arguments.get(at)
+        }
+        ast::Expr::Int { .. } => Some(argument),
+        _ => None,
+    };
+    let [array, value] = args.as_slice() else {
+        return None;
+    };
+    (formals.len() == arguments.len()).then_some((intrinsic, passed(array)?, passed(value)?))
+}
+
+/// `array_push(xs, v)` and `array_resize(xs, n)`, or a method that is one of
+/// them (`v.push(x)`): the store is changed in place, and its handle, a new one
+/// when the array was empty, kept. `None` for any other call.
+fn lower_array_call(
+    callee: &ast::Expr,
+    arguments: &[ast::Expr],
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) -> Option<ProcessBlockId> {
+    let (intrinsic, base, operand) = array_intrinsic(callee, arguments, context)?;
+    let mut ty = context.typed.expr_type(ast::expr_span(base)).cloned();
+    // In a generic body (`self.items.push(x)` of `impl<T> Q<T>`) the element
+    // type is a parameter the checker left open: the store's layout at this
+    // call has it.
+    let text = |ty: Option<&crate::types::Ty>, context: &LoweringContext<'_>| {
+        ty.is_some_and(|ty| is_runtime_string_ty(ty, context))
+    };
+    let closed = |ty: &crate::types::Ty, context: &LoweringContext<'_>| {
+        text(Some(ty), context)
+            || runtime_array_element(Some(ty)).is_some_and(|it| is_concrete_type(it, context))
+    };
+    if !(ty.as_ref()).is_some_and(|ty| closed(ty, context)) {
+        let first = context.process_ir.values.len();
+        let handle = value_ref(base, process, context);
+        let known = process_value_type(handle, context).filter(|ty| closed(ty, context));
+        let laid_out = known.or_else(|| {
+            let layout = store_layout(handle, process, context.process_ir)?;
+            process_type_from_layout(layout, context.functions)
+        });
+        truncate_process_values(context, first);
+        ty = laid_out.or(ty);
+    }
+    // A `String` has its own `push`; `pop` and the like are `Vec`'s.
+    let element = match runtime_array_element(ty.as_ref()) {
+        Some(element) => element.clone(),
+        None if text(ty.as_ref(), context) && intrinsic == crate::ir::Intrinsic::ArrayResize => {
+            crate::types::Ty::Char
+        }
+        None => return None,
+    };
+    let from = value_ref(base, process, context);
+    let handle = elements::own_result(from, from, process, block, context);
+    let (operation, changed) = match intrinsic {
+        crate::ir::Intrinsic::ArrayPush => {
+            let literal = literal_type(operand, Some(&element));
+            let pushed = value_ref_with_type(
+                operand,
+                process,
+                context,
+                literal.as_ref().or(Some(&element)),
+            );
+            let pushed = if literal.is_some() {
+                cfg_calls::frame_copy(pushed, process, context, block)
+            } else {
+                pushed
+            };
+            let pushed = runtime_array_copy(pushed, Some(&element), context);
+            let pushed = elements::own(pushed, process, block, context);
+            let pushed = ranges::stored(handle, pushed, process, context);
+            (ProcessHostValueOp::ArrayPush, vec![handle, pushed])
+        }
+        _ => {
+            let length =
+                value_ref_with_type(operand, process, context, Some(&crate::types::Ty::Integer));
+            let layout = process_layout_for_type(&element, span, context)?;
+            let width = (layout.packed_width()).or_else(|| runtime_handle_width(Some(&layout)))?;
+            let words = push_value(
+                span,
+                Some(crate::types::Ty::Integer),
+                Some(64),
+                ProcessValueKind::Number(ProcessNumber::Integer(vec![u64::from(
+                    width.div_ceil(64).max(1),
+                )])),
+                context,
+            );
+            (ProcessHostValueOp::ArrayResize, vec![handle, length, words])
+        }
+    };
+    let changed = push_value(
+        span,
+        ty,
+        Some(64),
+        ProcessValueKind::HostCall {
+            operation,
+            arguments: changed,
+        },
+        context,
+    );
+    // `rows[i].push(v)`: the inner array's handle goes back into
+    // the outer one (it is new when the inner array was empty). So does a
+    // struct with the array in it (`rows[i].items.push(v)`).
+    if let Some((element, rest)) = runtime_element_place(handle, context) {
+        let element_node = context.process_ir.values[element.0 as usize].kind.clone();
+        let ProcessValueKind::HostCall { arguments, .. } = element_node else {
+            unreachable!()
+        };
+        let stored = match rest {
+            None => changed,
+            Some(rest) => {
+                let copy = cfg_calls::frame_copy(element, process, context, block);
+                let target = rebase_place(rest, element, copy, context);
+                context.process_ir.value_layouts[target.0 as usize] =
+                    context.process_ir.value_layouts[rest.0 as usize].clone();
+                process.blocks[block.0 as usize]
+                    .instructions
+                    .push(ProcessInstruction::Assign {
+                        semantics: ProcessAssignment::ImmediateLocal,
+                        driver_context: None,
+                        target,
+                        value: changed,
+                        span,
+                    });
+                copy
+            }
+        };
+        let store = push_value(
+            span,
+            Some(crate::types::Ty::Integer),
+            Some(64),
+            ProcessValueKind::HostCall {
+                operation: ProcessHostValueOp::ArrayStore,
+                arguments: vec![arguments[0], arguments[1], stored],
+            },
+            context,
+        );
+        cfg_calls::frame_copy(store, process, context, block);
+        return Some(block);
+    }
+    let semantics = process_place_assignment(handle, context.process_ir)?;
+    process.blocks[block.0 as usize]
+        .instructions
+        .push(ProcessInstruction::Assign {
+            semantics,
+            driver_context: None,
+            target: handle,
+            value: changed,
+            span,
+        });
+    Some(block)
+}
+
 fn lower_call(
     callee: &ast::Expr,
     arguments: &[ast::Expr],
@@ -4643,96 +4881,20 @@ fn lower_call(
     if let Some((callee, arguments)) = ufcs_method(callee, arguments, process, context) {
         return lower_call(&callee, &arguments, span, context, process, block);
     }
-    // `xs.push(v)` on a runtime array: append, then keep the handle (a new
-    // one when the array was empty).
-    if let (ast::Expr::Field { base, field, .. }, [pushed]) = (callee, arguments) {
-        let mut ty = context
-            .typed
-            .expr_type(ast::expr_span(base))
-            .cloned()
-            .filter(|_| field.text == "push");
-        // In a generic body (`self.items.push(x)` of `impl<T> Q<T>`) the
-        // element type is a parameter the checker left open: the store's
-        // layout at this call has it.
-        if field.text == "push"
-            && runtime_array_element(ty.as_ref())
-                .is_none_or(|element| matches!(element, crate::types::Ty::Error))
-        {
-            let first = context.process_ir.values.len();
-            let handle = value_ref(base, process, context);
-            let laid_out = store_layout(handle, process, context.process_ir)
-                .and_then(|layout| process_type_from_layout(layout, context.functions));
-            truncate_process_values(context, first);
-            if let Some(laid_out) = laid_out.filter(|ty| runtime_array_element(Some(ty)).is_some())
-            {
-                ty = Some(laid_out);
-            }
-        }
-        if let Some(element) = runtime_array_element(ty.as_ref()).cloned() {
-            let handle = value_ref(base, process, context);
-            let literal = literal_type(pushed, Some(&element));
-            let pushed = value_ref_with_type(
-                pushed,
-                process,
-                context,
-                literal.as_ref().or(Some(&element)),
-            );
-            let pushed = if literal.is_some() {
-                cfg_calls::frame_copy(pushed, process, context, block)
-            } else {
-                pushed
-            };
-            let pushed = runtime_array_copy(pushed, Some(&element), context);
-            let pushed = ranges::stored(handle, pushed, process, context);
-            let appended = push_value(
-                span,
-                ty,
-                Some(64),
-                ProcessValueKind::HostCall {
-                    operation: ProcessHostValueOp::ArrayPush,
-                    arguments: vec![handle, pushed],
-                },
-                context,
-            );
-            // `rows[i].push(v)`: the inner array's handle goes back into
-            // the outer one (it is new when the inner array was empty).
-            if let ProcessValueKind::HostCall {
-                operation: ProcessHostValueOp::StringIndex,
-                arguments,
-            } = &context.process_ir.values[handle.0 as usize].kind
-            {
-                let (outer, index) = (arguments[0], arguments[1]);
-                let store = push_value(
-                    span,
-                    Some(crate::types::Ty::Integer),
-                    Some(64),
-                    ProcessValueKind::HostCall {
-                        operation: ProcessHostValueOp::ArrayStore,
-                        arguments: vec![outer, index, appended],
-                    },
-                    context,
-                );
-                cfg_calls::frame_copy(store, process, context, block);
-                return Some(block);
-            }
-            let semantics = process_place_assignment(handle, context.process_ir)?;
-            process.blocks[block.0 as usize]
-                .instructions
-                .push(ProcessInstruction::Assign {
-                    semantics,
-                    driver_context: None,
-                    target: handle,
-                    value: appended,
-                    span,
-                });
-            return Some(block);
-        }
+    if let Some(done) = lower_array_call(callee, arguments, span, context, process, block) {
+        return Some(done);
     }
     let name = callee_name(callee);
     // The compiler's own operation, not a function or method of its name.
     let primitive = ["await", "stop", "finish", "assert", "warn", "print", "seed"]
         .into_iter()
         .find(|primitive| builtin_callee_is(callee, primitive, context));
+    if ["assert_eq", "assert_ne"]
+        .into_iter()
+        .any(|primitive| builtin_callee_is(callee, primitive, context))
+    {
+        return lower_equality_assertion(arguments, span, context, process, block);
+    }
     let lowered_arguments = arguments
         .iter()
         .map(|argument| value_ref(argument, process, context))
@@ -4876,6 +5038,7 @@ fn lower_call(
                     span,
                 };
                 let value = value_ref(&call, process, context);
+                let value = runtime_call_arguments(value, process, context, block);
                 cfg_calls::frame_copy(value, process, context, block);
                 return Some(block);
             }
@@ -4895,20 +5058,7 @@ fn lower_call(
             let lowered_arguments = lowered_arguments
                 .into_iter()
                 .map(|value| {
-                    let node = &context.process_ir.values[value.0 as usize];
-                    let pending = matches!(node.kind, ProcessValueKind::Call { .. });
-                    let call = pending || matches!(node.kind, ProcessValueKind::InlineCall { .. });
-                    if pending && context.process_ir.value_layouts[value.0 as usize].is_none() {
-                        let applied = node
-                            .ty
-                            .clone()
-                            .and_then(|ty| struct_layout_with_arguments(&ty, node.span, context));
-                        if let Some(applied) = applied {
-                            context.process_ir.values[value.0 as usize].bit_width =
-                                applied.packed_width();
-                            context.process_ir.value_layouts[value.0 as usize] = Some(applied);
-                        }
-                    }
+                    let call = lay_out_call(value, context);
                     let sum = process_value_source_layout(value, context.process_ir)
                         .is_some_and(SourceLayout::is_overlay);
                     if call && sum {
@@ -4931,6 +5081,242 @@ fn lower_call(
             Some(block)
         }
     }
+}
+
+/// Whether `value` is a call. One left for the CFG (`v.pop()`, which writes
+/// `v`) is laid out from its checked type, which keeps the arguments
+/// (`Option<integer>`).
+fn lay_out_call(value: ProcessValueId, context: &mut LoweringContext<'_>) -> bool {
+    let node = &context.process_ir.values[value.0 as usize];
+    let pending = matches!(node.kind, ProcessValueKind::Call { .. });
+    let call = pending || matches!(node.kind, ProcessValueKind::InlineCall { .. });
+    if pending && context.process_ir.value_layouts[value.0 as usize].is_none() {
+        let applied = node
+            .ty
+            .clone()
+            .and_then(|ty| struct_layout_with_arguments(&ty, node.span, context));
+        if let Some(applied) = applied {
+            context.process_ir.values[value.0 as usize].bit_width = applied.packed_width();
+            context.process_ir.value_layouts[value.0 as usize] = Some(applied);
+        }
+    }
+    call
+}
+
+/// `assert_eq!(l, r, "..", args)`: the arguments are `l`, `r`, their
+/// comparison and the message (`lower_tuples` splits the comparison written).
+///
+/// Each operand that computes something is taken into a local first, so it is
+/// evaluated once and one that fails stops the process there. The arguments of
+/// the message are computed only when the comparison fails.
+fn lower_equality_assertion(
+    arguments: &[ast::Expr],
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) -> Option<ProcessBlockId> {
+    let [left, right, comparison, message @ ..] = arguments else {
+        return None;
+    };
+    let types = [left, right].map(|operand| operand_type(operand, process, context));
+    let enclosing = context.captured.clone();
+    // A call on the right may write what a place on the left reads.
+    let settled = [
+        is_plain_operand(left) && crate::types::call_spans(right).is_empty(),
+        is_plain_operand(right),
+    ];
+    let others = types.iter().rev();
+    for (((operand, own), other), settled) in [left, right]
+        .into_iter()
+        .zip(&types)
+        .zip(others)
+        .zip(settled)
+    {
+        if !settled {
+            // `{ .x = 1 }` has no type but what it is compared with.
+            let ty = own.as_ref().or(other.as_ref());
+            let mut value = value_ref_with_type_inner(operand, process, context, ty);
+            // `u + 1` wraps to its vector, as a `let` of it does.
+            if matches!(
+                ty,
+                Some(crate::types::Ty::Array {
+                    family: Some(_),
+                    ..
+                })
+            ) {
+                value = narrow_to_type(value, ty, context);
+            }
+            lay_out_call(value, context);
+            let value = capture_into_local(value, context, process, block);
+            context.captured.insert(ast::expr_span(operand), value);
+        }
+    }
+    let condition = value_ref(comparison, process, context);
+    let mut operands = Vec::new();
+    for ((operand, own), other) in [left, right]
+        .into_iter()
+        .zip(&types)
+        .zip(types.iter().rev())
+    {
+        // `3` beside an `unsigned<8>`, `'1'` beside a `Bit`: a literal has the
+        // type of what it is compared with.
+        let adopts = is_literal_operand(operand) && !matches!(operand, ast::Expr::SuffixLit { .. });
+        let ty = if adopts {
+            other.as_ref().or(own.as_ref())
+        } else {
+            own.as_ref()
+        };
+        let mut value = value_ref_with_type(operand, process, context, ty);
+        // Text beside a vector (`"10X0"`) is the vector's symbols once stored,
+        // and `5ns` a `time`.
+        let vector = matches!(ty, Some(crate::types::Ty::Array { elem, .. })
+            if !matches!(elem.as_ref(), crate::types::Ty::Char));
+        if vector && matches!(operand, ast::Expr::StrLit { .. })
+            || matches!(operand, ast::Expr::SuffixLit { .. })
+        {
+            value = capture_into_local(value, context, process, block);
+        }
+        operands.push((operand, Some(operand).filter(|_| !adopts), value));
+    }
+    context.captured = enclosing;
+
+    // The message fails the test in a block of its own when it computes
+    // something.
+    let computes = message
+        .iter()
+        .skip(1)
+        .any(|argument| !is_plain_operand(argument));
+    let mut report = block;
+    let mut checked = condition;
+    let mut resume = block;
+    if computes {
+        report = process.push_block();
+        resume = process.push_block();
+        process.blocks[block.0 as usize].terminator = ProcessTerminator::Branch {
+            condition,
+            then_block: resume,
+            else_block: report,
+        };
+        process.blocks[report.0 as usize].terminator = ProcessTerminator::Goto(resume);
+        checked = push_value(
+            span,
+            bool_type(context.resolved),
+            Some(1),
+            ProcessValueKind::Number(ProcessNumber::Integer(vec![0])),
+            context,
+        );
+    }
+    let mut lowered = vec![ProcessValueId(u32::MAX); message.len().min(1)];
+    for argument in message.iter().skip(1) {
+        let mut value = value_ref(argument, process, context);
+        if !is_plain_operand(argument) {
+            lay_out_call(value, context);
+            value = capture_into_local(value, context, process, report);
+        }
+        lowered.push(value);
+    }
+    let mut format = Vec::new();
+    if message.is_empty() {
+        format.push(ProcessFormatPart::Text("assertion failed: ".into()));
+    } else {
+        let operation = ProcessRuntimeOp::Print;
+        let Some(text) = lower_process_format(&operation, message, &lowered, process, context)
+        else {
+            reject_unprintable(&message[0], "an argument of this message", context);
+            return Some(resume);
+        };
+        format.extend(text);
+        format.push(ProcessFormatPart::Text(" (".into()));
+    }
+    let debug = crate::syntax::format::FormatSpec {
+        kind: crate::syntax::format::FormatKind::Debug,
+        ..Default::default()
+    };
+    for ((written, operand, value), name) in operands.into_iter().zip(["left: ", ", right: "]) {
+        format.push(ProcessFormatPart::Text(name.into()));
+        if lower_format_value(operand, value, &debug, &mut format, process, context).is_none() {
+            reject_unprintable(written, "this operand", context);
+            return Some(resume);
+        }
+    }
+    if !message.is_empty() {
+        format.push(ProcessFormatPart::Text(")".into()));
+    }
+    process.blocks[report.0 as usize]
+        .instructions
+        .push(ProcessInstruction::Runtime {
+            operation: ProcessRuntimeOp::Assert,
+            arguments: vec![checked],
+            format: Some(format),
+            span,
+        });
+    Some(resume)
+}
+
+/// `assert_eq!` was given a value nothing can print.
+fn reject_unprintable(written: &ast::Expr, what: &str, context: &LoweringContext<'_>) {
+    context.rejected.borrow_mut().push(
+        crate::diag::Diagnostic::error(format!("{what} has no form to print"))
+            .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
+            .at(ast::expr_span(written))
+            .help("compare the values with `assert!`, which does not print them"),
+    );
+}
+
+/// A name, a field of one, or a literal: reading it computes nothing, and so
+/// cannot fail.
+fn is_plain_operand(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Path(_) => true,
+        ast::Expr::Field { base, .. } => is_plain_operand(base),
+        _ => is_literal_operand(expression),
+    }
+}
+
+/// A literal, which takes its type from where it stands.
+fn is_literal_operand(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Int { .. }
+        | ast::Expr::CharLit { .. }
+        | ast::Expr::StrLit { .. }
+        | ast::Expr::BitStrLit { .. }
+        | ast::Expr::SuffixLit { .. } => true,
+        ast::Expr::Unary { rhs, .. } => is_literal_operand(rhs),
+        ast::Expr::Array { elems, .. } | ast::Expr::Tuple { elems, .. } => {
+            elems.iter().all(is_literal_operand)
+        }
+        _ => false,
+    }
+}
+
+/// A call of the simulation runtime for its effect (`fs::write(path, text);`)
+/// with each argument computed in an instruction of its own before it: one
+/// that fails stops the process there, and the effect does not happen.
+fn runtime_call_arguments(
+    value: ProcessValueId,
+    process: &mut ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    block: ProcessBlockId,
+) -> ProcessValueId {
+    let mut node = context.process_ir.values[value.0 as usize].clone();
+    let ProcessValueKind::ForeignCall {
+        arguments,
+        runtime: true,
+        ..
+    } = &mut node.kind
+    else {
+        return value;
+    };
+    for argument in arguments {
+        if !matches!(
+            context.process_ir.values[argument.0 as usize].kind,
+            ProcessValueKind::Local { .. } | ProcessValueKind::Number(_)
+        ) {
+            *argument = cfg_calls::frame_copy(*argument, process, context, block);
+        }
+    }
+    push_value(node.span, node.ty, node.bit_width, node.kind, context)
 }
 
 /// Inline a side-effecting, no-return Siox call into the caller's Process CFG.
@@ -5074,12 +5460,22 @@ fn inline_process_procedure_call(
     // Evaluate non-place arguments and place selectors once, before callee
     // writes or suspension. Places themselves remain aliases, so later reads
     // observe immediate local writes but not uncommitted signal writes.
-    let receiver = receiver.map(|value| capture_call_argument(value, context, process, block));
+    let shrinks = context.functions.shrinks_arrays_named(&function.name.text);
+    let receiver = receiver.map(|value| {
+        let own = match shrinks {
+            true => elements::own_result(value, value, process, block, context),
+            false => value,
+        };
+        capture_call_argument(own, context, process, block)
+    });
     // `swap(arr[0..1], arr[2..3])`: a slice of an unpacked array has no
     // element place to alias, so the parameter is a copy, written back
     // element by element when the call returns (#446).
     let mut write_backs = Vec::new();
     for (name, value) in &mut bindings {
+        if shrinks {
+            *value = elements::own_result(*value, *value, process, block, context);
+        }
         if let Some(back) = unpacked_slice_argument(*value, context) {
             let copy = capture_into_local(*value, context, process, block);
             write_backs.push((back, copy));
@@ -5353,6 +5749,55 @@ fn capture_process_argument(
         context.process_ir.value_layouts[id.0 as usize] = layout;
     }
     id
+}
+
+/// The type of `value` when it is a runtime array, whose elements a call may
+/// take out where they are.
+fn shrinkable(
+    value: ProcessValueId,
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    let element = store_element_type(value, process, context)?;
+    (!matches!(element, crate::types::Ty::Char)).then(|| runtime_array_of(&element))
+}
+
+/// [`capture_process_operand`] of `value`, read before the calls in `later`: an
+/// array one of them takes elements out of is what it was.
+fn capture_before(
+    value: ProcessValueId,
+    later: &[ProcessValueId],
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) -> ProcessValueId {
+    let mut value = value;
+    if let Some(ty) = shrinkable(value, process, context) {
+        let mut pending = later.to_vec();
+        let mut shrinks = false;
+        while let (Some(next), false) = (pending.pop(), shrinks) {
+            let kind = &context.process_ir.values[next.0 as usize].kind;
+            if let ProcessValueKind::Call { callee, .. } = kind {
+                shrinks = match &context.process_ir.values[callee.0 as usize].kind {
+                    ProcessValueKind::Field { field, .. } => {
+                        context.functions.shrinks_arrays_named(field)
+                    }
+                    ProcessValueKind::Associated { name, .. } => {
+                        context.functions.shrinks_arrays_named(name)
+                    }
+                    ProcessValueKind::Definition(definition) => (context.functions)
+                        .get_definition(*definition)
+                        .is_some_and(|it| context.functions.shrinks_arrays_named(&it.name.text)),
+                    _ => false,
+                };
+            }
+            pending.extend(crate::ir::process_value_dependencies(kind));
+        }
+        if shrinks {
+            value = runtime_array_copy(value, Some(&ty), context);
+        }
+    }
+    capture_process_operand(value, context, process, block)
 }
 
 fn capture_process_operand(
@@ -5676,7 +6121,8 @@ fn assign_construct_fields(
                 family: None,
                 ..
             })
-        ) && !process_value_is_runtime_string(value, process, context)
+        ) && (is_store(&field_layout)
+            || !process_value_is_runtime_string(value, process, context))
         {
             runtime_array_copy(value, field_type.as_ref(), context)
         } else {
@@ -5717,6 +6163,7 @@ fn assign_construct_fields(
                 value,
                 span: arg.span,
             });
+        copy_store_fields(place, &field_layout, arg.span, process, block, context);
     }
     Some(())
 }
@@ -8573,12 +9020,15 @@ fn assign_process_value(
             unreachable!()
         };
         let (handle, index) = (arguments[0], arguments[1]);
-        let element_type =
-            runtime_array_element(process_value_type(handle, context).as_ref()).cloned();
+        // In a generic body, that of the store this call has.
+        let element_type = store_element_type(handle, process, context).or_else(|| {
+            runtime_array_element(process_value_type(handle, context).as_ref()).cloned()
+        });
         if after.is_none() && element_type.is_some() {
             let value = match element_type {
                 Some(element_type) if rest.is_none() => {
                     let value = runtime_array_copy(value, Some(&element_type), context);
+                    let value = elements::own(value, process, block, context);
                     ranges::stored(handle, value, process, context)
                 }
                 _ => value,
@@ -9827,8 +10277,18 @@ fn lower_for(
         (context.notes.borrow_mut().loop_bounds).insert(span, bounds);
     }
 
+    let source = iterable;
     let iterable = value_ref(iterable, process, context);
     let (block, iterable) = cfg_calls::lower_loop_iterable(iterable, block, process, context);
+    // A loop goes over the elements there are when it starts, though its body
+    // takes some out.
+    let iterable = match shrinkable(iterable, process, context) {
+        Some(ty) if context.functions.shrinks_array_of(source, body) => {
+            let copy = runtime_array_copy(iterable, Some(&ty), context);
+            capture_process_operand(copy, context, process, block)
+        }
+        _ => iterable,
+    };
     // The iterable's own element type, when it is concrete: `for e in self`
     // in `impl<T> Vec<T>` checked `e` as a `T`, while this call's `self` is
     // a `Vec<String>`, whose elements compare as text.
@@ -9856,16 +10316,52 @@ fn lower_for(
         exit,
         span,
     };
+    own_loop_variable(variable, local, body, span, context, process, body_block);
     if let Some(tail) = lower_statements(&body.stmts, context, process, body_block) {
         process.blocks[tail.0 as usize].terminator = ProcessTerminator::Goto(header);
     }
     Some(exit)
 }
 
+/// Give the loop variable `local` its own copy of the arrays it holds when the
+/// body takes elements out of them: they are the iterated value's.
+fn own_loop_variable(
+    variable: &ast::Ident,
+    local: ProcessLocalId,
+    body: &ast::Block,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) {
+    let held = &process.locals[local.0 as usize];
+    let ty = held.ty.clone();
+    let Some(layout) = (held.layout.clone())
+        .or_else(|| process_layout_for_type(ty.as_ref()?, span, context))
+        .filter(holds_stores)
+    else {
+        return;
+    };
+    if !context.functions.shrinks_variable(&variable.text, body) {
+        return;
+    }
+    let width = layout
+        .packed_width()
+        .or_else(|| runtime_handle_width(Some(&layout)));
+    let kind = ProcessValueKind::Local {
+        process: process.id,
+        local,
+    };
+    let place = push_value(span, ty, width, kind, context);
+    context.process_ir.value_layouts[place.0 as usize] = Some(layout.clone());
+    copy_stores_where(place, &layout, &[], span, process, block, context);
+}
+
 /// `for x in c` through the iterator protocol, as Rust's:
-/// `it = c.into_iter()` (or `c` itself, an iterator), then while
-/// `!it.done()`, `x = it.next()` and the body. Each call is a CFG call
-/// expanded with the rest; `next()` advances `it` through its receiver.
+/// `it = c.into_iter()` (or `c` itself, an iterator), then `step = it.next()`,
+/// and while that is no `None`, `x` is what it holds, and the body. Each call
+/// is a CFG call expanded with the rest; `next()` advances `it` through its
+/// receiver.
 #[allow(clippy::too_many_arguments)]
 fn lower_iterator_for(
     variable: &ast::Ident,
@@ -9878,7 +10374,6 @@ fn lower_iterator_for(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> Option<ProcessBlockId> {
-    let bool_ty = bool_type(context.resolved);
     let collection_type = context.typed.expr_type(ast::expr_span(iterable)).cloned();
     let value = value_ref(iterable, process, context);
     // `it = c.into_iter()`, or `c` itself when it is the iterator. The call
@@ -9943,7 +10438,6 @@ fn lower_iterator_for(
         Some(iterator.clone()),
         iterator_layout.clone(),
     );
-    let finished = new_local("<for-done>".to_string(), None, bool_ty.clone(), None);
     let cursor = new_local(
         variable.text.clone(),
         context.resolved.declared(variable.span),
@@ -9979,34 +10473,6 @@ fn lower_iterator_for(
                 span,
             });
     };
-    let call = |base: ProcessValueId,
-                name: &str,
-                ty: Option<crate::types::Ty>,
-                width: Option<u32>,
-                context: &mut LoweringContext<'_>| {
-        let callee = push_value(
-            span,
-            None,
-            None,
-            ProcessValueKind::Field {
-                base,
-                field: name.to_string(),
-            },
-            context,
-        );
-        push_value(
-            span,
-            ty,
-            width,
-            ProcessValueKind::Call {
-                callee,
-                type_arguments: Vec::new(),
-                arguments: Vec::new(),
-                bang: false,
-            },
-            context,
-        )
-    };
     let target = read(
         it,
         Some(iterator.clone()),
@@ -10015,12 +10481,15 @@ fn lower_iterator_for(
         context,
     );
     assign(process, block, target, start);
+    // As a loop over an array does.
+    if let Some(layout) =
+        (iterator_layout.as_ref()).filter(|_| context.functions.shrinks_array_of(iterable, body))
+    {
+        copy_store_fields(target, layout, span, process, block, context);
+    }
 
-    // check: `done = it.done()`, then leave when it holds.
+    // check: `step = it.next()`, then leave when it holds nothing.
     let check = process.push_block();
-    let header = process.push_block();
-    let body_block = process.push_block();
-    let exit = process.push_block();
     process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(check);
     let base = read(
         it,
@@ -10029,25 +10498,74 @@ fn lower_iterator_for(
         iterator_layout.clone(),
         context,
     );
-    let asked = call(base, "done", bool_ty.clone(), Some(1), context);
-    let target = read(finished, bool_ty.clone(), Some(1), None, context);
-    assign(process, check, target, asked);
-    let condition = read(finished, bool_ty.clone(), Some(1), None, context);
-    process.blocks[check.0 as usize].terminator = ProcessTerminator::Goto(header);
-    process.blocks[header.0 as usize].terminator = ProcessTerminator::Branch {
-        condition,
-        then_block: exit,
-        else_block: body_block,
-    };
-    // `x = it.next()`, then the body, then back to the check.
-    let base = read(
-        it,
-        Some(iterator.clone()),
-        iterator_width,
-        iterator_layout.clone(),
+    let callee = push_value(
+        span,
+        None,
+        None,
+        ProcessValueKind::Field {
+            base,
+            field: "next".to_string(),
+        },
         context,
     );
-    let element = call(base, "next", Some(item.clone()), item_width, context);
+    let next = push_value(
+        span,
+        None,
+        None,
+        ProcessValueKind::Call {
+            callee,
+            type_arguments: Vec::new(),
+            arguments: Vec::new(),
+            bang: false,
+        },
+        context,
+    );
+    let (header, step) = cfg_calls::lower_loop_iterable(next, check, process, context);
+    let step = match context.process_ir.values[step.0 as usize].kind {
+        ProcessValueKind::Local { .. } => step,
+        _ => cfg_calls::frame_copy(step, process, context, header),
+    };
+    // An `Option`: a sum of which one variant holds a value, the item.
+    let LayoutKind::Struct { fields, .. } = operand_source_layout(step, process, context)?.kind
+    else {
+        return None;
+    };
+    let [tag, some] = fields.as_slice() else {
+        return None;
+    };
+    let code = payload_code(&tag.layout, &some.name, context)?;
+    let LayoutKind::Struct { fields, .. } = &some.layout.kind else {
+        return None;
+    };
+    let [held] = fields.as_slice() else {
+        return None;
+    };
+    let mut part = |base, field: &crate::ir::LayoutField, ty: Option<crate::types::Ty>| {
+        let kind = ProcessValueKind::Field {
+            base,
+            field: field.name.clone(),
+        };
+        let width = field.layout.field_width();
+        let part = push_value(span, ty, width, kind, context);
+        context.process_ir.value_layouts[part.0 as usize] = Some(field.layout.clone());
+        part
+    };
+    let selected = part(step, tag, None);
+    let payload = part(step, some, None);
+    let element = part(payload, held, Some(item.clone()));
+    let body_block = process.push_block();
+    let exit = process.push_block();
+    process.blocks[header.0 as usize].terminator = ProcessTerminator::Match {
+        scrutinee: selected,
+        arms: vec![ProcessMatchArm {
+            pattern: ProcessPattern::Number(ProcessNumber::Integer(vec![code])),
+            block: body_block,
+            span,
+        }],
+        fallback: Some(exit),
+        covered: false,
+    };
+    // `x` is the item, then the body, then back to the check.
     let target = read(
         cursor,
         Some(item.clone()),
@@ -10056,6 +10574,7 @@ fn lower_iterator_for(
         context,
     );
     assign(process, body_block, target, element);
+    own_loop_variable(variable, cursor, body, span, context, process, body_block);
     if let Some(tail) = lower_statements(&body.stmts, context, process, body_block) {
         process.blocks[tail.0 as usize].terminator = ProcessTerminator::Goto(check);
     }
@@ -10770,6 +11289,67 @@ fn copy_store_fields(
     block: ProcessBlockId,
     context: &mut LoweringContext<'_>,
 ) {
+    // What is a `Vec` itself was copied when it was written.
+    if !is_store(layout) {
+        copy_stores_where(place, layout, &[], span, process, block, context);
+    }
+}
+
+/// The code of the `tag` of a sum that selects its payload `name`.
+fn payload_code(tag: &SourceLayout, name: &str, context: &LoweringContext<'_>) -> Option<u64> {
+    let LayoutKind::Scalar {
+        domain: crate::ir::ScalarDomain::Enum(key),
+        ..
+    } = &tag.kind
+    else {
+        return None;
+    };
+    let codes = context.design.enum_syms.get(key)?;
+    codes
+        .iter()
+        .find_map(|(code, symbol)| (*symbol == name).then_some(*code))
+}
+
+/// [`copy_store_fields`] of a part a sum has only when each tag in `tags` has
+/// the code beside it: the bits are another payload's otherwise.
+fn copy_stores_where(
+    place: ProcessValueId,
+    layout: &SourceLayout,
+    tags: &[(ProcessValueId, u64)],
+    span: crate::diag::Span,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+    context: &mut LoweringContext<'_>,
+) {
+    if is_store(layout) {
+        copy_store_where(place, layout, tags, span, process, block, context);
+        return;
+    }
+    if let (LayoutKind::Struct { fields, .. }, true) = (&layout.kind, layout.is_overlay()) {
+        let Some((tag, payloads)) = fields.split_first() else {
+            return;
+        };
+        let part = |field: &crate::ir::LayoutField, context: &mut LoweringContext<'_>| {
+            let kind = ProcessValueKind::Field {
+                base: place,
+                field: field.name.clone(),
+            };
+            push_projection(span, kind, &field.layout, process, context)
+        };
+        let parts: Vec<_> = (payloads.iter())
+            .filter(|payload| holds_stores(&payload.layout))
+            .filter_map(|payload| {
+                let code = payload_code(&tag.layout, &payload.name, context)?;
+                let read = part(tag, context);
+                Some((read, code, part(payload, context), &payload.layout))
+            })
+            .collect();
+        for (tag, code, payload, layout) in parts {
+            let tags = [tags, &[(tag, code)]].concat();
+            copy_stores_where(payload, layout, &tags, span, process, block, context);
+        }
+        return;
+    }
     let parts: Vec<(ProcessValueKind, &SourceLayout)> = match &layout.kind {
         LayoutKind::Struct { fields, .. } => (fields.iter())
             .map(|field| {
@@ -10806,55 +11386,82 @@ fn copy_store_fields(
         let width = layout.field_width();
         let projected = push_value(span, None, width, kind, context);
         context.process_ir.value_layouts[projected.0 as usize] = Some(layout.clone());
-        if !is_store(layout) {
-            copy_store_fields(projected, layout, span, process, block, context);
-            continue;
-        }
-        // Nested stores (`Vec<Vec<T>>`) are copied as deep as they go.
-        let mut levels = 0u64;
-        let mut inner = layout;
-        while let LayoutKind::Array {
-            range: None,
-            element,
-        } = &inner.kind
-        {
-            inner = element;
-            levels += u64::from(matches!(
-                element.kind,
-                LayoutKind::Array { range: None, .. }
-            ));
-        }
-        let depth = push_value(
-            span,
-            Some(crate::types::Ty::Integer),
-            Some(64),
-            ProcessValueKind::Number(ProcessNumber::Integer(vec![levels])),
-            context,
-        );
-        let copy = push_value(
-            span,
-            None,
-            Some(64),
-            ProcessValueKind::HostCall {
-                operation: ProcessHostValueOp::ArrayCopy,
-                arguments: vec![projected, depth],
-            },
-            context,
-        );
-        context.process_ir.value_layouts[copy.0 as usize] = Some(layout.clone());
-        let Some(semantics) = process_place_assignment(projected, context.process_ir) else {
-            continue;
-        };
-        process.blocks[block.0 as usize]
-            .instructions
-            .push(ProcessInstruction::Assign {
-                semantics,
-                driver_context: None,
-                target: projected,
-                value: copy,
-                span,
-            });
+        copy_stores_where(projected, layout, tags, span, process, block, context);
     }
+}
+
+/// The part of [`copy_stores_where`] that copies the store at `projected`.
+fn copy_store_where(
+    projected: ProcessValueId,
+    layout: &SourceLayout,
+    tags: &[(ProcessValueId, u64)],
+    span: crate::diag::Span,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+    context: &mut LoweringContext<'_>,
+) {
+    // Nested stores (`Vec<Vec<T>>`) are copied as deep as they go.
+    let mut levels = 0u64;
+    let mut inner = layout;
+    while let LayoutKind::Array {
+        range: None,
+        element,
+    } = &inner.kind
+    {
+        inner = element;
+        levels += u64::from(matches!(
+            element.kind,
+            LayoutKind::Array { range: None, .. }
+        ));
+    }
+    let depth = push_value(
+        span,
+        Some(crate::types::Ty::Integer),
+        Some(64),
+        ProcessValueKind::Number(ProcessNumber::Integer(vec![levels])),
+        context,
+    );
+    let copy = push_value(
+        span,
+        None,
+        Some(64),
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::ArrayCopy,
+            arguments: vec![projected, depth],
+        },
+        context,
+    );
+    context.process_ir.value_layouts[copy.0 as usize] = Some(layout.clone());
+    let mut value = match &layout.kind {
+        LayoutKind::Array { element, .. } => elements::owned_elements(copy, element, context),
+        _ => copy,
+    };
+    for (tag, code) in tags.iter().rev() {
+        let arm = |pattern, value| ProcessValueMatchArm {
+            pattern,
+            value,
+            span,
+        };
+        let code = ProcessPattern::Number(ProcessNumber::Integer(vec![*code]));
+        let kind = ProcessValueKind::Match {
+            scrutinee: *tag,
+            arms: vec![arm(code, value), arm(ProcessPattern::Wildcard, projected)],
+        };
+        value = push_value(span, None, Some(64), kind, context);
+        context.process_ir.value_layouts[value.0 as usize] = Some(layout.clone());
+    }
+    let Some(semantics) = process_place_assignment(projected, context.process_ir) else {
+        return;
+    };
+    process.blocks[block.0 as usize]
+        .instructions
+        .push(ProcessInstruction::Assign {
+            semantics,
+            driver_context: None,
+            target: projected,
+            value,
+            span,
+        });
 }
 
 /// The element type of the store `receiver` (a `Vec` variable or field),
@@ -13327,6 +13934,56 @@ fn lower_process_foreign_call(
         return None;
     }
 
+    if let Some(symbol) = context.functions.runtime_symbol(function) {
+        let name = symbol.to_owned();
+        let string = crate::types::Ty::Array {
+            elem: Box::new(crate::types::Ty::Char),
+            len: 0,
+            family: None,
+            low: 0,
+        };
+        // Each argument is a word: a `String` its handle.
+        let arguments = args
+            .iter()
+            .zip(&parameters)
+            .map(|(argument, parameter)| {
+                let text = parameter.ty.as_ref().is_some_and(|ty| {
+                    context.functions.type_head_id(ty) == context.resolved.lang("String")
+                });
+                let ty = text.then_some(&string);
+                let value = value_ref_with_type(argument, process, context, ty);
+                match text {
+                    true => runtime_array_copy(value, ty, context),
+                    false => value,
+                }
+            })
+            .collect::<Vec<_>>();
+        let ty = return_type
+            .cloned()
+            .or_else(|| process_declared_type(function.ret.as_ref()?, context))
+            .or(Some(crate::types::Ty::Integer));
+        let kind = ProcessValueKind::ForeignCall {
+            name,
+            float_arguments: vec![false; arguments.len()],
+            integer_arguments: vec![false; arguments.len()],
+            arguments,
+            float_result: false,
+            integer_result: true,
+            void_result: function.ret.is_none(),
+            c_arguments: Vec::new(),
+            c_result: None,
+            pointer_arguments: Vec::new(),
+            aggregate_result: false,
+            runtime: true,
+        };
+        let layout = ty
+            .as_ref()
+            .and_then(|ty| process_layout_for_type(ty, *span, context));
+        let call = push_value(*span, ty, Some(64), kind, context);
+        context.process_ir.value_layouts[call.0 as usize] = layout;
+        return Some(call);
+    }
+
     // Whether the declared type is the kernel builtin `name`, by resolution
     // through any aliases (`std::ffi::c_double`): a user type spelled like
     // the kernel is not it.
@@ -13413,6 +14070,7 @@ fn lower_process_foreign_call(
         c_result,
         pointer_arguments,
         aggregate_result,
+        runtime: false,
     };
     // A struct result is the whole aggregate, laid out by its type.
     let layout = aggregate_result
@@ -13497,8 +14155,9 @@ fn lower_process_host_call(
         | ProcessHostValueOp::ArrayStore
         | ProcessHostValueOp::ArrayCopy
         | ProcessHostValueOp::ArraySlice
-        | ProcessHostValueOp::ArrayInRange
+        | ProcessHostValueOp::ArrayWalk
         | ProcessHostValueOp::ArrayPush
+        | ProcessHostValueOp::ArrayResize
         | ProcessHostValueOp::ReadSymbols
         | ProcessHostValueOp::ArrayFrom
         | ProcessHostValueOp::ArrayText
@@ -14313,7 +14972,7 @@ fn runtime_array_copy(
             };
             let count = number(u64::from(len), context);
             let element_width = number(u64::from(width), context);
-            return push_value(
+            let made = push_value(
                 span,
                 ty.cloned(),
                 Some(64),
@@ -14323,14 +14982,31 @@ fn runtime_array_copy(
                 },
                 context,
             );
+            // Its arrays are copies already.
+            let stored = if handle_width.is_some() || elements::unshared(source, context) {
+                made
+            } else {
+                elements::owned(made, &element, context)
+            };
+            return stored;
         }
     }
+    // A slice of arrays, or of what holds them, still shares those.
+    let shares =
+        process_layout_for_type(&element, span, context).is_some_and(|it| holds_stores(&it));
     let mut fresh = value;
     while let ProcessValueKind::InlineCall { operand, .. } =
         context.process_ir.values[fresh.0 as usize].kind
     {
         fresh = operand;
     }
+    let sliced = matches!(
+        context.process_ir.values[fresh.0 as usize].kind,
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::ArraySlice,
+            ..
+        }
+    );
     if matches!(
         context.process_ir.values[fresh.0 as usize].kind,
         ProcessValueKind::HostCall {
@@ -14338,11 +15014,12 @@ fn runtime_array_copy(
                 | ProcessHostValueOp::ReadSymbols
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
-                | ProcessHostValueOp::ArrayInRange
+                | ProcessHostValueOp::ArrayWalk
                 | ProcessHostValueOp::ArrayFrom,
             ..
         }
-    ) {
+    ) && !(shares && sliced)
+    {
         return value;
     }
     // `[]`: the empty array, handle zero.
@@ -14373,7 +15050,7 @@ fn runtime_array_copy(
         ProcessValueKind::Number(ProcessNumber::Integer(vec![levels])),
         context,
     );
-    push_value(
+    let copy = push_value(
         span,
         ty.cloned(),
         Some(64),
@@ -14382,7 +15059,8 @@ fn runtime_array_copy(
             arguments: vec![value, depth],
         },
         context,
-    )
+    );
+    elements::owned(copy, &element, context)
 }
 
 /// A packed array as the runtime takes a fixed one, with its first element
@@ -14566,6 +15244,15 @@ fn process_value_is_runtime_string(
         }
         // A `Vec` or `String` field (`q.items`) is its handle.
         ProcessValueKind::Field { .. } => store_layout(id, process, context.process_ir).is_some(),
+        // The empty array, handle zero.
+        ProcessValueKind::Number(_) => matches!(
+            value.ty,
+            Some(crate::types::Ty::Array {
+                len: 0,
+                family: None,
+                ..
+            })
+        ),
         // So is an element of a fixed array of them, `sa[0]` of a
         // `[String; 2]` (#871).
         ProcessValueKind::Index { base, index } => holds_handles(*base, *index, context),
@@ -14592,8 +15279,9 @@ fn process_value_is_runtime_string(
                 | ProcessHostValueOp::ReadArray
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
-                | ProcessHostValueOp::ArrayInRange
+                | ProcessHostValueOp::ArrayWalk
                 | ProcessHostValueOp::ArrayPush
+                | ProcessHostValueOp::ArrayResize
                 | ProcessHostValueOp::ReadSymbols
                 | ProcessHostValueOp::ArrayFrom
                 | ProcessHostValueOp::StringFrom,
@@ -14841,8 +15529,11 @@ fn inline_process_call(
         })
         .collect::<Vec<_>>();
     let mut arguments = lower_call_arguments(args, &parameter_types, receiver, process, context);
-    if !ret_bindings.is_empty() {
-        for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
+    for (argument, expected) in arguments.iter_mut().zip(&parameter_types) {
+        let kind = &context.process_ir.values[argument.0 as usize].kind;
+        // `[]` has no element type but the parameter's.
+        let empty = matches!(kind, ProcessValueKind::Array(elements) if elements.is_empty());
+        if empty || !ret_bindings.is_empty() {
             // A checked generic can carry Vec<T> by nominal identity. Its
             // runtime representation is the same as a directly declared Vec.
             let vec = expected
@@ -18631,6 +19322,11 @@ fn value_ref_with_type_inner(
     context: &mut LoweringContext<'_>,
     contextual_type: Option<&crate::types::Ty>,
 ) -> crate::ir::ProcessValueId {
+    if !context.captured.is_empty() {
+        if let Some(&value) = context.captured.get(&ast::expr_span(expression)) {
+            return value;
+        }
+    }
     if let ast::Expr::Call {
         callee,
         qualifier: Some(qualifier),
@@ -19152,7 +19848,11 @@ fn value_ref_with_type_inner(
             } else {
                 let base = value_ref(base, process, context);
                 // A field the checker left open (`self.v` of a `Box<T>`
-                // method) has the type its base's layout gives it.
+                // method) has the type declared of it, for its base's
+                // arguments, or the one its base's layout gives it.
+                if ty.as_ref().is_none_or(crate::types::Ty::contains_error) {
+                    ty = applied_field_type(base, &field.text, context).or(ty);
+                }
                 if ty.is_none() {
                     let layout = context
                         .process_ir
@@ -22275,6 +22975,7 @@ mod tests {
             constant_lets: Default::default(),
             family_locals: Default::default(),
             shared_calls: Default::default(),
+            captured: Default::default(),
             functions: &functions,
             parameters: &Default::default(),
             value_bindings: vec![],
@@ -22955,6 +23656,7 @@ mod tests {
             qualified_arguments: Vec::new(),
             family_locals: std::collections::HashMap::new(),
             shared_calls: std::collections::HashMap::new(),
+            captured: std::collections::HashMap::new(),
             self_formats: vec![],
 
             widening: std::collections::HashSet::new(),
@@ -24297,6 +24999,7 @@ mod tests {
                     root: crate::elab::InstanceId(0),
                     qualified_name: "tests::Broken".to_string(),
                     span,
+                    directives: Default::default(),
                     processes: vec![ProcessId(0)],
                 }],
                 values: Vec::new(),

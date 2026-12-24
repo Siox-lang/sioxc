@@ -864,7 +864,7 @@ impl Lowering<'_> {
             let mut bindings: HashMap<String, Expr> = HashMap::new();
             arm.pattern = self.tag_pattern(&arm.pattern, &base, &mut bindings);
             if !bindings.is_empty() {
-                self.bind_and_substitute(&mut arm.body, arm.span, bindings, statement);
+                self.bind_and_substitute(&mut arm.body, bindings, statement);
             }
         }
     }
@@ -1016,7 +1016,7 @@ impl Lowering<'_> {
                 }
                 let mut body = arm.body.clone();
                 if !bindings.is_empty() {
-                    self.bind_and_substitute(&mut body, arm.span, bindings, statement);
+                    self.bind_and_substitute(&mut body, bindings, statement);
                 }
                 let pattern = match positions.len() {
                     0 => Pattern::Wildcard,
@@ -1183,7 +1183,12 @@ impl Lowering<'_> {
                         );
                         continue;
                     }
-                    let read = field_read(base, variant, &field, *span, *span);
+                    // At the name it binds: two names of one arm share no span.
+                    let at = match elem {
+                        Pattern::Path(path) => path.span,
+                        _ => *span,
+                    };
+                    let read = field_read(base, variant, &field, at, *span);
                     match elem {
                         Pattern::Wildcard => {}
                         Pattern::Path(Path { segments, .. }) if segments.len() == 1 => {
@@ -1303,7 +1308,6 @@ impl Lowering<'_> {
     fn bind_and_substitute(
         &mut self,
         body: &mut Block,
-        arm_span: crate::diag::Span,
         mut bindings: HashMap<String, Expr>,
         statement: bool,
     ) {
@@ -1322,16 +1326,19 @@ impl Lowering<'_> {
                     continue;
                 };
                 self.next += 1;
+                // Its own span: two names of an arm at one had one type and one
+                // definition between them.
+                let at = expr_span(&read);
                 let local_name = format!("payload__match_{}", self.next);
                 locals.push(Stmt::Let(LetDecl {
                     attrs: Vec::new(),
                     name: Ident {
                         text: local_name.clone(),
-                        span: arm_span,
+                        span: at,
                     },
                     ty: None,
                     value: Some(read),
-                    span: arm_span,
+                    span: at,
                     is_static: false,
                 }));
                 bindings.insert(
@@ -1339,9 +1346,9 @@ impl Lowering<'_> {
                     Expr::Path(Path {
                         segments: vec![Ident {
                             text: local_name,
-                            span: arm_span,
+                            span: at,
                         }],
-                        span: arm_span,
+                        span: at,
                     }),
                 );
             }
@@ -1389,6 +1396,13 @@ fn collect_assigned_roots_stmt(
         }
         Stmt::Assign { target, .. } => {
             if let Some(name) = root_ident(target) {
+                if !shadowed.contains(name) {
+                    mutated.insert(name.to_string());
+                }
+            }
+        }
+        Stmt::Expr(call) => {
+            if let Some(name) = write_target(call).and_then(root_ident) {
                 if !shadowed.contains(name) {
                     mutated.insert(name.to_string());
                 }
