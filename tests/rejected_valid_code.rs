@@ -1,6 +1,6 @@
 //! Valid programs the compiler rejected, and tool output it got wrong, from
 //! the retest of the December 16-17 issues: #946, #947, #951, #952, #959,
-//! #960, #961, #962, #963, #978 and #979.
+//! #960, #961, #962, #963, #977, #978 and #979.
 
 #![cfg(feature = "llvm")]
 
@@ -398,4 +398,80 @@ fn the_command_line_mounts_and_writes() {
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot write"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A view alone is no type (#960): the applied type names its struct first.
+#[test]
+fn a_bare_view_is_not_a_type() {
+    let views = "module m;\npub struct Stream { pub valid: Bit, pub ready: Bit }\npub view Sink for Stream { valid in, ready out }\npub struct Bus<T> { pub data: T, pub valid: Bit }\npub view Source<T> for Bus<T> { data out, valid out }\n";
+    let test = "#[test] entity Tb {}\nimpl Tb { process { BODY } }\n";
+    for (name, rest, expected) in [
+        (
+            "local",
+            test.replace("BODY", "let v: Sink;"),
+            "`Stream Sink`",
+        ),
+        (
+            "array",
+            test.replace("BODY", "let v: [Sink; 2];"),
+            "`Stream Sink`",
+        ),
+        (
+            "port",
+            format!(
+                "entity E {{ tx: Source<unsigned<8>> }}\nimpl E {{}}\n{}",
+                test.replace("BODY", "")
+            ),
+            "Source`",
+        ),
+    ] {
+        rejected(
+            &format!("bare_view_{name}"),
+            &format!("{views}{rest}"),
+            &["is a view, not a type of its own", expected],
+        );
+    }
+    prints(
+        "applied_view",
+        &format!(
+            "{views}{}",
+            test.replace(
+                "BODY",
+                "let s: Stream Sink; s.valid = '1'; print!(\"{:?}\", s.valid);"
+            )
+        ),
+        "'1'",
+    );
+}
+
+/// An arm of a `match` used as a value yields one expression; a longer one
+/// was skipped by the checker and printed as `{ .. }` (#977).
+#[test]
+fn a_match_value_arm_is_one_expression() {
+    let source = |arm: &str| {
+        format!(
+            "module m;\nfn f(x: integer) -> integer {{\n    let r: integer = match x {{ 1 => {arm}, _ => 0 }};\n    return r;\n}}\n#[test] entity Tb {{}}\nimpl Tb {{ process {{ print!(\"{{}} {{}}\", f(1), f(2)); }} }}\n"
+        )
+    };
+    let block = source("{ let tmp: integer = 40; return tmp + 2; }");
+    rejected(
+        "block_arm",
+        &block,
+        &[
+            "an arm of a `match` used as a value is one expression",
+            "`match` statement",
+        ],
+    );
+    prints("value_arm", &source("40 + 2"), "42 0");
+    prints("return_arm", &source("{ return 42; }"), "42 0");
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(SourceInput::memory("printed.siox", block), Emit::Source),
+    );
+    let Some(siox::compiler::Artifact::Text(text)) = compilation.artifact else {
+        panic!("no text");
+    };
+    assert!(
+        text.contains("{ let tmp: integer = 40; return tmp + 2; }"),
+        "{text}"
+    );
 }

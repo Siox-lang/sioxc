@@ -1392,7 +1392,13 @@ fn expr_inner(e: &Expr) -> (String, u8) {
                     let val = match a.body.stmts.as_slice() {
                         [Stmt::Expr(e)] => expr(e),
                         [Stmt::Return { value: Some(e), .. }] => expr(e),
-                        _ => "{ .. }".to_string(),
+                        // Not a value, which the checker says; printed all
+                        // the same, on the arm's line (#977).
+                        stmts => {
+                            let text = print_stmts(stmts);
+                            let text: Vec<&str> = text.lines().map(str::trim).collect();
+                            format!("{{ {} }}", text.join(" "))
+                        }
                     };
                     format!("{} => {}", pattern(&a.pattern), val)
                 })
