@@ -1302,6 +1302,23 @@ pub(super) fn latch_emitted() {
 /// range: it takes effect at once, so its process stops after it.
 pub(super) const RANGE_STOP: &str = "range_stop";
 
+/// Give the next test a stop of its own, once every process is emitted: one
+/// left set ended that test at its first check, and passed it.
+pub(super) fn reset_range_stop(context: &Context, module: &Module<'_>) {
+    let Some(stop) = module.get_global(RANGE_STOP) else {
+        return;
+    };
+    let end = module
+        .get_function("sx.process.reset")
+        .and_then(|reset| reset.get_last_basic_block()?.get_terminator())
+        .expect("the reset is emitted before the processes");
+    let builder = context.create_builder();
+    builder.position_before(&end);
+    builder
+        .build_store(stop.as_pointer_value(), context.i32_type().const_zero())
+        .unwrap();
+}
+
 /// Leave the entry through `failed` when an index or arithmetic check has
 /// latched, or a write that takes effect at once left its range: a later
 /// write, print or loop test would run on the stand-in value, and a `while`

@@ -1521,3 +1521,11 @@ no longer shared: a parameter is a value.
 
 With `-g` a function is called when its body is worth a frame, however often it
 is called, as before; that rule is now in the step too.
+
+## 2026-12-24 - Bob (function calls): a range stop ends with its test
+
+- Found while giving asserts in called functions the same way out: the flag a
+  ranged local's failed check sets (`range_stop`) was never cleared, so the
+  next test in the program ended at its first index or division check and was
+  reported as passed, whatever came after it. `sx.process.reset` clears it now
+  (`tests/ranged_local_write.rs`).

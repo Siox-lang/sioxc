@@ -773,6 +773,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         activity_values,
         debug,
     );
+    reset_range_stop(context, module);
 
     let test_roots = process_ir
         .tests
