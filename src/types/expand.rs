@@ -137,8 +137,24 @@ impl<'a> Checker<'a> {
                 "declare it `pub attr` to read it outside the type's implementation".to_string(),
             );
         }
-        if let Some(value) = &declaration.default {
-            let mut value = value.clone();
+        if let Some(value) = self.applied_attr_value(owner, declaration, receiver, 0) {
+            self.type_attr_reads.insert(span, value);
+        }
+    }
+
+    /// A type attribute's value for one application: its impl's parameters
+    /// as numbers, in the attributes of `self` it reads in turn too (`total =
+    /// self::w + 1` beside `w = W`): expanded later, `W` had lost the
+    /// application it stood for (#961).
+    fn applied_attr_value(
+        &self,
+        owner: DefId,
+        declaration: &AttrDecl,
+        receiver: Option<&Ty>,
+        depth: u32,
+    ) -> Option<Expr> {
+        {
+            let mut value = declaration.default.clone()?;
             if let Some((receiver, contract)) = receiver.zip(
                 self.type_attrs
                     .get(&(owner, declaration.name.text.clone()))
@@ -148,6 +164,33 @@ impl<'a> Checker<'a> {
                             .find(|contract| std::ptr::eq(contract.declaration, declaration))
                     }),
             ) {
+                if depth < 16 {
+                    walk_expr(&mut value, &mut |expression| {
+                        let Expr::SysAttr { base, attr, .. } = expression else {
+                            return true;
+                        };
+                        let on_self = matches!(base.as_ref(), Expr::Path(path)
+                            if matches!(path.segments.as_slice(), [s] if s.text == "self" || s.text == "Self"));
+                        let nested = on_self
+                            .then(|| self.select_type_attr(receiver, &attr.text))
+                            .flatten()
+                            .and_then(|(owner, declaration, _)| {
+                                self.applied_attr_value(
+                                    owner,
+                                    declaration,
+                                    Some(receiver),
+                                    depth + 1,
+                                )
+                            });
+                        match nested {
+                            Some(nested) => {
+                                *expression = nested;
+                                false
+                            }
+                            None => true,
+                        }
+                    });
+                }
                 self.with_impl_scope(receiver, contract.implementation, || {
                     let bound = self.value_bindings.borrow();
                     walk_expr(&mut value, &mut |expression| {
@@ -165,7 +208,7 @@ impl<'a> Checker<'a> {
                     });
                 });
             }
-            self.type_attr_reads.insert(span, value);
+            Some(value)
         }
     }
 

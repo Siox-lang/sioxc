@@ -1098,10 +1098,40 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// `let v: Sink;` for `view Sink for Stream`: the applied type writes the
+    /// struct first, `Stream Sink`. Alone, the view passed as a type and had
+    /// no layout (#960).
+    fn report_bare_view(&mut self, written: &crate::syntax::ast::Type) {
+        let head = match written {
+            crate::syntax::ast::Type::Generic { base, .. } => base.as_ref(),
+            crate::syntax::ast::Type::Indexed { base, .. } => return self.report_bare_view(base),
+            other => other,
+        };
+        let crate::syntax::ast::Type::Path(path) = head else {
+            return;
+        };
+        let Some(view) = self
+            .resolved
+            .resolved(path.span)
+            .and_then(|id| self.declarations.view(id))
+        else {
+            return;
+        };
+        let name = &view.name.text;
+        let backing = crate::syntax::pretty::type_str(&view.target);
+        self.error_with_help(
+            codes::TYPE_MISMATCH,
+            path.span,
+            format!("`{name}` is a view, not a type of its own"),
+            format!("write the struct it is a view of first: `{backing} {name}`"),
+        );
+    }
+
     /// `let b: Box;` or `b: Box in` for `struct Box<T>`: a declared type
     /// names its arguments; bare, the struct had no layout and native code
     /// generation failed (#575).
     pub(super) fn report_bare_generic(&mut self, written: &crate::syntax::ast::Type) {
+        self.report_bare_view(written);
         let crate::syntax::ast::Type::Path(path) = written else {
             return;
         };

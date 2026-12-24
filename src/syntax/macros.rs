@@ -1685,7 +1685,9 @@ fn derive_text(
             if matches!(ty, crate::syntax::ast::Type::Tuple { .. }) {
                 return Some("tuple".to_string());
             }
-            if plain_array_element(ty, enums) {
+            // Any plain array, of arrays or structs too (#962): only a
+            // vector's bounds are written in angle brackets.
+            if matches!(ty, crate::syntax::ast::Type::Indexed { vector: false, .. }) {
                 return Some(crate::syntax::pretty::type_str(ty));
             }
             unordered(ty)

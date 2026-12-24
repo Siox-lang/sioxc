@@ -1454,3 +1454,13 @@ longer emitted.
 A result nothing reads (`abs(-3);`, a `c_int`) lost its width in this step: its
 local had it from a value that is now dropped, and the call did not lower. Such
 a local is as wide as what it is declared with.
+
+## 2026-12-24 - Bob: calls shared by a tuple comparison go with their attempt
+
+`draw() == (a, a) and draw() == (b, b)` crashed the compiler, and a third one
+made it take memory without end (42 GB, then the kernel stopped the session).
+`truncate_process_values` dropped the values of an abandoned attempt but not
+the entries of `shared_calls` naming them, so a comparison could read itself.
+A cache that holds value ids must be cut there.
+
+Run `sioxc` on probes under a memory limit, not only what it builds.
