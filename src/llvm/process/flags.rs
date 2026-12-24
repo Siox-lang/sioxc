@@ -19,21 +19,64 @@ pub(super) fn storage_changed_ptr<'ctx>(
     )
 }
 
-pub(super) fn storage_changed_ptr_at<'ctx>(
+/// Declare the list of what the last commit changed: signals by id, then
+/// storages, which the runtime looks up in `sx_process_waiters`.
+pub(in crate::llvm) fn declare_changes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    sources: u32,
+) {
+    let word = context.i32_type();
+    let list = word.array_type(sources.max(1));
+    module
+        .add_global(list, None, "sx_process_changes")
+        .set_initializer(&list.const_zero());
+    module
+        .add_global(word, None, "sx_process_change_count")
+        .set_initializer(&word.const_zero());
+}
+
+/// Add `source` to the changes of this commit if `changed`. The entry is
+/// written either way, and only a change keeps it.
+pub(in crate::llvm) fn record_change<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
-    count: u32,
-    storage: IntValue<'ctx>,
-) -> PointerValue<'ctx> {
-    storage_flag_ptr_at(
-        context,
-        module,
-        builder,
-        count,
-        storage,
-        "sx.process.storage.changed",
-    )
+    source: u32,
+    changed: IntValue<'ctx>,
+) {
+    let word = context.i32_type();
+    let global = |name| {
+        module
+            .get_global(name)
+            .expect("declared change list")
+            .as_pointer_value()
+    };
+    let count_pointer = global("sx_process_change_count");
+    let count = builder
+        .build_load(word, count_pointer, "process.change.count")
+        .unwrap()
+        .into_int_value();
+    let entry = unsafe {
+        builder
+            .build_in_bounds_gep(
+                word,
+                global("sx_process_changes"),
+                &[count],
+                "process.change",
+            )
+            .unwrap()
+    };
+    builder
+        .build_store(entry, word.const_int(u64::from(source), false))
+        .unwrap();
+    let one = builder
+        .build_int_z_extend(changed, word, "process.change.one")
+        .unwrap();
+    let count = builder
+        .build_int_add(count, one, "process.change.next")
+        .unwrap();
+    builder.build_store(count_pointer, count).unwrap();
 }
 
 pub(super) fn storage_dirty_ptr<'ctx>(
@@ -561,13 +604,8 @@ pub(super) fn emit_state_helpers<'ctx>(
                 .get(binding.signal.0 as usize)
                 .filter(|signal| signal.range.is_some())
             {
-                let width = staged.get_type().get_bit_width().max(64);
-                let checked = if signal.integer {
-                    fit_signed(&builder, staged, width)
-                } else {
-                    fit(&builder, staged, width)
-                }
-                .expect("validated ranged binding value");
+                let checked = range_candidate(&builder, signal, staged)
+                    .expect("validated ranged binding value");
                 latch_range_failure(
                     context,
                     module,
@@ -613,7 +651,6 @@ pub(super) fn emit_state_helpers<'ctx>(
         .get_function("sx.process.commit.storage")
         .expect("process storage commit declaration");
     builder.position_at_end(context.append_basic_block(commit, "entry"));
-    let mut any_changed = context.bool_type().const_zero();
     for storage in &design.process_ir.storages {
         let Some(width) = storage_state_width(design, storage.id) else {
             continue;
@@ -872,59 +909,10 @@ pub(super) fn emit_state_helpers<'ctx>(
                     .unwrap(),
             )
             .unwrap();
-        any_changed = builder
-            .build_or(any_changed, changed, "process.storage.any_changed")
-            .unwrap();
+        let source = design.signals.len() as u32 + storage.id.0;
+        record_change(context, module, &builder, source, changed);
     }
-    builder.build_return(Some(&any_changed)).unwrap();
-
-    let query = module.add_function(
-        "sx_process_storage_changed",
-        byte.fn_type(&[context.i32_type().into()], false),
-        None,
-    );
-    builder.position_at_end(context.append_basic_block(query, "entry"));
-    let storage = query
-        .get_first_param()
-        .expect("storage change query has an id")
-        .into_int_value();
-    let in_range = builder
-        .build_int_compare(
-            IntPredicate::ULT,
-            storage,
-            context
-                .i32_type()
-                .const_int(u64::from(storage_count), false),
-            "process.storage.changed.in_range",
-        )
-        .unwrap();
-    let safe = builder
-        .build_select(
-            in_range,
-            storage,
-            context.i32_type().const_zero(),
-            "process.storage.changed.safe_id",
-        )
-        .unwrap()
-        .into_int_value();
-    let loaded = builder
-        .build_load(
-            byte,
-            storage_changed_ptr_at(context, module, &builder, storage_count, safe),
-            "process.storage.changed.value",
-        )
-        .unwrap()
-        .into_int_value();
-    let result = builder
-        .build_select(
-            in_range,
-            loaded,
-            byte.const_zero(),
-            "process.storage.changed.result",
-        )
-        .unwrap()
-        .into_int_value();
-    builder.build_return(Some(&result)).unwrap();
+    builder.build_return(None).unwrap();
 }
 
 /// Which storages, by id, have a change that something can observe: a

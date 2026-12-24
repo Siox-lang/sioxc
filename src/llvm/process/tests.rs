@@ -721,71 +721,6 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
     );
 }
 
-#[test]
-fn derived_hardware_keeps_shared_values_when_widening_arithmetic() {
-    use siox::ir::{Driver, Expr, ProcessIr, ProcessValue};
-    let span = siox::diag::Span::new(siox::diag::FileId(0), 0..1);
-    let signal = |name: &str, width| siox::ir::Signal {
-        path: name.into(),
-        declaration_span: span,
-        width,
-        real: false,
-        integer: false,
-        char: false,
-        range: None,
-        init: vec![0],
-        enum_type: None,
-    };
-    let mut ir = ProcessIr::default();
-    ir.values.push(ProcessValue {
-        span,
-        ty: None,
-        bit_width: Some(8),
-        kind: ProcessValueKind::Signal {
-            signals: vec![SignalId(0)],
-            state: ProcessSignalState::Current,
-        },
-    });
-    let mut previous = ProcessValueId(0);
-    for _ in 0..30 {
-        let id = ProcessValueId(ir.values.len() as u32);
-        ir.values.push(ProcessValue {
-            span,
-            ty: None,
-            bit_width: Some(8),
-            kind: ProcessValueKind::Binary {
-                operation: ProcessBinaryOp::Add,
-                left: previous,
-                right: previous,
-            },
-        });
-        previous = id;
-    }
-    let design = Design {
-        signals: vec![signal("input", 8), signal("output", 64)],
-        drivers: vec![Driver {
-            target: SignalId(1),
-            cond: None,
-            ctx: 0,
-            span: Some(span),
-            expr: Expr::Canonical {
-                value: previous,
-                reads: std::sync::Arc::from([SignalId(0)]),
-            },
-            part: Vec::new(),
-        }],
-        process_ir: ir,
-        ..Design::default()
-    };
-    let llvm = super::super::emit::emit_module_ir(&design).expect("canonical hardware emits");
-    assert_eq!(
-        llvm.lines()
-            .filter(|line| line.contains(" = add i64 ") && line.contains("pv.add"))
-            .count(),
-        30,
-        "each widened shared node should emit once, not 2^30 times"
-    );
-}
 use siox::diag::{FileId, Span};
 use siox::elab::InstanceId;
 use siox::ir::{
@@ -1615,10 +1550,10 @@ fn emits_runtime_discovery_metadata() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(llvm.contains("@sx_process_abi_version = constant i32 19"));
+    assert!(llvm.contains("@sx_process_abi_version = constant i32 20"));
     assert!(llvm.contains("define i8 @sx_process_commit()"));
-    assert!(llvm.contains("define i8 @sx_process_changed(i32"));
-    assert!(llvm.contains("define i8 @sx_process_storage_changed(i32"));
+    assert!(llvm.contains("@sx_process_change_count = global i32 0"));
+    assert!(llvm.contains("@sx_process_changes = global [1 x i32]"));
     assert!(llvm.contains("define internal void @sx.process.stage.0(i1"));
     // Built for every signal, kept only where a process calls it.
     assert!(!llvm.contains("@sx.process.stage.masked.0"));
@@ -1632,10 +1567,9 @@ fn emits_runtime_discovery_metadata() {
     ));
     assert!(llvm.contains("@sx_process_initial_blocks = constant [2 x i32] zeroinitializer"));
     assert!(llvm.contains("@sx_process_activations = constant [2 x i8] c\"\\00\\01\""));
-    assert!(
-        llvm.contains("@sx_process_sensitivity_offsets = constant [3 x i32] [i32 0, i32 0, i32 1]")
-    );
-    assert!(llvm.contains("@sx_process_sensitivity_ids = constant [1 x i32] zeroinitializer"));
+    assert!(llvm.contains("@sx_process_signal_count = constant i32 1"));
+    assert!(llvm.contains("@sx_process_waiter_offsets = constant [2 x i32] [i32 0, i32 1]"));
+    assert!(llvm.contains("@sx_process_waiters = constant [1 x i32] [i32 1]"));
     assert!(llvm.contains("@sx_wave_signal_count = constant i32 1"));
     assert!(llvm.contains("@sx_wave_signal_ids = constant [1 x i32] zeroinitializer"));
     assert!(llvm.contains("@sx_wave_signal_widths = constant [1 x i32] [i32 1]"));

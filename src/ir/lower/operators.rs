@@ -130,11 +130,6 @@ impl<'a> Lowering<'a> {
             .map(|&(owner, _)| owner)
     }
 
-    /// [`Self::char_disc`] in the enum a signal holds.
-    pub(super) fn signal_char_disc(&self, signal: SignalId, ch: char) -> Option<u64> {
-        self.char_disc_of(ch, (self.signal_enum(signal)?, None))
-    }
-
     /// [`Self::char_disc`] in the enum an operand type is.
     pub(super) fn char_disc_of(&self, ch: char, ty: ImplOwner) -> Option<u64> {
         self.enum_variant_of(ty, &format!("'{ch}'"))
@@ -207,19 +202,30 @@ impl<'a> Lowering<'a> {
         text: &str,
         element: Option<DefId>,
     ) -> (Vec<u64>, Option<Vec<u64>>) {
+        let codes = (text.chars().rev())
+            .map(|ch| {
+                element
+                    .and_then(|element| self.char_disc_of(ch, (element, None)))
+                    .unwrap_or(0)
+            })
+            .collect();
+        self.element_code_words(codes, element)
+    }
+
+    /// The words of the value bits of elements with these codes, the lowest
+    /// first, and the codes where those bits do not tell them.
+    pub(super) fn element_code_words(
+        &self,
+        codes: Vec<u64>,
+        element: Option<DefId>,
+    ) -> (Vec<u64>, Option<Vec<u64>>) {
         let encoding = element.and_then(|element| self.enum_encoding(element));
-        let elements = text.chars().count();
-        let mut value = vec![0u64; elements.div_ceil(64).max(1)];
-        let mut codes = Vec::with_capacity(elements);
+        let mut value = vec![0u64; codes.len().div_ceil(64).max(1)];
         let mut metavalue = false;
-        for (pos, ch) in text.chars().rev().enumerate() {
-            let code = element
-                .and_then(|element| self.char_disc_of(ch, (element, None)))
-                .unwrap_or(0);
-            let bit = encoding.and_then(|encoding| encoding.value_bit(code));
-            value[pos / 64] |= bit.unwrap_or(0) << (pos % 64);
-            codes.push(code);
-            metavalue |= encoding.is_some_and(|encoding| !encoding.binary.contains(&code));
+        for (position, code) in codes.iter().enumerate() {
+            let bit = encoding.and_then(|encoding| encoding.value_bit(*code));
+            value[position / 64] |= bit.unwrap_or(0) << (position % 64);
+            metavalue |= encoding.is_some_and(|encoding| !encoding.binary.contains(code));
         }
         (value, metavalue.then_some(codes))
     }
@@ -394,29 +400,6 @@ impl<'a> Lowering<'a> {
             Some(_) if self.is_kernel(ty, "Char") => Expr::Const(c as u32 as u64),
             Some(en) => self.char_disc_of(c, en).map_or(Expr::Logic(c), Expr::Const),
             None => Expr::Logic(c),
-        }
-    }
-
-    pub(super) fn coerce_to_target(&self, target: SignalId, expr: Expr) -> Expr {
-        let sig = &self.out.signals[target.0 as usize];
-        // A char literal assigned to an enum-typed signal takes that variant's
-        // position in the enum's *own* declaration (VHDL `T'pos`) — data-driven
-        // from shared enum facts, not a hardcoded Logic map, so a user char enum
-        // (`enum Color { 'r','g','b' }`) resolves correctly.
-        if let (Some(_), Expr::Logic(c)) = (&sig.enum_type, &expr) {
-            if let Some(d) = self.signal_char_disc(target, *c) {
-                return Expr::Const(d);
-            }
-        }
-        if sig.char {
-            if let Expr::Logic(c) = expr {
-                return Expr::Const(c as u32 as u64);
-            }
-        }
-        if sig.real {
-            self.coerce_real(expr, self.cur_span.unwrap_or(sig.declaration_span))
-        } else {
-            expr
         }
     }
 

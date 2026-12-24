@@ -145,49 +145,12 @@ impl Lowering<'_> {
         Some((layout.clone(), offset))
     }
 
-    /// What `source` writes to an element, or a part of one, of `layout`: a
-    /// struct its fields, anything else one value, `lowered` once.
-    pub(super) fn element_written(
-        &self,
-        source: &ast::Expr,
-        lowered: &std::cell::OnceCell<Expr>,
-        layout: &SourceLayout,
-    ) -> Val {
-        match layout.kind {
-            LayoutKind::Struct { .. } => self.lower_shaped_source(source, &HashMap::new(), layout),
-            _ => Val::Scalar(lowered.get_or_init(|| self.lower_expr(source)).clone()),
-        }
-    }
-
     /// The width of a part of an element of an array of vectors or structs
     /// in one signal (`ps[i].x`): its type's, not its field's.
     pub(super) fn composite_part_width(&self, expression: &ast::Expr) -> Option<u32> {
         self.composite_root(expression)?;
         let layout = self.source_operand_layout(expression, &HashMap::new())?;
         u32::try_from(layout.bit_width()?).ok()
-    }
-
-    /// An output port `child` driving `place` in its own context, as
-    /// `place = child;` would.
-    pub(super) fn connect_output_place(&mut self, place: &ast::Expr, child: SignalId) {
-        let span = ast::expr_span(place);
-        let name = format!("$port{}", child.0);
-        self.locals.insert(name.clone(), child);
-        let saved = self.cur_ctx;
-        self.next_ctx();
-        self.ctx_span.insert(self.cur_ctx, span);
-        let statement = ast::Stmt::Assign {
-            label: None,
-            target: place.clone(),
-            value: ast::Expr::Path(ast::Path {
-                segments: vec![ast::Ident { text: name, span }],
-                span,
-            }),
-            after: None,
-            span,
-        };
-        self.lower_stmt(&statement);
-        self.cur_ctx = saved;
     }
 
     /// Whether the packed `signal` is an array of vectors or structs whose
@@ -642,26 +605,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// What a write of `source` to the element `index` names of the array of
-    /// vectors or structs `signal` stores; a slice of it stores the bits of
-    /// one as they are.
-    pub(super) fn composite_part(
-        &self,
-        source: &ast::Expr,
-        signal: SignalId,
-        index: &ast::Expr,
-    ) -> Option<Expr> {
-        let element = self.signal_composite(signal)?;
-        if matches!(
-            index,
-            ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-        ) {
-            return None;
-        }
-        let value = self.lower_val_env(source, &HashMap::new());
-        Some(self.element_stored(&value, element, ast::expr_span(source)))
-    }
-
     /// The stored bits of one leaf whose value is `value`.
     /// `value` as a scalar of `layout` holds it, as a write of a signal of it
     /// would coerce it: a character a `Char`'s code point or an enum's
@@ -744,202 +687,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The stored bits of an element whose value is the constant `value`: a
-    /// vector's value plane, with its codes above it where it holds
-    /// metavalues; a struct's leaves, each from the field of the literal that
-    /// names it, or at its default. `None` when it is not constant.
-    pub(super) fn element_constant(
-        &self,
-        value: &ast::Expr,
-        element: &SourceLayout,
-    ) -> Option<Vec<u64>> {
-        let leaves = self.element_leaves(element);
-        let bits: u32 = leaves.iter().map(StoredLeaf::bits).sum();
-        let mut sources = HashMap::new();
-        self.literal_leaves(value, element, String::new(), &mut sources)?;
-        let mut stored = vec![0; bits.div_ceil(64).max(1) as usize];
-        for leaf in &leaves {
-            match sources.get(&leaf.path) {
-                Some(source) => self.place_leaf_constant(&mut stored, source, leaf)?,
-                None => {
-                    let default = self.leaf_default(&leaf.layout);
-                    place_bits(&mut stored, leaf.offset, &default, leaf.value);
-                }
-            }
-        }
-        Some(stored)
-    }
-
-    /// The expression each leaf of a value of `layout` takes from the literal
-    /// `value`, by its path from the element (`.p.x`); a struct literal names
-    /// its fields, by name or in order.
-    fn literal_leaves(
-        &self,
-        value: &ast::Expr,
-        layout: &SourceLayout,
-        path: String,
-        out: &mut HashMap<String, ast::Expr>,
-    ) -> Option<()> {
-        let LayoutKind::Struct { owner, fields, .. } = &layout.kind else {
-            out.insert(path, value.clone());
-            return Some(());
-        };
-        let folded = self.call_as_struct_literal(value);
-        let value = folded.as_ref().unwrap_or(value);
-        let positional = owner.and_then(|owner| self.positional_struct_args(owner, value));
-        let args = match (value, &positional) {
-            (_, Some(args)) => args.as_slice(),
-            (ast::Expr::Construct { args, spread, .. }, None) if spread.is_none() => {
-                args.as_slice()
-            }
-            _ => return None,
-        };
-        let declared = owner.and_then(|owner| self.structure_of(owner));
-        for (k, arg) in args.iter().enumerate() {
-            let field = match &arg.field {
-                Some(field) => Some(field.text.clone()),
-                None => (fields.get(k)).map(|field| field.name.clone()),
-            };
-            let (Some(field), Some(value)) = (field, arg.value.as_ref()) else {
-                continue;
-            };
-            let Some(layout) = fields.iter().find(|known| known.name == field) else {
-                continue;
-            };
-            let ty = (declared.and_then(|declared| {
-                (declared.fields.iter()).find(|known| known.name.text == field)
-            }))
-            .map(|known| &known.ty);
-            let value = self.as_struct_literal(ty, value);
-            self.literal_leaves(&value, &layout.layout, format!("{path}.{field}"), out)?;
-        }
-        Some(())
-    }
-
-    /// Put the constant `value` of `leaf` where it is stored. `None` when it
-    /// is not constant.
-    fn place_leaf_constant(
-        &self,
-        stored: &mut Vec<u64>,
-        value: &ast::Expr,
-        leaf: &StoredLeaf,
-    ) -> Option<()> {
-        match &leaf.layout.kind {
-            // An array of vectors or structs in a struct: each element in
-            // its field, the first highest.
-            LayoutKind::Packed {
-                element: Some(element),
-                field,
-                ..
-            } => {
-                let ast::Expr::Array { elems, .. } = value else {
-                    return None;
-                };
-                let count = leaf.layout.length()? as u32;
-                for (k, elem) in (0u32..).zip(elems) {
-                    let inner = self.element_constant(elem, element)?;
-                    let at = leaf.offset + (count.checked_sub(k + 1)?) * field;
-                    place_bits(stored, at, &inner, *field);
-                }
-            }
-            // A plain array of codes, `[Logic; 4]`: each element's code.
-            LayoutKind::Packed { family, field, .. } if family.is_empty() => {
-                let element = self.element_owner(&leaf.layout);
-                let words = match value {
-                    ast::Expr::Array { elems, .. } => {
-                        let codes: Option<Vec<u64>> = (elems.iter())
-                            .map(|elem| self.const_init_value(elem, element, false))
-                            .collect();
-                        crate::ir::storage::joined(&codes?, *field)
-                    }
-                    _ => match self.const_array_for(value) {
-                        Some(table) => {
-                            let codes = (table.values.iter())
-                                .map(|code| self.constant_expr(code).map(|code| code as u64));
-                            crate::ir::storage::joined(&codes.collect::<Option<Vec<_>>>()?, *field)
-                        }
-                        None => self.const_init_words(value, None, element, false)?.0,
-                    },
-                };
-                place_bits(stored, leaf.offset, &words, leaf.value);
-            }
-            LayoutKind::Packed { element_enum, .. } => {
-                let (plane, codes) = self.const_init_words(value, None, None, false)?;
-                place_bits(stored, leaf.offset, &plane, leaf.value);
-                let encoding = element_enum.as_deref().and_then(|e| self.logic_encoding(e));
-                if let (true, Some(encoding), false) = (leaf.codes, encoding, codes.is_empty()) {
-                    let (plane, companion) = encoding.packed(&codes);
-                    place_bits(stored, leaf.offset, &plane, leaf.value);
-                    let groups = leaf.bits() - leaf.value;
-                    place_bits(stored, leaf.offset + leaf.value, &companion, groups);
-                }
-            }
-            LayoutKind::Scalar { domain, owner, .. } => {
-                let number = match domain {
-                    ScalarDomain::Enum(_) => self.const_init_value(value, *owner, false)?,
-                    ScalarDomain::Character => self.const_init_value(value, None, true)?,
-                    _ => self.const_init_value(value, None, false)?,
-                };
-                place_bits(stored, leaf.offset, &[number], leaf.value);
-            }
-            _ => return None,
-        }
-        Some(())
-    }
-
-    /// Seed the elements of the array of vectors or structs `id`, each at
-    /// its position, from constants. `false` when one is not constant.
-    pub(super) fn seed_composite(&mut self, id: SignalId, elements: &[(u32, &ast::Expr)]) -> bool {
-        let Some(element) = self.signal_composite(id).cloned() else {
-            return false;
-        };
-        let mut placed = Vec::new();
-        for &(position, value) in elements {
-            let Some(stored) = self.element_constant(value, &element) else {
-                return false;
-            };
-            placed.push((position, stored));
-        }
-        self.seed_composite_words(id, &placed);
-        true
-    }
-
-    /// Seed the array of vectors or structs `id`, the signal `name`, from the
-    /// constant table `table`, which is folded leaf by leaf (`TABLE[0].a`).
-    /// `false` when `id` is no such array or a leaf of it is not folded.
-    pub(super) fn seed_composite_leaves(
-        &mut self,
-        name: &str,
-        id: SignalId,
-        table: &ConstMember,
-    ) -> bool {
-        let Some(element) = self.signal_composite(id) else {
-            return false;
-        };
-        let Some(positions) = self.packed_positions(name) else {
-            return false;
-        };
-        let leaves = self.element_leaves(element);
-        let bits: u32 = leaves.iter().map(StoredLeaf::bits).sum();
-        let mut placed = Vec::new();
-        for (label, position) in positions {
-            let mut stored = vec![0; bits.div_ceil(64).max(1) as usize];
-            for leaf in &leaves {
-                let value = self
-                    .const_values
-                    .get(&(table.0, format!("{}[{label}]{}", table.1, leaf.path)));
-                let Some((words, width)) = value.and_then(|value| self.folded_leaf(value, leaf))
-                else {
-                    return false;
-                };
-                place_bits(&mut stored, leaf.offset, &words, width);
-            }
-            placed.push((position, stored));
-        }
-        self.seed_composite_words(id, &placed);
-        true
-    }
-
     /// The stored bits of `leaf` whose constant is `value`, as a table's
     /// leaves are folded (`TABLE[0].v`), and how many they are: its value
     /// plane, and where it keeps codes, its codes, which a read of it has
@@ -1011,56 +758,6 @@ impl Lowering<'_> {
         match leaves.as_slice() {
             [leaf] => Some(leaf.value),
             _ => None,
-        }
-    }
-
-    /// Seed the array of vectors `id` from the constant `value` names: a
-    /// table of vectors (`values`, when part of one), or one value of the
-    /// array whole. `false` when `id` is no such array or `value` no such
-    /// constant.
-    pub(super) fn seed_composite_constant(
-        &mut self,
-        id: SignalId,
-        value: &ast::Expr,
-        values: Option<Vec<Expr>>,
-    ) -> bool {
-        let Some(element) = self.signal_composite(id) else {
-            return false;
-        };
-        let leaves = self.element_leaves(element);
-        let [leaf] = leaves.as_slice() else {
-            return false;
-        };
-        let key = self.free_fns.constant_member(value);
-        let table = (self.const_array_for(value))
-            .map(|table| table.values.clone())
-            .or(values);
-        // Each element as a table of structs' leaves are: its codes too, where
-        // it has metavalues (`["X1", 2]`), which its value plane alone lost.
-        if let Some(table) = table {
-            let count = table.len() as u32;
-            let mut placed = Vec::new();
-            for (k, value) in (0..count).zip(&table) {
-                let Some((words, width)) = self.folded_leaf(value, leaf) else {
-                    return false;
-                };
-                let mut stored = vec![0; leaf.bits().div_ceil(64).max(1) as usize];
-                place_bits(&mut stored, leaf.offset, &words, width);
-                placed.push((count - 1 - k, stored));
-            }
-            self.seed_composite_words(id, &placed);
-            return true;
-        }
-        let width = self.out.signals[id.0 as usize].width;
-        let whole = (key.as_ref())
-            .and_then(|key| self.const_values.get(key))
-            .and_then(|whole| self.constant_bits(whole, width));
-        match whole {
-            Some(words) => {
-                self.seed_composite_stored(id, words);
-                true
-            }
-            None => false,
         }
     }
 

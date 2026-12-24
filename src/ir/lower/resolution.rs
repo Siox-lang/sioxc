@@ -591,7 +591,18 @@ impl<'a> Lowering<'a> {
             if !self.resolves(signal) && !self.composite_resolves(signal) {
                 continue;
             }
-            let shared = items.len() + contexts.get(&signal).map_or(0, BTreeSet::len) > 1;
+            let written = SignalId(signal);
+            let overlaps: Vec<_> = (items.iter())
+                .map(|&index| self.bits_others_write(written, index, &items))
+                .collect();
+            let drivers = contexts.get(&signal).map_or(0, BTreeSet::len);
+            // Each writes elements of its own: as in VHDL they have one driver
+            // each, and there is nothing to resolve.
+            let apart = drivers == 0 && overlaps.iter().all(Option::is_none);
+            let apart = apart
+                .then(|| self.bits_written_apart(written, &items))
+                .flatten();
+            let shared = items.len() + drivers > 1 && apart.is_none();
             // An array of codes resolves each element as its element type
             // does, as a vector's resolved elements do.
             let element = (self.element_resolve(signal)).or_else(|| self.code_resolve(signal));
@@ -606,10 +617,6 @@ impl<'a> Lowering<'a> {
                 }
                 None => None,
             };
-            let written = SignalId(signal);
-            let overlaps: Vec<_> = (items.iter())
-                .map(|&index| self.bits_others_write(written, index, &items))
-                .collect();
             for ((n, index), overlap) in items.into_iter().enumerate().zip(overlaps) {
                 let continuous = self.out.procedural_items[index].writes.contains(&written);
                 let neutral = neutral.filter(|_| continuous);
@@ -628,12 +635,13 @@ impl<'a> Lowering<'a> {
                     continue;
                 };
                 let parts = &self.out.procedural_items[index].parts;
-                let part = parts.iter().find(|(signal, _)| *signal == written);
+                let part = (parts.iter().find(|(signal, _)| *signal == written))
+                    .map(|(_, bits)| apart.as_ref().unwrap_or(bits).clone());
                 // An element of an array of codes is a value of its own, which
                 // starts as any other that nothing drives.
-                let apart = shared || !self.code_elements.contains_key(&signal);
-                if let (Some((_, bits)), true) = (part, apart) {
-                    self.release_unwritten(written, driven, &bits.clone(), code);
+                let released = shared || !self.code_elements.contains_key(&signal);
+                if let (Some(bits), true) = (part, released) {
+                    self.release_unwritten(written, driven, &bits, code);
                 }
                 if let Some(part) = overlap {
                     (self.out.procedural_items[index].neutral).push(NeutralStart {
@@ -644,6 +652,26 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+    }
+
+    /// The bits `(high, low)` of `signal` that `items`, none of which writes
+    /// what another does, write together. `None` where some are clocked, some
+    /// are not and some bits are neither's: what nothing drives starts as the
+    /// kind of its writer says.
+    fn bits_written_apart(&self, signal: SignalId, items: &[usize]) -> Option<Vec<(u32, u32)>> {
+        let mut bits = Vec::new();
+        for &index in items {
+            let parts = &self.out.procedural_items[index].parts;
+            let (_, part) = parts.iter().find(|(written, _)| *written == signal)?;
+            part.iter().for_each(|&part| add_bits(&mut bits, part));
+        }
+        let continuous = |&index: &usize| {
+            let item = &self.out.procedural_items[index];
+            item.writes.contains(&signal)
+        };
+        let alike = items.iter().all(continuous) || !items.iter().any(continuous);
+        let whole = [(self.out.signals[signal.0 as usize].width - 1, 0)];
+        (alike || bits == whole).then_some(bits)
     }
 
     /// Start the elements that nothing writes of each vector in `signal`, an

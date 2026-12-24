@@ -1082,29 +1082,6 @@ fn process_value_built<'ctx>(
             return Some(result);
         }
     }
-    if cache.hardware_calls
-        && cache.evaluating_hardware_call != Some(id)
-        && matches!(
-            value.kind,
-            ProcessValueKind::ForeignCall { .. } | ProcessValueKind::HostCall { .. }
-        )
-    {
-        if let Some(result) = cache.evaluated_calls.get(&(id, None)).copied() {
-            debug::capture_value(builder, design, cache, id, result);
-            return Some(result);
-        }
-        let result = super::hardware::hardware_call_value(
-            context,
-            module,
-            builder,
-            design,
-            id,
-            index_sites,
-            cache,
-        )?;
-        debug::capture_value(builder, design, cache, id, result);
-        return Some(result);
-    }
     let emitted = match &value.kind {
         ProcessValueKind::Parameter { .. } => cache.parameters.get(&id).copied()?,
         ProcessValueKind::Number(ProcessNumber::Integer(words))

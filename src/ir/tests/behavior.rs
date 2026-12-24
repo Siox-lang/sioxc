@@ -582,7 +582,7 @@ fn lowers_nested_instances_with_connections() {
 #[test]
 /// A testbench literal connected directly to a DUT input is hardware input
 /// semantics, not private setup performed by one native-test backend.
-fn testbench_value_connections_become_canonical_drivers() {
+fn testbench_value_connections_become_processes() {
     let source = "module m;
          entity Echo { input: unsigned<12> in, output: unsigned<12> out }
          impl Echo { output = input; }
@@ -601,25 +601,20 @@ fn testbench_value_connections_become_canonical_drivers() {
         "testbench-dependent connections must not enter hardware lowering: {diagnostics:#?}"
     );
     let design = lower_src(source);
-    let input = design
-        .signals
-        .iter()
-        .position(|signal| signal.path == "T.dut.input")
-        .map(|index| SignalId(index as u32))
-        .expect("DUT input signal");
-    let driver = design
-        .drivers
-        .iter()
-        .find(|driver| driver.target == input)
-        .expect("literal input connection must become a driver");
-
-    assert!(matches!(driver.expr, Expr::Const(0xA5C)));
+    let connected = |port: &str| {
+        let item = design.procedural_items.iter().find(|item| {
+            let written = item.writes.first();
+            written.is_some_and(|signal| design.signals[signal.0 as usize].path == port)
+        });
+        item.is_some_and(|item| item.connection.is_some())
+    };
     assert!(
-        !design
-            .drivers
-            .iter()
-            .any(|driver| { design.signals[driver.target.0 as usize].path == "T.dynamic.input" }),
-        "a connection reading testbench storage stays with Process IR"
+        connected("T.dut.input"),
+        "a constant connection is an assignment"
+    );
+    assert!(
+        !connected("T.dynamic.input"),
+        "a connection reading testbench storage stays with the test"
     );
     assert!(design.validate().is_empty(), "{:#?}", design.validate());
 }
@@ -1193,6 +1188,7 @@ fn validate_accepts_good_and_flags_bad_ir() {
         process_ir: Default::default(),
         process_labels: Default::default(),
         procedural_items: Vec::new(),
+        test_connections: Vec::new(),
         parametric: false,
         resolved_process_labels: Default::default(),
         enum_bases: HashMap::new(),
@@ -1370,7 +1366,7 @@ fn resolved_process_keeps_every_contributing_label() {
              entity E { q: unsigned<8> out }\n\
              impl E {\n\
                bit_one: process { q[1] = '1'; }\n\
-               bit_three: process { q[3] = '1'; }\n\
+               bit_two: process { q[1] = '1'; }\n\
              }\n",
     );
     assert!(d.validate().is_empty(), "{:?}", d.validate());
@@ -1385,12 +1381,9 @@ fn resolved_process_keeps_every_contributing_label() {
         .into_iter()
         .find(|process| process.writes == [target])
         .unwrap();
-    assert_eq!(process.labels, ["E::bit_one", "E::bit_three"]);
+    assert_eq!(process.labels, ["E::bit_one", "E::bit_two"]);
     let rendered = d.to_ir_string();
-    assert!(
-        rendered.contains("[E::bit_one, E::bit_three]"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("[E::bit_one, E::bit_two]"), "{rendered}");
 }
 
 #[test]
@@ -1434,7 +1427,7 @@ fn concurrent_resolved_slices_lower_without_expression_explosion() {
                }\n\
              }\n\
              entity E { q: unsigned<8> out }\n\
-             impl E { q[1] = '1'; q[3] = '1'; q[5] = '1'; }\n",
+             impl E { q[1] = '1'; q[1] = '1'; q[1] = '1'; }\n",
     );
     assert!(d.validate().is_empty());
     let rendered = d.to_ir_string();

@@ -164,7 +164,7 @@ def check_profile(
     elif profile in ("entity_aliases_test", "entity_alias_connections_test"):
         root, expected = (
             ("AliasTest", (7, 7, 7)) if profile == "entity_aliases_test"
-            else ("AliasOrder", (13, 13, 17))
+            else ("AliasOrder", (17, 17, 17))
         )
         for instance, value in zip(("direct", "group[0]", "group[1]"), expected):
             path = f"{root}.{instance}.value"

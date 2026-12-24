@@ -1353,3 +1353,74 @@ nested array, each through its own type's `Resolve`, where only a struct of
 vectors of one type did and any other got E-P014. A part without a `Resolve`
 still gets it. `item_facts` knows a write at an unknown index by its part of
 every element (`Place::every`), up to 1024 places, not as the whole array.
+
+### 2026-12-24 — Claude — a delta cycle wakes only what waits for a change
+
+`feat/wake-waiting`, on top of `feat/share-port-signals`. After every commit the
+runtime went through the sensitivity list of every process, and the commit
+through every signal. As in NVC, a commit now lists what it changed
+(`sx_process_changes`, signals and then storages), and the object has the
+processes that wait for each (`sx_process_waiters`), so only those are visited.
+The runtime keeps its ready, waiting and settling processes in bit sets and
+runs them in the order of their ids, as before. A commit skips a block of 64
+signals that nothing wrote with one test.
+
+The process ABI is 20: `sx_process_changed`, `sx_process_storage_changed` and
+the `sx_process_sensitivity_*` tables are gone.
+
+### 2026-12-24 — Claude — `sx_settle` runs the design's own processes
+
+`feat/settle-with-processes`, on top of `feat/wake-waiting`. An object for
+another program's use had a second simulator: `sx_settle` ordered the drivers
+derived from the processes and emitted their values again (`sx_comb_*`), beside
+the processes themselves. It now runs the processes that wait for a change
+until nothing changes, by the same tables as the runtime. The emitter's paths
+for driver expressions, their value caches and the capture of foreign calls
+across helpers are gone. `Design::drivers` stays for the checks that read it.
+
+### 2026-12-24 — Claude — port connections are assignments, run as processes
+
+`feat/wiring-as-processes`, on top of `feat/settle-with-processes`. A
+connection that is not a whole signal (`.a = f(x) + 1`, a literal, a slice, a
+field of an array element) was lowered by the evaluator, the last hardware
+that was. It is an item of the process lowering now (`Lowering::connect`,
+`ProceduralItem::connection`), so it means what the assignment means; the
+evaluator's statement and write lowering are gone. A whole signal stays a copy
+that port sharing removes. A literal of another length than its port is an
+E-P003 at elaboration.
+
+`split_procedural_contributions`: processes that write separate elements of a
+resolved signal write the signal itself, each element having one driver, as in
+VHDL. Only elements that several write get contributions to resolve.
+
+### 2026-12-24 — Claude — an initializer is one constant, evaluated at elaboration
+
+`feat/initial-values`, on top of `feat/wiring-as-processes`. The initializer of
+an entity's or test's `let` was read by a dozen walks over its spelling
+(literals of arrays and structs, calls, struct updates, families), each with
+its own gaps. `seed_initializer` now evaluates the whole of it at the declared
+type with the checker's constant evaluator, as VHDL elaborates a default, and
+stores each leaf. What that does not evaluate is an E-P021, a port anywhere
+inside included, where a nested one started as 0 (#974). A call that branches or
+loops is a constant now.
+
+The evaluator learned the types this needed: ranged numbers
+(`integer<1..10>`), a literal in a newtype (`Byte(200)`), newtypes over arrays,
+and vector families built from their elements (`States([..])`).
+
+The range check of a part of a signal took bits no wider than the signal as
+signed whatever the range: `3` of `integer<0..3>` in an array was `-1`.
+
+### 2026-12-24 — Claude — a test wires its instances as an entity does
+
+`feat/test-wiring`, on top of `feat/initial-values`. A computed connection of
+an instance in a test (`.a = x + 1`) was written once, by the test's own
+process, where a plain name (`.a = x`) follows. It is an assignment by a
+process of its own now (`Design::test_connections`, through
+`Lowering::connect`), woken by the storages and signals it reads: wiring is
+concurrent, as language.md has it and as in VHDL. The adapter that wrote them
+is gone, and with it the literals it dropped (#972). An output may drive a
+slice or an element of a test's storage.
+
+A test that relied on a connection keeping its first value sees the new one.
+The corpus had one, `entity_alias_connections_test`.

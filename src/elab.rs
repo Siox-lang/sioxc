@@ -72,6 +72,29 @@ pub enum EType {
     Other(String),
 }
 
+/// The first array or text literal in `value` whose length is not that of
+/// the array of `ty` it is connected to, with its length and that type.
+fn misfit_literal<'a>(value: &'a Expr, ty: &'a EType) -> Option<(&'a Expr, usize, &'a EType)> {
+    let EType::Array { elem, len, packed } = ty else {
+        return None;
+    };
+    let length = match value {
+        Expr::Array { elems, .. } => elems.len(),
+        Expr::StrLit { text, .. } if *packed => text.chars().filter(|c| *c != '_').count(),
+        Expr::StrLit { text, .. } => text.chars().count(),
+        _ => return None,
+    };
+    if len.is_some_and(|len| len as usize != length) {
+        return Some((value, length, ty));
+    }
+    match value {
+        Expr::Array { elems, .. } if !packed => elems
+            .iter()
+            .find_map(|element| misfit_literal(element, elem)),
+        _ => None,
+    }
+}
+
 /// Whether two instantiations of one generic type differ in their value
 /// arguments, folded: `SrcPkt<8>` wired to a `SrcPkt<16>` port connected
 /// (#779). A position where both are numbers and differ is a mismatch; a
@@ -1465,6 +1488,17 @@ impl<'a> Elaborator<'a> {
             }
             let signal = render_signal(e, render_env, self.source());
             let ty = self.concrete_ty(port_ty, env);
+            if let Some((literal, length, ty)) = misfit_literal(e, &ty) {
+                self.error(
+                    codes::TYPE_MISMATCH,
+                    expr_span(literal),
+                    format!(
+                        "width mismatch on port `{port}`: the port takes `{ty}` but `{}` has \
+                         {length} element(s)",
+                        crate::syntax::pretty::expr_string(literal)
+                    ),
+                );
+            }
             connected.insert(port.clone());
             conns.push(Connection {
                 port,

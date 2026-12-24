@@ -1520,6 +1520,25 @@ impl ProcessIr {
         Ok(reads)
     }
 
+    /// The distinct storages the values of `roots` read, in the order found.
+    pub(crate) fn storage_reads(&self, roots: &[ProcessValueId]) -> Vec<ProcessStorageId> {
+        let mut pending = roots.to_vec();
+        let mut seen = HashSet::new();
+        let mut storages = Vec::new();
+        while let Some(id) = pending.pop() {
+            let Some(value) = self.values.get(id.0 as usize).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            if let ProcessValueKind::Storage(storage) = value.kind {
+                if !storages.contains(&storage) {
+                    storages.push(storage);
+                }
+            }
+            pending.extend(process_value_dependencies(&value.kind));
+        }
+        storages
+    }
+
     /// Import handcrafted fragments for differential/representation tests.
     /// No compiler build contains this recursive fixture constructor.
     #[cfg(test)]

@@ -931,12 +931,7 @@ pub(super) fn stage_storage_value<'ctx>(
         };
         let ranged = design.signals.get(signal.0 as usize)?.range.is_some();
         let staged = if ranged {
-            let checked_width = part.get_type().get_bit_width().max(signal_width).max(64);
-            let checked = if design.signals.get(signal.0 as usize)?.integer {
-                fit_signed(builder, part, checked_width)?
-            } else {
-                fit(builder, part, checked_width)?
-            };
+            let checked = range_candidate(builder, design.signals.get(signal.0 as usize)?, part)?;
             latch_range_failure(
                 context,
                 module,
@@ -1065,12 +1060,7 @@ pub(super) fn stage_signal_group<'ctx>(
         end = end.max(offset.checked_add(width)?);
         let part = extract_region(builder, value, offset, width)?;
         if design.signals.get(signal.0 as usize)?.range.is_some() {
-            let checked_width = width.max(64);
-            let checked = if design.signals.get(signal.0 as usize)?.integer {
-                fit_signed(builder, part, checked_width)?
-            } else {
-                fit(builder, part, checked_width)?
-            };
+            let checked = range_candidate(builder, design.signals.get(signal.0 as usize)?, part)?;
             latch_range_failure(
                 context,
                 module,

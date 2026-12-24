@@ -12,6 +12,10 @@ pub struct ProceduralItem {
     pub path: String,
     /// The item's span: the process block or the statement.
     pub span: crate::diag::Span,
+    /// The assignment a port connection is (`.a = x + 1`), which no
+    /// statement at `span` writes: from what the port is connected to to the
+    /// port, or from an output to its place.
+    pub connection: Option<crate::syntax::ast::Stmt>,
     /// Its qualified label, if it has one.
     pub label: Option<String>,
     /// The loop values of the generates that built it, outermost first:
@@ -102,6 +106,10 @@ pub struct Design {
     /// unroll (a bound that is not constant): Process lowering simulates
     /// each as a procedural CFG instead of a driver graph.
     pub procedural_items: Vec<ProceduralItem>,
+    /// The computed connections of the tests' instances (`.a = x + 1`), which
+    /// read what a test declares: simulated as every other connection, but
+    /// lowered with the tests.
+    pub test_connections: Vec<ProceduralItem>,
     /// A generic root was lowered without values for its parameters (`check`
     /// analysing a library on its own). Its scheduler view is incomplete by
     /// construction, so a projection failure there is not an error.

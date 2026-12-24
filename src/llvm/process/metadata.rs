@@ -814,27 +814,26 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
             ProcessActivation::Reactive { .. } => 1,
         })
         .collect::<Vec<_>>();
-    let mut sensitivity_offsets = Vec::with_capacity(process_ir.processes.len() + 1);
-    let mut sensitivity_kinds = Vec::new();
-    let mut sensitivity_ids = Vec::new();
-    for process in &process_ir.processes {
-        sensitivity_offsets.push(sensitivity_ids.len() as u32);
-        if let ProcessActivation::Reactive { sensitivity } = &process.activation {
-            for item in sensitivity {
-                match item {
-                    ProcessSensitivity::Signal(signal) => {
-                        sensitivity_kinds.push(0);
-                        sensitivity_ids.push(signal.0);
-                    }
-                    ProcessSensitivity::Storage(storage) => {
-                        sensitivity_kinds.push(1);
-                        sensitivity_ids.push(storage.0);
-                    }
-                }
-            }
+    let signals = design.signals.len();
+    let mut waiting = vec![Vec::new(); signals + process_ir.storages.len()];
+    for (process, waiter) in process_ir.processes.iter().zip(0u32..) {
+        let ProcessActivation::Reactive { sensitivity } = &process.activation else {
+            continue;
+        };
+        for item in sensitivity {
+            let source = match item {
+                ProcessSensitivity::Signal(signal) => design.stored(*signal).0 as usize,
+                ProcessSensitivity::Storage(storage) => signals + storage.0 as usize,
+            };
+            waiting[source].push(waiter);
         }
     }
-    sensitivity_offsets.push(sensitivity_ids.len() as u32);
+    let mut waiter_offsets = vec![0];
+    waiter_offsets.extend(waiting.iter().scan(0, |end, waiters| {
+        *end += waiters.len() as u32;
+        Some(*end)
+    }));
+    let waiters = waiting.concat();
 
     u32_table(context, module, "sx_process_roots", &roots);
     u32_table(context, module, "sx_process_owners", &owners);
@@ -845,24 +844,14 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         &initial_blocks,
     );
     u8_table(context, module, "sx_process_activations", &activations);
+    u32_global(context, module, "sx_process_signal_count", signals as u32);
     u32_table(
         context,
         module,
-        "sx_process_sensitivity_offsets",
-        &sensitivity_offsets,
+        "sx_process_waiter_offsets",
+        &waiter_offsets,
     );
-    u8_table(
-        context,
-        module,
-        "sx_process_sensitivity_kinds",
-        &sensitivity_kinds,
-    );
-    u32_table(
-        context,
-        module,
-        "sx_process_sensitivity_ids",
-        &sensitivity_ids,
-    );
+    u32_table(context, module, "sx_process_waiters", &waiters);
 }
 
 /// Testbench storages and process locals with a ranged type (`let s:

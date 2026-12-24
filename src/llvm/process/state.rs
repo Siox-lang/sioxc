@@ -123,7 +123,7 @@ pub(in crate::llvm) fn declare_state<'ctx>(
     );
     module.add_function(
         "sx.process.commit.storage",
-        context.bool_type().fn_type(&[], false),
+        context.void_type().fn_type(&[], false),
         Some(Linkage::Internal),
     );
 }
@@ -1474,6 +1474,23 @@ pub(super) fn latch_arithmetic_failure<'ctx>(
         builder.build_store(pointer, next).ok()?;
     }
     Some(())
+}
+
+/// The number `value` is for the range check of `signal`. Bits no wider than
+/// the signal are its own: they have a sign only when its range has negative
+/// numbers. `integer<0..3>` holds `3` as `11`, which is not `-1`.
+pub(super) fn range_candidate<'ctx>(
+    builder: &Builder<'ctx>,
+    signal: &siox::ir::Signal,
+    value: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let width = value.get_type().get_bit_width();
+    let negative = width > signal.width || signal.range.is_none_or(|(left, _)| left < 0);
+    if signal.integer && negative {
+        fit_signed(builder, value, width.max(64))
+    } else {
+        fit(builder, value, width.max(64))
+    }
 }
 
 /// Stage a ranged signal's pre-narrowed value and source site. The commit

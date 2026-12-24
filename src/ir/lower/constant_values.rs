@@ -127,33 +127,18 @@ impl Lowering<'_> {
         Some((words, Vec::new()))
     }
 
-    /// The code of each element of a constant packed array of `ty`, from its
-    /// first label on. `None` for any other type, or a value that is not
-    /// constant.
-    pub(super) fn evaluated_element_codes(
+    /// The value `expression` has as an initializer of type `ty`, a leaf for
+    /// each scalar or vector in it.
+    pub(super) fn evaluated_initializer(
         &self,
         expression: &ast::Expr,
         ty: &ast::Type,
-    ) -> Option<Vec<u64>> {
-        let layout = self.source_layout(ty, &self.cur_env);
-        if !layout.is_packed_array() {
-            return None;
-        }
+    ) -> Option<Val> {
         let value =
             eval_applied_constant(expression, Some(ty), &self.cur_env, &self.free_fns, &[])?;
+        let mut layout = self.source_layout(ty, &self.cur_env).spread();
         let bits = self.free_fns.constant_source().written_bits(ty, expression);
-        let Val::Fields(elements) =
-            self.materialize_constant(&value, &mut layout.spread(), bits)?
-        else {
-            return None;
-        };
-        elements
-            .iter()
-            .map(|(_, element)| match element {
-                Expr::Const(code) => Some(*code),
-                _ => None,
-            })
-            .collect()
+        self.materialize_constant(&value, &mut layout, bits)
     }
 
     /// The enum that bounds parameter `name` of the entity being lowered, as
@@ -261,6 +246,12 @@ pub(super) trait ConstantTarget {
         _layout: &SourceLayout,
         _text: &str,
     ) -> Option<Self::Output> {
+        None
+    }
+
+    /// A vector family's value by its elements' codes, MSB first, where they
+    /// have no characters (`States([State::Idle, State::Run])`).
+    fn codes(&mut self, _layout: &SourceLayout, _codes: Vec<u64>) -> Option<Self::Output> {
         None
     }
 }
@@ -449,8 +440,18 @@ pub(super) fn materialize_value<T: ConstantTarget>(
             let text = values
                 .iter()
                 .map(|element| source.element_character(element))
-                .collect::<Option<String>>()?;
-            return target.bits(original, layout, &text);
+                .collect::<Option<String>>();
+            if let Some(text) = text {
+                return target.bits(original, layout, &text);
+            }
+            let codes = values
+                .iter()
+                .map(|element| {
+                    let number = source.word(element.clone())? as u64;
+                    functions.enum_code(element.enum_owner()?, number)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            return target.codes(layout, codes);
         }
         // Packed/open/generic representations retain their existing consumers.
         _ => return None,
@@ -527,7 +528,24 @@ impl ConstantTarget for LoweredConstant<'_, '_> {
             return None;
         }
         let element = (self.0.element_owner(layout)).or_else(|| self.0.default_logic());
-        let (value, codes) = self.0.logic_string_words(text, element);
+        self.planes(layout, self.0.logic_string_words(text, element))
+    }
+
+    fn codes(&mut self, layout: &SourceLayout, mut codes: Vec<u64>) -> Option<Val> {
+        codes.reverse();
+        let element = self.0.element_owner(layout);
+        self.planes(layout, self.0.element_code_words(codes, element))
+    }
+}
+
+impl LoweredConstant<'_, '_> {
+    /// A vector of these value bits and, where they do not tell its elements,
+    /// their codes, the lowest first.
+    fn planes(
+        &self,
+        layout: &SourceLayout,
+        (value, codes): (Vec<u64>, Option<Vec<u64>>),
+    ) -> Option<Val> {
         let value = words_const(value);
         Some(Val::Scalar(match codes {
             Some(codes) => {

@@ -15,7 +15,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 19,
+    SX_PROCESS_ABI = 20,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -37,9 +37,10 @@ extern const uint32_t sx_process_roots[];
 extern const uint32_t sx_process_owners[];
 extern const uint32_t sx_process_initial_blocks[];
 extern const uint8_t sx_process_activations[];
-extern const uint32_t sx_process_sensitivity_offsets[];
-extern const uint8_t sx_process_sensitivity_kinds[];
-extern const uint32_t sx_process_sensitivity_ids[];
+/* The reactive processes sensitive to each signal, then to each storage. */
+extern const uint32_t sx_process_signal_count;
+extern const uint32_t sx_process_waiter_offsets[];
+extern const uint32_t sx_process_waiters[];
 extern const uint32_t sx_source_location_count;
 extern const uint32_t sx_source_location_files[];
 extern const uint32_t sx_source_location_offsets[];
@@ -58,8 +59,10 @@ extern const char *const sx_range_signal_locations[];
 
 extern void sx_reset_test(uint32_t root);
 extern uint8_t sx_process_commit(void);
-extern uint8_t sx_process_changed(uint32_t signal);
-extern uint8_t sx_process_storage_changed(uint32_t storage);
+/* What the last commit changed, by index into the waiters: a signal, or the
+ * signal count plus a storage. */
+extern uint32_t sx_process_change_count;
+extern uint32_t sx_process_changes[];
 extern uint32_t sx_index_error(void);
 extern int64_t sx_index_value(void);
 extern uint32_t sx_range_error(void);
@@ -2060,21 +2063,79 @@ static int sx_design_failed(void) {
     return 0;
 }
 
-static int sx_has_changed_sensitivity(uint32_t process) {
-    uint32_t begin = sx_process_sensitivity_offsets[process];
-    uint32_t end = sx_process_sensitivity_offsets[process + 1];
-    for (uint32_t item = begin; item < end; ++item) {
-        uint32_t id = sx_process_sensitivity_ids[item];
-        if (sx_process_sensitivity_kinds[item] == 0) {
-            if (sx_process_changed(id)) return 1;
-        } else if (sx_process_sensitivity_kinds[item] == 1) {
-            if (sx_process_storage_changed(id)) return 1;
-        } else {
-            sx_fail_id("invalid Process IR sensitivity kind", item);
-            return -1;
+/* A set of processes, visited in the order of their ids. */
+static size_t sx_set_words(void) { return (size_t)sx_process_count / 64 + 1; }
+
+static uint64_t *sx_set_new(void) {
+    return calloc(sx_set_words(), sizeof(uint64_t));
+}
+
+static void sx_set_add(uint64_t *set, uint32_t process) {
+    set[process / 64] |= UINT64_C(1) << (process % 64);
+}
+
+static void sx_set_remove(uint64_t *set, uint32_t process) {
+    set[process / 64] &= ~(UINT64_C(1) << (process % 64));
+}
+
+static int sx_set_has(const uint64_t *set, uint32_t process) {
+    return set[process / 64] >> (process % 64) & 1;
+}
+
+/* The first member from `process` on, or the process count. */
+static uint32_t sx_set_next(const uint64_t *set, uint32_t process) {
+    if (process >= sx_process_count) return sx_process_count;
+    size_t word = process / 64;
+    uint64_t bits = set[word] >> (process % 64) << (process % 64);
+    while (!bits) {
+        if (++word == sx_set_words()) return sx_process_count;
+        bits = set[word];
+    }
+    return (uint32_t)(word * 64) + (uint32_t)__builtin_ctzll(bits);
+}
+
+/* What a test knows of each process. */
+typedef struct {
+    uint64_t *ready;    /* runs in this delta cycle */
+    uint64_t *next;     /* runs in the next one */
+    uint64_t *waiting;  /* may wait for a condition; `suspended` decides */
+    uint64_t *settling; /* resumes once the design has settled */
+    uint8_t *selected;  /* belongs to the test */
+    uint8_t *stopped;
+    uint8_t *suspended;
+    uint8_t *timed_ready;
+    uint32_t *resume_blocks;
+} sx_schedule;
+
+/* Make ready in `ready` what waits for a change of the last commit: the
+ * processes sensitive to what changed, and every one waiting for a condition,
+ * which tests it again. `bootstrap` includes the hardware of other tests,
+ * which settles once before any stimulus. */
+static void sx_wake(const sx_schedule *schedule, uint64_t *ready,
+                    int bootstrap) {
+    for (uint32_t change = 0; change < sx_process_change_count; ++change) {
+        uint32_t id = sx_process_changes[change];
+        uint32_t end = sx_process_waiter_offsets[id + 1];
+        for (uint32_t item = sx_process_waiter_offsets[id]; item < end; ++item) {
+            uint32_t process = sx_process_waiters[item];
+            int included = schedule->selected[process] ||
+                           (bootstrap && sx_process_owners[process] !=
+                                             sx_process_roots[process]);
+            if (included && !schedule->stopped[process] &&
+                !schedule->suspended[process] &&
+                !sx_set_has(schedule->settling, process))
+                sx_set_add(ready, process);
         }
     }
-    return 0;
+    for (uint32_t process = sx_set_next(schedule->waiting, 0);
+         process < sx_process_count;
+         process = sx_set_next(schedule->waiting, process + 1)) {
+        if (schedule->suspended[process] == SX_SUSPENSION_CONDITION) {
+            schedule->suspended[process] = SX_SUSPENSION_NONE;
+            sx_set_add(ready, process);
+        }
+        sx_set_remove(schedule->waiting, process);
+    }
 }
 
 /* Append `text` to the current error, on a line of its own. */
@@ -2094,7 +2155,7 @@ static void sx_append_error_line(const char *text) {
 
 /* The design still changes after `sx_delta_limit` delta cycles at one time:
  * fail with the signals whose changes woke the processes now ready. */
-static int sx_fail_delta_limit(const uint8_t *ready) {
+static int sx_fail_delta_limit(const uint64_t *ready) {
     enum { SX_NAMED_SIGNALS = 8 };
     uint32_t named[SX_NAMED_SIGNALS];
     uint32_t count = 0;
@@ -2102,24 +2163,18 @@ static int sx_fail_delta_limit(const uint8_t *ready) {
     sx_set_error("the design did not settle: %llu delta cycles at %llu fs",
                  (unsigned long long)sx_delta_limit,
                  (unsigned long long)sx_now);
-    for (uint32_t process = 0; process < sx_process_count && !more; ++process) {
-        if (!ready[process]) continue;
-        uint32_t end = sx_process_sensitivity_offsets[process + 1];
-        for (uint32_t item = sx_process_sensitivity_offsets[process];
-             item < end; ++item) {
-            uint32_t id = sx_process_sensitivity_ids[item];
-            if (sx_process_sensitivity_kinds[item] != 0 ||
-                id >= sx_range_signal_count || !sx_process_changed(id))
-                continue;
-            uint32_t seen = 0;
-            while (seen < count && named[seen] != id) ++seen;
-            if (seen < count) continue;
-            if (count == SX_NAMED_SIGNALS) {
-                more = 1;
-                break;
-            }
-            named[count++] = id;
+    for (uint32_t change = 0; change < sx_process_change_count; ++change) {
+        uint32_t id = sx_process_changes[change];
+        if (id >= sx_process_signal_count) continue;
+        uint32_t end = sx_process_waiter_offsets[id + 1];
+        uint32_t item = sx_process_waiter_offsets[id];
+        while (item < end && !sx_set_has(ready, sx_process_waiters[item])) ++item;
+        if (item == end) continue;
+        if (count == SX_NAMED_SIGNALS) {
+            more = 1;
+            break;
         }
+        named[count++] = id;
     }
     for (uint32_t item = 0; item < count; ++item) {
         char line[512];
@@ -2134,17 +2189,15 @@ static int sx_fail_delta_limit(const uint8_t *ready) {
     return 1;
 }
 
-static int sx_release_settling(uint32_t begin, uint32_t end,
-                               const uint8_t *stopped, uint8_t *settling,
-                               uint8_t *ready) {
+static int sx_release_settling(const sx_schedule *schedule, uint64_t *ready) {
     int released = 0;
-    for (uint32_t item = begin; item < end; ++item) {
-        uint32_t process = sx_test_process_ids[item];
-        if (settling[process] && !stopped[process]) {
-            settling[process] = 0;
-            ready[process] = 1;
-            released = 1;
-        }
+    for (uint32_t process = sx_set_next(schedule->settling, 0);
+         process < sx_process_count;
+         process = sx_set_next(schedule->settling, process + 1)) {
+        if (!schedule->selected[process] || schedule->stopped[process]) continue;
+        sx_set_remove(schedule->settling, process);
+        sx_set_add(ready, process);
+        released = 1;
     }
     return released;
 }
@@ -2152,9 +2205,9 @@ static int sx_release_settling(uint32_t begin, uint32_t end,
 /* Apply every transaction due in the current simulation time. Delays of zero
  * are therefore staged into the update phase that follows the process batch
  * which scheduled them, before sensitivity-driven processes resume. */
-static int sx_apply_due_events(uint8_t *ready, uint8_t *suspended,
-                               uint8_t *timed_ready,
-                               uint32_t *resume_blocks) {
+static int sx_apply_due_events(const sx_schedule *schedule, uint64_t *ready) {
+    uint8_t *suspended = schedule->suspended;
+    uint32_t *resume_blocks = schedule->resume_blocks;
     while (sx_events && sx_events->due == sx_now) {
         sx_event *event = sx_events;
         sx_events = event->next;
@@ -2176,8 +2229,8 @@ static int sx_apply_due_events(uint8_t *ready, uint8_t *suspended,
             if (event->timeout) --sx_armed_timeouts;
             resume_blocks[process] = event->resume_block;
             suspended[process] = 0;
-            timed_ready[process] = 1;
-            ready[process] = 1;
+            schedule->timed_ready[process] = 1;
+            sx_set_add(ready, process);
             free(event);
             continue;
         }
@@ -2294,13 +2347,13 @@ int sx_runtime_run_test(uint32_t test) {
     char stack_base;
     struct rlimit stack_limit;
     size_t stack_size = (size_t)8 << 20;
-    uint8_t *ready = 0, *next = 0, *stopped = 0, *suspended = 0,
-            *settling = 0, *timed_ready = 0, *selected = 0;
-    uint32_t *resume_blocks = 0;
+    sx_schedule schedule = {0};
     uint32_t begin, end;
     uint32_t initialization_cursor = 0, initializer = UINT32_MAX;
     int initializing = 1;
     int foreground_started = 0;
+    /* Stimulus processes of the test which have not ended. */
+    uint32_t foreground_running = 0;
     /* Delta cycles since time last advanced or the design last settled. */
     uint64_t deltas = 0;
     int result = 0;
@@ -2326,19 +2379,27 @@ int sx_runtime_run_test(uint32_t test) {
     sx_running = 1;
 
     size_t bytes = sx_process_count ? (size_t)sx_process_count : 1;
-    ready = calloc(bytes, 1);
-    next = calloc(bytes, 1);
-    stopped = calloc(bytes, 1);
-    suspended = calloc(bytes, 1);
-    settling = calloc(bytes, 1);
-    timed_ready = calloc(bytes, 1);
-    selected = calloc(bytes, 1);
-    resume_blocks = calloc(bytes, sizeof(uint32_t));
-    if (!ready || !next || !stopped || !suspended || !settling ||
-        !timed_ready || !selected || !resume_blocks) {
+    schedule.ready = sx_set_new();
+    schedule.next = sx_set_new();
+    schedule.waiting = sx_set_new();
+    schedule.settling = sx_set_new();
+    schedule.selected = calloc(bytes, 1);
+    schedule.stopped = calloc(bytes, 1);
+    schedule.suspended = calloc(bytes, 1);
+    schedule.timed_ready = calloc(bytes, 1);
+    schedule.resume_blocks = calloc(bytes, sizeof(uint32_t));
+    if (!schedule.ready || !schedule.next || !schedule.waiting ||
+        !schedule.settling || !schedule.selected || !schedule.stopped ||
+        !schedule.suspended || !schedule.timed_ready ||
+        !schedule.resume_blocks) {
         result = sx_fail("cannot allocate Process IR ready queue");
         goto done;
     }
+    uint8_t *selected = schedule.selected;
+    uint8_t *stopped = schedule.stopped;
+    uint8_t *suspended = schedule.suspended;
+    uint8_t *timed_ready = schedule.timed_ready;
+    uint32_t *resume_blocks = schedule.resume_blocks;
 
     sx_reset_test(sx_test_roots[test]);
     if (sx_error) {
@@ -2363,23 +2424,29 @@ int sx_runtime_run_test(uint32_t test) {
             goto done;
         }
         selected[process] = 1;
+        if (sx_process_activations[process] == 0) ++foreground_running;
         resume_blocks[process] = sx_process_initial_blocks[process];
     }
     for (;;) {
         int ran = 0;
         int finish = 0;
         int reactive_ready = 0;
-        for (uint32_t process = 0; process < sx_process_count; ++process) {
-            if (process < sx_process_count && ready[process] &&
-                !stopped[process] && !suspended[process] &&
-                !settling[process] && sx_process_activations[process] == 1) {
+        uint64_t *ready = schedule.ready;
+        for (uint32_t process = sx_set_next(ready, 0);
+             process < sx_process_count;
+             process = sx_set_next(ready, process + 1)) {
+            if (!stopped[process] && !suspended[process] &&
+                !sx_set_has(schedule.settling, process) &&
+                sx_process_activations[process] == 1) {
                 reactive_ready = 1;
                 break;
             }
         }
-        for (uint32_t process = 0; process < sx_process_count; ++process) {
-            if (!ready[process] || stopped[process] || suspended[process] ||
-                settling[process])
+        for (uint32_t process = sx_set_next(ready, 0);
+             process < sx_process_count;
+             process = sx_set_next(ready, process + 1)) {
+            if (stopped[process] || suspended[process] ||
+                sx_set_has(schedule.settling, process))
                 continue;
             /* A timed foreground resume and a scheduled signal update may
              * expire at the same femtosecond. Reactive hardware must consume
@@ -2389,7 +2456,7 @@ int sx_runtime_run_test(uint32_t test) {
              * can starve it forever behind a free-running reactive clock. */
             if (reactive_ready && timed_ready[process] &&
                 sx_process_activations[process] == 0) {
-                settling[process] = 1;
+                sx_set_add(schedule.settling, process);
                 timed_ready[process] = 0;
                 continue;
             }
@@ -2419,7 +2486,7 @@ int sx_runtime_run_test(uint32_t test) {
                 goto done;
             }
             if (status == SX_PROCESS_COMPLETED) {
-                if (sx_process_activations[process] != 1) stopped[process] = 1;
+                stopped[process] = sx_process_activations[process] != 1;
             } else if (status == SX_PROCESS_STOPPED) {
                 /* `stop()` halts the test, which passes so far: every
                  * process of it ends, not only the caller. A process
@@ -2440,8 +2507,10 @@ int sx_runtime_run_test(uint32_t test) {
                     goto done;
                 }
                 suspended[process] = sx_suspension_kind;
-                if (sx_suspension_kind == SX_SUSPENSION_CONDITION)
+                if (sx_suspension_kind == SX_SUSPENSION_CONDITION) {
                     resume_blocks[process] = sx_condition_recheck_block;
+                    sx_set_add(schedule.waiting, process);
+                }
             } else if (status == SX_PROCESS_SETTLING) {
                 if (sx_suspension_kind != SX_SUSPENSION_SETTLE) {
                     result = sx_fail_id(
@@ -2449,7 +2518,7 @@ int sx_runtime_run_test(uint32_t test) {
                         process);
                     goto done;
                 }
-                settling[process] = 1;
+                sx_set_add(schedule.settling, process);
                 resume_blocks[process] = sx_settle_resume_block;
             } else if (status == SX_PROCESS_UNSUPPORTED) {
                 result = sx_fail_process_block(
@@ -2460,9 +2529,11 @@ int sx_runtime_run_test(uint32_t test) {
                 result = sx_fail_id("invalid Process IR entry status from process", process);
                 goto done;
             }
+            if (stopped[process] && sx_process_activations[process] == 0)
+                --foreground_running;
         }
         if (ran) {
-            if (sx_apply_due_events(next, suspended, timed_ready, resume_blocks)) {
+            if (sx_apply_due_events(&schedule, schedule.next)) {
                 result = 1;
                 goto done;
             }
@@ -2482,7 +2553,7 @@ int sx_runtime_run_test(uint32_t test) {
             if (!changed) {
                 if (!initializing) {
                     sx_wave_sample(sx_now);
-                    if (sx_release_settling(begin, end, stopped, settling, next))
+                    if (sx_release_settling(&schedule, schedule.next))
                         deltas = 0;
                 }
             }
@@ -2491,47 +2562,23 @@ int sx_runtime_run_test(uint32_t test) {
              * satisfied by publication alone at this earlier boundary. */
             if (initializing && initializer != UINT32_MAX &&
                 !stopped[initializer]) {
-                if (settling[initializer]) {
-                    settling[initializer] = 0;
-                    next[initializer] = 1;
+                if (sx_set_has(schedule.settling, initializer)) {
+                    sx_set_remove(schedule.settling, initializer);
+                    sx_set_add(schedule.next, initializer);
                     deltas = 0;
                 }
                 if (changed && suspended[initializer] == SX_SUSPENSION_CONDITION) {
                     suspended[initializer] = SX_SUSPENSION_NONE;
-                    next[initializer] = 1;
+                    sx_set_add(schedule.next, initializer);
                 }
             }
-            if (changed && !initializing) {
-                for (uint32_t process = 0; process < sx_process_count; ++process) {
-                    int nested_bootstrap = !foreground_started &&
-                                           sx_process_owners[process] !=
-                                               sx_process_roots[process];
-                    if (!selected[process] && !nested_bootstrap) continue;
-                    if (stopped[process] || settling[process])
-                        continue;
-                    if (suspended[process] == SX_SUSPENSION_CONDITION) {
-                        suspended[process] = SX_SUSPENSION_NONE;
-                        next[process] = 1;
-                        continue;
-                    }
-                    if (suspended[process] != SX_SUSPENSION_NONE ||
-                        sx_process_activations[process] != 1)
-                        continue;
-                    int changed_sensitivity = sx_has_changed_sensitivity(process);
-                    if (changed_sensitivity < 0) {
-                        result = 1;
-                        goto done;
-                    }
-                    if (changed_sensitivity) next[process] = 1;
-                }
-            }
-            uint8_t *swap = ready;
-            ready = next;
-            next = swap;
-            for (uint32_t process = 0; process < sx_process_count; ++process)
-                next[process] = 0;
+            if (changed && !initializing)
+                sx_wake(&schedule, schedule.next, !foreground_started);
+            schedule.ready = schedule.next;
+            schedule.next = ready;
+            memset(schedule.next, 0, sx_set_words() * sizeof(uint64_t));
             if (sx_delta_limit && ++deltas > sx_delta_limit) {
-                result = sx_fail_delta_limit(ready);
+                result = sx_fail_delta_limit(schedule.ready);
                 goto done;
             }
             continue;
@@ -2554,7 +2601,7 @@ int sx_runtime_run_test(uint32_t test) {
                 if (sx_process_activations[process] != 2) continue;
                 initializer = process;
                 resume_blocks[process] = sx_process_initial_blocks[process];
-                ready[process] = 1;
+                sx_set_add(ready, process);
                 break;
             }
             if (initializer != UINT32_MAX) continue;
@@ -2566,7 +2613,7 @@ int sx_runtime_run_test(uint32_t test) {
                 if (sx_process_activations[process] == 1 &&
                     (selected[process] || nested_hardware)) {
                     resume_blocks[process] = sx_process_initial_blocks[process];
-                    ready[process] = 1;
+                    sx_set_add(ready, process);
                 }
             }
             continue;
@@ -2582,7 +2629,7 @@ int sx_runtime_run_test(uint32_t test) {
                 uint32_t process = sx_test_process_ids[item];
                 if (sx_process_activations[process] == 0 && !stopped[process] &&
                     !suspended[process])
-                    ready[process] = 1;
+                    sx_set_add(ready, process);
             }
             continue;
         }
@@ -2592,30 +2639,25 @@ int sx_runtime_run_test(uint32_t test) {
          * this separate from a zero-delay event prevents the observer and DUT
          * from running in the same pre-commit batch. */
         int released_settling = !initializing &&
-            sx_release_settling(begin, end, stopped, settling, ready);
+            sx_release_settling(&schedule, ready);
         if (released_settling) continue;
 
         /* A completed foreground stimulus defines the end of its test after
          * its own queued transactions have drained. Free-running reactive
          * clocks may still have events forever, but they are implementation
          * support rather than a reason to keep the finished test alive. */
-        int foreground_live = initializing;
-        for (uint32_t item = begin; item < end; ++item) {
-            uint32_t process = sx_test_process_ids[item];
-            if (sx_process_activations[process] == 0 && !stopped[process]) {
-                foreground_live = 1;
-                break;
+        if (!initializing && !foreground_running) {
+            int foreground_transaction = 0;
+            for (sx_event *event = sx_events; event; event = event->next) {
+                if (event->kind == SX_EVENT_WRITE &&
+                    event->process < sx_process_count &&
+                    sx_process_activations[event->process] != 1) {
+                    foreground_transaction = 1;
+                    break;
+                }
             }
+            if (!foreground_transaction) break;
         }
-        int foreground_transaction = 0;
-        for (sx_event *event = sx_events; event; event = event->next) {
-            if (event->kind == SX_EVENT_WRITE && event->process < sx_process_count &&
-                sx_process_activations[event->process] != 1) {
-                foreground_transaction = 1;
-                break;
-            }
-        }
-        if (!foreground_live && !foreground_transaction) break;
 
         if (!sx_events) {
             if (initializing) {
@@ -2636,7 +2678,7 @@ int sx_runtime_run_test(uint32_t test) {
             break;
         }
         sx_now = sx_events->due;
-        if (sx_apply_due_events(ready, suspended, timed_ready, resume_blocks)) {
+        if (sx_apply_due_events(&schedule, ready)) {
             result = 1;
             goto done;
         }
@@ -2649,29 +2691,9 @@ int sx_runtime_run_test(uint32_t test) {
         if (changed && initializing && initializer != UINT32_MAX &&
             suspended[initializer] == SX_SUSPENSION_CONDITION) {
             suspended[initializer] = SX_SUSPENSION_NONE;
-            ready[initializer] = 1;
+            sx_set_add(ready, initializer);
         }
-        if (changed && !initializing) {
-            for (uint32_t item = begin; item < end; ++item) {
-                uint32_t process = sx_test_process_ids[item];
-                if (stopped[process] || settling[process])
-                    continue;
-                if (suspended[process] == SX_SUSPENSION_CONDITION) {
-                    suspended[process] = SX_SUSPENSION_NONE;
-                    ready[process] = 1;
-                    continue;
-                }
-                if (suspended[process] != SX_SUSPENSION_NONE ||
-                    sx_process_activations[process] != 1)
-                    continue;
-                int changed_sensitivity = sx_has_changed_sensitivity(process);
-                if (changed_sensitivity < 0) {
-                    result = 1;
-                    goto done;
-                }
-                if (changed_sensitivity) ready[process] = 1;
-            }
-        }
+        if (changed && !initializing) sx_wake(&schedule, ready, 0);
     }
 
 done:
@@ -2679,13 +2701,14 @@ done:
     sx_current_process = UINT32_MAX;
     sx_clear_events();
     sx_clear_strings();
-    free(resume_blocks);
-    free(selected);
-    free(settling);
-    free(timed_ready);
-    free(suspended);
-    free(stopped);
-    free(next);
-    free(ready);
+    free(schedule.resume_blocks);
+    free(schedule.timed_ready);
+    free(schedule.suspended);
+    free(schedule.stopped);
+    free(schedule.selected);
+    free(schedule.settling);
+    free(schedule.waiting);
+    free(schedule.next);
+    free(schedule.ready);
     return result;
 }

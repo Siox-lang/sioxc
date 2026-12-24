@@ -119,9 +119,8 @@ fn wide_equality_tests_unknowns_on_whole_words() {
 }
 
 /// A test executable's runtime drives the design through `sx_reset_test`
-/// and `sx_process_*`. The object ABI's `sx_settle` and its `sx_comb_*`
-/// copies of every combinational driver were built and linked anyway: about
-/// half of every test program, never run.
+/// and `sx_process_*`, and never calls the object ABI's `sx_settle` or its
+/// accessors.
 #[test]
 fn a_test_executable_leaves_out_the_object_abi() {
     let source = "module settle;\n\
@@ -158,7 +157,7 @@ fn a_test_executable_leaves_out_the_object_abi() {
         (bytes.windows(symbol.len())).any(|window| window == symbol.as_bytes())
     };
     assert!(has("sx_reset_test"), "the runtime's entry points are kept");
-    for name in ["sx_settle", "sx_comb_0", "sx_set_word", "sx_set", "sx_read"] {
+    for name in ["sx_settle", "sx_set_word", "sx_set", "sx_read"] {
         assert!(!has(name), "{name} is linked into a test executable");
     }
 }

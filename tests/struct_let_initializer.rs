@@ -1,16 +1,9 @@
-//! A struct-typed `let` initializer is folded, or reported.
+//! A struct-typed `let` initializer is evaluated at elaboration, or reported.
 //!
-//! An initializer is a signal's power-on value, folded at elaboration. The
-//! scalar path folds a call (`let a: unsigned<8> = double(6)` is 12) and
-//! reports `E-P021` when it cannot fold one. The struct path did neither: the
-//! block that folds is reached through the local's own signal, and a struct
-//! local has signals only under `name.field`, so a struct initializer fell
-//! through in silence and every field powered on at zero.
-//!
-//! The value half is covered by the corpus regression
-//! `named_struct_literal_test.siox`. What belongs here is the half a running
-//! testbench cannot assert: that an unfoldable body is *reported* rather than
-//! quietly zeroed, and that the two shapes which must stay silent do.
+//! The values themselves are covered by `initial_values.rs` and the corpus
+//! regression `named_struct_literal_test.siox`. What belongs here is the half a
+//! running testbench cannot assert: that an initializer that is no constant is
+//! *reported* rather than quietly zeroed, and that constants stay silent.
 
 use std::process::Command;
 
@@ -41,19 +34,33 @@ fn diagnostics(name: &str, body: &str) -> String {
 }
 
 #[test]
-fn a_body_that_cannot_be_folded_is_reported() {
-    // Two returns behind a condition: there is no single literal to fold, so
-    // there is no power-on value. Saying so beats powering on at zero, and the
-    // help names the spelling that works.
+fn a_call_that_reads_a_signal_is_reported() {
+    for (name, body) in [
+        (
+            "readscall",
+            "    let v: unsigned<8> = 1;\n    let p: Pair = branchy(v);\n    y = p.a;",
+        ),
+        (
+            "readsfield",
+            "    let v: unsigned<8> = 1;\n    let p: Pair = { .a = 7, .b = v + 1 };\n    y = p.a;",
+        ),
+    ] {
+        let out = diagnostics(name, body);
+        assert!(
+            out.contains("E-P021"),
+            "an initializer that reads a signal should be reported, got:\n{out}"
+        );
+        assert!(
+            out.contains("the initializer for `p` is not a constant"),
+            "and name the local, got:\n{out}"
+        );
+    }
+}
+
+#[test]
+fn a_call_that_branches_is_a_constant() {
     let out = diagnostics("branchy", "    let p: Pair = branchy(1);\n    y = p.a;");
-    assert!(
-        out.contains("E-P021"),
-        "an unfoldable struct initializer should be reported, got:\n{out}"
-    );
-    assert!(
-        out.contains("the initializer for `p` is not a constant"),
-        "and name the local, got:\n{out}"
-    );
+    assert!(!out.contains("E-P021"), "got:\n{out}");
 }
 
 #[test]
