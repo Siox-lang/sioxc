@@ -10246,9 +10246,10 @@ fn own_loop_variable(
 }
 
 /// `for x in c` through the iterator protocol, as Rust's:
-/// `it = c.into_iter()` (or `c` itself, an iterator), then while
-/// `!it.done()`, `x = it.next()` and the body. Each call is a CFG call
-/// expanded with the rest; `next()` advances `it` through its receiver.
+/// `it = c.into_iter()` (or `c` itself, an iterator), then `step = it.next()`,
+/// and while that is no `None`, `x` is what it holds, and the body. Each call
+/// is a CFG call expanded with the rest; `next()` advances `it` through its
+/// receiver.
 #[allow(clippy::too_many_arguments)]
 fn lower_iterator_for(
     variable: &ast::Ident,
@@ -10261,7 +10262,6 @@ fn lower_iterator_for(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> Option<ProcessBlockId> {
-    let bool_ty = bool_type(context.resolved);
     let collection_type = context.typed.expr_type(ast::expr_span(iterable)).cloned();
     let value = value_ref(iterable, process, context);
     // `it = c.into_iter()`, or `c` itself when it is the iterator. The call
@@ -10326,7 +10326,6 @@ fn lower_iterator_for(
         Some(iterator.clone()),
         iterator_layout.clone(),
     );
-    let finished = new_local("<for-done>".to_string(), None, bool_ty.clone(), None);
     let cursor = new_local(
         variable.text.clone(),
         context.resolved.declared(variable.span),
@@ -10362,34 +10361,6 @@ fn lower_iterator_for(
                 span,
             });
     };
-    let call = |base: ProcessValueId,
-                name: &str,
-                ty: Option<crate::types::Ty>,
-                width: Option<u32>,
-                context: &mut LoweringContext<'_>| {
-        let callee = push_value(
-            span,
-            None,
-            None,
-            ProcessValueKind::Field {
-                base,
-                field: name.to_string(),
-            },
-            context,
-        );
-        push_value(
-            span,
-            ty,
-            width,
-            ProcessValueKind::Call {
-                callee,
-                type_arguments: Vec::new(),
-                arguments: Vec::new(),
-                bang: false,
-            },
-            context,
-        )
-    };
     let target = read(
         it,
         Some(iterator.clone()),
@@ -10405,11 +10376,8 @@ fn lower_iterator_for(
         copy_store_fields(target, layout, span, process, block, context);
     }
 
-    // check: `done = it.done()`, then leave when it holds.
+    // check: `step = it.next()`, then leave when it holds nothing.
     let check = process.push_block();
-    let header = process.push_block();
-    let body_block = process.push_block();
-    let exit = process.push_block();
     process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(check);
     let base = read(
         it,
@@ -10418,25 +10386,74 @@ fn lower_iterator_for(
         iterator_layout.clone(),
         context,
     );
-    let asked = call(base, "done", bool_ty.clone(), Some(1), context);
-    let target = read(finished, bool_ty.clone(), Some(1), None, context);
-    assign(process, check, target, asked);
-    let condition = read(finished, bool_ty.clone(), Some(1), None, context);
-    process.blocks[check.0 as usize].terminator = ProcessTerminator::Goto(header);
-    process.blocks[header.0 as usize].terminator = ProcessTerminator::Branch {
-        condition,
-        then_block: exit,
-        else_block: body_block,
-    };
-    // `x = it.next()`, then the body, then back to the check.
-    let base = read(
-        it,
-        Some(iterator.clone()),
-        iterator_width,
-        iterator_layout.clone(),
+    let callee = push_value(
+        span,
+        None,
+        None,
+        ProcessValueKind::Field {
+            base,
+            field: "next".to_string(),
+        },
         context,
     );
-    let element = call(base, "next", Some(item.clone()), item_width, context);
+    let next = push_value(
+        span,
+        None,
+        None,
+        ProcessValueKind::Call {
+            callee,
+            type_arguments: Vec::new(),
+            arguments: Vec::new(),
+            bang: false,
+        },
+        context,
+    );
+    let (header, step) = cfg_calls::lower_loop_iterable(next, check, process, context);
+    let step = match context.process_ir.values[step.0 as usize].kind {
+        ProcessValueKind::Local { .. } => step,
+        _ => cfg_calls::frame_copy(step, process, context, header),
+    };
+    // An `Option`: a sum of which one variant holds a value, the item.
+    let LayoutKind::Struct { fields, .. } = operand_source_layout(step, process, context)?.kind
+    else {
+        return None;
+    };
+    let [tag, some] = fields.as_slice() else {
+        return None;
+    };
+    let code = payload_code(&tag.layout, &some.name, context)?;
+    let LayoutKind::Struct { fields, .. } = &some.layout.kind else {
+        return None;
+    };
+    let [held] = fields.as_slice() else {
+        return None;
+    };
+    let mut part = |base, field: &crate::ir::LayoutField, ty: Option<crate::types::Ty>| {
+        let kind = ProcessValueKind::Field {
+            base,
+            field: field.name.clone(),
+        };
+        let width = field.layout.field_width();
+        let part = push_value(span, ty, width, kind, context);
+        context.process_ir.value_layouts[part.0 as usize] = Some(field.layout.clone());
+        part
+    };
+    let selected = part(step, tag, None);
+    let payload = part(step, some, None);
+    let element = part(payload, held, Some(item.clone()));
+    let body_block = process.push_block();
+    let exit = process.push_block();
+    process.blocks[header.0 as usize].terminator = ProcessTerminator::Match {
+        scrutinee: selected,
+        arms: vec![ProcessMatchArm {
+            pattern: ProcessPattern::Number(ProcessNumber::Integer(vec![code])),
+            block: body_block,
+            span,
+        }],
+        fallback: Some(exit),
+        covered: false,
+    };
+    // `x` is the item, then the body, then back to the check.
     let target = read(
         cursor,
         Some(item.clone()),

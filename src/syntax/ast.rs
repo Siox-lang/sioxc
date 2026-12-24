@@ -583,6 +583,9 @@ pub struct ImplDecl {
     pub target: Type,
     /// The block's members, in source order.
     pub items: Vec<ImplItem>,
+    /// The associated types the impl names (`type Item = T;`), which
+    /// `syntax::assoc` takes out of `items`.
+    pub associated: Vec<(Ident, Type)>,
     /// `impl` keyword through the closing brace.
     pub span: Span,
 }

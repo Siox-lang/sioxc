@@ -1934,6 +1934,7 @@ impl<'a> Parser<'a> {
                 trait_args: head_args.unwrap_or_default(),
                 target,
                 items,
+                associated: Vec::new(),
                 span: self.cover_span(start, self.prev_span()),
             };
         }
@@ -1985,6 +1986,7 @@ impl<'a> Parser<'a> {
             trait_args: Vec::new(),
             target,
             items,
+            associated: Vec::new(),
             span: self.cover_span(start, self.prev_span()),
         }
     }

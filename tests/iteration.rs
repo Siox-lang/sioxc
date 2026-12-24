@@ -1,6 +1,6 @@
 //! Iteration through traits, as Rust's (owner ruling 2026-12-02): `for x in
-//! c` takes `c.into_iter()` (core `IntoIterator`) and, while the iterator
-//! (core `Iterator`) is not `done()`, binds `x = it.next()`. std's
+//! c` takes `c.into_iter()` (core `IntoIterator`) and binds `x` to what the
+//! iterator's (core `Iterator`) `next()` returns, until that is `None`. std's
 //! collections and `Range` implement it, and so can a user type. The traits
 //! name their types as associated types (`type Item;`), new with them.
 
@@ -83,10 +83,10 @@ fn a_user_type_iterates() {
 pub struct Countdown { pub left: integer }
 impl Iterator for Countdown {
     type Item = integer;
-    fn done() -> Bool { return self.left == 0; }
-    fn next() -> integer {
+    fn next() -> Option<integer> {
+        if self.left == 0 { return None; }
         self.left = self.left - 1;
-        return self.left + 1;
+        return Some(self.left + 1);
     }
 }
 // A collection: `for` asks it for an iterator.
@@ -118,8 +118,7 @@ fn an_impl_names_exactly_its_associated_types() {
 pub struct A { pub n: integer }
 impl Iterator for A {
     type Extra = integer;
-    fn done() -> Bool { return true; }
-    fn next() -> integer { return 0; }
+    fn next() -> Option<integer> { return None; }
 }
 "#,
         Emit::Metadata,
@@ -132,4 +131,100 @@ impl Iterator for A {
         text.contains("`Iterator` has no associated type `Extra`"),
         "{text}"
     );
+}
+
+/// `next()` is an ordinary method: it gives the items one by one, and `None`
+/// after the last, again and again.
+#[test]
+fn next_returns_none_after_the_last_item() {
+    let out = run(
+        "next",
+        r#"module m;
+use core::ops::RangeIter;
+use std::collections::{VecDeque, BTreeMap};
+#[test] entity Tb {}
+impl Tb { process {
+    let r: Range = 2..1;
+    let it: RangeIter = r.into_iter();
+    print!("<{} {}", it.next().unwrap(), it.next().unwrap());
+    print!(" {} {}", it.next().is_none(), it.next().is_none());
+    let q: VecDeque<String>;
+    print!(" {}", q.into_iter().next().is_none());
+    q.push_back("a"); q.push_back("b");
+    for x in q { for y in q { if x != y { print!(" {}{}", x, y); } } }
+    let m: BTreeMap<integer, Vec<String>>;
+    m.insert(2, ["c", "d"]); m.insert(1, []);
+    for e in m { print!(" {}{}", e.0, e.1); }
+    print!(">\n");
+} }
+"#,
+    );
+    assert!(
+        out.contains("<2 1 true true true ab ba 1[] 2[c, d]>"),
+        "{out}"
+    );
+}
+
+/// Until 2026-12-24 an iterator had `done()`, and `next()` returned the item.
+#[test]
+fn an_iterator_of_the_old_form_is_an_error() {
+    let source = |methods: &str| {
+        format!(
+            "module m;\npub struct A {{ pub n: integer }}\nimpl Iterator for A {{\n    \
+             type Item = integer;\n{methods}\n}}\n"
+        )
+    };
+    let rendered = |name, methods| build(name, &source(methods), Emit::Metadata).1;
+    let text = rendered(
+        "done",
+        "fn done() -> Bool { return true; }\nfn next() -> integer { return 0; }",
+    );
+    assert!(
+        text.contains("`done` is not a method of trait `Iterator`"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "an iterator ends when `next()` returns `None`: write `fn next() -> Option<..>`"
+        ),
+        "{text}"
+    );
+    let text = rendered("item", "fn next() -> integer { return 0; }");
+    assert!(
+        text.contains("`next` returns `Option<integer>` in `Iterator`, not `integer`"),
+        "{text}"
+    );
+    let text = rendered("other", "fn next() -> Option<Bool> { return None; }");
+    assert!(
+        text.contains("`next` returns `Option<integer>` in `Iterator`, not `Option<Bool>`"),
+        "{text}"
+    );
+}
+
+/// An associated type is a type argument as any type is, of `Self` in the
+/// trait and of a bounded parameter.
+#[test]
+fn an_associated_type_is_a_type_argument() {
+    let out = run(
+        "argument",
+        r#"module m;
+pub trait Source { type Item; fn all() -> Vec<Self::Item>; }
+pub struct Two { pub n: integer }
+impl Source for Two {
+    type Item = integer;
+    fn all() -> Vec<Self::Item> {
+        let v: Vec<Self::Item> = [self.n, self.n + 1];
+        return v;
+    }
+}
+pub fn first<S: Source>(s: S) -> Option<S::Item> { return s.all().first(); }
+#[test] entity Tb {}
+impl Tb { process {
+    let t: Two = Two { .n = 4 };
+    let f: Option<integer> = first(t);
+    print!("<{} {}>\n", t.all(), f.unwrap());
+} }
+"#,
+    );
+    assert!(out.contains("<[4, 5] 4>"), "{out}");
 }

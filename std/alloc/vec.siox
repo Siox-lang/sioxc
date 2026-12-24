@@ -235,14 +235,11 @@ pub struct VecIter<T> {
 impl<T> Iterator for VecIter<T> {
     type Item = T;
 
-    fn done() -> Bool {
-        return self.at >= self.items::length;
-    }
-
-    fn next() -> T {
+    fn next() -> Option<T> {
+        if self.at >= self.items::length { return None; }
         let value: T = self.items[self.at];
         self.at = self.at + 1;
-        return value;
+        return Some(value);
     }
 }
 
