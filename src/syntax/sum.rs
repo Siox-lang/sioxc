@@ -501,10 +501,8 @@ impl Lowering<'_> {
             if let (Some(target), Expr::Path(path)) = (&target, &mut *e) {
                 if path.segments.len() == 2
                     && path.segments[0].text == "Self"
-                    && target
-                        .segments
-                        .last()
-                        .and_then(|owner| self.find(None, &owner.text))
+                    && self
+                        .find(&target.segments)
                         .is_some_and(|sum| sum.variant(&path.segments[1].text).is_some())
                 {
                     let at = path.segments[0].span;
@@ -623,35 +621,25 @@ impl Lowering<'_> {
 
     /// The sum type a module's `ty` names: one its path prefix names, else
     /// the enum the name means there ([`ItemNames`]), if a sum type.
-    fn find(&self, prefix: Option<String>, ty: &str) -> Option<&Sum> {
-        let key = |module: String| (module, ty.to_string());
-        prefix
-            .and_then(|prefix| self.sums.get(&key(prefix)))
-            .or_else(|| self.sums.get(&self.names.resolve(&self.module, ty)?))
+    fn find(&self, ty: &[Ident]) -> Option<&Sum> {
+        self.sums.get(&self.names.resolve_path(&self.module, ty)?)
     }
 
     /// The sum type a path's variant belongs to: `Option::Some`, with any
     /// module prefix before the type.
     fn sum_of<'p>(&self, path: &'p Path) -> Option<(&Sum, &'p str, &'p str)> {
-        let (prefix, ty, variant) = match path.segments.as_slice() {
-            [prefix @ .., ty, variant] => (
-                (!prefix.is_empty()).then(|| {
-                    prefix
-                        .iter()
-                        .map(|segment| segment.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join("::")
-                }),
-                ty.text.as_str(),
-                variant.text.as_str(),
-            ),
+        let (sum, ty, variant) = match path.segments.as_slice() {
+            [ty @ .., variant] if !ty.is_empty() => {
+                let name = ty.last()?.text.as_str();
+                (self.find(ty)?, name, variant.text.as_str())
+            }
             [variant] => {
                 let (_, ty) = BARE.iter().find(|(name, _)| *name == variant.text)?;
-                (None, *ty, variant.text.as_str())
+                let sum = self.sums.get(&self.names.resolve(&self.module, ty)?)?;
+                (sum, *ty, variant.text.as_str())
             }
-            [] => return None,
+            _ => return None,
         };
-        let sum = self.find(prefix, ty)?;
         sum.variant(variant)?;
         Some((sum, ty, variant))
     }
