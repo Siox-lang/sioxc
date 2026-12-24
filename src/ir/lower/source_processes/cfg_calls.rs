@@ -1047,6 +1047,7 @@ pub(super) fn inline_call_once(
         // What a call passes out of range is reported at that call.
         let mut passed = operands.clone();
         for (argument, parameter) in passed[count..].iter_mut().zip(&parameters) {
+            *argument = fixed_text(*argument, parameter.ty.as_ref(), context);
             if !function_writes_parameter(function, Some(parameter)) {
                 *argument = ranges::declared(*argument, parameter.ty.as_ref(), process, context);
             }
@@ -1156,7 +1157,15 @@ pub(super) fn inline_call_once(
     // expects of a method it calls next (`return self.buf.pop().unwrap();`).
     let declared_struct = declared_generic_struct(function, context);
     // `-> Matrix<T, C, R>` with the receiver's and arguments' generics put in.
-    let generics = call_generic_arguments(function, receiver, arguments, process, context, span);
+    let generics = call_generic_arguments(
+        function,
+        receiver,
+        arguments,
+        process,
+        context,
+        span,
+        node.ty.as_ref(),
+    );
     bind_generic_values(&generics, span, &mut bindings, context);
     context.generic_arguments.push(generics);
     let bound_return = context
@@ -1173,6 +1182,7 @@ pub(super) fn inline_call_once(
             Some(definition) => matches!(ty, crate::types::Ty::Named(own, _) if *own == definition),
             None => true,
         })
+        .filter(|ty| !completes(bound_return.as_ref(), ty))
         .filter(|ty| {
             !matches!((ty, &bound_return),
             (crate::types::Ty::Named(a, None), Some(crate::types::Ty::Named(b, Some(_)))) if a == b)
@@ -1712,6 +1722,7 @@ pub(super) fn call_generic_arguments(
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
     call: crate::diag::Span,
+    expected: Option<&crate::types::Ty>,
 ) -> GenericArguments {
     use crate::types::TypeArgument;
 
@@ -1803,6 +1814,22 @@ pub(super) fn call_generic_arguments(
         .into_iter()
         .filter(|(id, _)| !conflicts.contains(id))
         .collect::<Vec<_>>();
+    // `fn parse<T>() -> Result<T, E>`: what no argument binds, the type the
+    // caller takes the result as does.
+    let own = |id: DefId| {
+        (function.generics.params.iter())
+            .any(|own| context.resolved.declared(own.name.span) == Some(id))
+    };
+    if bindings.iter().filter(|(id, _)| own(*id)).count() < function.generics.params.len() {
+        for (id, argument) in
+            result_argument_bindings(function, expected, context).unwrap_or_default()
+        {
+            if own(id) && !conflicts.contains(&id) && bindings.iter().all(|(known, _)| *known != id)
+            {
+                bindings.push((id, argument));
+            }
+        }
+    }
     bindings.sort_unstable_by_key(|(id, _)| id.0);
     bindings
 }
@@ -2107,6 +2134,37 @@ pub(super) fn length_generics(
         }
     }
     bound
+}
+
+/// A literal given to a `[Char]` parameter, as text of its own length: the
+/// checked type leaves the length out, which a `String`'s does too.
+fn fixed_text(
+    argument: ProcessValueId,
+    declared: Option<&ast::Type>,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let node = &context.process_ir.values[argument.0 as usize];
+    let (
+        ProcessValueKind::String(text),
+        Some(ast::Type::Indexed {
+            base, index: None, ..
+        }),
+    ) = (&node.kind, declared)
+    else {
+        return argument;
+    };
+    let len = text.chars().count() as u32;
+    if len == 0 || !is_kernel_char(base, context) {
+        return argument;
+    }
+    let ty = crate::types::Ty::Array {
+        elem: Box::new(crate::types::Ty::Char),
+        len,
+        family: None,
+        low: 0,
+    };
+    let (span, kind) = (node.span, node.kind.clone());
+    push_value(span, Some(ty), Some(32 * len), kind, context)
 }
 
 /// `argument` as a runtime string when `parameter` is written as a type

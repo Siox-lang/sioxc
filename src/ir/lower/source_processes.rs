@@ -3943,7 +3943,15 @@ fn lower_statement_inner(
             if let (Some(_), Some(layout)) =
                 (initializer, process.locals[local.0 as usize].layout.clone())
             {
-                copy_store_fields(place, &layout, declaration.span, process, block, context);
+                copy_store_fields(
+                    place,
+                    &layout,
+                    None,
+                    declaration.span,
+                    process,
+                    block,
+                    context,
+                );
             }
             Some(block)
         }
@@ -8059,6 +8067,37 @@ fn bind_type_parameters(ty: crate::types::Ty, context: &LoweringContext<'_>) -> 
     }
 }
 
+/// Whether `bound`, a declared result with its parameters put in, says what
+/// `ty` leaves open.
+fn completes(bound: Option<&crate::types::Ty>, ty: &crate::types::Ty) -> bool {
+    ty.contains_error() && bound.is_some_and(|bound| !bound.contains_error())
+}
+
+/// Whether `open` is `known`'s type with some of its arguments left out.
+fn leaves_open(open: &crate::types::Ty, known: &crate::types::Ty) -> bool {
+    matches!((open, known),
+        (crate::types::Ty::Named(a, written), crate::types::Ty::Named(b, Some(_)))
+            if a == b && (written.is_none() || open.contains_error()) && !known.contains_error())
+}
+
+/// The type `T` stands for in the body being expanded, when `path` calls one
+/// of its static functions: `T::default`, `T::from_str`.
+fn type_parameter_owner(
+    path: &ast::Path,
+    context: &LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
+    let parameter = context.resolved.resolved(owner.span)?;
+    let bound = context.generic_arguments.last()?;
+    bound
+        .iter()
+        .rev()
+        .find_map(|(id, argument)| match argument {
+            crate::types::TypeArgument::Type(ty) if *id == parameter => Some(ty.clone()),
+            _ => None,
+        })
+}
+
 fn is_concrete_type(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> bool {
     match ty {
         crate::types::Ty::Error => false,
@@ -8616,6 +8655,10 @@ fn assign_process_value(
                 .filter(|place| matches!(place, crate::types::Ty::Array { len, .. } if *len > 0))
                 .or(Some(declared))
         }
+        // `self = None` in a method of `Option<T>`.
+        (Some(declared), Some(place)) if matches!((&declared, &place), (crate::types::Ty::Named(a, _), crate::types::Ty::Named(b, _)) if a == b) => {
+            Some(place)
+        }
         (declared, _) => declared,
     };
     // The text a source value spells, by its own checked type: lowered, a
@@ -8787,7 +8830,7 @@ fn assign_process_value(
         .push(instruction);
     if immediate {
         if let Some(layout) = context.process_ir.value_layouts[target.0 as usize].clone() {
-            copy_store_fields(target, &layout, span, process, block, context);
+            copy_store_fields(target, &layout, None, span, process, block, context);
         }
     }
     if settle {
@@ -10898,22 +10941,32 @@ fn holds_stores(layout: &SourceLayout) -> bool {
 /// deep, its own copy of the elements: both are values, and `let r: Q = q;`
 /// shared `q.items` with `r` (alloc proposal). A `String` field stays
 /// shared: runtime strings are never written in place.
+///
+/// A sum type's variants share their bits, so what one holds is copied only
+/// when it is the variant held (`held`, for the types inside it): the 1 of an
+/// `Err(1)` is no array of an `Ok(v)`.
 fn copy_store_fields(
     place: ProcessValueId,
     layout: &SourceLayout,
+    held: Option<ProcessValueId>,
     span: crate::diag::Span,
     process: &mut ProcessCfg,
     block: ProcessBlockId,
     context: &mut LoweringContext<'_>,
 ) {
-    let parts: Vec<(ProcessValueKind, &SourceLayout)> = match &layout.kind {
+    let parts: Vec<(ProcessValueKind, &SourceLayout, Option<ProcessValueId>)> = match &layout.kind {
         LayoutKind::Struct { fields, .. } => (fields.iter())
+            .filter(|field| holds_stores(&field.layout))
             .map(|field| {
                 let kind = ProcessValueKind::Field {
                     base: place,
                     field: field.name.clone(),
                 };
-                (kind, &field.layout)
+                let held = match layout.is_overlay() {
+                    true => variant_held(place, fields, &field.name, held, span, process, context),
+                    false => held,
+                };
+                (kind, &field.layout, held)
             })
             .collect(),
         // A fixed array of stores, or of structs that hold them.
@@ -10930,20 +10983,21 @@ fn copy_store_fields(
                     ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64])),
                     context,
                 );
-                (ProcessValueKind::Index { base: place, index }, &**element)
+                (
+                    ProcessValueKind::Index { base: place, index },
+                    &**element,
+                    held,
+                )
             })
             .collect(),
         _ => return,
     };
-    for (kind, layout) in parts {
-        if !holds_stores(layout) {
-            continue;
-        }
+    for (kind, layout, held) in parts {
         let width = layout.field_width();
         let projected = push_value(span, None, width, kind, context);
         context.process_ir.value_layouts[projected.0 as usize] = Some(layout.clone());
         if !is_store(layout) {
-            copy_store_fields(projected, layout, span, process, block, context);
+            copy_store_fields(projected, layout, held, span, process, block, context);
             continue;
         }
         // Nested stores (`Vec<Vec<T>>`) are copied as deep as they go.
@@ -10978,6 +11032,19 @@ fn copy_store_fields(
             context,
         );
         context.process_ir.value_layouts[copy.0 as usize] = Some(layout.clone());
+        let copy = match held {
+            Some(condition) => {
+                let kept = ProcessValueKind::Select {
+                    condition,
+                    then_value: copy,
+                    else_value: projected,
+                };
+                let kept = push_value(span, None, Some(64), kept, context);
+                context.process_ir.value_layouts[kept.0 as usize] = Some(layout.clone());
+                kept
+            }
+            None => copy,
+        };
         let Some(semantics) = process_place_assignment(projected, context.process_ir) else {
             continue;
         };
@@ -10991,6 +11058,43 @@ fn copy_store_fields(
                 span,
             });
     }
+}
+
+/// Whether the sum type at `place`, laid out as `fields`, holds `variant`,
+/// where `within` says whether the variant around it is the one held.
+fn variant_held(
+    place: ProcessValueId,
+    fields: &[crate::ir::LayoutField],
+    variant: &str,
+    within: Option<ProcessValueId>,
+    span: crate::diag::Span,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    let tag = fields.first()?;
+    let LayoutKind::Scalar {
+        domain: crate::ir::ScalarDomain::Enum(key),
+        ..
+    } = &tag.layout.kind
+    else {
+        return within;
+    };
+    let number = (context.design.enum_syms.get(key)?.iter())
+        .find_map(|(number, name)| (name == variant).then_some(*number))?;
+    let read = ProcessValueKind::Field {
+        base: place,
+        field: tag.name.clone(),
+    };
+    let read = push_projection(span, read, &tag.layout, process, context);
+    let node = &context.process_ir.values[read.0 as usize];
+    let (ty, width) = (node.ty.clone(), node.bit_width);
+    let number = ProcessValueKind::Number(ProcessNumber::Integer(vec![number]));
+    let number = push_value(span, ty, width, number, context);
+    let held = bool_binary(ProcessBinaryOp::Eq, read, number, span, context);
+    Some(match within {
+        Some(within) => bool_binary(ProcessBinaryOp::And, within, held, span, context),
+        None => held,
+    })
 }
 
 /// The element type of the store `receiver` (a `Vec` variable or field),
@@ -13302,6 +13406,18 @@ fn lower_process_default(
     }
     let function = context.functions.get(callee);
     let source = context.functions.constant_source();
+    if let ast::Expr::Path(path) = callee.as_ref() {
+        if path.segments.last()?.text == "default" {
+            if let Some(bound) = type_parameter_owner(path, context) {
+                let owner = process_impl_owner(&bound, context);
+                // A `Default` impl's own body is an ordinary call.
+                return match context.functions.get_associated_of(owner, "default") {
+                    Some(_) => None,
+                    None => Some(derived_default(*span, bound, process, context)),
+                };
+            }
+        }
+    }
     let declared = source.default_target(callee, type_args).or_else(|| {
         // Preserve the deprecated T::new() spelling only when no function owns it.
         if function.is_some() {
@@ -13377,6 +13493,17 @@ fn lower_process_default(
             Ok(None) => {}
         }
     }
+    Some(derived_default(*span, target, process, context))
+}
+
+/// The default of a type that declares none itself: what a `let` without an
+/// initializer holds.
+fn derived_default(
+    span: crate::diag::Span,
+    target: crate::types::Ty,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
     if matches!(
         target,
         crate::types::Ty::Array {
@@ -13386,11 +13513,11 @@ fn lower_process_default(
         }
     ) {
         let empty = ProcessValueKind::Number(ProcessNumber::Integer(vec![0]));
-        return Some(push_value(*span, Some(target), Some(64), empty, context));
+        return push_value(span, Some(target), Some(64), empty, context);
     }
     let kind = ProcessValueKind::Default;
     let width = source_value_width(&kind, Some(&target), process, context);
-    Some(push_value(*span, Some(target), width, kind, context))
+    push_value(span, Some(target), width, kind, context)
 }
 
 /// Normalize a resolver-selected `extern "C"` value call into its explicit
@@ -14895,6 +15022,11 @@ fn inline_process_call(
                 Some(receiver),
             )
         }
+        ast::Expr::Path(path) if type_parameter_owner(path, context).is_some() => {
+            let owner = process_impl_owner(&type_parameter_owner(path, context)?, context);
+            let name = &path.segments.last()?.text;
+            (context.functions.get_associated_of(owner, name)?, None)
+        }
         _ => (context.functions.get(callee)?, None),
     };
     // When calling a generic constructor / static factory (`Some(10)`,
@@ -14911,6 +15043,7 @@ fn inline_process_call(
         process,
         context,
         ast::expr_span(expression),
+        None,
     ));
     let source = DeclaredTypes {
         resolved: context.resolved,
@@ -15053,6 +15186,14 @@ fn result_argument_bindings(
     context: &LoweringContext<'_>,
 ) -> Option<Vec<(crate::resolve::DefId, crate::types::TypeArgument)>> {
     use crate::types::{Ty, TypeArgument};
+    // `-> T`: the result is the parameter itself.
+    if let Some(ast::Type::Path(path)) = &function.ret {
+        let bound = expected.filter(|ty| is_concrete_type(ty, context))?;
+        let parameter = context.resolved.resolved(path.span)?;
+        let own = (function.generics.params.iter())
+            .any(|own| context.resolved.declared(own.name.span) == Some(parameter));
+        return own.then(|| vec![(parameter, TypeArgument::Type(bound.clone()))]);
+    }
     let runtime;
     let (owner, concrete) = match expected? {
         Ty::Named(owner, Some(concrete)) => (*owner, concrete.as_ref()),
@@ -15842,8 +15983,15 @@ fn expand_process_function(
         return None;
     }
 
-    let generics =
-        cfg_calls::call_generic_arguments(function, receiver, arguments, process, context, call);
+    let generics = cfg_calls::call_generic_arguments(
+        function,
+        receiver,
+        arguments,
+        process,
+        context,
+        call,
+        return_type,
+    );
     cfg_calls::bind_generic_values(&generics, call, &mut bindings, context);
     context.generic_arguments.push(generics);
     let bound_return = context
@@ -15888,6 +16036,9 @@ fn expand_process_function(
         ) => Some(declared),
         declared => return_type
             .filter(|ty| is_concrete_type(ty, context))
+            // `-> Result<T, F>` with `F` the method's own parameter, which the
+            // checker leaves open: the arguments bind it.
+            .filter(|ty| !completes(bound_return.as_ref(), ty))
             // A struct result (`-> Option<T>`) is its own type, whatever the
             // caller expects of a method it calls next (`return
             // self.buf.last().unwrap();` from `-> T`).
@@ -16909,9 +17060,23 @@ fn inline_process_binary_operator(
     let text_literal_right = matches!(rhs, ast::Expr::Array { .. } | ast::Expr::StrLit { .. })
         && literal_expression(rhs)
         && matches!(left_type, crate::types::Ty::Array { .. });
+    // `a == Some(3)`, `Some(3) == a`: the constructor's own type leaves
+    // parameters open, which the other operand's fills in.
+    let (open_right, open_left) = match &right_type {
+        Some(right) => (
+            leaves_open(right, &left_type),
+            leaves_open(&left_type, right),
+        ),
+        None => (false, false),
+    };
+    let left_type = match &right_type {
+        Some(right) if open_left && !open_right => right.clone(),
+        _ => left_type,
+    };
     let right_type = if (matches!(rhs, ast::Expr::CharLit { .. })
         && named(&Some(left_type.clone())))
         || text_literal_right
+        || open_right
     {
         Some(left_type.clone())
     } else {
@@ -19238,10 +19403,13 @@ fn value_ref_with_type_inner(
                 // `Entity::f`: the member of the owner the path selects
                 // (#391); with none, a blanket impl's.
                 ProcessValueKind::Associated {
-                    owner: context
-                        .functions
-                        .associated_path_owner(path)
-                        .map(|owner| context.functions.impl_owner_of(owner)),
+                    owner: match type_parameter_owner(path, context) {
+                        Some(bound) => process_impl_owner(&bound, context),
+                        None => context
+                            .functions
+                            .associated_path_owner(path)
+                            .map(|owner| context.functions.impl_owner_of(owner)),
+                    },
                     trait_: None,
                     name: path.segments.last().map_or_else(String::new, |name| name.text.clone()),
                 }
@@ -20224,7 +20392,9 @@ fn value_ref_with_type_inner(
             };
             if let Some(function) = function.filter(|function| bare && function.body.is_some()) {
                 let actual =
-                    cfg_calls::call_generic_arguments(function, receiver, &arguments, process, context, span);
+                    cfg_calls::call_generic_arguments(
+                        function, receiver, &arguments, process, context, span, None,
+                    );
                 let scope = DeclaredTypes {
                     resolved: context.resolved,
                     functions: context.functions,

@@ -1745,3 +1745,10 @@ structs by the place of each integer in an element (`ranges::placed`;
 
 Open: in a runtime array, a sum type (`Vec<Option<integer>>` to
 `Vec<Option<Byte>>`) and an array held by a struct are not checked.
+
+## 2026-12-24 - Bob (std): the missing library items of rust-core-std
+
+Branch `feat/finish-std`. Owns `core/option.siox`, `core/result.siox`,
+`core/convert.siox` (`TryFrom`), `core/intrinsics.siox`, `std/bits.siox`,
+`std/math.siox`, `std/mem.siox`, `std/text.siox`, `std/alloc/string.siox`, and
+adds methods at the end of `Vec`'s impl. Array methods get a new `std` module.

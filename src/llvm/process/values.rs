@@ -942,6 +942,14 @@ pub(super) fn process_value<'ctx>(
     value
 }
 
+/// Whether `kind` formats values, which it can read only where it is
+/// selected: the fields of a sum type's other variants share their bits, and
+/// `Err(3)` has no string that `Ok(text)` could print.
+fn formats_values(kind: &ProcessValueKind) -> bool {
+    matches!(kind, ProcessValueKind::Format { parts }
+        if parts.iter().any(|part| matches!(part, ProcessFormatPart::Value { .. })))
+}
+
 /// [`process_value`] once its request is recorded.
 /// The packed vector layout a text literal of `width` bits fills: the
 /// characters are its elements' codes, metavalues included.
@@ -1007,7 +1015,8 @@ fn process_value_built<'ctx>(
         matches!(
             value.kind,
             ProcessValueKind::ForeignCall { .. } | ProcessValueKind::HostCall { .. }
-        ) || selected_call(design, &value.kind)
+        ) || formats_values(&value.kind)
+            || selected_call(design, &value.kind)
     }) {
         if let Some(value) = cache.evaluated_calls.get(&(id, Some(active))).copied() {
             return Some(value);

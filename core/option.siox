@@ -41,4 +41,105 @@ impl<T> Option<T> {
         }
         return self.Some.v0;
     }
+
+    // Its value; `None` stops the test with `message`.
+    pub fn expect(message: [Char]) -> T {
+        match self {
+            Option::Some(value) => { return value; }
+            Option::None => { error!("{}", message); }
+        }
+        return self.Some.v0;
+    }
+
+    // `other` when this holds a value, else `None`.
+    pub fn and<U>(other: Option<U>) -> Option<U> {
+        match self {
+            Option::Some(_) => { return other; }
+            Option::None => { return None; }
+        }
+    }
+
+    // This when it holds a value, else `other`.
+    pub fn or(other: Option<T>) -> Option<T> {
+        match self {
+            Option::Some(_) => { return self; }
+            Option::None => { return other; }
+        }
+    }
+
+    // The one that holds a value when exactly one does, else `None`.
+    pub fn xor(other: Option<T>) -> Option<T> {
+        if self.is_none() { return other; }
+        if other.is_none() { return self; }
+        return None;
+    }
+
+    // Its value as an `Ok`, or `Err(error)` when it holds none.
+    pub fn ok_or<E>(error: E) -> Result<T, E> {
+        match self {
+            Option::Some(value) => { return Ok(value); }
+            Option::None => { return Err(error); }
+        }
+    }
+
+    // Both values as a pair, or `None` unless both hold one.
+    pub fn zip<U>(other: Option<U>) -> Option<(T, U)> {
+        match self {
+            Option::Some(a) => {
+                match other {
+                    Option::Some(b) => { return Some((a, b)); }
+                    Option::None => { return None; }
+                }
+            }
+            Option::None => { return None; }
+        }
+    }
+
+    // Its value, or its type's default (what a `let` without a value holds)
+    // when it holds none.
+    pub fn unwrap_or_default() -> T {
+        match self {
+            Option::Some(value) => { return value; }
+            Option::None => { return T::default(); }
+        }
+    }
+
+    // What it holds, leaving `None` in its place.
+    pub fn take() -> Option<T> {
+        let held: Option<T> = self;
+        self = None;
+        return held;
+    }
+
+    // Stores `value` and returns what was held before.
+    pub fn replace(value: T) -> Option<T> {
+        let held: Option<T> = self;
+        self = Some(value);
+        return held;
+    }
+}
+
+// An option of an option, one level less.
+impl<T> Option<Option<T>> {
+    pub fn flatten() -> Option<T> {
+        match self {
+            Option::Some(inner) => { return inner; }
+            Option::None => { return None; }
+        }
+    }
+}
+
+// Equal when both hold equal values, or neither holds one.
+impl<T: Eq<T>> Eq<Option<T>> for Option<T> {
+    fn eq(rhs: Option<T>) -> Bool {
+        match self {
+            Option::Some(a) => {
+                match rhs {
+                    Option::Some(b) => { return a == b; }
+                    Option::None => { return false; }
+                }
+            }
+            Option::None => { return rhs.is_none(); }
+        }
+    }
 }
