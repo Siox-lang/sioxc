@@ -570,7 +570,8 @@ impl<'a> Lowering<'a> {
             ast::Type::Indexed {
                 base, vector: true, ..
             } => self.family_of_type(base),
-            ast::Type::Path(_) => {
+            // `Fixed<8, 4>` of `struct Fixed<W, F>(sfixed<W, F>)` too (#973).
+            ast::Type::Path(_) | ast::Type::Generic { .. } => {
                 let family = self.family_of_type(ty)?;
                 self.layout_range(ty, env)
                     .and_then(|range| range.len())
