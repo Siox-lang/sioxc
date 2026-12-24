@@ -1156,3 +1156,11 @@ Also from the merge: a constant function may leave a local at its default and
 write a part of one (`let r: [Bit; 70]; r[0] = '1';`), as the stack's constants
 do. Negative enum numbers stay legal, so `ui/enum_phase_values` in the corpus
 needs its two E-P003 lines removed when this lands.
+
+### 2026-12-24 — Claude — a process holds what it wrote under a condition
+
+`fix/held-writes-hw-default`, on top of `feat/hw-default`, local until the
+owner approves a push. A process alone on a vector released it to `Z` whenever
+its condition was false, where main and VHDL hold it. Now it drives every
+element it writes anywhere, and only the elements it writes nowhere are `Z`,
+from the signal's initial value.

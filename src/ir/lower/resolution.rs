@@ -556,8 +556,12 @@ impl<'a> Lowering<'a> {
     /// drivers a signal of its own to write, its contribution, and drive the
     /// signal from that as a concurrent assignment would: the contexts then
     /// fold through `Resolve` as any do. Every activation of an item that
-    /// writes one continuously starts from the neutral value, which is what
-    /// a driver leaves on the elements it does not write.
+    /// writes one continuously starts its contribution from the neutral
+    /// value: beside others, it contributes nothing where it does not write.
+    ///
+    /// Alone, a process holds what it wrote, as a VHDL driver does, whether
+    /// or not an activation writes it again. The elements it writes nowhere
+    /// have no driver, and start and stay neutral.
     pub(super) fn split_procedural_contributions(&mut self) {
         use std::collections::{BTreeMap, BTreeSet};
         let mut contexts: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
@@ -575,9 +579,6 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             let shared = items.len() + contexts.get(&signal).map_or(0, BTreeSet::len) > 1;
-            // Alone, a driver leaves a vector's resolved elements neutral and
-            // holds anything else; beside others, it contributes nothing
-            // where it does not write.
             // An array of codes resolves each element as its element type
             // does, as a vector's resolved elements do.
             let element = (self.element_resolve(signal))
@@ -596,16 +597,100 @@ impl<'a> Lowering<'a> {
             };
             for (n, index) in items.into_iter().enumerate() {
                 let written = SignalId(signal);
-                let target = match shared {
-                    true => self.contribution_signal(written, index, n),
-                    false => written,
-                };
-                let item = &mut self.out.procedural_items[index];
-                if let Some(code) = neutral.filter(|_| item.writes.contains(&written)) {
-                    item.neutral.push((target, code));
+                let continuous = self.out.procedural_items[index].writes.contains(&written);
+                let neutral = neutral.filter(|_| continuous);
+                if shared {
+                    let target = self.contribution_signal(written, index, n);
+                    if let Some(code) = neutral {
+                        (self.out.procedural_items[index].neutral).push((target, code));
+                    }
+                } else if let Some(code) = neutral {
+                    let parts = &self.out.procedural_items[index].parts;
+                    let part = parts.iter().find(|(signal, _)| *signal == written);
+                    if let Some((_, bits)) = part {
+                        self.release_unwritten(written, &bits.clone(), code);
+                    }
                 }
             }
         }
+    }
+
+    /// Start the elements of `signal` outside `written`, bits `(high, low)`
+    /// from the lowest on, as `code`: nothing drives them.
+    fn release_unwritten(&mut self, signal: SignalId, written: &[(u32, u32)], code: u64) {
+        let width = self.out.signals[signal.0 as usize].width;
+        let field = self.signal_field(signal);
+        let codes = vec![code; (width / field) as usize];
+        // Every element released, in the signal and in its companion.
+        let (value, companion) = if let Some(element) = self.composite_resolve(signal.0) {
+            let Some(element) = self.composite_neutral(signal, element) else {
+                return;
+            };
+            let mut value = vec![0; width.div_ceil(64) as usize];
+            for position in 0..width / field {
+                copy_bits(&element, 0, &mut value, position * field, field);
+            }
+            (value, None)
+        } else if self.code_elements.contains_key(&signal.0) {
+            (crate::ir::storage::joined(&codes, field), None)
+        } else {
+            let encoding = (self.element_resolve(signal.0))
+                .and_then(|element| self.logic_encoding(&self.type_key(element)));
+            let Some(encoding) = encoding else {
+                return;
+            };
+            let (value, companion) = encoding.packed(&codes);
+            (value, Some(companion))
+        };
+        let mut unwritten = Vec::new();
+        let mut from = 0;
+        for &(high, low) in written {
+            if from < low {
+                unwritten.push((from, low - from));
+            }
+            from = high + 1;
+        }
+        if from < width {
+            unwritten.push((from, width - from));
+        }
+        let init = &mut self.out.signals[signal.0 as usize].init;
+        init.resize(init.len().max(width.div_ceil(64) as usize), 0);
+        for &(low, bits) in &unwritten {
+            copy_bits(&value, low, init, low, bits);
+        }
+        let Some(companion) = companion else {
+            return;
+        };
+        let stored = self.driven_companion(signal);
+        let stored = &mut self.out.signals[stored as usize];
+        let words = stored.width.div_ceil(64) as usize;
+        stored.init.resize(stored.init.len().max(words), 0);
+        for &(low, bits) in &unwritten {
+            for part in crate::ir::storage::companion_parts(width, low, bits) {
+                copy_bits(
+                    &companion,
+                    part.whole,
+                    &mut stored.init,
+                    part.whole,
+                    part.width,
+                );
+            }
+        }
+    }
+
+    /// One element of an array of vectors in one signal that nothing drives:
+    /// each vector of `element` all high impedance.
+    fn composite_neutral(&self, signal: SignalId, element: ImplOwner) -> Option<Vec<u64>> {
+        let encoding = self.enum_encoding(element.0)?;
+        let z = encoding.high_impedance_value()?;
+        let mut neutral = vec![0; self.signal_field(signal).div_ceil(64) as usize];
+        for leaf in self.element_leaves(self.signal_composite(signal)?) {
+            let (plane, companion) = encoding.packed(&vec![z; leaf.value as usize]);
+            copy_bits(&plane, 0, &mut neutral, leaf.offset, leaf.value);
+            let codes = leaf.bits() - leaf.value;
+            copy_bits(&companion, 0, &mut neutral, leaf.offset + leaf.value, codes);
+        }
+        Some(neutral)
     }
 
     /// A signal like `signal` for the procedural item `index` to write
@@ -826,27 +911,9 @@ impl<'a> Lowering<'a> {
         let span = self.out.signals[signal.0 as usize].declaration_span;
         let field = self.signal_field(signal);
         let count = self.out.signals[signal.0 as usize].width / field;
-        let encoding = self.enum_encoding(element.0)?;
-        let z = encoding.high_impedance_value()?;
         let leaves = self.element_leaves(self.signal_composite(signal)?);
         // An element no context drives: each vector all high impedance.
-        let mut neutral = vec![0; field.div_ceil(64) as usize];
-        for leaf in &leaves {
-            let (plane, companion) = encoding.packed(&vec![z; leaf.value as usize]);
-            let place = |words: &mut Vec<u64>, at: u32, bits: &[u64], width: u32| {
-                for bit in 0..width {
-                    let set =
-                        (bits.get(bit as usize / 64)).is_some_and(|w| w >> (bit % 64) & 1 == 1);
-                    let to = (at + bit) as usize;
-                    if set {
-                        words[to / 64] |= 1 << (to % 64);
-                    }
-                }
-            };
-            place(&mut neutral, leaf.offset, &plane, leaf.value);
-            let codes = leaf.bits() - leaf.value;
-            place(&mut neutral, leaf.offset + leaf.value, &companion, codes);
-        }
+        let neutral = self.composite_neutral(signal, element)?;
         let neutral = words_const(neutral);
         let drivers = |indices: &[usize]| -> Vec<&Driver> {
             (indices.iter())
@@ -1204,6 +1271,20 @@ impl<'a> Lowering<'a> {
         match out? {
             Val::Scalar(e) => Some(e),
             _ => None,
+        }
+    }
+}
+
+/// Copy `width` bits of `from`, at bit `from_at` on, to bit `to_at` of `to`.
+fn copy_bits(from: &[u64], from_at: u32, to: &mut [u64], to_at: u32, width: u32) {
+    for bit in 0..width {
+        let (read, write) = ((from_at + bit) as usize, (to_at + bit) as usize);
+        let set = (from.get(read / 64)).is_some_and(|word| word >> (read % 64) & 1 == 1);
+        let mask = 1 << (write % 64);
+        if set {
+            to[write / 64] |= mask;
+        } else {
+            to[write / 64] &= !mask;
         }
     }
 }
