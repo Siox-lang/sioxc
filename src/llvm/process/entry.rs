@@ -668,9 +668,8 @@ pub(super) fn process_entry<'ctx>(
                         )
                     } else if let Some(signals) = staged_signal_group(design, *target) {
                         let assigned = *value;
-                        let width = signals.iter().try_fold(0u32, |width, signal| {
-                            width.checked_add(design.signal_width(*signal)?)
-                        })?;
+                        let layout = process_value_layout(design, *target);
+                        let width = signal_group_width(design, signals, layout)?;
                         let value = assignment_value(
                             context,
                             module,
@@ -688,11 +687,7 @@ pub(super) fn process_entry<'ctx>(
                             &builder,
                             design,
                             signals,
-                            &signal_group_offsets(
-                                design,
-                                signals,
-                                process_value_layout(design, *target),
-                            )?,
+                            &signal_group(design, signals, layout)?,
                             value,
                             *span,
                             range_sites,

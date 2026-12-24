@@ -350,13 +350,19 @@ fn process_value_in_layout_built<'ctx>(
             let stored_width = if matches!(state, ProcessSignalState::Event) {
                 1
             } else {
-                signals.iter().try_fold(0u32, |total, signal| {
-                    total.checked_add(design.signal_width(*signal)?)
-                })?
+                signal_group_width(design, signals, Some(layout))?
             };
             if stored_width == width {
                 aggregate_signal_value(
-                    context, module, builder, design, signals, *state, width, cache,
+                    context,
+                    module,
+                    builder,
+                    design,
+                    signals,
+                    Some(layout),
+                    *state,
+                    width,
+                    cache,
                 )?
             } else if signals.len() == 1
                 && matches!(
@@ -1150,9 +1156,7 @@ fn process_value_built<'ctx>(
             let stored_width = if matches!(state, ProcessSignalState::Event) {
                 1
             } else {
-                signals.iter().try_fold(0u32, |total, signal| {
-                    total.checked_add(design.signal_width(*signal)?)
-                })?
+                signal_group_width(design, signals, process_value_layout(design, id))?
             };
             let stored = if signals.len() == 1 {
                 cached_signal_value(
@@ -1172,6 +1176,7 @@ fn process_value_built<'ctx>(
                     builder,
                     design,
                     signals,
+                    process_value_layout(design, id),
                     *state,
                     stored_width,
                     cache,
