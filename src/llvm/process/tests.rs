@@ -218,8 +218,7 @@ fn string_return_boundary_preserves_array_types_and_payload_widths() {
 fn shared_return_boundary_preserves_canonical_bits() {
     use inkwell::attributes::{Attribute, AttributeLoc};
     use siox::ir::{
-        LayoutField, ProcessCall, ProcessFunction, ProcessFunctionId, ProcessValueInline,
-        ScalarDomain,
+        LayoutField, ProcessFunction, ProcessFunctionId, ProcessValueInline, ScalarDomain,
     };
 
     for (fields, signature) in [
@@ -360,11 +359,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
             bit_width: Some(width),
             kind,
         };
-        let call = ProcessCall {
-            value: ProcessValueId(1),
-            function: ProcessFunctionId(0),
-            arguments: vec![ProcessValueId(0)],
-        };
+        let call = ProcessValueId(2);
         let design = Design {
             process_ir: ProcessIr {
                 values: vec![
@@ -376,13 +371,19 @@ fn shared_return_boundary_preserves_canonical_bits() {
                         operand: ProcessValueId(0),
                         source: Box::new(source),
                     }),
+                    node(ProcessValueKind::SharedCall {
+                        function: ProcessFunctionId(0),
+                        arguments: vec![ProcessValueId(0)],
+                    }),
                 ],
                 functions: vec![ProcessFunction {
-                    id: call.function,
+                    id: ProcessFunctionId(0),
                     name: "identity".into(),
                     span,
                     parameters: vec![ProcessValueId(0)],
                     result: ProcessValueId(1),
+                    never_inline: false,
+                    recursive: false,
                 }],
                 ..ProcessIr::default()
             },
@@ -394,7 +395,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
             .unwrap();
         let probe = module.add_function("probe", bits.fn_type(&[bits.into()], false), None);
         builder.position_at_end(context.append_basic_block(probe, "entry"));
-        let mut cache = ProcessValueCache::new(&[false; 2], &[true; 2]);
+        let mut cache = ProcessValueCache::new(&[false; 3], &[true; 3]);
         cache.debug = Some(&debug);
         cache.parameters.insert(
             ProcessValueId(0),
@@ -405,7 +406,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
             &module,
             &builder,
             &design,
-            &call,
+            call,
             None,
             &HashMap::new(),
             &mut cache,

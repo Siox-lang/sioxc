@@ -2029,7 +2029,7 @@ impl<'a> Procedures<'a> {
         for (value, width) in process_ir.values.iter_mut().zip(widths) {
             value.bit_width = width.or(value.bit_width);
         }
-        // Backends look calls up by value (`ProcessIr::call_of`).
+        // The native backend looks calls up by value.
         process_ir.calls.sort_unstable_by_key(|call| call.value.0);
         // A debugger steps through a testbench as it is written.
         if !self.keep_calls {
@@ -15270,6 +15270,8 @@ fn shared_process_function(
                     span: function.span,
                     parameters,
                     result,
+                    never_inline: matches!(function.inline, ast::Inline::Never),
+                    recursive: false,
                 });
             Some(id)
         }
@@ -21333,6 +21335,8 @@ fn source_value_width(
         | ProcessValueKind::ForeignCall { .. }
         | ProcessValueKind::HostCall { .. }
         | ProcessValueKind::Format { .. } => Some(64),
+        // Made by the native backend, of a value that has its width.
+        ProcessValueKind::SharedCall { .. } => None,
         ProcessValueKind::Suffixed { number, .. } => match number {
             ProcessNumber::Integer(_) | ProcessNumber::Real(_) => Some(64),
         },

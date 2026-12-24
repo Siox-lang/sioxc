@@ -4,7 +4,7 @@ use super::*;
 
 /// Static unknown-plane facts in dependency order. Shared subgraphs are
 /// classified once, not recursively revisited for each path or consumer.
-pub(super) fn meta_free_process_values(design: &Design) -> Vec<bool> {
+pub(in crate::llvm) fn meta_free_process_values(design: &Design) -> Vec<bool> {
     let mut facts = Vec::with_capacity(design.process_ir.values.len());
     for value in &design.process_ir.values {
         let free = |id: ProcessValueId| facts.get(id.0 as usize).copied().unwrap_or(false);
@@ -21,6 +21,7 @@ pub(super) fn meta_free_process_values(design: &Design) -> Vec<bool> {
             | ProcessValueKind::Format { .. }
             // A shared function is only called with metavalue-free arguments.
             | ProcessValueKind::Parameter { .. }
+            | ProcessValueKind::SharedCall { .. }
             | ProcessValueKind::MetaCompare { .. } => true,
             ProcessValueKind::Signal { signals, state } => {
                 !matches!(state, ProcessSignalState::Event)

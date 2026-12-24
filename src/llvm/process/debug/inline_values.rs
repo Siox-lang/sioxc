@@ -280,6 +280,7 @@ pub(super) fn aggregate_returns(
                 || matches!(
                     value.kind,
                     ProcessValueKind::InlineCall { .. }
+                        | ProcessValueKind::SharedCall { .. }
                         | ProcessValueKind::CheckedIndex { .. }
                         | ProcessValueKind::Index { .. }
                         | ProcessValueKind::ForeignCall { .. }
@@ -587,6 +588,7 @@ fn joint_aggregate_demand(design: &Design, group: &[ProcessValueId]) -> bool {
                     }
                 }
                 ProcessValueKind::InlineCall { .. }
+                | ProcessValueKind::SharedCall { .. }
                 | ProcessValueKind::RawResize { .. }
                 | ProcessValueKind::BitSlice { .. }
                 | ProcessValueKind::PackedSlice { .. }
@@ -743,6 +745,7 @@ fn aggregate_evaluation_order(
                     && !matches!(
                         value.kind,
                         ProcessValueKind::InlineCall { .. }
+                            | ProcessValueKind::SharedCall { .. }
                             | ProcessValueKind::CheckedIndex { .. }
                             | ProcessValueKind::ForeignCall { .. }
                             | ProcessValueKind::HostCall { .. }
@@ -2924,6 +2927,7 @@ pub(in crate::llvm::process) fn requires_source_selection(
         if matches!(
             value.kind,
             ProcessValueKind::InlineCall { .. }
+                | ProcessValueKind::SharedCall { .. }
                 | ProcessValueKind::ForeignCall { .. }
                 | ProcessValueKind::HostCall { .. }
                 | ProcessValueKind::CheckedIndex { .. }
@@ -3773,6 +3777,8 @@ mod demand_tests {
             span,
             parameters: Vec::new(),
             result: ProcessValueId(1),
+            never_inline: false,
+            recursive: false,
         });
         assert!(!joint_aggregate_demand(&design, &fields));
         design.process_ir.functions.clear();

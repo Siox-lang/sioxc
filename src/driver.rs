@@ -59,6 +59,10 @@ struct Cli {
     /// Emit Siox source DWARF and disable LLVM optimization.
     #[arg(short = 'g', long)]
     debug: bool,
+    /// Which functions native code calls: a choice by use, or all or none of
+    /// those it can, to check that it changes no result.
+    #[arg(long, value_enum, default_value_t = CliCalls::Chosen, hide = true)]
+    calls: CliCalls,
     /// Compiler artifact to emit.
     #[arg(long, value_enum, default_value_t = CliEmit::Object)]
     emit: CliEmit,
@@ -140,6 +144,13 @@ fn lint_levels(matches: &clap::ArgMatches, cli: &Cli) -> Vec<(Level, String)> {
 enum CrateType {
     Bin,
     Lib,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum CliCalls {
+    Chosen,
+    InPlace,
+    Called,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
@@ -329,6 +340,11 @@ pub fn run() -> ExitCode {
     }
     let mut request = CompileRequest::new(SourceInput::path(file), emit.clone())
         .with_debug(cli.debug)
+        .with_calls(match cli.calls {
+            CliCalls::Chosen => siox::ir::Calls::Chosen,
+            CliCalls::InPlace => siox::ir::Calls::InPlace,
+            CliCalls::Called => siox::ir::Calls::Called,
+        })
         .with_lint_levels(lints)
         .with_link(cli.link)
         .with_module_sources(modules)

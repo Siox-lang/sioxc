@@ -1675,6 +1675,10 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             // A call runs only where its selection reaches it: a recursive
             // call evaluated on an unselected path would never end.
             ProcessValueKind::Call { .. } => true,
+            ProcessValueKind::SharedCall { arguments, .. } => {
+                selected_call(design, &value.kind)
+                    || arguments.iter().any(|value| has(&checked, *value))
+            }
             ProcessValueKind::Construct { fields, spread, .. } => fields
                 .iter()
                 .filter_map(|field| field.value)
@@ -1737,12 +1741,12 @@ pub(super) fn effect_sensitive_process_values(design: &Design) -> Vec<bool> {
                 ProcessValueKind::ForeignCall { .. }
                     | ProcessValueKind::HostCall { .. }
                     | ProcessValueKind::Format { .. }
-                    | ProcessValueKind::Call { .. }
-            ) || operands.iter().any(|&operand| {
-                effects
-                    .get(operand)
-                    .is_none_or(|effect| effect != &Some(false))
-            });
+            ) || selected_call(design, kind)
+                || operands.iter().any(|&operand| {
+                    effects
+                        .get(operand)
+                        .is_none_or(|effect| effect != &Some(false))
+                });
             effects[index] = Some(effect);
         }
     }
@@ -1764,10 +1768,9 @@ pub(super) fn place_free_process_values(design: &Design) -> Vec<bool> {
                 | ProcessValueKind::Storage(_)
                 | ProcessValueKind::StorageState { .. }
                 | ProcessValueKind::Parameter { .. }
-                | ProcessValueKind::Call { .. }
                 | ProcessValueKind::HostCall { .. }
                 | ProcessValueKind::ForeignCall { .. }
-        );
+        ) && !selected_call(design, &value.kind);
         siox::ir::for_each_process_value_dependency(&value.kind, |dependency| {
             own &= free.get(dependency.0 as usize).copied().unwrap_or(false);
         });
