@@ -1281,3 +1281,138 @@ impl T {
         assert_eq!(shown(path), expected, "{path}\n{text}");
     }
 }
+
+/// Fields of one element that several processes write resolve field by
+/// field: a process that writes one of them drives only that one, and the
+/// others are whoever's write them. Such an element read as undriven.
+#[test]
+fn shared_fields_of_an_element_resolve_by_field() {
+    let printed = run(
+        "shared_fields",
+        r#"module t;
+use std::logic::Logic;
+use std::bits::unsigned;
+struct P { pub a: unsigned<4>, pub b: unsigned<2> }
+// A field each, and `b` of element 1 of both.
+entity X { en: Logic in, e2: Logic in, r: [P; 2] out }
+impl X {
+    process { if en == '1' { r[1].a = 5; r[1].b = 1; r[0].a = 9; } }
+    process { if e2 == '1' { r[1].b = 2; r[0].b = 3; } }
+}
+#[test] entity T {}
+impl T {
+    let en: Logic = '0'; let e2: Logic = '0'; let x: [P; 2];
+    let ix: X = { .en = en, .e2 = e2, .r = x };
+    process {
+        for i in 0..5 {
+            await 1ns;
+            print!("| {} x1a {:?} x1b {:?} x0a {:?} x0b {:?}", i, [x[1].a[3], x[1].a[2], x[1].a[1], x[1].a[0]], [x[1].b[1], x[1].b[0]], [x[0].a[3], x[0].a[2], x[0].a[1], x[0].a[0]], [x[0].b[1], x[0].b[0]]);
+            en = if i == 0 or i == 4 { '1' } else { '0' }; e2 = if i == 2 or i == 4 { '1' } else { '0' };
+        }
+        await 1ns;
+        print!("| both x1b {:?}", [x[1].b[1], x[1].b[0]]);
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "0 x1a 0000 x1b ZZ x0a 0000 x0b 00",
+            "1 x1a 0101 x1b 01 x0a 1001 x0b 00",
+            "2 x1a 0101 x1b ZZ x0a 1001 x0b 00",
+            "3 x1a 0101 x1b 10 x0a 1001 x0b 11",
+            "4 x1a 0101 x1b ZZ x0a 1001 x0b 11",
+            "5 x1a 0101 x1b XX x0a 1001 x0b 11",
+            "both x1b ZZ",
+        ]
+    );
+    // Concurrent drivers, a nested field, and an element a runtime index
+    // names: `b` is 10, and 01 under `en`; `m` is 110 under `en` and 011
+    // under `e2`; `a` of element `k` is 1001, of element 2 1100 under `en`.
+    let printed = run(
+        "shared_nested_fields",
+        r#"module t;
+use std::logic::Logic;
+use std::bits::unsigned;
+struct In { pub m: unsigned<3> }
+struct P { pub a: unsigned<4>, pub b: unsigned<2>, pub n: In }
+entity C { en: Logic in, e2: Logic in, k: integer<0..2> in, r: [P; 3] out }
+impl C {
+    r[1].b = 2;
+    if en == '1' { r[1].b = 1; r[1].n.m = 6; r[2].a = 12; }
+    process { if e2 == '1' { r[1].n.m = 3; } }
+    process { r[k].a = 9; }
+    r[0].b = 3;
+}
+#[test] entity T {}
+impl T {
+    let en: Logic = '0'; let e2: Logic = '0'; let k: integer<0..2> = 0; let r: [P; 3];
+    let c: C = { .en = en, .e2 = e2, .k = k, .r = r };
+    process {
+        for i in 0..4 {
+            await 1ns;
+            print!("| {} b1 {}{} m1 {}{}{} a2 {}{}{}{} a0 {}{}{}{} b0 {}{}", i, r[1].b[1], r[1].b[0], r[1].n.m[2], r[1].n.m[1], r[1].n.m[0], r[2].a[3], r[2].a[2], r[2].a[1], r[2].a[0], r[0].a[3], r[0].a[2], r[0].a[1], r[0].a[0], r[0].b[1], r[0].b[0]);
+            en = if i == 0 or i == 2 { '1' } else { '0' }; e2 = if i == 1 or i == 2 { '1' } else { '0' }; k = if i == 2 { 2 } else { 0 };
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "0 b1 10 m1 ZZZ a2 ZZZZ a0 1001 b0 11",
+            "1 b1 XX m1 110 a2 1100 a0 1001 b0 11",
+            "2 b1 10 m1 011 a2 ZZZZ a0 1001 b0 11",
+            "3 b1 XX m1 X1X a2 1X0X a0 1001 b0 11",
+            "4 b1 10 m1 ZZZ a2 ZZZZ a0 1001 b0 11",
+        ]
+    );
+    // Two fields through one runtime index and one through another, beside a
+    // driver of every `b` and one of `r[1].c`, both 101.
+    let printed = run(
+        "indexed_fields",
+        r#"module t;
+use std::logic::Logic;
+use std::bits::unsigned;
+struct P { pub a: unsigned<4>, pub b: unsigned<2>, pub c: unsigned<3> }
+// Two fields through one index, one twice, beside a driver of each other one.
+entity C { en: Logic in, k: integer<0..2> in, j: integer<0..2> in, r: [P; 3] out }
+impl C {
+    process { if en == '1' { r[k].a = 9; r[k].c = 5; r[j].a = 6; } }
+    r[0].b = 3; r[1].b = 1; r[2].b = 2;
+    process { r[1].c = 5; }
+}
+#[test] entity T {}
+impl T {
+    let en: Logic = '1'; let k: integer<0..2> = 0; let j: integer<0..2> = 1; let r: [P; 3];
+    let c: C = { .en = en, .k = k, .j = j, .r = r };
+    process {
+        for i in 0..3 {
+            await 1ns;
+            for e in 0..2 { print!("| {} {} a {}{}{}{} b {}{} c {}{}{}", i, e, r[e].a[3], r[e].a[2], r[e].a[1], r[e].a[0], r[e].b[1], r[e].b[0], r[e].c[2], r[e].c[1], r[e].c[0]); }
+            k = if i == 0 { 2 } else { 1 }; j = if i == 1 { 1 } else { 0 }; en = if i == 2 { '0' } else { '1' };
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "0 0 a 1001 b 11 c 101",
+            "0 1 a 0110 b 01 c 101",
+            "0 2 a 0000 b 10 c 000",
+            "1 0 a 0110 b 11 c 101",
+            "1 1 a 0110 b 01 c 101",
+            "1 2 a 1001 b 10 c 101",
+            "2 0 a 0110 b 11 c 101",
+            "2 1 a 0110 b 01 c 101",
+            "2 2 a 1001 b 10 c 101",
+            "3 0 a 0110 b 11 c 101",
+            "3 1 a 1001 b 01 c 101",
+            "3 2 a 1001 b 10 c 101",
+        ]
+    );
+}

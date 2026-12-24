@@ -970,3 +970,8 @@ one whose elements are tuples or structs printed one number, and a waveform
 showed an enum, a `Logic`, a `real` or an array of an enum in an element as the
 bits of its code. Both go by `SourceLayout::composite_element` and the leaf's
 own layout again.
+
+Same branch: an element of an array of structs that several contexts write
+resolves by the vectors in it. A context that wrote a field of it did not count
+as a writer, so the element was undriven, without a word. Still E-P014, where
+main resolves: such an element with a scalar or an array among its fields.
