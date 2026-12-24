@@ -66,12 +66,52 @@ something in one build only. Inside a file they count from zero; the loader adds
 the consumer's offsets. A reference to another library is by `PersistentDefId`
 (crate, version, module and name) and is looked up, never guessed.
 
-**One exact compiler.** The tree changes several times a month, so a file from
+**One exact compiler.** The tree changes several times a month, so an ordinary file from
 any other compiler build is refused with a message that says to rebuild. rustc
 does the same. Wafer does that rebuild.
 
 **Trust.** A damaged or cut file gives an error, never a crash or wrong hardware.
 The hashes find accidents; they do not prove who made a file.
+
+## Protected libraries
+
+The second goal (owner, 2026-12-24): a vendor can give a library to a customer
+who can simulate with it, but cannot read the design. What is left to the
+customer is what a black box allows: drive the ports and watch them.
+
+Scrambling or encrypting the bodies would not do. The customer's compiler has to
+undo it to use them, so the key is in the customer's hands. A protected library
+therefore leaves the bodies out:
+
+| | Ordinary library | Protected library |
+| --- | --- | --- |
+| Public declarations: ports, types, constants, documentation | yes | yes |
+| Bodies as checked trees, and their facts | yes | no |
+| Source text | yes | no |
+| Private names, file paths, line numbers | yes | no; internal symbols are numbers |
+| Machine code | step 7 | required |
+| Generic entities and functions | specialized by the user of the library | only for the parameter values the vendor compiled; another value is an error that lists them |
+| Waveforms and debugger | everything | ports only |
+| A failing check inside | names the line | names the entity and a number the vendor can look up in a file kept from the build |
+
+What it does not promise:
+
+- Machine code can be disassembled. It takes far more work than reading a tree and
+  gives no names or structure of the source back, but it is not impossible, and
+  constant tables are in the file as data.
+- Values can be read from the memory of a running simulation.
+- It is a simulation model. A customer who builds hardware with it needs a netlist
+  or the encrypted source that FPGA and ASIC tools accept (IEEE 1735); that belongs
+  to `rtl-interface.md`.
+
+`--emit` writes a protected library only when asked, with an option of its own,
+and refuses, with the names, what cannot be protected: a public function or
+constant whose value the customer's compiler needs, an exported macro, or a
+generic entity without a list of parameter values.
+
+The interface of a compiled entity must not depend on what is inside, or the inside
+shows and every change breaks its users: each port has one fixed layout, metavalues
+included, and the entity states which inputs its outputs follow without a clock.
 
 ## Rules
 
@@ -132,18 +172,23 @@ Each is its own pull request, with the corpus green in both configurations.
    one compiled entity run independently, the object file is reused and not made
    again, and a library without machine code gives a clear error where code is
    required. This changes the contract with the runtime and may cost speed, since
-   LLVM no longer sees both sides; it gets its own design first, after steps 1 to
-   4 are measured.
+   LLVM no longer sees both sides; it gets its own design first. That design can
+   be written beside steps 1 to 4, since protected libraries need it as well.
+8. **Protected libraries.** *Accepted when* a consumer simulates with the library's
+   sources gone and gets the source build's output and port waveforms, with two
+   instances and in both configurations; and a search of the file finds no private
+   name, path, message or line of source, which a test does with marked names.
 
 ## Decisions
 
-Taken as suggested in the plan until the owner says otherwise.
+The first is the owner's. The others are taken as suggested in the plan until the
+owner says otherwise.
 
 | Question | Answer used |
 | --- | --- |
-| Is the goal build speed, or shipping a library without its source? | Speed. The file holds bodies, so it hides nothing. |
+| Is the goal build speed, or shipping a library without its source? | Both (owner, 2026-12-24): speed, and libraries a customer can use but not read. An ordinary library hides nothing; a protected one holds no bodies. |
 | May bodies be stored as checked syntax trees? | Yes, no second tree. |
-| Must a file survive a compiler update? | No, it is rebuilt. |
+| Must a file survive a compiler update? | An ordinary one no, it is rebuilt. A protected one cannot be rebuilt by the customer: either the vendor ships one per compiler release, or its small interface part and the runtime contract get a version that outlives releases. To decide with step 7. |
 | Where is a custom operator's word reserved? | Only where it is visible (owner, 2026-11-27). |
 | Are core and std compiled ahead too? | Later, once a user library works. |
-| Is source text in the file, for messages? | Yes. |
+| Is source text in the file, for messages? | Yes, except in a protected one. |
