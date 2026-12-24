@@ -2633,13 +2633,154 @@ fn redirect_contributions(
     }
 }
 
-/// Start every activation of `process` by writing its neutral code to each
-/// element of the signals in `neutral`: what it does not write then
-/// contributes nothing, as a driver's elements do. The neutral value is a
+/// Add a value of `kind` to `ir`, laid out as `layout` where it has one.
+fn push_laid_out(
+    ir: &mut ProcessIr,
+    span: crate::diag::Span,
+    kind: ProcessValueKind,
+    (ty, layout, bit_width): (Option<crate::types::Ty>, Option<&SourceLayout>, Option<u32>),
+) -> ProcessValueId {
+    let id = ProcessValueId(ir.values.len() as u32);
+    ir.value_layouts.resize(ir.values.len(), None);
+    ir.value_layouts.push(layout.cloned());
+    ir.values.push(ProcessValue {
+        span,
+        ty,
+        bit_width,
+        kind,
+    });
+    id
+}
+
+/// The vectors and arrays of codes in `place`, a value of `layout`, that hold
+/// the bits `part` of it as it is stored: all of one, or a slice for each run
+/// of its elements; in an array of vectors or structs, those of each element.
+/// Each is a place of its own in `ir`, as a write of it there would name it.
+fn places_holding(
+    place: ProcessValueId,
+    layout: &SourceLayout,
+    part: &[(u32, u32)],
+    holds_codes: &dyn Fn(&str) -> bool,
+    ir: &mut ProcessIr,
+) -> Option<Vec<ProcessValueId>> {
+    // The bits of `part` among the `bits` from `low` on, counted from there.
+    let within = |low: u32, bits: u32| -> Vec<(u32, u32)> {
+        (part.iter())
+            .filter(|&&(high, from)| from < low + bits && low <= high)
+            .map(|&(high, from)| (high.min(low + bits - 1) - low, from.max(low) - low))
+            .collect()
+    };
+    let span = ir.values[place.0 as usize].span;
+    let mut places = Vec::new();
+    match &layout.kind {
+        LayoutKind::Packed {
+            width,
+            field,
+            range: Some(range),
+            element: Some(element),
+            ..
+        } => {
+            for position in 0..width / field {
+                let part = within(position * field, *field);
+                if part.is_empty() {
+                    continue;
+                }
+                let label = range.label_of_bit(position) as u64;
+                let number = ProcessValueKind::Number(ProcessNumber::Integer(vec![label]));
+                let shape = (Some(crate::types::Ty::Integer), None, Some(64));
+                let index = push_laid_out(ir, span, number, shape);
+                let kind = ProcessValueKind::Index { base: place, index };
+                let shape = (
+                    codes_type(element),
+                    Some(&**element),
+                    element.packed_width(),
+                );
+                let item = push_laid_out(ir, span, kind, shape);
+                places.extend(places_holding(item, element, &part, holds_codes, ir)?);
+            }
+        }
+        LayoutKind::Struct { fields, .. } => {
+            let mut low = 0;
+            for field in fields {
+                let leaves = crate::ir::storage::stored_leaves(&field.layout, holds_codes)?;
+                let bits = leaves.iter().map(|leaf| leaf.bits()).sum();
+                let part = within(low, bits);
+                low += bits;
+                if part.is_empty() {
+                    continue;
+                }
+                let kind = ProcessValueKind::Field {
+                    base: place,
+                    field: field.name.clone(),
+                };
+                let layout = &field.layout;
+                let shape = (codes_type(layout), Some(layout), layout.packed_width());
+                let item = push_laid_out(ir, span, kind, shape);
+                places.extend(places_holding(item, layout, &part, holds_codes, ir)?);
+            }
+        }
+        LayoutKind::Packed {
+            width,
+            field,
+            range,
+            element: None,
+            ..
+        } => {
+            // Its codes beyond the value plane go with the elements.
+            let mut part = within(0, *width);
+            part.sort_unstable();
+            if matches!(part.as_slice(), [(high, 0)] if high + 1 == *width) {
+                return Some(vec![place]);
+            }
+            let range = (*range)?;
+            for (high, low) in part {
+                let (high, low) = (high / field, low / field);
+                let (left, right) = (range.label_of_bit(high), range.label_of_bit(low));
+                let kind = ProcessValueKind::PackedSlice {
+                    base: place,
+                    left,
+                    right,
+                };
+                let layout = packed_slice_layout(layout, left, right, span)?;
+                let width = Some((high - low + 1) * field);
+                let shape = (codes_type(&layout), Some(&layout), width);
+                places.push(push_laid_out(ir, span, kind, shape));
+            }
+        }
+        _ => return None,
+    }
+    Some(places)
+}
+
+/// The type of a vector or an array of codes of `layout`, from the layout
+/// alone. An array of vectors or a struct needs none to be a place.
+fn codes_type(layout: &SourceLayout) -> Option<crate::types::Ty> {
+    let LayoutKind::Packed {
+        width,
+        field,
+        owner,
+        element_owner: Some(element),
+        element: None,
+        ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    Some(crate::types::Ty::Array {
+        elem: Box::new(crate::types::Ty::named(*element)),
+        len: width / field,
+        family: *owner,
+        low: 0,
+    })
+}
+
+/// Start every activation of `process` by writing its neutral code to the
+/// elements in `neutral`: what it does not write of them then contributes
+/// nothing, where others drive them too. The neutral value is a
 /// literal of the signal's own type, an element's character for a vector.
 fn start_neutral(
     process: &mut ProcessCfg,
-    neutral: &[(SignalId, u64)],
+    neutral: &[crate::ir::NeutralStart],
     design: &Design,
     ir: &mut ProcessIr,
 ) {
@@ -2658,7 +2799,8 @@ fn start_neutral(
                 _ => false,
             })
     };
-    for &(signal, code) in neutral {
+    for start in neutral {
+        let (signal, code) = (start.signal, start.code);
         if whole(signal, ir) {
             continue;
         }
@@ -2698,11 +2840,40 @@ fn start_neutral(
             ))
         };
         let value = ir.values[place.0 as usize].clone();
-        let kind = match layout.as_ref().map(|layout| (layout, &layout.kind)) {
-            Some((layout, LayoutKind::Packed { .. })) => match symbols(layout, width) {
-                Some(kind) => kind,
-                None => continue,
+        // Vectors and arrays of codes, those that hold what it releases.
+        if let Some(
+            layout @ SourceLayout {
+                kind: LayoutKind::Packed { .. },
+                ..
             },
+        ) = &layout
+        {
+            let part = match (start.part.as_slice(), width) {
+                ([], Some(width)) => vec![(width - 1, 0)],
+                (part, _) => part.to_vec(),
+            };
+            let holds_codes = crate::ir::storage::codes_held(&design.logic_encodings);
+            let places = places_holding(place, layout, &part, &holds_codes, ir);
+            for target in places.unwrap_or_default() {
+                let ProcessValue { ty, bit_width, .. } = ir.values[target.0 as usize].clone();
+                let layout = ir.value_layouts[target.0 as usize].clone();
+                let Some(kind) = (layout.as_ref()).and_then(|layout| symbols(layout, bit_width))
+                else {
+                    continue;
+                };
+                let shape = (ty, layout.as_ref(), bit_width);
+                let released = push_laid_out(ir, value.span, kind, shape);
+                writes.push(ProcessInstruction::Assign {
+                    semantics: ProcessAssignment::StagedSignal,
+                    driver_context: None,
+                    target,
+                    value: released,
+                    span: value.span,
+                });
+            }
+            continue;
+        }
+        let kind = match layout.as_ref().map(|layout| (layout, &layout.kind)) {
             // An array of such vectors, each of them.
             Some((
                 _,
