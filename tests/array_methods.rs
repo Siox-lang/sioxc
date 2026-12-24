@@ -272,3 +272,39 @@ impl Tb { process {
         ]
     );
 }
+
+/// A method is there only for elements its impl's bound takes, and a fixed
+/// array still does not grow.
+#[test]
+fn a_method_needs_its_elements_operator() {
+    for (name, body, message) in [
+        (
+            "sum_tuples",
+            "let t: [(integer, integer); 1] = [(1, 2)]; print!(\"{}\", t.sum().0);",
+            "`sum` needs `T: Add<T, T>`",
+        ),
+        (
+            "sum_chars",
+            "let v: Vec<Char> = ['a']; print!(\"{}\", v.sum());",
+            "`sum` needs `T: Add<T, T>`",
+        ),
+        (
+            "sort_arrays",
+            "let g: [[integer; 1]; 1] = [[1]]; g.sort(); print!(\"{}\", g);",
+            "`sort` needs `T: Ord<T>`",
+        ),
+        (
+            "push",
+            "let xs: [integer; 1] = [1]; xs.push(2); print!(\"{}\", xs);",
+            "`[integer; 1]` has no method `push`",
+        ),
+    ] {
+        let source =
+            format!("module {name};\n#[test] entity Tb {{}}\nimpl Tb {{ process {{ {body} }} }}\n");
+        let (ok, diagnostics, _) = build(name, &source);
+        assert!(
+            !ok && diagnostics.contains(message),
+            "{name}: {diagnostics}"
+        );
+    }
+}

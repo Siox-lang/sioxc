@@ -118,10 +118,10 @@ impl<T: Ord<T>> Array<T> {
 impl<T: Add<T, T>> Array<T> {
     // The sum, in the elements' own type, so it wraps where `+` does.
     pub fn sum() -> T {
-        let total: T = self[self::low];
+        let result: T = self[self::low];
         for k in self::low .. self::high {
-            if k > self::low { total = total + self[k]; }
+            if k > self::low { result = result + self[k]; }
         }
-        return total;
+        return result;
     }
 }

@@ -1114,11 +1114,16 @@ impl<'a> Checker<'a> {
     /// impl without false-flagging unsigned/signed/etc.
     pub(super) fn satisfies(&self, ty: &Ty, trait_id: DefId) -> bool {
         let builtin = is_compiler_trait(self.resolved, trait_id);
-        // Built-in ordering does not order a tuple or a plain array (#772).
-        if matches!(ty, Ty::Array { family: None, .. } | Ty::Tuple(_))
-            && self.resolved.lang_of(trait_id) == Some("ord")
-        {
-            return false;
+        let role = self.resolved.lang_of(trait_id);
+        // Built-in ordering does not order a tuple or a plain array (#772), and
+        // no arithmetic is built in for those or a character.
+        let arithmetic = matches!(role, Some("add" | "sub" | "mul" | "div" | "rem"));
+        if match ty {
+            Ty::Array { family: None, .. } | Ty::Tuple(_) => arithmetic || role == Some("ord"),
+            Ty::Char => arithmetic,
+            _ => false,
+        } {
+            return self.implements_trait(ty, trait_id);
         }
         self.implements_trait(ty, trait_id)
             || (!matches!(ty, Ty::Named(..)) && builtin)
