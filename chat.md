@@ -1471,3 +1471,13 @@ it widens by its range, as a local does.
 
 Open: a type argument keeps no range, so `Vec<Byte>` and `Option<Byte>` take
 any integer. An argument of a recursive value call is not checked.
+
+## 2026-12-24 - Bob: calls shared by a tuple comparison go with their attempt
+
+`draw() == (a, a) and draw() == (b, b)` crashed the compiler, and a third one
+made it take memory without end (42 GB, then the kernel stopped the session).
+`truncate_process_values` dropped the values of an abandoned attempt but not
+the entries of `shared_calls` naming them, so a comparison could read itself.
+A cache that holds value ids must be cut there.
+
+Run `sioxc` on probes under a memory limit, not only what it builds.
