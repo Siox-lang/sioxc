@@ -112,10 +112,10 @@ pub struct ProcessFunction {
     pub result: ProcessValueId,
     /// Whether the source asks for calls of it (`#[inline(never)]`).
     pub never_inline: bool,
-    /// Whether it calls itself: a call is then made only where it is
-    /// selected, as elsewhere it need not end. Known once the calls are
-    /// chosen.
+    /// Whether it calls itself. Known once the calls are chosen.
     pub recursive: bool,
+    /// Whether running it may fail (`a / b`). Known once the calls are chosen.
+    pub fails: bool,
 }
 
 /// Persistent state declared in a test entity implementation.

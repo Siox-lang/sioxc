@@ -1442,3 +1442,11 @@ build calls every function it can.
 
 Functions with loops or an `await` are still expanded while their process is
 built.
+
+A shared function that can fail (`a / b`) ran wherever its value was built,
+selected or not: `if b == 0 { return -7; } return divided(a, b);` failed on a
+division by zero. The caller takes the failure out of the call and latches it
+as a check of its own (`Check::Called`), under the activity that selects it.
+A guarded call would be rebuilt on every path that reaches it, which has no
+end for std's wide floats (#538). A check that is constantly false is no
+longer emitted.

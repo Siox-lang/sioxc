@@ -3779,6 +3779,7 @@ mod demand_tests {
             result: ProcessValueId(1),
             never_inline: false,
             recursive: false,
+            fails: false,
         });
         assert!(!joint_aggregate_demand(&design, &fields));
         design.process_ir.functions.clear();

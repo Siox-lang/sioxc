@@ -1438,6 +1438,33 @@ pub(super) fn latch_arithmetic_failure<'ctx>(
     let Some(site) = design.arithmetic_site(span) else {
         return Some(());
     };
+    let i32 = context.i32_type();
+    record_arithmetic_failure(
+        context,
+        module,
+        builder,
+        failed,
+        [
+            i32.const_int(u64::from(site), false),
+            i32.const_int(kind as u64, false),
+        ],
+        active,
+    )
+}
+
+/// Record the failure at the site and of the kind `failure`, unless one is
+/// recorded already.
+pub(super) fn record_arithmetic_failure<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    failed: IntValue<'ctx>,
+    failure: [IntValue<'ctx>; 2],
+    active: Option<IntValue<'ctx>>,
+) -> Option<()> {
+    if active.is_some_and(|active| active.get_zero_extended_constant() == Some(0)) {
+        return Some(());
+    }
     latch_emitted();
     let failed = match active {
         Some(active) => builder.build_and(active, failed, "pv.arith.active").ok()?,
@@ -1458,17 +1485,14 @@ pub(super) fn latch_arithmetic_failure<'ctx>(
         )
         .ok()?;
     let record = builder.build_and(empty, failed, "pv.arith.record").ok()?;
-    for (name, value) in [
-        ("arith_error", u64::from(site)),
-        ("arith_kind", kind as u64),
-    ] {
+    for (name, value) in ["arith_error", "arith_kind"].into_iter().zip(failure) {
         let pointer = module.get_global(name)?.as_pointer_value();
         let old = builder
             .build_load(i32, pointer, "pv.arith.old")
             .ok()?
             .into_int_value();
         let next = builder
-            .build_select(record, i32.const_int(value, false), old, "pv.arith.next")
+            .build_select(record, value, old, "pv.arith.next")
             .ok()?
             .into_int_value();
         builder.build_store(pointer, next).ok()?;
@@ -1563,7 +1587,7 @@ fn index_never_fails(design: &Design, index: ProcessValueId, low: i64, high: i64
 /// significand arithmetic through selects) exceed 3 GB to lower; when their
 /// overflow is checked, compute each check's activity once over the value
 /// graph rather than keying emission by it.
-pub(super) fn arithmetic_can_fail(design: &Design, kind: &ProcessValueKind) -> bool {
+pub(in crate::llvm) fn arithmetic_can_fail(design: &Design, kind: &ProcessValueKind) -> bool {
     use siox::ir::ProcessBinaryOp as B;
     let (operation, left, right) = match kind {
         ProcessValueKind::Binary {
@@ -1677,6 +1701,7 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             ProcessValueKind::Call { .. } => true,
             ProcessValueKind::SharedCall { arguments, .. } => {
                 selected_call(design, &value.kind)
+                    || failing_call(design, &value.kind)
                     || arguments.iter().any(|value| has(&checked, *value))
             }
             ProcessValueKind::Construct { fields, spread, .. } => fields

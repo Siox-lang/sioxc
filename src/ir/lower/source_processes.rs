@@ -15273,6 +15273,7 @@ fn shared_process_function(
                     result,
                     never_inline: matches!(function.inline, ast::Inline::Never),
                     recursive: false,
+                    fails: false,
                 });
             Some(id)
         }

@@ -12,7 +12,9 @@
 //! reads any more, which is most of what was expanded, is dropped, so the
 //! analyses and the emitter only see what is run.
 
-use super::process::{body_ignores_parameter_metadata, meta_free_process_values};
+use super::process::{
+    arithmetic_can_fail, body_ignores_parameter_metadata, failing_call, meta_free_process_values,
+};
 use crate::ir::derive::SchedulerError;
 use crate::ir::process::{
     for_each_process_value_dependency, process_instruction_values, process_terminator_values,
@@ -70,6 +72,7 @@ pub(crate) fn choose_calls(
         }
         if !changed {
             keep(design, read, &made, &recursive);
+            mark_failing(design);
             // The scheduler's view names values by number.
             return crate::ir::derive_scheduler_forms(design);
         }
@@ -94,6 +97,35 @@ fn callable(design: &Design) -> Vec<bool> {
                     || (call.arguments.iter()).all(|argument| free[argument.0 as usize]))
         })
         .collect()
+}
+
+/// Mark the functions that may fail.
+fn mark_failing(design: &mut Design) {
+    // A body may call a function listed after it, so until none is added.
+    loop {
+        let mut found = Vec::new();
+        for function in &design.process_ir.functions {
+            let mut pending = vec![function.result];
+            let mut seen = std::collections::HashSet::new();
+            while let Some(value) = pending.pop().filter(|_| !function.fails) {
+                if !seen.insert(value) {
+                    continue;
+                }
+                let kind = &design.process_ir.values[value.0 as usize].kind;
+                if failing_call(design, kind) || arithmetic_can_fail(design, kind) {
+                    found.push(function.id);
+                    break;
+                }
+                for_each_process_value_dependency(kind, |operand| pending.push(operand));
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        for function in found {
+            design.process_ir.functions[function.0 as usize].fails = true;
+        }
+    }
 }
 
 /// What is read once the calls in `made` are made, and with `shown` what a

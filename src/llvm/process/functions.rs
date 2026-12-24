@@ -65,6 +65,15 @@ pub(super) fn selected_call(design: &Design, kind: &ProcessValueKind) -> bool {
     }
 }
 
+/// Whether `kind` is a call that may fail. It is made wherever its value is
+/// built, as other arithmetic is, and its failure counts where it is
+/// selected.
+pub(in crate::llvm) fn failing_call(design: &Design, kind: &ProcessValueKind) -> bool {
+    matches!(kind, ProcessValueKind::SharedCall { function, .. }
+        if (design.process_ir.functions.get(function.0 as usize))
+            .is_none_or(|function| function.fails))
+}
+
 /// Emit `id`, a call of a shared function.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn shared_call<'ctx>(
@@ -139,6 +148,10 @@ pub(super) fn shared_call<'ctx>(
                 )?;
                 arguments.push(value.into());
             }
+            // One made only where it is selected, as a recursive one is,
+            // latches its failure itself.
+            let failure = (shared.fails && !shared.recursive && active.is_some())
+                .then(|| CalledFailure::expect(context, module, builder));
             let returned = debug::call_return(
                 context,
                 builder,
@@ -147,6 +160,12 @@ pub(super) fn shared_call<'ctx>(
                 "pv.shared",
                 cache.debug,
             )?;
+            if let Some(failure) = failure {
+                let check = failure?.taken(context, builder)?;
+                cache.check(context, module, builder, design, id, check, active)?;
+            } else if shared.fails {
+                latch_emitted();
+            }
             // A recursion too deep for the stack set the test's error; the
             // calling process stops on it. Inside a shared body there is no
             // failure block, and the check is a no-op.
@@ -374,4 +393,48 @@ fn shared_function<'ctx>(
         return None;
     }
     Some(function)
+}
+
+/// The arithmetic failure latched before a call that may fail, which is made
+/// where it need not be selected: what the call latches is taken out again,
+/// for the caller to latch where it is.
+struct CalledFailure<'ctx> {
+    /// `arith_error` and `arith_kind`, with what they held.
+    before: [(PointerValue<'ctx>, IntValue<'ctx>); 2],
+}
+
+impl<'ctx> CalledFailure<'ctx> {
+    fn expect(
+        context: &'ctx Context,
+        module: &Module<'ctx>,
+        builder: &Builder<'ctx>,
+    ) -> Option<Self> {
+        let i32 = context.i32_type();
+        let held = |name| {
+            let pointer = module.get_global(name)?.as_pointer_value();
+            let value = builder.build_load(i32, pointer, "pv.call.before").ok()?;
+            Some((pointer, value.into_int_value()))
+        };
+        let before = [held("arith_error")?, held("arith_kind")?];
+        builder.build_store(before[0].0, i32.const_zero()).ok()?;
+        Some(Self { before })
+    }
+
+    fn taken(self, context: &'ctx Context, builder: &Builder<'ctx>) -> Option<Check<'ctx>> {
+        let i32 = context.i32_type();
+        let [site, kind] = self.before.map(|(pointer, held)| {
+            let value = builder.build_load(i32, pointer, "pv.call.failure").ok()?;
+            builder.build_store(pointer, held).ok()?;
+            Some(value.into_int_value())
+        });
+        let site = site?;
+        let failed = builder
+            .build_int_compare(IntPredicate::NE, site, i32.const_zero(), "pv.call.failed")
+            .ok()?;
+        Some(Check::Called {
+            failed,
+            site,
+            kind: kind?,
+        })
+    }
 }
