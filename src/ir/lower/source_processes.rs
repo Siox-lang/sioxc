@@ -140,6 +140,8 @@ const BODIES: u32 = 1 << 29;
 struct CalledBodies {
     /// Only a test's processes call them.
     enabled: bool,
+    /// The body being built is for calls from a test's own process.
+    warns: bool,
     bodies: Vec<bodies::Built>,
     /// How long the value arena was when each was complete.
     ends: Vec<usize>,
@@ -4800,7 +4802,7 @@ fn lower_call(
         {
             let first = context.process_ir.values.len();
             let handle = value_ref(base, process, context);
-            let laid_out = store_field_layout(handle, process, context.process_ir)
+            let laid_out = store_layout(handle, process, context.process_ir)
                 .and_then(|layout| process_type_from_layout(layout, context.functions));
             truncate_process_values(context, first);
             if let Some(laid_out) = laid_out.filter(|ty| runtime_array_element(Some(ty)).is_some())
@@ -6765,20 +6767,22 @@ fn field_layout<'a>(
         .map(|candidate| &candidate.layout)
 }
 
-/// The layout of a `Vec` or `String` field read (`q.items`): its runtime
-/// handle, an unranged array. A field typed as an unsized array but laid out
-/// with a length (`payload: unsigned<8>[N]` at `N = 3`) is not one.
-fn store_field_layout<'a>(
+/// The layout of a `Vec` or `String` read from a field (`q.items`) or a local:
+/// its runtime handle, an unranged array. A field typed as an unsized array but
+/// laid out with a length (`payload: unsigned<8>[N]` at `N = 3`) is not one.
+fn store_layout<'a>(
     value: ProcessValueId,
     process: &'a ProcessCfg,
     process_ir: &'a ProcessIr,
 ) -> Option<&'a crate::ir::SourceLayout> {
-    let ProcessValueKind::Field { base, field } = &process_ir.values.get(value.0 as usize)?.kind
-    else {
-        return None;
+    let layout = match &process_ir.values.get(value.0 as usize)?.kind {
+        ProcessValueKind::Field { base, field } => field_layout(*base, field, process, process_ir),
+        ProcessValueKind::Local { process: of, local } if *of == process.id => {
+            process.locals.get(local.0 as usize)?.layout.as_ref()
+        }
+        _ => None,
     };
-    field_layout(*base, field, process, process_ir)
-        .filter(|layout| matches!(layout.kind, LayoutKind::Array { range: None, .. }))
+    layout.filter(|layout| matches!(layout.kind, LayoutKind::Array { range: None, .. }))
 }
 
 fn process_value_source_layout(
@@ -9701,7 +9705,7 @@ fn match_metavalue_warning(
     context: &mut LoweringContext<'_>,
     block: ProcessBlockId,
 ) -> Option<()> {
-    if !matches!(process.activation, ProcessActivation::TimeZero) {
+    if !bodies::warns(process, context) {
         return None;
     }
     let _ = scrutinee_type;
@@ -10997,7 +11001,7 @@ fn store_element_type(
     let store = process_value_type(receiver, context)
         .filter(concrete)
         .or_else(|| {
-            let layout = store_field_layout(receiver, process, context.process_ir)?;
+            let layout = store_layout(receiver, process, context.process_ir)?;
             process_type_from_layout(layout, context.functions).filter(concrete)
         })?;
     runtime_array_element(Some(&store)).cloned()
@@ -11468,7 +11472,7 @@ fn process_method_owner(
         .or_else(|| {
             // A runtime store in a generic body can still have an open
             // element type in the checker. Its storage supplies that shape.
-            let layout = store_field_layout(receiver, process, context.process_ir)?;
+            let layout = store_layout(receiver, process, context.process_ir)?;
             process_impl_owner(
                 &process_type_from_layout(layout, context.functions)?,
                 context,
@@ -14690,9 +14694,7 @@ fn process_value_is_runtime_string(
             process_value_is_runtime_string(*operand, process, context)
         }
         // A `Vec` or `String` field (`q.items`) is its handle.
-        ProcessValueKind::Field { .. } => {
-            store_field_layout(id, process, context.process_ir).is_some()
-        }
+        ProcessValueKind::Field { .. } => store_layout(id, process, context.process_ir).is_some(),
         // So is an element of a fixed array of them, `sa[0]` of a
         // `[String; 2]` (#871).
         ProcessValueKind::Index { base, index } => holds_handles(*base, *index, context),
@@ -15542,7 +15544,7 @@ fn shared_process_function(
         context,
         return_type,
     )
-    .filter(|result| standalone_body(function, first_value, *result, context));
+    .filter(|result| standalone_body(function, first_value, *result, process, context));
     let shared = match result {
         Some(result) => {
             // A shared function its body called was pushed while it expanded
@@ -15709,6 +15711,7 @@ fn standalone_body(
     function: &ast::FnDecl,
     first: usize,
     result: ProcessValueId,
+    process: &ProcessCfg,
     context: &LoweringContext<'_>,
 ) -> bool {
     // Its own recursive calls become calls of the shared copy being built.
@@ -15726,8 +15729,12 @@ fn standalone_body(
                     &value.kind,
                     ProcessValueKind::Attribute { attribute, .. } if attribute != "length"
                 );
+                // A parameter of a view's type may not say where its fields are.
+                let lost_field = matches!(&value.kind, ProcessValueKind::Field { base, field }
+                    if field_layout(*base, field, process, context.process_ir).is_none());
                 recursive.contains(&(first + offset))
                     || !signal_state
+                        && !lost_field
                         && !matches!(
                             value.kind,
                             ProcessValueKind::Signal { .. }

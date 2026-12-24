@@ -1713,3 +1713,14 @@ outside any process. That is no matter for a called body, but the frame stack
 the current process and refused: wires now have the last stack together, since
 none waits with a frame in use. The scheduler's view, which `choose_calls`
 derived again, is gone, so it returns nothing.
+
+## 2026-12-24 - Bob (function calls): what the first gate of written parameters found
+
+- A slice of an unpacked array (`swap(arr[0..1], arr[2..3])`) is a parameter
+  written back by elements: such a call is expanded.
+- `store_layout` (was `store_field_layout`) knows a local by its layout too: the
+  `self` of a body has the type of a runtime array of unknown elements.
+- A match warns of a metavalue in a body too, if its caller is a process
+  (`CalledBodies.warns`); since bodies came it did not.
+- `standalone_body` refuses a field that its parameter does not lay out, a
+  view's: with `--calls called` that had no native code.

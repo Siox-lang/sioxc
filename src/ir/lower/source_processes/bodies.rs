@@ -72,6 +72,16 @@ pub(super) fn calls_bodies(
         && process.region == ProcessRegion::Procedural
 }
 
+/// Whether a match in `process` warns of a metavalue: in a test's process, and
+/// in what that calls, not in a connection.
+pub(super) fn warns(process: &ProcessCfg, context: &LoweringContext<'_>) -> bool {
+    match process.activation {
+        ProcessActivation::TimeZero => true,
+        ProcessActivation::Called { .. } => context.called_bodies.borrow().warns,
+        _ => false,
+    }
+}
+
 /// The body being built in `process` returns `result`.
 pub(super) fn returns(
     result: ProcessValueId,
@@ -250,8 +260,8 @@ fn written_name(parameter: usize) -> String {
 /// Whether `argument`, given to a parameter that is written, is a place to
 /// write it to; one that is not is the call's own. `None` for a place whose
 /// writes a copy at the end does not stand for: a signal, whose value stays
-/// while it is written, an element of a runtime array, and one with a range,
-/// checked at each write.
+/// while it is written, elements of an array, and one with a range, checked at
+/// each write.
 fn place_to_write(
     argument: ProcessValueId,
     process: &ProcessCfg,
@@ -261,9 +271,10 @@ fn place_to_write(
         operand_source_layout(argument, process, context).is_some_and(|layout| has_range(&layout));
     let ir = &*context.process_ir;
     match process_place_assignment(argument, ir) {
-        None => runtime_element_place(argument, context)
-            .is_none()
-            .then_some(false),
+        // A slice of an unpacked array is written back by elements.
+        None => (runtime_element_place(argument, context).is_none()
+            && unpacked_slice_argument(argument, context).is_none())
+        .then_some(false),
         Some(ProcessAssignment::ImmediateLocal | ProcessAssignment::ImmediateStorage) => {
             (!ranged && !assignment_drives_design_value(argument, ir)).then_some(true)
         }
@@ -345,12 +356,13 @@ fn known_body<'a>(
     context: &mut LoweringContext<'a>,
 ) -> Option<u32> {
     let call = called.call.0 as usize;
+    let warns = warns(process, context);
     // A function around this one that has no type arguments adds nothing.
     let generic: Vec<_> = (context.generic_arguments.iter())
         .filter(|arguments| !arguments.is_empty())
         .collect();
     let signature = format!(
-        "{:?}{:?}->{:?}{:?}{taken}",
+        "{warns}{:?}{:?}->{:?}{:?}{taken}",
         called.key,
         generic,
         context.process_ir.values[call].ty,
@@ -364,7 +376,9 @@ fn known_body<'a>(
     }
     let recursions = context.recursive_calls.borrow().len();
     let values = context.process_ir.values.len();
+    let outer = std::mem::replace(&mut context.called_bodies.borrow_mut().warns, warns);
     let body = build_body(called, parameters, taken, process, context);
+    context.called_bodies.borrow_mut().warns = outer;
     if body.is_none() {
         truncate_process_values(context, values);
     }

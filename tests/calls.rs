@@ -579,3 +579,67 @@ impl Endless {
         assert!(!text.contains("not reached"), "{name}: {text}");
     }
 }
+
+/// A called body warns of a match on a metavalue as its caller would: a
+/// process does, a connection does not.
+#[test]
+fn a_called_match_warns_of_a_metavalue() {
+    let source = r#"module calls;
+use std::bits::unsigned;
+fn decode(op: unsigned<4>) -> integer { match op { "00--" => { return 1; } "01-1" => { return 2; } _ => { return 0; } } }
+entity Part { a: integer in, y: integer out }
+impl Part { y = a; }
+#[test] entity T {}
+impl T {
+    let op: unsigned<4> = "0X11"; let y: integer; let p: Part = { .a = decode(op), .y = y };
+    process { await 1ns; let x: unsigned<4> = "0X11"; print!("{} {} {}", y, decode(x), decode("0011")); }
+}
+"#;
+    for (name, calls, debug) in [
+        ("warn_debug", Calls::Chosen, true),
+        ("warn_called", Calls::Called, false),
+        ("warn_in_place", Calls::InPlace, false),
+    ] {
+        let (binary, _) = compile_source(name, source, Emit::TestExecutable, calls, debug);
+        let output = Command::new(&binary).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains("0 0 1\n"), "{name}: {text}");
+        assert_eq!(
+            text.matches("holding a metavalue").count(),
+            1,
+            "{name}: {text}"
+        );
+    }
+}
+
+/// A method of a view reads a field through a type that does not say where the
+/// field is, so it has no copy that a call could share.
+#[test]
+fn a_method_of_a_view_runs_in_place() {
+    let source = r#"module calls;
+struct Bus { pub data: integer }
+view Reader for Bus { data in }
+view Other for Bus { data in }
+impl Reader { pub fn number() -> integer { return self.data * 3 + 100; } pub fn report() -> integer { return self.number() + 1; } }
+impl Bus Other { pub fn number() -> integer { return self.data * 5 + 200; } pub fn report() -> integer { return self.number() + 2; } }
+entity Consumer { left: Bus Reader, right: Bus Other, a: integer out, b: integer out }
+impl Consumer { process { a = left.report() + left.number(); b = right.report() + right.number(); } }
+#[test] entity T {}
+impl T {
+    let left: Bus; let right: Bus; let a: integer; let b: integer;
+    let consumer: Consumer = { .left = left, .right = right, .a = a, .b = b };
+    process { left.data = 3; right.data = 9; await 1ns; print!("{} {}", a, b); }
+}
+"#;
+    for (name, calls) in [
+        ("view_chosen", Calls::Chosen),
+        ("view_called", Calls::Called),
+        ("view_in_place", Calls::InPlace),
+    ] {
+        let (binary, _) = compile_source(name, source, Emit::TestExecutable, calls, false);
+        let output = Command::new(&binary).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        assert!(text.contains("219 492\n"), "{name}: {text}");
+    }
+}
