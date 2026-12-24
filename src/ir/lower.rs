@@ -299,6 +299,9 @@ fn lower_hardware(
     let (_, _, first) = process_ir.append(item_ir);
     source_processes::finish_items(&l.out, &mut process_ir, first as usize, &items);
     l.out.process_ir = process_ir;
+    l.out.connected = (l.port_aliases.values().flatten())
+        .map(|(port, net)| (port.0, net.0))
+        .collect();
     // Values and CFGs now own every normalized write. Release source trees
     // before allocating the derived compatibility view, rather than holding
     // three complete behavior representations at the projection peak.

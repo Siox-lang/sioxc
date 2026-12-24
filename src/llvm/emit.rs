@@ -220,6 +220,7 @@ mod bitpack_tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -559,6 +560,11 @@ pub(super) fn pack_layout(design: &Design) -> (Vec<(u32, u32)>, u32) {
     let mut slots = Vec::with_capacity(design.signals.len());
     let (mut word, mut bit) = (0u32, 0u32);
     for (id, _) in design.signals.iter().enumerate() {
+        // One connected to another signal is stored there.
+        if design.connected.contains_key(&(id as u32)) {
+            slots.push((0, 0));
+            continue;
+        }
         let w = design
             .signal_width(SignalId(id as u32))
             .expect("validated signal width")
@@ -580,6 +586,9 @@ pub(super) fn pack_layout(design: &Design) -> (Vec<(u32, u32)>, u32) {
         bit += w;
     }
     let words = (word + u32::from(bit != 0)).max(1);
+    for (&signal, &stored) in &design.connected {
+        slots[signal as usize] = slots[stored as usize];
+    }
     (slots, words)
 }
 
@@ -594,6 +603,10 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .iter()
                 .enumerate()
                 .map(|(id, _)| {
+                    // One connected to another signal is stored there.
+                    if design.connected.contains_key(&(id as u32)) {
+                        return ctx.i8_type().array_type(0).into();
+                    }
                     storage_int(
                         ctx,
                         design
@@ -664,6 +677,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 std::num::NonZeroU32::new(width.max(1)).expect("logical widths are non-zero"),
             )
             .expect("LLVM supports the logical width")
+    }
+
+    /// The signals with storage of their own: not those connected to another.
+    fn stored_signals(&self) -> impl Iterator<Item = u32> + 'd {
+        let design = self.design;
+        (0..self.n).filter(move |signal| !design.connected.contains_key(signal))
     }
 
     /// The declared width of a signal.
@@ -1058,6 +1077,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// Pointer to signal `id`'s field in `@<arr>`.
     #[cfg(not(feature = "bitpack"))]
     fn slot_ptr(&self, arr: &str, id: SignalId) -> PointerValue<'ctx> {
+        let id = self.design.stored(id);
         self.builder
             .build_struct_gep(self.state_ty, self.array_ptr(arr), id.0, "slot")
             .unwrap()
@@ -1082,6 +1102,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// paths use.
     #[cfg(not(feature = "bitpack"))]
     fn load(&self, arr: &str, id: SignalId) -> IntValue<'ctx> {
+        let id = self.design.stored(id);
         if let Some(value) = self.cached_load(arr, id) {
             return value;
         }
@@ -1132,6 +1153,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// `@<arr>` (truncating; writers already mask to the signal width).
     #[cfg(not(feature = "bitpack"))]
     fn store(&self, arr: &str, id: SignalId, v: IntValue<'ctx>) {
+        let id = self.design.stored(id);
         self.invalidate_load(arr, id);
         let ty = self.slot_ty(id);
         let v = self.fit(v, ty);
@@ -1226,6 +1248,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// Load signal `id`: read its word, shift its field down, mask to width.
     #[cfg(feature = "bitpack")]
     fn load(&self, arr: &str, id: SignalId) -> IntValue<'ctx> {
+        let id = self.design.stored(id);
         if let Some(value) = self.cached_load(arr, id) {
             return value;
         }
@@ -1283,6 +1306,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// OR in the masked, shifted value.
     #[cfg(feature = "bitpack")]
     fn store(&self, arr: &str, id: SignalId, v: IntValue<'ctx>) {
+        let id = self.design.stored(id);
         self.invalidate_load(arr, id);
         let (word, shift, w) = if arr == "event" {
             (id.0 / 64, id.0 % 64, 1)
@@ -1364,6 +1388,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
 
     /// Address one process-staging flag by its compile-time signal id.
     fn process_flag_ptr(&self, name: &str, signal: u32) -> PointerValue<'ctx> {
+        let signal = self.design.stored(SignalId(signal)).0;
         self.process_flag_ptr_at(
             name,
             self.ctx.i32_type().const_int(u64::from(signal), false),
@@ -1446,7 +1471,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let byte = self.ctx.i8_type();
         let void = self.ctx.void_type();
 
-        for signal in 0..self.n {
+        for signal in self.stored_signals() {
             let id = SignalId(signal);
             let value_type = self.value_ty(self.signal_width(id));
             let function = self.module.add_function(
@@ -1714,7 +1739,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             }
         }
         let mut any_changed = self.ctx.bool_type().const_zero();
-        for signal in 0..self.n {
+        for signal in self.stored_signals() {
             let id = SignalId(signal);
             let valid_ptr = self.process_flag_ptr("sx.process.valid", signal);
             let valid = self
@@ -2028,7 +2053,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .unwrap();
             }
         }
-        for id in 0..self.n {
+        for id in self.stored_signals() {
             let signal = &self.design.signals[id as usize];
             let init = self
                 .value_ty(self.signal_width(SignalId(id)))
@@ -2808,7 +2833,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         // 2. event[i] = (cur != old): changes since the previous delta. `snap`
         // captures this delta's (post-comb) values for the `old` advance below.
         let mut any = i1.const_zero();
-        for i in 0..self.n {
+        for i in self.stored_signals() {
             let id = SignalId(i);
             let cur = self.load("cur", id);
             let ne = self
@@ -2959,7 +2984,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         }
         // 6. advance old <- snap, so changes made *in* this delta appear as
         // edges in the next one — and only then, so each edge fires once.
-        for i in 0..self.n {
+        for i in self.stored_signals() {
             let id = SignalId(i);
             self.store("old", id, self.load("snap", id));
         }
@@ -2987,7 +3012,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
 
         // done: clear event flags and return.
         self.builder.position_at_end(done);
-        for i in 0..self.n {
+        for i in self.stored_signals() {
             self.store("event", SignalId(i), self.c(0));
         }
         self.builder.build_return(None).unwrap();
@@ -4588,6 +4613,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -5033,6 +5059,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -5068,6 +5095,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -5105,6 +5133,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -5147,6 +5176,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -5217,6 +5247,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -5270,6 +5301,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -5326,6 +5358,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
@@ -5397,6 +5430,7 @@ mod tests {
             base_dir: Default::default(),
             meta_of: Default::default(),
             metavalue_temps: Default::default(),
+            connected: Default::default(),
             testbench_nets: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),

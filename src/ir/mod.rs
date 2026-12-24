@@ -45,6 +45,7 @@ pub(crate) mod logic_planes;
 mod lower;
 mod lower_helpers;
 mod passes;
+mod ports;
 pub(crate) mod process;
 pub(crate) mod query;
 mod reduce;
@@ -67,6 +68,7 @@ pub use lower_helpers::{
 };
 pub use passes::call_fn_key;
 use passes::*;
+pub(crate) use ports::share_connected_signals;
 pub use process::*;
 pub use query::{read_set, IndexSite, Process, ProcessKind};
 pub(crate) use reduce::reduce_processes;

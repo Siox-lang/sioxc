@@ -2173,6 +2173,7 @@ impl<'a> Procedures<'a> {
             crate::ir::reduce_processes(&mut process_ir);
         }
         design.process_ir = process_ir;
+        crate::ir::share_connected_signals(design);
         if !keep_calls {
             crate::ir::mark_known_locals(design);
         }

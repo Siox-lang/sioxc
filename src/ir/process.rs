@@ -2121,16 +2121,12 @@ impl ProcessIr {
                     if signals.is_empty() {
                         issues.push(format!("process value {:?} has no signal leaves", id));
                     }
-                    let mut seen = HashSet::new();
+                    // One may repeat: the clock port of every cell of an array
+                    // is the clock.
                     for signal in signals {
                         if signal.0 >= signal_count {
                             issues.push(format!(
                                 "process value {:?} references invalid signal {:?}",
-                                id, signal
-                            ));
-                        } else if !seen.insert(*signal) {
-                            issues.push(format!(
-                                "process value {:?} repeats signal {:?}",
                                 id, signal
                             ));
                         }

@@ -12,6 +12,11 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Connected ports share their signal.** A port connected to a whole signal
+  of its type is that signal, as in VHDL, instead of a copy one delta cycle
+  later, so a clock reaches every level of the hierarchy in the same delta.
+  A waveform gives all names of one signal one identifier, and now shows the
+  value of `inout` ports.
 - **Delta cycle limit.** A test whose design still changes after 10000 delta
   cycles at one simulation time fails and names the changing signals; it used
   to hang. The test executable's `--stop-delta=N` changes the limit, and 0

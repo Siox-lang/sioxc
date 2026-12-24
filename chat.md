@@ -1288,7 +1288,7 @@ Nothing is pushed: that waits for the owner. `src/ir/lower*`,
 
 Three branches on top of `feat/evaluator-removal`, local until the owner
 approves a push: `fix/held-writes`, `fix/delta-limit`,
-`feat/ports-share-signals`. Owning `src/ir/lower/resolution.rs`, the end of
+`feat/share-port-signals`. Owning `src/ir/lower/resolution.rs`, the end of
 `src/ir/lower/source_processes.rs`, signal storage in `src/llvm/emit.rs` and
 `runtime/process.c` meanwhile.
 
@@ -1299,3 +1299,11 @@ Now such a process drives every element it writes anywhere, and only the
 elements it writes nowhere are `Z`, from the signal's initial value. An
 element selected by a runtime index therefore holds when the index moves, as
 in VHDL; main releases it.
+
+`feat/share-port-signals` (`src/ir/ports.rs`): once the processes are complete,
+a signal written only by a connection that copies another whole signal becomes
+that signal, and the copy goes. `Design::connected` maps the name to the
+signal that is stored, `Design::stored` reads it, and a backend table indexed by
+signal must go through it. The lints and the metavalue analysis run before and
+still see the connection. Connections to an element or a slice, with a
+conversion, or to a port whose range must be checked keep their copy.

@@ -676,7 +676,8 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         })
     }
 
-    fn signal_bits(&self, _design: &Design, signal: SignalId) -> u64 {
+    fn signal_bits(&self, design: &Design, signal: SignalId) -> u64 {
+        let signal = design.stored(signal);
         #[cfg(not(feature = "bitpack"))]
         {
             let state = self
@@ -690,7 +691,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         }
         #[cfg(feature = "bitpack")]
         {
-            let (slots, _) = crate::llvm::emit::pack_layout(_design);
+            let (slots, _) = crate::llvm::emit::pack_layout(design);
             let (word, bit) = slots[signal.0 as usize];
             u64::from(word) * 64 + u64::from(bit)
         }
@@ -722,7 +723,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 LogicSource::Signal(id),
                 design
                     .meta_of
-                    .get(&id.0)
+                    .get(&design.stored(id).0)
                     .map(|id| LogicSource::Signal(SignalId(*id))),
             );
             let normalized = needs_mirror(layout);

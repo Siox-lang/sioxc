@@ -156,6 +156,10 @@ pub struct Design {
     /// plane like `meta_of`'s companions, so consumers that hide companions
     /// (waveforms) hide these too.
     pub metavalue_temps: std::collections::HashSet<u32>,
+    /// A signal that only a port connection wrote, or an `inout` port's own
+    /// -> the signal it is connected to, which holds its value: see
+    /// [`Design::stored`].
+    pub connected: HashMap<u32, u32>,
     /// A testbench name several DUT outputs drive (`let line: Logic;` on two
     /// tristate drivers), keyed by its path: the net their drivers resolve
     /// on, which the testbench reads in place of any one output.

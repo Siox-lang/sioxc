@@ -17,6 +17,10 @@ enum {
 
 extern const uint32_t sx_wave_signal_count;
 extern const uint32_t sx_wave_signal_ids[];
+/* The number that identifies an entry in a VCD, and the entry that shows the
+ * same signal's value: itself, or an earlier one. */
+extern const uint32_t sx_wave_signal_numbers[];
+extern const uint32_t sx_wave_signal_aliases[];
 extern const uint32_t sx_wave_signal_widths[];
 /* The lowest bit of an element shown by itself; UINT32_MAX for a signal. */
 extern const uint32_t sx_wave_signal_fields[];
@@ -172,10 +176,14 @@ static int sx_wave_register_scope(uint32_t scope) {
                              : (kind == SX_WAVE_ENUM
                                     ? 0
                                     : sx_wave_signal_widths[descriptor]);
-        sx_fst_handles[descriptor] = fstWriterCreateVar(
+        /* Whichever name of a signal comes first makes its handle. */
+        fstHandle *shared =
+            &sx_fst_handles[sx_wave_signal_aliases[descriptor]];
+        fstHandle created = fstWriterCreateVar(
             sx_fst, fst_kind, FST_VD_IMPLICIT, width,
-            sx_wave_signal_names[descriptor], 0);
-        if (!sx_fst_handles[descriptor]) return 0;
+            sx_wave_signal_names[descriptor], *shared);
+        if (!created) return 0;
+        if (!*shared) *shared = created;
     }
     for (uint32_t child = 0; child < sx_wave_scope_count; ++child)
         if (sx_wave_scope_parents[child] == scope &&
@@ -347,7 +355,7 @@ static void sx_wave_timestamp(uint64_t time, int initial, int *wrote) {
 
 /* End a VCD change with the identifier the header declares. */
 static void sx_wave_identify(uint32_t descriptor) {
-    fprintf(sx_vcd, "v%u", sx_wave_signal_ids[descriptor]);
+    fprintf(sx_vcd, "v%u", sx_wave_signal_numbers[descriptor]);
     if (sx_wave_signal_fields[descriptor] != UINT32_MAX)
         fprintf(sx_vcd, "_%u", sx_wave_signal_fields[descriptor]);
     fputc('\n', sx_vcd);
@@ -464,6 +472,7 @@ void sx_wave_sample(uint64_t now) {
     int wrote = 0;
     for (uint32_t descriptor = 0; descriptor < sx_wave_signal_count;
          ++descriptor) {
+        if (sx_wave_signal_aliases[descriptor] != descriptor) continue;
         uint32_t signal = sx_wave_signal_ids[descriptor];
         uint32_t companion = sx_wave_signal_companions[descriptor];
         int changed = !sx_seen[descriptor] ||

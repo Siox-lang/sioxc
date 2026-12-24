@@ -37,6 +37,10 @@ class AggregateConstantWaveforms(unittest.TestCase):
             self.assertEqual(read_vcd(path), (changes, timestamps))
             return timestamps
 
+    def test_names_that_share_an_identifier_share_its_changes(self):
+        text = self.wave().replace("wire 3 v1 result", "wire 3 v0 result").replace("b101 v1\n", "")
+        self.assertEqual(self.verify(text.replace("b011 v1\n", "")), [0, 1_000_000, 2_000_000])
+
     def test_source_required_timeline_and_reader_compatibility(self):
         self.assertEqual(self.verify(self.wave()), [0, 1_000_000, 2_000_000])
 

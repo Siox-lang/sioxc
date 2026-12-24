@@ -150,6 +150,7 @@ pub(super) fn emit_wave_scope_header(
     name: &str,
     scope: &WaveScope,
     design: &Design,
+    shown: &HashMap<WaveItem, WaveItem>,
 ) {
     out.push_str(&format!("$scope module {name} $end\n"));
     for &((id, field), ref signal_name) in &scope.signals {
@@ -168,13 +169,15 @@ pub(super) fn emit_wave_scope_header(
         } else {
             field.map_or(signal.width, |(_, width)| width).max(1)
         };
+        // Names of one signal share its identifier, as a VCD allows.
+        let (id, field) = shown.get(&(id, field)).copied().unwrap_or((id, field));
         let field = field.map_or(String::new(), |(low, _)| format!("_{low}"));
         out.push_str(&format!(
             "$var {kind} {width} v{id}{field} {signal_name} $end\n"
         ));
     }
     for (child_name, child) in &scope.children {
-        emit_wave_scope_header(out, child_name, child, design);
+        emit_wave_scope_header(out, child_name, child, design, shown);
     }
     out.push_str("$upscope $end\n");
 }
@@ -206,6 +209,9 @@ pub(super) fn collect_wave_scopes(
 /// map either enum discriminants to names or Logic discriminants to one VCD
 /// character. A field other than `u32::MAX` is the lowest bit of the element
 /// of a signal an entry stands for, and the entry's width is the element's.
+/// An entry's identifier is the number of the signal it names; its value is
+/// that of the signal in `ids`, which another entry may show already: then its
+/// alias is that entry, and else itself.
 /// Companion and temporary metavalue planes, and what a procedural process
 /// contributes to a resolved signal, are deliberately not visible as
 /// independent waveform signals.
@@ -267,10 +273,22 @@ pub(super) fn emit_wave_metadata<'ctx>(
         }
         scope.signals.push((*item, signal_name));
     }
+    // The entry that shows each other one's signal, the same way.
+    let mut first = HashMap::new();
+    let mut shown = HashMap::new();
+    let mut aliases = Vec::with_capacity(visible.len());
+    for (index, &(item, ..)) in (0u32..).zip(&visible) {
+        let stored = design.stored(siox::ir::SignalId(item.0 as u32));
+        let codes = composite.get(&item).and_then(|leaf| leaf.codes);
+        let key = (stored.0, item.1, codes, wave_enum(design, item));
+        let &mut (at, entry) = first.entry(key).or_insert((index, item));
+        aliases.push(at);
+        shown.insert(item, entry);
+    }
     let mut header =
         String::from("$version siox native test executable $end\n$timescale 1fs $end\n");
     for (name, scope) in &root.children {
-        emit_wave_scope_header(&mut header, name, scope, design);
+        emit_wave_scope_header(&mut header, name, scope, design, &shown);
     }
     header.push_str("$enddefinitions $end\n");
 
@@ -298,7 +316,9 @@ pub(super) fn emit_wave_metadata<'ctx>(
     let mut symbol_texts = Vec::new();
     for &(item, signal, _) in &visible {
         let (id, field) = item;
-        ids.push(id as u32);
+        // One connected to another signal has its value there.
+        let stored = design.stored(siox::ir::SignalId(id as u32)).0;
+        ids.push(stored);
         widths.push(field.map_or(signal.width.max(1), |(_, width)| width));
         fields.push(field.map_or(u32::MAX, |(low, _)| low));
         let (scope, label) = signal_scope_map
@@ -316,10 +336,10 @@ pub(super) fn emit_wave_metadata<'ctx>(
         let leaf = composite.get(&item);
         let codes = leaf.and_then(|leaf| leaf.codes);
         let companion = match leaf {
-            Some(_) => codes.map(|_| id as u32),
+            Some(_) => codes.map(|_| stored),
             None => design
                 .meta_of
-                .get(&(id as u32))
+                .get(&stored)
                 .copied()
                 .filter(|_| scalar_symbols.is_none()),
         };
@@ -365,6 +385,11 @@ pub(super) fn emit_wave_metadata<'ctx>(
         visible.len() as u32,
     );
     u32_table(context, module, "sx_wave_signal_ids", &ids);
+    let numbers = (visible.iter())
+        .map(|((id, _), ..)| *id as u32)
+        .collect::<Vec<_>>();
+    u32_table(context, module, "sx_wave_signal_numbers", &numbers);
+    u32_table(context, module, "sx_wave_signal_aliases", &aliases);
     u32_table(context, module, "sx_wave_signal_widths", &widths);
     u32_table(context, module, "sx_wave_signal_fields", &fields);
     u8_table(context, module, "sx_wave_signal_kinds", &kinds);
