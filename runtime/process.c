@@ -15,7 +15,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 22,
+    SX_PROCESS_ABI = 23,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -41,6 +41,12 @@ extern const uint8_t sx_process_activations[];
 extern const uint32_t sx_process_signal_count;
 extern const uint32_t sx_process_waiter_offsets[];
 extern const uint32_t sx_process_waiters[];
+/* Under each of those sources, one place further, the conditions that read it:
+ * the process waiting and the block that tests it. First come the conditions
+ * to test after any change. */
+extern const uint32_t sx_condition_offsets[];
+extern const uint32_t sx_condition_processes[];
+extern const uint32_t sx_condition_blocks[];
 extern const uint32_t sx_source_location_count;
 extern const uint32_t sx_source_location_files[];
 extern const uint32_t sx_source_location_offsets[];
@@ -2101,7 +2107,6 @@ static uint32_t sx_set_next(const uint64_t *set, uint32_t process) {
 typedef struct {
     uint64_t *ready;    /* runs in this delta cycle */
     uint64_t *next;     /* runs in the next one */
-    uint64_t *waiting;  /* may wait for a condition; `suspended` decides */
     uint64_t *settling; /* resumes once the design has settled */
     uint8_t *selected;  /* belongs to the test */
     uint8_t *stopped;
@@ -2110,10 +2115,25 @@ typedef struct {
     uint32_t *resume_blocks;
 } sx_schedule;
 
+/* Make ready in `ready` the processes that wait for a condition listed at
+ * `list`: they test it again. */
+static void sx_wake_conditions(const sx_schedule *schedule, uint64_t *ready,
+                               uint32_t list) {
+    uint32_t end = sx_condition_offsets[list + 1];
+    for (uint32_t item = sx_condition_offsets[list]; item < end; ++item) {
+        uint32_t process = sx_condition_processes[item];
+        if (schedule->suspended[process] == SX_SUSPENSION_CONDITION &&
+            schedule->resume_blocks[process] == sx_condition_blocks[item]) {
+            schedule->suspended[process] = SX_SUSPENSION_NONE;
+            sx_set_add(ready, process);
+        }
+    }
+}
+
 /* Make ready in `ready` what waits for a change of the last commit: the
- * processes sensitive to what changed, and every one waiting for a condition,
- * which tests it again. `bootstrap` includes the hardware of other tests,
- * which settles once before any stimulus. */
+ * processes sensitive to what changed, and those waiting for a condition that
+ * reads it. `bootstrap` includes the hardware of other tests, which settles
+ * once before any stimulus. */
 static void sx_wake(const sx_schedule *schedule, uint64_t *ready,
                     int bootstrap) {
     for (uint32_t change = 0; change < sx_process_change_count; ++change) {
@@ -2129,16 +2149,9 @@ static void sx_wake(const sx_schedule *schedule, uint64_t *ready,
                 !sx_set_has(schedule->settling, process))
                 sx_set_add(ready, process);
         }
+        sx_wake_conditions(schedule, ready, id + 1);
     }
-    for (uint32_t process = sx_set_next(schedule->waiting, 0);
-         process < sx_process_count;
-         process = sx_set_next(schedule->waiting, process + 1)) {
-        if (schedule->suspended[process] == SX_SUSPENSION_CONDITION) {
-            schedule->suspended[process] = SX_SUSPENSION_NONE;
-            sx_set_add(ready, process);
-        }
-        sx_set_remove(schedule->waiting, process);
-    }
+    sx_wake_conditions(schedule, ready, 0);
 }
 
 /* Append `text` to the current error, on a line of its own. */
@@ -2384,15 +2397,14 @@ int sx_runtime_run_test(uint32_t test) {
     size_t bytes = sx_process_count ? (size_t)sx_process_count : 1;
     schedule.ready = sx_set_new();
     schedule.next = sx_set_new();
-    schedule.waiting = sx_set_new();
     schedule.settling = sx_set_new();
     schedule.selected = calloc(bytes, 1);
     schedule.stopped = calloc(bytes, 1);
     schedule.suspended = calloc(bytes, 1);
     schedule.timed_ready = calloc(bytes, 1);
     schedule.resume_blocks = calloc(bytes, sizeof(uint32_t));
-    if (!schedule.ready || !schedule.next || !schedule.waiting ||
-        !schedule.settling || !schedule.selected || !schedule.stopped ||
+    if (!schedule.ready || !schedule.next || !schedule.settling ||
+        !schedule.selected || !schedule.stopped ||
         !schedule.suspended || !schedule.timed_ready ||
         !schedule.resume_blocks) {
         result = sx_fail("cannot allocate Process IR ready queue");
@@ -2512,7 +2524,6 @@ int sx_runtime_run_test(uint32_t test) {
                 suspended[process] = sx_suspension_kind;
                 if (sx_suspension_kind == SX_SUSPENSION_CONDITION) {
                     resume_blocks[process] = sx_condition_recheck_block;
-                    sx_set_add(schedule.waiting, process);
                 }
             } else if (status == SX_PROCESS_SETTLING) {
                 if (sx_suspension_kind != SX_SUSPENSION_SETTLE) {
@@ -2710,7 +2721,6 @@ done:
     free(schedule.stopped);
     free(schedule.selected);
     free(schedule.settling);
-    free(schedule.waiting);
     free(schedule.next);
     free(schedule.ready);
     return result;

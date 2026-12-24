@@ -49,6 +49,7 @@ mod ports;
 pub(crate) mod process;
 pub(crate) mod query;
 mod reduce;
+pub(crate) mod sensitivity;
 pub(crate) mod storage;
 
 pub(crate) use derive::derive_scheduler_forms;
