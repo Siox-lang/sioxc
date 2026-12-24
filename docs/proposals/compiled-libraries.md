@@ -104,6 +104,14 @@ What it does not promise:
   or the encrypted source that FPGA and ASIC tools accept (IEEE 1735); that belongs
   to `rtl-interface.md`.
 
+Encryption comes on top of leaving the bodies out, not instead of it (owner,
+2026-12-24: hard to decompile, "with an encryption or something else"). The code
+section can be encrypted apart from the public declarations, for instance with a key
+per customer. That protects a file that is copied or leaked. It does not stop a
+customer who holds the key, whose computer must have the plain code to run it. The
+format has room for it; the scheme and how keys are handled come with the design of
+step 7, for the owner to decide.
+
 `--emit` writes a protected library only when asked, with an option of its own,
 and refuses, with the names, what cannot be protected: a public function or
 constant whose value the customer's compiler needs, an exported macro, or a
