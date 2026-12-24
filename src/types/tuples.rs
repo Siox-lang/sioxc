@@ -61,6 +61,7 @@ pub fn lower_tuples(
             None,
         );
         owners.insert(arity, owner);
+        resolved.register_tuple_struct(arity, owner);
         let mut params = Vec::new();
         let mut fields = Vec::new();
         for index in 0..arity {
@@ -100,6 +101,7 @@ pub fn lower_tuples(
             name,
             params: Params { params },
             base: None,
+            vector: false,
             fields,
             span,
         }));
@@ -472,9 +474,16 @@ impl Lower<'_, '_> {
                         self.shared.extend(call_spans(operand));
                     }
                 }
-                let equal = tuple_equality(lhs, rhs, &ty, *span, &mut offset);
+                let mut equal = tuple_equality(lhs, rhs, &ty, *span, &mut offset);
                 *e = match op {
-                    BinOp::Eq => equal,
+                    BinOp::Eq => {
+                        // The whole is the comparison written, which was
+                        // checked as a `Bool` and prints as one.
+                        if let Expr::Binary { span: whole, .. } = &mut equal {
+                            *whole = *span;
+                        }
+                        equal
+                    }
                     _ => Expr::Unary {
                         op: UnOp::Not,
                         rhs: Box::new(equal),
@@ -651,7 +660,11 @@ fn call_spans(e: &Expr) -> Vec<Span> {
 fn fresh(span: Span, offset: &mut u32) -> Span {
     *offset += 1;
     let at = span.start.saturating_add(*offset).min(span.end);
-    Span::new(span.file, at..at)
+    Span {
+        start: at,
+        end: at,
+        ..span
+    }
 }
 
 #[cfg(test)]

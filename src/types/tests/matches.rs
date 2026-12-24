@@ -54,11 +54,10 @@ fn a_numeric_match_reports_the_range_it_leaves_out() {
     for (arms, expected) in cases {
         let src = format!(
             "module m;\nentity F {{ s: unsigned<2> in, z: unsigned<8> out }}\n\
-                 impl F {{ z = match s {{ {arms} }}; }}\n{VEC}"
+                 impl F {{ z = match s {{ {arms} }}; }}\n"
         );
         let mut sink = DiagnosticSink::new();
-        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let mut modules = with_core(vec![module], &mut sink);
+        let mut modules = numeric_modules(&src, &mut sink);
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         check(&modules, &resolved, &mut sink);
         let found = sink
@@ -85,11 +84,10 @@ fn a_numeric_match_covering_its_domain_is_quiet() {
     ] {
         let src = format!(
             "module m;\nentity F {{ s: unsigned<2> in, z: unsigned<8> out }}\n\
-                 impl F {{ z = match s {{ {arms} }}; }}\n{VEC}"
+                 impl F {{ z = match s {{ {arms} }}; }}\n"
         );
         let mut sink = DiagnosticSink::new();
-        let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
-        let mut modules = with_core(vec![module], &mut sink);
+        let mut modules = numeric_modules(&src, &mut sink);
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         check(&modules, &resolved, &mut sink);
         let warned = sink
@@ -588,7 +586,7 @@ fn range_arms_union_coverage_and_shared_endpoints() {
 /// Constant bounds and open ends count towards a sized vector's coverage.
 fn constant_range_bounds_cover_the_domain() {
     let src = "module m;\nconst DEPTH: integer = 8;\nentity E { y: Bit out, }\nimpl E {\n  let n: signed<8>;\n  match n {\n    ..-1 => { y = '0'; }\n    0..DEPTH - 1 => { y = '1'; }\n    DEPTH.. => { y = '0'; }\n  }\n}\n";
-    assert_eq!(warnings(src, codes::NON_EXHAUSTIVE_MATCH), 0);
+    assert_eq!(numeric_warnings(src, codes::NON_EXHAUSTIVE_MATCH), 0);
     let gap = src.replace("DEPTH..", "DEPTH + 1..");
-    assert_eq!(warnings(&gap, codes::NON_EXHAUSTIVE_MATCH), 1);
+    assert_eq!(numeric_warnings(&gap, codes::NON_EXHAUSTIVE_MATCH), 1);
 }

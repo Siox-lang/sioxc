@@ -176,6 +176,12 @@ pub struct CompileRequest {
     /// Compile a library, as rustc's `--crate-type lib`: an object needs no
     /// single top, and holds every structural root (possibly none).
     pub library: bool,
+    /// Build the design a test executable runs, `#[test]` entities and all,
+    /// and emit it as `emit` asks: `--test --emit ir` prints the testbench's
+    /// Process IR. A test executable or test plan builds it regardless.
+    pub tests: bool,
+    /// Which functions native code calls and which it runs in place.
+    pub calls: crate::ir::Calls,
 }
 
 impl CompileRequest {
@@ -195,7 +201,26 @@ impl CompileRequest {
             crate_identity: None,
             cfg: Vec::new(),
             library: false,
+            tests: false,
+            calls: Default::default(),
         }
+    }
+
+    /// Call functions, or run them in place, by `calls`.
+    pub fn with_calls(mut self, calls: crate::ir::Calls) -> Self {
+        self.calls = calls;
+        self
+    }
+
+    /// Build the design a test executable runs, whatever is emitted.
+    pub fn with_tests(mut self, tests: bool) -> Self {
+        self.tests = tests;
+        self
+    }
+
+    /// Whether the `#[test]` entities are the roots, under `cfg(test)`.
+    fn builds_tests(&self) -> bool {
+        self.tests || matches!(self.emit, Emit::TestExecutable | Emit::TestPlan)
     }
 
     /// Compile a library (`--crate-type lib`): no single top is required.
@@ -363,10 +388,8 @@ pub struct CompilationStats {
     pub roots: Option<usize>,
     /// Signals in the lowered design; `None` if lowering did not run.
     pub signals: Option<usize>,
-    /// Combinational drivers in the lowered design.
-    pub drivers: Option<usize>,
-    /// Event blocks in the lowered design.
-    pub event_blocks: Option<usize>,
+    /// Processes in the lowered design.
+    pub processes: Option<usize>,
 }
 
 /// Result of one request, including useful partial products on failure.
@@ -551,9 +574,7 @@ impl Compiler {
                 return result;
             }
         }
-        if request.test_sources.is_some()
-            && !matches!(request.emit, Emit::TestPlan | Emit::TestExecutable)
-        {
+        if request.test_sources.is_some() && !request.builds_tests() {
             result.failure = Some(CompileFailure::new(
                 FailureKind::Input,
                 "test source selection requires a test-plan or test-executable artifact",
@@ -573,7 +594,7 @@ impl Compiler {
             Ok(set)
         };
         let mut entry_options = request.cfg.clone();
-        if matches!(request.emit, Emit::TestExecutable | Emit::TestPlan) {
+        if request.builds_tests() {
             entry_options.push("test".to_string());
         }
         let cfg_sets = cfg_set(&[]).and_then(|host| {
@@ -794,6 +815,7 @@ impl Compiler {
         );
         crate::syntax::blocks::flatten(&mut result.modules, &mut result.diagnostics);
         crate::syntax::assoc::substitute(&mut result.modules, &mut result.diagnostics);
+        crate::syntax::assoc::own_constants(&mut result.modules);
         crate::syntax::methods::self_paths(&mut result.modules);
         crate::syntax::try_op::lower(&mut result.modules, &mut result.diagnostics);
         crate::syntax::sum::lower(
@@ -924,7 +946,11 @@ impl Compiler {
         crate::types::expand_partial_ranges(&mut result.modules, &typed);
         crate::types::fold_value_lengths(&mut result.modules, &resolved, &typed);
         crate::types::fold_type_attributes(&mut result.modules, &resolved, &mut result.diagnostics);
-        crate::types::flatten_slice_chains(&mut result.modules, &typed, &mut result.diagnostics);
+        crate::types::flatten_slice_chains(
+            &mut result.modules,
+            &mut typed,
+            &mut result.diagnostics,
+        );
         // Tuples become the generic structs they are; see `types::tuples`.
         crate::types::lower_tuples(
             &mut result.modules,
@@ -993,7 +1019,7 @@ impl Compiler {
                 }
                 (hierarchy, None)
             }
-            Emit::TestExecutable | Emit::TestPlan => {
+            _ if request.builds_tests() => {
                 let selected = request.test_sources.as_ref().map(|paths| {
                     let key = |path: &Path| {
                         std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
@@ -1073,43 +1099,20 @@ impl Compiler {
         }
 
         let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
-        let mut design = crate::ir::lower_in(
-            &result.modules,
-            resolved,
-            &hierarchy,
-            &mut result.diagnostics,
-            base_dir,
-        );
-        let process_result = crate::ir::lower_processes(
+        let design = crate::ir::lower_in(
             &result.modules,
             resolved,
             typed,
             &hierarchy,
             result.test_plan.as_ref(),
-            &mut design,
             &mut result.diagnostics,
+            base_dir,
+            request.debug,
         );
         result.stats.signals = Some(design.signals.len());
-        result.stats.drivers = Some(design.drivers.len());
-        result.stats.event_blocks = Some(design.event_blocks.len());
+        result.stats.processes = Some(design.process_ir.processes.len());
         result.hierarchy = Some(hierarchy);
         result.design = Some(design);
-        if let Err(error) = process_result {
-            // After a reported error the projection failure is its echo, and
-            // a generic root analysed without parameters has no full view.
-            let parametric = result
-                .design
-                .as_ref()
-                .is_some_and(|design| design.parametric);
-            if !result.diagnostics.has_errors() && !parametric {
-                result.failure = Some(CompileFailure::new(
-                    FailureKind::Validation,
-                    format!("cannot derive hardware scheduling forms from Process IR: {error}"),
-                ));
-            }
-            return result;
-        }
-
         if request.emit == Emit::Ir {
             result.artifact = result
                 .design
@@ -1140,9 +1143,12 @@ impl Compiler {
         if request.emit == Emit::Metadata || result.diagnostics.has_errors() {
             return result;
         }
-
+        #[cfg(feature = "llvm")]
+        if let Some(design) = result.design.as_mut() {
+            crate::llvm::choose_calls(design, request.calls, request.debug);
+        }
         match request.emit {
-            Emit::LlvmIr => self.emit_llvm_ir(&mut result, request.debug),
+            Emit::LlvmIr => self.emit_llvm_ir(&mut result, request.debug, request.tests),
             Emit::Object { .. } => {
                 let output = request
                     .output
@@ -1195,17 +1201,21 @@ impl Compiler {
     }
 
     #[cfg(feature = "llvm")]
-    /// Emit textual LLVM IR for the validated design.
-    fn emit_llvm_ir(&self, result: &mut Compilation, debug: bool) {
-        // The same actionable message `--emit object` gives (#147).
-        if !Self::reject_unresolved_widths(result) {
+    /// Emit textual LLVM IR for the validated design: the module a test
+    /// executable links when `tests` is set.
+    fn emit_llvm_ir(&self, result: &mut Compilation, debug: bool, tests: bool) {
+        // The same actionable message `--emit object` gives (#147). A test
+        // executable fixes its roots' parameters, as its build does.
+        if !tests && !Self::reject_unresolved_widths(result) {
             return;
         }
         if !Self::validate_design(result) {
             return;
         }
         let design = result.design.as_ref().expect("validated design");
-        let emitted = if debug {
+        let emitted = if tests {
+            crate::llvm::emit_test_module_ir(design, &result.sources, debug)
+        } else if debug {
             crate::llvm::emit_module_ir_with_debug(design, &result.sources)
         } else {
             crate::llvm::emit_module_ir(design)
@@ -1221,7 +1231,7 @@ impl Compiler {
     #[cfg(not(feature = "llvm"))]
     /// Stub for builds without the `llvm` feature: reports that the backend is
     /// unavailable rather than silently emitting nothing.
-    fn emit_llvm_ir(&self, result: &mut Compilation, _debug: bool) {
+    fn emit_llvm_ir(&self, result: &mut Compilation, _debug: bool, _tests: bool) {
         result.failure = Some(backend_unavailable());
     }
 
@@ -1259,7 +1269,7 @@ impl Compiler {
         let emitted = if debug {
             crate::llvm::emit_object_with_debug(design, &result.sources, &output)
         } else {
-            crate::llvm::emit_object(design, &output)
+            crate::llvm::emit_object_checked(design, &result.sources, &output)
         };
         match emitted {
             Ok(()) => {
@@ -1655,10 +1665,12 @@ fn declared_path(source: &str) -> Option<Vec<String>> {
 /// every path starting at `from` starts at `to` instead, the `module` line,
 /// `use` paths and qualified paths. Returns the tokens with `from`'s later
 /// segments dropped, the renamed tokens' new text by span, and the mounted
-/// source text. A file that declares a binding or item named like its root
-/// (`struct uart`, `let uart`) keeps its qualified paths, which mean that
-/// binding (`uart::make()`, `uart::length`); only `module` and `use` paths
-/// are renamed there (#911).
+/// source text. A file that declares a type named like its root (`struct
+/// uart`) keeps its qualified paths, which mean that type (`uart::make()`);
+/// only `module` and `use` paths are renamed there (#911). A value of that
+/// name (a field, a parameter, `let uart`) shadows attribute reads alone
+/// (`uart::length`): what is called, qualifies more, or is declared in the
+/// file is the module's (`uart::helper()`, #952).
 fn mount(
     source: &str,
     tokens: Vec<Token>,
@@ -1672,23 +1684,45 @@ fn mount(
     let kind = |k: usize| code.get(k).map(|&i| &tokens[i].kind);
     let is_root =
         |k: usize| kind(k) == Some(&TokenKind::Ident) && text(&tokens[code[k]]) == from[0];
+    let before = |k: usize| k.checked_sub(1).and_then(kind);
     let shadowed = (0..code.len()).any(|k| {
         is_root(k)
-            && (k.checked_sub(1).and_then(kind).is_some_and(|before| {
-                matches!(
-                    before,
+            && matches!(
+                before(k),
+                Some(
                     TokenKind::Struct
                         | TokenKind::Enum
                         | TokenKind::Entity
                         | TokenKind::Trait
                         | TokenKind::Type
-                        | TokenKind::Fn
-                        | TokenKind::Let
-                        | TokenKind::Const
-                        | TokenKind::Static
                 )
-            }) || kind(k + 1) == Some(&TokenKind::Colon))
+            )
     });
+    let bound = (0..code.len()).any(|k| {
+        is_root(k)
+            && (matches!(
+                before(k),
+                Some(TokenKind::Fn | TokenKind::Let | TokenKind::Const | TokenKind::Static)
+            ) || kind(k + 1) == Some(&TokenKind::Colon))
+    });
+    let declared: HashSet<&str> = (0..code.len())
+        .filter(|&k| {
+            matches!(
+                before(k),
+                Some(TokenKind::Const | TokenKind::Static | TokenKind::Fn | TokenKind::Enum)
+            )
+        })
+        .map(|k| text(&tokens[code[k]]))
+        .collect();
+    // Whether `root::name` names the module's `name`, at `name`'s token.
+    let member = |k: usize| {
+        !shadowed
+            && (!bound
+                || matches!(kind(k + 1), Some(TokenKind::LParen | TokenKind::ColonColon))
+                || code
+                    .get(k)
+                    .is_some_and(|&i| declared.contains(text(&tokens[i]))))
+    };
     let mut renamed = HashMap::new();
     let mut dropped = HashSet::new();
     let mut out = String::with_capacity(source.len());
@@ -1697,7 +1731,7 @@ fn mount(
         if !is_root(k) {
             continue;
         }
-        let before = k.checked_sub(1).and_then(kind);
+        let before = before(k);
         if matches!(before, Some(TokenKind::ColonColon | TokenKind::Dot)) {
             continue;
         }
@@ -1708,7 +1742,9 @@ fn mount(
                 && text(&tokens[code[k + 2 * j]]) == segment
         });
         let declaring = matches!(before, Some(TokenKind::Module | TokenKind::Use));
-        if !whole || !(declaring || !shadowed && kind(last + 1) == Some(&TokenKind::ColonColon)) {
+        if !whole
+            || !(declaring || kind(last + 1) == Some(&TokenKind::ColonColon) && member(last + 2))
+        {
             continue;
         }
         let head = &tokens[code[k]];

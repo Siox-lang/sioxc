@@ -162,7 +162,7 @@ impl<'a> Checker<'a> {
         // Nominal packed-array newtypes use the same explicit raw-resize
         // constructor as their underlying family (`Byte(201)`). They are not
         // trait conversions and therefore have no `From` route to validate.
-        if self.is_packed_array_newtype(&target) {
+        if self.is_packed_array_newtype(&target_ty) {
             return;
         }
         let source_ty = self.type_of(argument, sym);
@@ -360,11 +360,10 @@ impl<'a> Checker<'a> {
         // Target family + width from the conversion callee shape.
         let width = match callee {
             Expr::Index { base, index, .. } => {
-                let head = match base.as_ref() {
-                    Expr::Path(path) => self.path_key(path),
-                    _ => return,
+                let Expr::Path(path) = base.as_ref() else {
+                    return;
                 };
-                if !head.is_some_and(|key| self.is_array_family(&key)) {
+                if !self.is_array_family_path(path) {
                     return;
                 }
                 // A named constant or constant expression (`unsigned<W>`)
@@ -415,6 +414,7 @@ impl<'a> Checker<'a> {
         }
         let Some(v) = args
             .first()
+            .filter(|arg| !self.packed_value(arg))
             .and_then(|arg| self.const_int(arg).or_else(|| Self::fit_literal(arg)))
         else {
             return;
@@ -436,7 +436,7 @@ impl<'a> Checker<'a> {
                 };
                 let associated = self
                     .associated_owner_key(path)
-                    .is_some_and(|owner| self.methods.contains_key(&(owner, name.clone())));
+                    .is_some_and(|owner| self.has_method(owner, name));
                 !associated
                     && self.function_id(path).is_none()
                     && self.conversion_ty(path).is_some()
@@ -558,7 +558,7 @@ impl<'a> Checker<'a> {
                     .resolved
                     .def(*id)
                     .map(|d| d.name.clone())
-                    .unwrap_or_else(|| ty_name(t));
+                    .unwrap_or_else(|| self.ty_name(t));
                 // A value argument tells two instances apart, so it is shown:
                 // `SrcPkt<8>`, not a bare `SrcPkt` for both (#779). Type
                 // arguments alone are not: diagnostics name `Source`.
@@ -585,25 +585,25 @@ impl<'a> Checker<'a> {
             Ty::Array {
                 elem: _,
                 len: 0,
-                family: Some(name),
+                family: Some(family),
                 ..
-            } => self.key_leaf(name).to_string(),
+            } => self.family_name(*family).to_string(),
             // A format family (`struct ufixed<W, F>([Logic; W - F - 1 .. 0 - F])`)
             // shows its parameters: the length and the fraction width.
             Ty::Array {
                 elem: _,
                 len,
-                family: Some(name),
+                family: Some(family),
                 low,
-            } if *low < 0 => format!("{}<{len}, {}>", self.key_leaf(name), -low),
+            } if *low < 0 => format!("{}<{len}, {}>", self.family_name(*family), -low),
             Ty::Array {
                 elem: _,
                 len,
-                family: Some(name),
+                family: Some(family),
                 ..
             } => {
                 // A vector family's width is written `unsigned<8>`.
-                format!("{}<{len}>", self.key_leaf(name))
+                format!("{}<{len}>", self.family_name(*family))
             }
             Ty::Array {
                 elem,
@@ -619,8 +619,13 @@ impl<'a> Checker<'a> {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            _ => ty_name(t),
+            _ => self.ty_name(t),
         }
+    }
+
+    /// [`ty_name`] with this checker's family keys.
+    pub(super) fn ty_name(&self, t: &Ty) -> String {
+        ty_name(t, &|family| self.definition_key(family).unwrap_or_default())
     }
 
     /// Resolve a declared free-function return at its call site. Concrete
@@ -939,9 +944,7 @@ impl<'a> Checker<'a> {
             return;
         };
         if let Some(owner) = self.associated_owner_key(p) {
-            if self
-                .methods
-                .contains_key(&(owner.clone(), name.text.clone()))
+            if self.has_method(owner, &name.text)
                 || (matches!(name.text.as_str(), "default" | "new")
                     && self.associated_conversion_ty(p).is_some())
             {
@@ -978,7 +981,9 @@ impl<'a> Checker<'a> {
                         format!("`{}` is an associated function, not a function", name.text),
                         format!(
                             "call it through its type: `{}::{}({})`",
-                            owner.map_or("Type", |owner| self.key_leaf(owner)),
+                            owner.map_or("Type".to_string(), |(owner, _)| {
+                                self.key_leaf(&self.method_owner_name(owner)).to_string()
+                            }),
                             name.text,
                             shown(args)
                         ),
@@ -1134,9 +1139,7 @@ impl<'a> Checker<'a> {
             return;
         };
         if let Some(owner) = self.associated_owner_key(path) {
-            if self
-                .methods
-                .contains_key(&(owner.clone(), name.text.clone()))
+            if self.has_method(owner, &name.text)
                 || (matches!(name.text.as_str(), "default" | "new")
                     && self.associated_conversion_ty(path).is_some())
             {
@@ -1391,7 +1394,7 @@ impl<'a> Checker<'a> {
                 // `write!(f, "fmt", ..)` appends to a `Display::fmt` output.
                 let formatter = self.type_of(&args[0], sym);
                 let is_formatter = matches!(&formatter, Ty::Named(id, _)
-                    if self.resolved.def(*id).is_some_and(|d| d.name == "Formatter"));
+                    if self.resolved.lang("formatter") == Some(*id));
                 if !is_formatter {
                     self.error_with_help(
                         codes::TYPE_MISMATCH,
@@ -1536,15 +1539,17 @@ impl<'a> Checker<'a> {
     }
 
     /// A unique static owner improves the suggestion; ambiguity must not pick one.
-    pub(super) fn static_method_owner(&self, name: &str) -> Option<Option<&str>> {
+    pub(super) fn static_method_owner(
+        &self,
+        name: &str,
+    ) -> Option<Option<(Option<MethodOwner>, MethodContract<'a>)>> {
         let mut owners = self
             .methods
             .iter()
-            .filter_map(|((owner, method), contract)| {
-                (method == name && contract.function.is_static).then_some(owner.as_str())
-            });
+            .filter(|((_, method), contract)| method == name && contract.function.is_static)
+            .map(|((owner, _), contract)| (*owner, *contract));
         let first = owners.next()?;
-        Some(owners.all(|owner| owner == first).then_some(first))
+        Some(owners.all(|(owner, _)| owner == first.0).then_some(first))
     }
 
     /// The definition a call's path names, when it resolves to a function.

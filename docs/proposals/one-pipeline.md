@@ -161,6 +161,7 @@ debugger suites green.
    simulated as processes that wait on what they read. Compare every
    testbench of the corpus with both: the same results and waveforms, and
    simulation and compile time within 10%.
+
    Done. The switch lasted only as long as the comparison did.
 3. **The default.** The switch flips. The evaluator no longer takes part in
    simulation.

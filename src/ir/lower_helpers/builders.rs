@@ -3,16 +3,6 @@
 use super::*;
 use crate::types::consteval::{self, Binding, Environment, IntegerDomain};
 
-/// Whether a pattern matches everything, including a `_` written inside an
-/// alternation (`A | _`).
-pub(in crate::ir) fn pattern_has_wildcard(p: &ast::Pattern) -> bool {
-    match p {
-        ast::Pattern::Wildcard => true,
-        ast::Pattern::Or { alts, .. } => alts.iter().any(pattern_has_wildcard),
-        _ => false,
-    }
-}
-
 // --- helpers ----------------------------------------------------------------
 
 /// Whether an expression depends on a `::event`-family system attribute, which
@@ -39,29 +29,6 @@ pub(in crate::ir) fn expr_is_event(e: &ast::Expr) -> bool {
     }
 }
 
-/// Convert an AST infix operator into its IR form, or `None` when it is
-/// library-defined and must be inlined instead.
-pub(in crate::ir) fn lower_binop(op: AstBinOp) -> Option<BinOp> {
-    Some(match op {
-        AstBinOp::Add => BinOp::Add,
-        AstBinOp::Sub => BinOp::Sub,
-        AstBinOp::Mul => BinOp::Mul,
-        AstBinOp::Div => BinOp::Div,
-        AstBinOp::Rem => BinOp::Rem,
-        AstBinOp::And => BinOp::And,
-        AstBinOp::Or => BinOp::Or,
-        AstBinOp::Custom { .. } => return None,
-        AstBinOp::Shl => BinOp::Shl,
-        AstBinOp::Shr => BinOp::Shr,
-        AstBinOp::Eq => BinOp::Eq,
-        AstBinOp::Ne => BinOp::Ne,
-        AstBinOp::Lt => BinOp::Lt,
-        AstBinOp::Le => BinOp::Le,
-        AstBinOp::Gt => BinOp::Gt,
-        AstBinOp::Ge => BinOp::Ge,
-    })
-}
-
 /// Parse an integer literal that fits one word, honouring radix prefixes.
 pub(in crate::ir) fn parse_int(text: &str) -> Option<u64> {
     let normalized = text.trim().replace('_', "");
@@ -73,37 +40,6 @@ pub(in crate::ir) fn parse_int(text: &str) -> Option<u64> {
     } else {
         t.parse().ok()
     }
-}
-
-/// An integer literal as a constant expression, widening to a multi-word
-/// constant when it does not fit one word.
-pub(in crate::ir) fn integer_const(text: &str) -> Option<Expr> {
-    let text = text.trim().replace('_', "");
-    let (radix, digits) =
-        if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-            (16, digits)
-        } else if let Some(digits) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-            (2, digits)
-        } else {
-            (10, text.as_str())
-        };
-    let mut words = Vec::<u64>::new();
-    for digit in digits.chars() {
-        let digit = digit.to_digit(radix)? as u64;
-        let mut carry = digit as u128;
-        for word in &mut words {
-            let next = (*word as u128) * radix as u128 + carry;
-            *word = next as u64;
-            carry = next >> 64;
-        }
-        if carry != 0 || words.is_empty() {
-            words.push(carry as u64);
-        }
-    }
-    while words.last() == Some(&0) && words.len() > 1 {
-        words.pop();
-    }
-    Some(words_const(words))
 }
 
 /// A constant from low-word-first words, narrowing to [`Expr::Const`] when
@@ -167,13 +103,17 @@ pub(in crate::ir) fn type_width_at(
         ast::Type::Tuple { elems, .. } => elems.iter().fold(0u32, |total, elem| {
             total.saturating_add(type_width_at(elem, env, fns, declarations, seen))
         }),
-        ast::Type::Path(_) => match fns.type_head_key(t).as_deref() {
+        // The kernel the head resolves to, never a type spelled like one.
+        ast::Type::Path(_) => match fns
+            .type_head_id(t)
+            .and_then(|head| fns.resolved().builtin_name(head))
+        {
             Some("integer") | Some("natural") | Some("real") => 64, // native kernel word / f64 bits
             Some("Char") => 32, // symbol storage (implementation detail)
             // A derived type inherits its base array's size/range: `struct Byte
             // : [Logic; 8]` is 8 bits, `struct Word : unsigned<16>` is 16 (spec:
             // nominal derivation reuses the base representation).
-            Some(_) => {
+            _ if fns.type_head_key(t).is_some() => {
                 let Some((owner, declaration)) = declarations.structure_for_type(t) else {
                     return 0;
                 };
@@ -188,7 +128,7 @@ pub(in crate::ir) fn type_width_at(
                 seen.remove(&owner);
                 width
             }
-            None => 0,
+            _ => 0,
         },
         // For `unsigned<8>` the index is the width; for `[Logic; 31..0]` it is the
         // span; unconstrained `[T]` stays width 0 ("set at use").
@@ -256,14 +196,17 @@ fn bind_generic_values(
 /// Representation follows the declared base chain; names such as `time` and
 /// `frequency` are not special to the compiler.
 pub(in crate::ir) fn struct_derives_kernel(
-    name: &str,
+    owner: DefId,
     kernel: &str,
     fns: &FunctionIndex<'_>,
 ) -> bool {
-    if name == kernel {
+    let Some(kernel) = fns.resolved().builtin(kernel) else {
+        return false;
+    };
+    if owner == kernel {
         return true;
     }
-    let Some(mut current) = fns.structure_by_key(name) else {
+    let Some(mut current) = fns.declarations().structure(owner) else {
         return false;
     };
     let declarations = fns.declarations();
@@ -287,10 +230,7 @@ pub(in crate::ir) fn struct_derives_kernel(
             ast::Type::Generic { base, .. } => base,
             _ => return false,
         };
-        if declarations.scalar_type_id(head).is_some_and(|owner| {
-            fns.resolved().kind_of(owner) == Some(crate::resolve::DefKind::Builtin)
-                && fns.type_head_key(head).as_deref() == Some(kernel)
-        }) {
+        if declarations.scalar_type_id(head) == Some(kernel) {
             return true;
         }
         let Some((_, declaration)) = declarations.structure_for_type(&base) else {
@@ -326,7 +266,7 @@ pub fn eval_const_fns(
     fns: &FunctionIndex<'_>,
     depth: u32,
 ) -> Option<i64> {
-    let environment = WordConstants { env, fns };
+    let environment = WordConstants::words(env, fns);
     let value = consteval::evaluate_value(e, &environment, None, depth);
     fns.constant_source().word(value.ok()?)
 }
@@ -336,7 +276,25 @@ pub(in crate::ir) fn eval_declared_const(
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
 ) -> Option<consteval::Value> {
-    consteval::evaluate_constant(declaration, &WordConstants { env, fns }, 0).ok()
+    consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0).ok()
+}
+
+/// Whether a constant's value overflows its declared type (`1 << 64` shifts
+/// out of an `integer`): a kernel number is exact, and past its range is an
+/// error, never a wrapped word.
+pub(in crate::ir) fn declared_const_overflows(
+    declaration: &ast::ConstDecl,
+    env: &HashMap<String, i64>,
+    fns: &FunctionIndex<'_>,
+) -> bool {
+    consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0).is_err_and(
+        |error| {
+            matches!(
+                error.reason,
+                consteval::Reason::Overflow | consteval::Reason::InvalidShift
+            )
+        },
+    )
 }
 
 /// Type arguments keep semantic literal rules, not native-word wrapping.
@@ -356,7 +314,7 @@ pub(in crate::ir) fn eval_applied_constant(
     fns: &FunctionIndex<'_>,
     arguments: &[(DefId, crate::types::TypeArgument)],
 ) -> Option<consteval::Value> {
-    let environment = TypeConstants(WordConstants { env, fns }, arguments);
+    let environment = TypeConstants(WordConstants::words(env, fns), arguments);
     match ty {
         Some(ty) => consteval::evaluate_typed(expression, ty, &environment, 0),
         None => consteval::evaluate_value(expression, &environment, None, 0),
@@ -370,7 +328,7 @@ pub(in crate::ir) fn eval_default_value(
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
 ) -> Result<consteval::Value, consteval::NotConstant> {
-    consteval::evaluate_default(ty, &TypeConstants(WordConstants { env, fns }, &[]), 0)
+    consteval::evaluate_default(ty, &TypeConstants(WordConstants::words(env, fns), &[]), 0)
 }
 
 /// A checked index may be either a scalar or an inclusive ordered range.
@@ -390,7 +348,8 @@ pub(in crate::ir) fn eval_index_fns(
             eval_const_fns(hi, env, fns, 0)?,
         ));
     }
-    let value = consteval::evaluate_value(expression, &WordConstants { env, fns }, None, 0).ok()?;
+    let value =
+        consteval::evaluate_value(expression, &WordConstants::words(env, fns), None, 0).ok()?;
     let source = fns.constant_source();
     if let Some((left, right)) = source.range_bounds(&value) {
         return Some(EvaluatedIndex::Range(
@@ -418,7 +377,7 @@ pub(in crate::ir) fn eval_condition_fns(
     fns: &FunctionIndex<'_>,
     depth: u32,
 ) -> Option<bool> {
-    consteval::evaluate_condition(expression, &WordConstants { env, fns }, depth).ok()
+    consteval::evaluate_condition(expression, &WordConstants::numbers(env, fns), depth).ok()
 }
 
 pub(in crate::ir) fn eval_range_order_fns(
@@ -428,19 +387,14 @@ pub(in crate::ir) fn eval_range_order_fns(
     fns: &FunctionIndex<'_>,
     expected_enum: Option<DefId>,
 ) -> Option<consteval::RangeOrder> {
-    consteval::evaluate_range_order(left, right, &WordConstants { env, fns }, expected_enum, 0).ok()
-}
-
-pub(in crate::ir) fn eval_call_fns(
-    callee: &ast::Expr,
-    arguments: &[ast::Expr],
-    env: &HashMap<String, i64>,
-    fns: &FunctionIndex<'_>,
-    depth: u32,
-) -> Option<i64> {
-    let value =
-        consteval::evaluate_call(callee, arguments, &WordConstants { env, fns }, depth).ok()?;
-    fns.constant_source().word(value)
+    consteval::evaluate_range_order(
+        left,
+        right,
+        &WordConstants::numbers(env, fns),
+        expected_enum,
+        0,
+    )
+    .ok()
 }
 
 /// Evaluate a pure function body through the shared constant interpreter.
@@ -450,7 +404,7 @@ pub fn eval_const_stmts(
     fns: &FunctionIndex<'_>,
     depth: u32,
 ) -> Option<i64> {
-    consteval::evaluate_value_statements(stmts, &WordConstants { env, fns }, None, depth)
+    consteval::evaluate_value_statements(stmts, &WordConstants::words(env, fns), None, depth)
         .ok()
         .flatten()
         .and_then(|value| fns.constant_source().word(value))
@@ -459,6 +413,21 @@ pub fn eval_const_stmts(
 struct WordConstants<'a, 'r> {
     env: &'a HashMap<String, i64>,
     fns: &'a FunctionIndex<'r>,
+    domain: IntegerDomain,
+}
+
+impl<'a, 'r> WordConstants<'a, 'r> {
+    /// Narrow words, in the kernel integer ABI.
+    fn words(env: &'a HashMap<String, i64>, fns: &'a FunctionIndex<'r>) -> Self {
+        let domain = IntegerDomain::NativeWord;
+        Self { env, fns, domain }
+    }
+
+    /// Exact numbers, as elaboration evaluates the same conditions.
+    fn numbers(env: &'a HashMap<String, i64>, fns: &'a FunctionIndex<'r>) -> Self {
+        let domain = IntegerDomain::Analysis;
+        Self { env, fns, domain }
+    }
 }
 
 struct TypeConstants<'a, 'r>(
@@ -494,19 +463,41 @@ impl Environment for WordConstants<'_, '_> {
     }
 
     fn domain(&self) -> IntegerDomain {
-        IntegerDomain::NativeWord
+        self.domain
     }
 
+    /// A narrow word reads a literal as its ABI word (`u64::MAX` is -1); a
+    /// condition reads it as the number elaboration reads.
     fn literal(&self, text: &str) -> Option<i128> {
-        parse_int(text).map(|value| i128::from(value as i64))
+        match self.domain {
+            IntegerDomain::NativeWord => parse_int(text).map(|value| i128::from(value as i64)),
+            IntegerDomain::Analysis => consteval::literal_number(text),
+        }
     }
 
     fn binding(&self, path: &ast::Path) -> Option<Binding<'_>> {
+        // A packed word built by a call: lowering folded it, through the
+        // interpreter first, and its fallback when the interpreter could not.
+        if let Some(owner) = self.fns.constant_owner(path) {
+            if let (Some(constant), Some(word)) = (
+                self.fns.declarations().constant(owner),
+                self.fns.constant_word(owner, ""),
+            ) {
+                if self.fns.constant_source().shares_word(constant) {
+                    return Some(Binding::Value(consteval::Value::Integer(i128::from(word))));
+                }
+            }
+        }
         self.fns.constant_source().binding(path).or_else(|| {
-            self.fns
-                .constant_path_key(path)
-                .and_then(|key| self.env.get(&key))
-                .map(|value| Binding::Value(consteval::Value::Integer(i128::from(*value))))
+            let value = match self.fns.constant_owner(path) {
+                // A constant the interpreter cannot type, by its identity.
+                Some(owner) => self.fns.constant_word(owner, "")?,
+                None => match path.segments.as_slice() {
+                    [name] => *self.env.get(&name.text)?,
+                    _ => return None,
+                },
+            };
+            Some(Binding::Value(consteval::Value::Integer(i128::from(value))))
         })
     }
 
@@ -536,16 +527,16 @@ mod tests {
         let mut sources = [
             "module left;
              pub enum Digit { Zero, One }
-             pub struct Word([Digit; 7]); pub struct Wrapped(Word);
+             #[vector] pub struct Word([Digit; 7]); pub struct Wrapped(Word);
              pub type Alias = Wrapped;
-             pub struct Sized<N: integer>([Digit; N]);
+             #[vector] pub struct Sized<N: integer>([Digit; N]);
              pub type Generic<M: integer> = Sized<M>;
              fn probe(a: Alias, b: Generic<11>, c: (Alias, Generic<9>), d: [Digit; 5..2]) {}",
             "module right;
              pub enum Digit { Zero, One }
-             pub struct Word([Digit; 13]); pub struct Wrapped(Word);
+             #[vector] pub struct Word([Digit; 13]); pub struct Wrapped(Word);
              pub type Alias = Wrapped;
-             pub struct Sized<N: integer>([Digit; N]);
+             #[vector] pub struct Sized<N: integer>([Digit; N]);
              pub type Generic<M: integer> = Sized<M>;
              fn probe(a: Alias, b: Generic<17>, c: (Alias, Generic<19>), d: [Digit; -2..1]) {}",
             "module client; use A = left::Alias; use B = right::Alias;

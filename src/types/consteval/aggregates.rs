@@ -1,7 +1,8 @@
 //! Owned constant data; source contracts remain borrowed from the shared index.
 
+use super::wide::MAX_BITS;
 use super::*;
-use crate::syntax::ast::type_span;
+use crate::syntax::ast::{type_span, ConnectArg};
 
 impl<'a> Interpreter<'a> {
     pub(super) fn instantiated_type<'t>(&self, ty: &'t Type) -> Option<std::borrow::Cow<'t, Type>>
@@ -188,7 +189,44 @@ impl<'a> Interpreter<'a> {
             reason: Reason::Unsupported,
         };
         let ty = self.instantiated_type(ty).ok_or_else(fail)?;
-        let ty = ty.as_ref();
+        let ranged = (self.environment.source()).and_then(|source| source.ranged_base(&ty));
+        let ty = ranged.as_ref().unwrap_or(ty.as_ref());
+        if let Expr::Concat { parts, span } = expression {
+            if let Some(value) = self.concatenation(parts, ty, depth, *span)? {
+                return Ok(value);
+            }
+        }
+        if let Some(bits) = self.family_bits(expression, ty, depth)? {
+            return Ok(bits);
+        }
+        if let Some(built) = self.family_construction(expression, ty, depth)? {
+            return Ok(built);
+        }
+        // A newtype over an array, from the array written as one or by its
+        // constructor.
+        let newtype = self.environment.source().and_then(|source| {
+            let (owner, base) = source.array_newtype(ty, receiver)?;
+            let array = match expression {
+                Expr::Array { .. } => expression,
+                _ => source.constructor_argument(expression, owner)?,
+            };
+            Some((owner, base, array))
+        });
+        if let Some((owner, base, array)) = newtype {
+            let value = self.declared_expression(array, &base, Some(owner), depth + 1)?;
+            return Ok(Value::Record {
+                owner,
+                fields: Arc::from([value]),
+            });
+        }
+        // An unsized word (`rhs: unsigned`) keeps the general path.
+        if let Some((Some(index), signed)) = self
+            .environment
+            .source()
+            .and_then(|source| source.packed_word_index(ty))
+        {
+            return self.packed_word(expression, &index, signed, ty, depth);
+        }
         let expected = self.environment.source().and_then(|source| {
             let id = source.type_id(ty, receiver)?;
             if Some(id) == source.primitive_id("natural") {
@@ -218,6 +256,33 @@ impl<'a> Interpreter<'a> {
                     | Expr::Tuple { .. }
                     | Expr::Construct { .. } => {
                         self.aggregate_expression(expression, Some(ty), receiver, depth)?
+                    }
+                    // `{ 6, 7 }` against a struct type is its positional
+                    // literal, binding by declaration order; against a word
+                    // it stays a concatenation.
+                    Expr::Concat { parts, span }
+                        if self.environment.source().is_some_and(|source| {
+                            source.type_id(ty, receiver).is_some_and(|id| {
+                                source
+                                    .structure(id)
+                                    .is_some_and(|s| s.base.is_none() && s.params.params.is_empty())
+                            })
+                        }) =>
+                    {
+                        let literal = Expr::Construct {
+                            ty: None,
+                            args: parts
+                                .iter()
+                                .map(|part| ConnectArg {
+                                    field: None,
+                                    value: Some(part.clone()),
+                                    span: expr_span(part),
+                                })
+                                .collect(),
+                            spread: None,
+                            span: *span,
+                        };
+                        self.aggregate_expression(&literal, Some(ty), receiver, depth)?
                     }
                     Expr::IfExpr {
                         cond, then, els, ..
@@ -251,6 +316,778 @@ impl<'a> Interpreter<'a> {
         self.checked_value(value, expr_span(expression))
     }
 
+    /// A sized vector family's value as a bit pattern: the family over an
+    /// array of its element enum's values, the first character the MSB
+    /// (#853), labelled at the declared width. Metavalues are elements like
+    /// any other (`Word<4> = "10XZ"`). `None` for an expression that is no
+    /// bit pattern, and for a packed word with an exact number, which keeps
+    /// its number.
+    fn family_bits(
+        &mut self,
+        expression: &Expr,
+        ty: &Type,
+        depth: u32,
+    ) -> Result<Option<Value>, NotConstant> {
+        let Some(source) = self.environment.source() else {
+            return Ok(None);
+        };
+        let Some((family, index)) = source.vector_family_index(ty) else {
+            return Ok(None);
+        };
+        // An element range of another constant's pattern (`M[3..2]`) or a
+        // struct constant's field (`P.a`); a packed word's number keeps its
+        // number.
+        if let Expr::Index { .. } | Expr::Field { .. } = expression {
+            let value = self.expression(expression, None, depth + 1)?;
+            return match value {
+                Value::Record { owner, .. } if owner == family => self
+                    .bind_concrete(ty, value, None, depth + 1, expr_span(expression))
+                    .map(Some),
+                _ => Ok(None),
+            };
+        }
+        if !source.bits_literal(expression, &mut std::collections::HashSet::new())
+            || (source.packed_word_index(ty).is_some() && source.exact_word(expression))
+        {
+            return Ok(None);
+        }
+        let span = expr_span(expression);
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let (width, left, descending) =
+            self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+        if let Expr::Path(_) = expression {
+            // Another constant's pattern, of this family and width.
+            let value = self.expression(expression, None, depth + 1)?;
+            return match &value {
+                Value::Record { owner, fields }
+                    if *owner == family
+                        && matches!(fields.as_ref(), [Value::Array { values, .. }]
+                        if values.len() == width as usize) =>
+                {
+                    Ok(Some(value))
+                }
+                _ => Err(fail()),
+            };
+        }
+        let text = bits_text(expression, width).ok_or_else(fail)?;
+        self.bits_record(family, &text, left, descending, span)
+            .map(Some)
+    }
+
+    /// A concatenation into a sized vector family (language.md 3.9): its
+    /// parts' elements, the first part the most significant, at the
+    /// declared width. A packed word whose elements are all `0`/`1` is its
+    /// number, anything else the family's bit pattern, metavalues included.
+    /// `None` when `ty` is no vector family (a struct's positional literal).
+    fn concatenation(
+        &mut self,
+        parts: &[Expr],
+        ty: &Type,
+        depth: u32,
+        span: Span,
+    ) -> Result<Option<Value>, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let Some(source) = self.environment.source() else {
+            return Ok(None);
+        };
+        let Some((family, index)) = source.vector_family_index(ty) else {
+            return Ok(None);
+        };
+        let element = source.family_element(family).ok_or_else(fail)?;
+        let mut values = Vec::new();
+        for part in parts {
+            self.concat_part(part, element, &mut values, depth + 1)?;
+        }
+        let (width, left, descending) =
+            self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+        if values.len() != width as usize {
+            return Err(fail());
+        }
+        let clean = values
+            .iter()
+            .all(|value| matches!(source.element_character(value), Some('0' | '1')));
+        let array = Value::Array {
+            element: Arc::new(Ty::named(element)),
+            values: values.into(),
+            left,
+            descending,
+        };
+        match source.packed_word_index(ty) {
+            Some((_, signed)) if clean => {
+                let number = self
+                    .rejoin_elements(Elements::Number, array, span)?
+                    .exact()
+                    .ok_or_else(fail)?;
+                Ok(Some(Value::from_exact(wrap_word(
+                    &number,
+                    Word { width, signed },
+                ))))
+            }
+            _ => Ok(Some(Value::Record {
+                owner: family,
+                fields: Arc::from([array]),
+            })),
+        }
+    }
+
+    /// One part's elements of `element`, MSB first, onto `values`: a literal
+    /// as written, a character one element, a nested concatenation its
+    /// parts, an element of a pattern one element, and any other value its
+    /// `elements` (a pattern, a packed word's bits at its declared width).
+    fn concat_part(
+        &mut self,
+        part: &Expr,
+        element: DefId,
+        values: &mut Vec<Value>,
+        depth: u32,
+    ) -> Result<(), NotConstant> {
+        let span = expr_span(part);
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        if depth > 64 {
+            return Err(NotConstant {
+                span,
+                reason: Reason::RecursionLimit,
+            });
+        }
+        let environment = self.environment;
+        if let Expr::Concat { parts, .. } = part {
+            for part in parts {
+                self.concat_part(part, element, values, depth + 1)?;
+            }
+            return Ok(());
+        }
+        if let Expr::CharLit { ch, .. } = part {
+            values.push(environment.enum_literal(*ch, element).ok_or_else(fail)?);
+            return Ok(());
+        }
+        if let Some(text) = literal_bits(part) {
+            for character in text.chars() {
+                values.push(
+                    environment
+                        .enum_literal(character, element)
+                        .ok_or_else(fail)?,
+                );
+            }
+            return Ok(());
+        }
+        let array = match part {
+            // A slice's elements, whatever its base's form (`U[3..2]` of a
+            // packed word is no word of its own).
+            Expr::Index { base, index, .. }
+                if matches!(
+                    index.as_ref(),
+                    Expr::Range { .. } | Expr::PartialRange { .. }
+                ) =>
+            {
+                let value = self.expression(base, None, depth + 1)?;
+                let (value, _) = self.elements(base, value, depth + 1)?;
+                self.slice(value, index, depth + 1)?
+            }
+            _ => {
+                let value = self.expression(part, Some(element), depth + 1)?;
+                if value.enum_owner() == Some(element) {
+                    values.push(value);
+                    return Ok(());
+                }
+                self.elements(part, value, depth + 1)?.0
+            }
+        };
+        let Value::Array {
+            values: elements, ..
+        } = array
+        else {
+            return Err(fail());
+        };
+        if elements
+            .iter()
+            .any(|value| value.enum_owner() != Some(element))
+        {
+            return Err(fail());
+        }
+        values.extend(elements.iter().cloned());
+        Ok(())
+    }
+
+    /// A vector family built by its constructor from an array literal,
+    /// `States([a, b, c])`: element `k` is at the lowest label plus `k` (#774).
+    /// `None` for any other expression.
+    fn family_construction(
+        &mut self,
+        expression: &Expr,
+        ty: &Type,
+        depth: u32,
+    ) -> Result<Option<Value>, NotConstant> {
+        let Some(source) = self.environment.source() else {
+            return Ok(None);
+        };
+        let Some((family, index, fixed)) = source.sized_family(ty) else {
+            return Ok(None);
+        };
+        let Some(Expr::Array { elems, span }) = source.constructor_argument(expression, family)
+        else {
+            return Ok(None);
+        };
+        let fail = || NotConstant {
+            span: *span,
+            reason: Reason::Unsupported,
+        };
+        let element = source.family_element(family).ok_or_else(fail)?;
+        let element_type = source.family_element_type(family).ok_or_else(fail)?;
+        let (width, left, descending) =
+            self.array_bounds(Some(&index), None, !fixed, depth + 1, *span)?;
+        if elems.len() != width as usize {
+            return Err(fail());
+        }
+        let mut values = elems
+            .iter()
+            .map(|value| self.declared_expression(value, &element_type, None, depth + 1))
+            .collect::<Result<Vec<_>, _>>()?;
+        if descending {
+            values.reverse();
+        }
+        Ok(Some(Value::Record {
+            owner: family,
+            fields: Arc::from([Value::Array {
+                element: Arc::new(Ty::named(element)),
+                values: values.into(),
+                left,
+                descending,
+            }]),
+        }))
+    }
+
+    /// A family's bit pattern from its element characters, MSB first.
+    fn bits_record(
+        &self,
+        family: DefId,
+        text: &str,
+        left: i64,
+        descending: bool,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let source = self.environment.source().ok_or_else(fail)?;
+        let element = source.family_element(family).ok_or_else(fail)?;
+        let values = text
+            .chars()
+            .map(|character| self.environment.enum_literal(character, element))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(fail)?;
+        Ok(Value::Record {
+            owner: family,
+            fields: Arc::from([Value::Array {
+                element: Arc::new(Ty::named(element)),
+                values: values.into(),
+                left,
+                descending,
+            }]),
+        })
+    }
+
+    /// A value's elements as an array to index or slice: an array as is, a
+    /// vector family's bit pattern its array, and a packed word's exact
+    /// number its bits at the word's labels, the left one the MSB (#853).
+    pub(super) fn elements(
+        &mut self,
+        base: &Expr,
+        value: Value,
+        depth: u32,
+    ) -> Result<(Value, Elements), NotConstant> {
+        let span = expr_span(base);
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let environment = self.environment;
+        let source = environment.source();
+        match value {
+            Value::Array { .. } => Ok((value, Elements::Array)),
+            Value::Record { owner, fields }
+                if source.is_some_and(|source| source.is_vector_family(owner)) =>
+            {
+                match fields.as_ref() {
+                    [array @ Value::Array { .. }] => Ok((array.clone(), Elements::Pattern(owner))),
+                    _ => Err(fail()),
+                }
+            }
+            Value::Integer(_) | Value::Wide(_) => {
+                let number = value.exact().ok_or_else(fail)?;
+                let source = source.ok_or_else(fail)?;
+                let ty = self.declared_type(base).ok_or_else(fail)?;
+                let ty = self.instantiated_type(&ty).ok_or_else(fail)?.into_owned();
+                let (family, index) = source.vector_family_index(&ty).ok_or_else(fail)?;
+                let element = source.family_element(family).ok_or_else(fail)?;
+                let (width, left, descending) =
+                    self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+                let words = number.words(width);
+                let values = (0..width)
+                    .rev()
+                    .map(|bit| {
+                        let set = words[(bit / 64) as usize] >> (bit % 64) & 1 == 1;
+                        environment.enum_literal(if set { '1' } else { '0' }, element)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(fail)?;
+                let array = Value::Array {
+                    element: Arc::new(Ty::named(element)),
+                    values: values.into(),
+                    left,
+                    descending,
+                };
+                Ok((array, Elements::Number))
+            }
+            _ => Err(fail()),
+        }
+    }
+
+    /// A slice of `elements` in its base's form: a family's slice a pattern
+    /// of the family, a packed word's slice the number of its bits.
+    pub(super) fn rejoin_elements(
+        &self,
+        elements: Elements,
+        slice: Value,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        match elements {
+            Elements::Array => Ok(slice),
+            Elements::Pattern(owner) => Ok(Value::Record {
+                owner,
+                fields: Arc::from([slice]),
+            }),
+            Elements::Number => {
+                let Value::Array { values, .. } = &slice else {
+                    return Err(fail());
+                };
+                let source = self.environment.source().ok_or_else(fail)?;
+                // Unsigned: a clear top word above the bits.
+                let mut words = vec![0u64; values.len() / 64 + 1];
+                for (bit, value) in values.iter().rev().enumerate() {
+                    if source.element_character(value).ok_or_else(fail)? == '1' {
+                        words[bit / 64] |= 1 << (bit % 64);
+                    }
+                }
+                Ok(Value::from_exact(Wide::from_words(&words)))
+            }
+        }
+    }
+
+    /// A literal compared with a family's bit pattern is a pattern of the
+    /// same family and width: `W == "1010"`.
+    pub(super) fn peer_bits(
+        &self,
+        expression: &Expr,
+        peer: &Value,
+    ) -> Option<Result<Value, NotConstant>> {
+        let Value::Record { owner, fields } = peer else {
+            return None;
+        };
+        let [Value::Array {
+            values,
+            left,
+            descending,
+            ..
+        }] = fields.as_ref()
+        else {
+            return None;
+        };
+        if !matches!(expression, Expr::StrLit { .. } | Expr::BitStrLit { .. })
+            || !self.environment.source()?.is_vector_family(*owner)
+        {
+            return None;
+        }
+        let text = literal_bits(expression)?;
+        (text.chars().count() == values.len())
+            .then(|| self.bits_record(*owner, &text, *left, *descending, expr_span(expression)))
+    }
+
+    /// A packed word stores the low bits of an unsigned or, two's
+    /// complement, a signed number. An operator keeps its receiver's format
+    /// (language.md 3.25): each result wraps at its receiver's width, and a
+    /// literal takes its peer's. Arithmetic on literals alone is exact,
+    /// whatever the stage's native word.
+    fn packed_word(
+        &mut self,
+        expression: &Expr,
+        index: &Expr,
+        signed: bool,
+        ty: &Type,
+        depth: u32,
+    ) -> Result<Value, NotConstant> {
+        let (width, _, _) = self.array_bounds(Some(index), None, true, depth + 1, type_span(ty))?;
+        let (value, _) = self.packed_operand(expression, depth + 1)?;
+        Ok(Value::from_exact(wrap_word(&value, Word { width, signed })))
+    }
+
+    /// One operand of a packed-word expression and its format, `None` for an
+    /// integer or a literal. Calls and locals are not evaluated at a width.
+    fn packed_operand(
+        &mut self,
+        expression: &Expr,
+        depth: u32,
+    ) -> Result<(Wide, Option<Word>), NotConstant> {
+        let fail = |reason| NotConstant {
+            span: expr_span(expression),
+            reason,
+        };
+        if depth > 64 {
+            return Err(fail(Reason::RecursionLimit));
+        }
+        match expression {
+            Expr::Int { text, .. } if !text.contains('.') => {
+                let value = Wide::parse_literal(text).ok_or_else(|| fail(Reason::Overflow))?;
+                return Ok((value, None));
+            }
+            Expr::BitStrLit { .. } | Expr::StrLit { .. } => {
+                let value =
+                    bit_string_number(expression).ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((value, None));
+            }
+            Expr::Path(path) => {
+                // A local holds its declared format: a packed local or
+                // parameter its word, an integer one a number.
+                if let Some((value, ty)) = self.local(path) {
+                    let value = value
+                        .and_then(|value| value.exact())
+                        .ok_or_else(|| fail(Reason::Unsupported))?;
+                    let word = match ty {
+                        Some(ty) => self.word_of(ty, depth + 1, path.span)?,
+                        None => None,
+                    };
+                    return Ok((value, word));
+                }
+                if let Some(Binding::TypedExpression { value, ty }) = self.environment.binding(path)
+                {
+                    let source = self
+                        .environment
+                        .source()
+                        .ok_or_else(|| fail(Reason::Unsupported))?;
+                    if let Some((index, signed)) = source.packed_word_index(ty) {
+                        let index = index.ok_or_else(|| fail(Reason::Unsupported))?;
+                        let (width, _, _) =
+                            self.array_bounds(Some(&index), None, true, depth + 1, path.span)?;
+                        let value = self.packed_word(value, &index, signed, ty, depth + 1)?;
+                        let value = value.exact().ok_or_else(|| fail(Reason::Unsupported))?;
+                        return Ok((value, Some(Word { width, signed })));
+                    }
+                }
+            }
+            Expr::Unary {
+                op: op @ (UnOp::Neg | UnOp::Not),
+                rhs,
+                ..
+            } => {
+                let (value, word) = self.packed_operand(rhs, depth + 1)?;
+                if let Some(word) = word {
+                    let value = match op {
+                        UnOp::Neg => value.neg(),
+                        _ => value.not(),
+                    };
+                    return Ok((wrap_word(&value, word), Some(word)));
+                }
+                // A negative literal is exact, whatever the stage's native
+                // word: `-18446744073709551616` for a `signed<65>`.
+                if matches!(op, UnOp::Neg) {
+                    return Ok((value.neg(), None));
+                }
+            }
+            Expr::Binary { op, lhs, rhs, .. }
+                if !matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) =>
+            {
+                let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
+                let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
+                let word = match (left_word, right_word) {
+                    (Some(word), _) => Some(word),
+                    (None, Some(word))
+                        if Self::numeric_literal_parts(lhs).is_some()
+                            || bit_string_number(lhs).is_some() =>
+                    {
+                        Some(word)
+                    }
+                    // An integer receiver's result type is not a packed word.
+                    (None, Some(_)) => return Err(fail(Reason::Unsupported)),
+                    (None, None) => None,
+                };
+                // A literal operand is stored at its peer's format first:
+                // `200` beside a `signed<8>` is -56. A shift count is a count.
+                if let Some(word) = word.filter(|_| !matches!(op, BinOp::Shl | BinOp::Shr)) {
+                    if left_word.is_none() {
+                        left = wrap_word(&left, word);
+                    }
+                    if right_word.is_none() {
+                        right = wrap_word(&right, word);
+                    }
+                }
+                let value = word_operation(op, &left, &right, word).map_err(fail)?;
+                return Ok((value, word));
+            }
+            Expr::IfExpr {
+                cond, then, els, ..
+            } => {
+                let value = self.expression(cond, None, depth + 1)?;
+                let selected = self.condition(value, depth + 1, expr_span(cond))?;
+                return self.packed_operand(if selected { then } else { els }, depth + 1);
+            }
+            // An element or field keeps its declared format: `TABLE[1]` of a
+            // `[unsigned<8>; 4]` is an 8-bit word, as `PAIR.b` of an
+            // `unsigned<8>` field (a generic struct's at its arguments).
+            Expr::Index { .. } | Expr::Field { .. } => {
+                let word = match self.declared_type(expression) {
+                    Some(ty) => self.word_of(&ty, depth + 1, expr_span(expression))?,
+                    None => None,
+                };
+                let value = self
+                    .expression(expression, None, depth + 1)?
+                    .exact()
+                    .ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((value, word));
+            }
+            // A family constructor on a literal is the literal's number at
+            // the word's format, its raw resize: `unsigned<8>("1010")` is 10,
+            // `signed<4>("1010")` is -6.
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } if matches!(args.as_slice(), [argument] if super::source::word_literal(argument))
+                && self.word_constructor(callee, type_args).is_some() =>
+            {
+                let ty = self
+                    .word_constructor(callee, type_args)
+                    .ok_or_else(|| fail(Reason::Unsupported))?;
+                let (value, _) = self.packed_operand(&args[0], depth + 1)?;
+                let word = self
+                    .word_of(&ty, depth + 1, expr_span(expression))?
+                    .ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((wrap_word(&value, word), Some(word)));
+            }
+            // A call's value is already its return type's: a packed
+            // return keeps its word.
+            Expr::Call { callee, .. } => {
+                let word = match self.call_word_type(callee) {
+                    Some(ty) => self.word_of(ty, depth + 1, expr_span(expression))?,
+                    None => None,
+                };
+                let value = self
+                    .expression(expression, None, depth + 1)?
+                    .exact()
+                    .ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((value, word));
+            }
+            _ => {}
+        }
+        self.expression(expression, None, depth + 1)?
+            .exact()
+            .map(|value| (value, None))
+            .ok_or_else(|| fail(Reason::Unsupported))
+    }
+
+    /// A local's value and declared type in the active frame, or `None`
+    /// when the path names no local.
+    fn local(&self, path: &Path) -> Option<(Option<Value>, Option<&'a Type>)> {
+        let key = self.environment.local_key(path)?;
+        let binding = self
+            .locals
+            .last()?
+            .bindings
+            .iter()
+            .rev()
+            .find(|binding| binding.key == key)?;
+        Some((binding.value.clone(), binding.ty))
+    }
+
+    /// The declared type of a constant, a local, or an element or field of
+    /// one (`TABLE[1]`, `GEN.a` of a `Duo<unsigned<8>>`).
+    pub(super) fn declared_type(&self, expression: &Expr) -> Option<Type> {
+        let source = self.environment.source()?;
+        match expression {
+            Expr::Path(path) => match self.local(path) {
+                Some((_, ty)) => ty.cloned(),
+                None => match self.environment.binding(path)? {
+                    Binding::TypedExpression { ty, .. } => Some(ty.clone()),
+                    _ => None,
+                },
+            },
+            Expr::Field { base, field, .. } => {
+                let ty = self.declared_type(base)?;
+                let (owner, types) = source.structure_fields(&ty, None)?;
+                let position = source
+                    .structure(owner)?
+                    .fields
+                    .iter()
+                    .position(|declared| declared.name.text == field.text)?;
+                types.into_iter().nth(position)
+            }
+            // A call's value is its function's declared return type's,
+            // a family constructor's its family's (`wd()[0]`).
+            Expr::Call {
+                callee, type_args, ..
+            } => match self.environment.function(callee) {
+                Some(function) => function.ret.clone(),
+                None => source.family_constructor(callee, type_args),
+            },
+            Expr::Index { base, .. } => {
+                let ty = self.declared_type(base)?;
+                match source.normalized_type(&ty)?.as_ref() {
+                    Type::Indexed {
+                        base,
+                        vector: false,
+                        ..
+                    } => Some(base.as_ref().clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The format of a sized packed word type, `None` for any other type.
+    fn word_of(&mut self, ty: &Type, depth: u32, span: Span) -> Result<Option<Word>, NotConstant> {
+        let Some(source) = self.environment.source() else {
+            return Ok(None);
+        };
+        let ty = self.instantiated_type(ty).ok_or(NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        })?;
+        let Some((Some(index), signed)) = source.packed_word_index(&ty) else {
+            return Ok(None);
+        };
+        let (width, _, _) = self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+        Ok(Some(Word { width, signed }))
+    }
+
+    /// Whether a type is a sized packed word (in the active frame's generics).
+    pub(super) fn is_word_type(&self, ty: &Type) -> bool {
+        let Some(source) = self.environment.source() else {
+            return false;
+        };
+        self.instantiated_type(ty).is_some_and(|ty| {
+            source
+                .packed_word_index(&ty)
+                .is_some_and(|(index, _)| index.is_some())
+        })
+    }
+
+    /// The word a family constructor builds (`unsigned<8>(x)`).
+    fn word_constructor(&self, callee: &Expr, type_args: &[GenericArg]) -> Option<Type> {
+        self.environment
+            .source()?
+            .word_constructor(callee, type_args)
+    }
+
+    /// The declared packed return type of a plain function call's callee.
+    fn call_word_type(&self, callee: &Expr) -> Option<&'a Type> {
+        let environment = self.environment;
+        let ty = environment.function(callee)?.ret.as_ref()?;
+        self.is_word_type(ty).then_some(ty)
+    }
+
+    /// Whether an operand is a packed word, read from declarations alone:
+    /// such a value is a number whose format the expression's type holds,
+    /// so its arithmetic and comparisons run at that format, never as an
+    /// exact integer.
+    pub(super) fn has_word(&self, expression: &Expr) -> bool {
+        match expression {
+            Expr::Path(path) => match self.local(path) {
+                Some((_, ty)) => ty.is_some_and(|ty| self.is_word_type(ty)),
+                None => matches!(
+                    self.environment.binding(path),
+                    Some(Binding::TypedExpression { ty, .. }) if self.is_word_type(ty)
+                ),
+            },
+            Expr::Unary {
+                op: UnOp::Neg | UnOp::Not,
+                rhs,
+                ..
+            } => self.has_word(rhs),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                !matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) && (self.has_word(lhs) || self.has_word(rhs))
+            }
+            Expr::IfExpr { then, els, .. } => self.has_word(then) || self.has_word(els),
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } => {
+                self.call_word_type(callee).is_some()
+                    || (matches!(args.as_slice(), [argument] if super::source::word_literal(argument))
+                        && self.word_constructor(callee, type_args).is_some())
+            }
+            _ => false,
+        }
+    }
+
+    /// An operator on a packed operand outside a packed initializer: the
+    /// same receiver-format arithmetic, and a comparison of the two numbers
+    /// after a literal takes its peer's format (`X + 250 > 255` on an
+    /// `unsigned<8>` compares 14).
+    pub(super) fn word_expression(
+        &mut self,
+        expression: &Expr,
+        depth: u32,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span: expr_span(expression),
+            reason: Reason::Unsupported,
+        };
+        let Expr::Binary {
+            op: op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+            lhs,
+            rhs,
+            ..
+        } = expression
+        else {
+            let (value, _) = self.packed_operand(expression, depth)?;
+            return Ok(Value::from_exact(value));
+        };
+        let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
+        let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
+        if let Some(word) = left_word.or(right_word) {
+            if left_word.is_none() {
+                left = wrap_word(&left, word);
+            }
+            if right_word.is_none() {
+                right = wrap_word(&right, word);
+            }
+        }
+        let result = match op {
+            BinOp::Eq => left == right,
+            BinOp::Ne => left != right,
+            BinOp::Lt => left < right,
+            BinOp::Le => left <= right,
+            BinOp::Gt => left > right,
+            _ => left >= right,
+        };
+        self.environment
+            .source()
+            .and_then(|source| source.boolean(result))
+            .ok_or_else(fail)
+    }
+
     pub(super) fn contract(
         &mut self,
         ty: &Type,
@@ -268,6 +1105,8 @@ impl<'a> Interpreter<'a> {
             });
         }
         let source = self.environment.source().ok_or_else(fail)?;
+        let ranged = source.ranged_base(ty);
+        let ty = ranged.as_ref().unwrap_or(ty);
         let normalized = source.normalized_type(ty).ok_or_else(fail)?;
         match normalized.as_ref() {
             Type::Indexed {
@@ -278,10 +1117,30 @@ impl<'a> Interpreter<'a> {
             } => {
                 let (len, left, descending) =
                     self.array_bounds(index.as_deref(), None, *vector, depth + 1, type_span(ty))?;
+                // A packed word is its family over the family's elements:
+                // `unsigned<8>` holds eight of `unsigned`'s `Logic`.
+                let family = source
+                    .packed_word_index(&normalized)
+                    .and_then(|_| source.type_id(base, receiver))
+                    .or_else(|| {
+                        source
+                            .vector_family_index(&normalized)
+                            .map(|(family, _)| family)
+                    });
+                let element = match family
+                    .and_then(|family| source.structure(family)?.base.as_ref())
+                    .and_then(|base| source.normalized_type(base))
+                    .as_deref()
+                {
+                    Some(Type::Indexed { base: element, .. }) => {
+                        self.contract(element, receiver, depth + 1)?
+                    }
+                    _ => self.contract(base, receiver, depth + 1)?,
+                };
                 Ok(Ty::Array {
-                    elem: Box::new(self.contract(base, receiver, depth + 1)?),
+                    elem: Box::new(element),
                     len,
-                    family: None,
+                    family,
                     low: if descending {
                         left.checked_sub(i64::from(len) - 1).ok_or_else(fail)?
                     } else {
@@ -410,6 +1269,49 @@ impl<'a> Interpreter<'a> {
             reason: Reason::Unsupported,
         };
         let source = self.environment.source().unwrap();
+        // A family's bit pattern (`family_bits`) at its own family and
+        // width, a struct field or table element of one, is already bound.
+        if let (Some((family, index)), Value::Record { owner, fields }) =
+            (source.vector_family_index(ty), &value)
+        {
+            if let (
+                [Value::Array {
+                    element, values, ..
+                }],
+                true,
+            ) = (fields.as_ref(), *owner == family)
+            {
+                let (width, left, descending) =
+                    self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+                if values.len() != width as usize {
+                    return Err(fail());
+                }
+                // At the declared labels: a slice `W[2..1]` bound to a
+                // `Word<2>` is labelled `1..0`.
+                return Ok(Value::Record {
+                    owner: *owner,
+                    fields: Arc::from([Value::Array {
+                        element: element.clone(),
+                        values: values.clone(),
+                        left,
+                        descending,
+                    }]),
+                });
+            }
+        }
+        // A packed word's number, already wrapped at its width by
+        // `packed_word`: a table element or a struct field of one.
+        if let Some((Some(index), signed)) = source.packed_word_index(ty) {
+            let exact = value.exact().ok_or_else(fail)?;
+            let (width, _, _) = self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+            return if exact.wrap(width, signed) == exact {
+                Ok(value)
+            } else {
+                Err(fail())
+            };
+        }
+        let ranged = source.ranged_base(ty);
+        let ty = ranged.as_ref().unwrap_or(ty);
         let normalized = source.normalized_type(ty).ok_or_else(fail)?;
         if let (
             Type::Indexed {
@@ -472,24 +1374,22 @@ impl<'a> Interpreter<'a> {
                 .map(Value::Tuple);
         }
         if let Value::Record { owner, fields } = &value {
-            if source.type_id(ty, receiver) == Some(*owner) {
-                if source.derived_base(*owner).is_some() {
-                    return self.derived_value(*owner, fields.clone(), depth + 1, span);
-                }
-                let declaration = source
-                    .structure(*owner)
-                    .filter(|declaration| {
-                        declaration.base.is_none() && declaration.params.params.is_empty()
-                    })
-                    .ok_or_else(fail)?;
-                if fields.len() != declaration.fields.len() {
+            if source.type_id(ty, receiver) == Some(*owner) && source.derived_base(*owner).is_some()
+            {
+                return self.derived_value(*owner, fields.clone(), depth + 1, span);
+            }
+            if let Some((_, types)) = source
+                .structure_fields(ty, receiver)
+                .filter(|(declared, _)| declared == owner)
+            {
+                if fields.len() != types.len() {
                     return Err(fail());
                 }
                 return Ok(Value::Record {
                     owner: *owner,
                     fields: self.conform_values(
                         fields.clone(),
-                        declaration.fields.iter().map(|field| &field.ty),
+                        types.iter(),
                         Some(*owner),
                         depth + 1,
                         span,
@@ -537,6 +1437,31 @@ impl<'a> Interpreter<'a> {
         let parent = source.type_id(base, None).ok_or_else(fail)?;
         let value = self.derived_conversion(parent, value, depth + 1, span)?;
         self.derived_value(target, Arc::from([value]), depth + 1, span)
+    }
+
+    /// `Byte(200)`, `Row([1, 2])`: a literal has no type of its own, and takes
+    /// the one the newtype `target` wraps.
+    pub(super) fn wrapped_literal(
+        &mut self,
+        target: DefId,
+        argument: &Expr,
+        depth: u32,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let source = self.environment.source().ok_or_else(fail)?;
+        let structure = source.structure(target).ok_or_else(fail)?;
+        let base = (structure.base.as_ref())
+            .filter(|_| structure.fields.is_empty() && structure.params.params.is_empty())
+            .ok_or_else(fail)?;
+        let value = self.declared_expression(argument, base, Some(target), depth + 1)?;
+        Ok(Value::Record {
+            owner: target,
+            fields: Arc::from([value]),
+        })
     }
 
     fn derived_value(
@@ -713,9 +1638,20 @@ impl<'a> Interpreter<'a> {
                     Some(ty) => self.contract(ty, receiver, depth + 1)?,
                     None => Value::ty(values.first().ok_or_else(fail)?).ok_or_else(fail)?,
                 };
-                if values
-                    .iter()
-                    .any(|value| Value::ty(value).as_ref() != Some(&element))
+                // A packed word's value is its number and a family's its
+                // bit pattern, typed by the table.
+                let packed = base.is_some_and(|ty| {
+                    source.is_some_and(|source| {
+                        source
+                            .packed_word_index(ty)
+                            .is_some_and(|(index, _)| index.is_some())
+                            || source.vector_family_index(ty).is_some()
+                    })
+                });
+                if !packed
+                    && values
+                        .iter()
+                        .any(|value| Value::ty(value).as_ref() != Some(&element))
                 {
                     return Err(fail());
                 }
@@ -752,21 +1688,20 @@ impl<'a> Interpreter<'a> {
                 ty, args, spread, ..
             } => {
                 let source = source.ok_or_else(fail)?;
-                let owner = source
-                    .type_id(ty.as_ref().or(declared).ok_or_else(fail)?, receiver)
+                let written = ty.as_ref().or(declared).ok_or_else(fail)?;
+                let (owner, types) = source
+                    .structure_fields(written, receiver)
                     .ok_or_else(fail)?;
-                let structure = source
-                    .structure(owner)
-                    .filter(|s| s.base.is_none() && s.params.params.is_empty())
-                    .ok_or_else(fail)?;
+                let structure = source.structure(owner).ok_or_else(fail)?;
                 let previous = spread
                     .as_deref()
-                    .map(|value| self.expression(value, None, depth + 1))
+                    .map(|value| self.declared_expression(value, written, receiver, depth + 1))
                     .transpose()?;
                 if previous.as_ref().is_some_and(|value| !matches!(value, Value::Record { owner: actual, .. } if *actual == owner)) { return Err(fail()); }
                 let mut fields = Vec::with_capacity(structure.fields.len());
                 let mut used = vec![false; args.len()];
-                for (position, field) in structure.fields.iter().enumerate() {
+                for (position, (field, field_ty)) in structure.fields.iter().zip(&types).enumerate()
+                {
                     let mut selected =
                         args.iter()
                             .enumerate()
@@ -781,19 +1716,14 @@ impl<'a> Interpreter<'a> {
                         used[index] = true;
                         self.declared_expression(
                             arg.value.as_ref().ok_or_else(fail)?,
-                            &field.ty,
+                            field_ty,
                             Some(owner),
                             depth + 1,
                         )?
                     } else if let Some(Value::Record { fields, .. }) = &previous {
                         fields.get(position).cloned().ok_or_else(fail)?
                     } else {
-                        self.default_value(
-                            &field.ty,
-                            Some(owner),
-                            depth + 1,
-                            expr_span(expression),
-                        )?
+                        self.default_value(field_ty, Some(owner), depth + 1, expr_span(expression))?
                     };
                     fields.push(value);
                 }
@@ -804,6 +1734,133 @@ impl<'a> Interpreter<'a> {
                     owner,
                     fields: fields.into(),
                 })
+            }
+            _ => Err(fail()),
+        }
+    }
+
+    /// A suffixed literal is its `impl Suffix`'s value: `4kB` runs `kB`'s
+    /// `suffix(4)`, `1.5scale10` passes `1.5` to a `real` input. A fraction
+    /// of an `integer` unit (`1.5ns`) scales the unit's own value exactly,
+    /// `1.5 * suffix(1)`, and is not constant unless that is whole.
+    pub(super) fn suffix_literal(
+        &mut self,
+        text: &str,
+        symbol: &str,
+        depth: u32,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let environment = self.environment;
+        let source = environment.source().ok_or_else(fail)?;
+        let selected = source.suffix_function(symbol).ok_or_else(fail)?;
+        let input = selected
+            .function
+            .params
+            .iter()
+            .find(|parameter| !parameter.is_self)
+            .and_then(|parameter| parameter.ty.as_ref())
+            .and_then(|ty| source.type_id(ty, None))
+            .ok_or_else(fail)?;
+        let digits = text.replace('_', "");
+        if input == source.primitive_id("real").ok_or_else(fail)? {
+            let value = digits.parse::<f64>().map_err(|_| fail())?;
+            return self.invoke_selected(selected, vec![Value::Real(value)], depth + 1, span);
+        }
+        let Some((whole, fraction)) = digits.split_once('.') else {
+            let value = self.environment.literal_value(text).ok_or_else(fail)?;
+            return self.invoke_selected(selected, vec![value], depth + 1, span);
+        };
+        let unit = self.invoke_selected(selected, vec![Value::Integer(1)], depth + 1, span)?;
+        let Value::Record { owner, fields } = &unit else {
+            return Err(fail());
+        };
+        let [Value::Integer(per)] = fields.as_ref() else {
+            return Err(fail());
+        };
+        let scale = 10i128
+            .checked_pow(u32::try_from(fraction.len()).map_err(|_| fail())?)
+            .ok_or_else(fail)?;
+        let total = format!("{whole}{fraction}")
+            .parse::<i128>()
+            .ok()
+            .and_then(|mantissa| mantissa.checked_mul(*per))
+            .filter(|total| total % scale == 0)
+            .ok_or_else(fail)?;
+        self.derived_value(
+            *owner,
+            Arc::from([Value::Integer(total / scale)]),
+            depth + 1,
+            span,
+        )
+    }
+
+    /// Write `value` to `target`, a local or a part of one.
+    pub(super) fn write_part(
+        &mut self,
+        target: &Expr,
+        value: Value,
+        depth: u32,
+    ) -> Result<(), NotConstant> {
+        let fail = || NotConstant {
+            span: expr_span(target),
+            reason: Reason::Unsupported,
+        };
+        match target {
+            Expr::Path(path) => {
+                let key = self.environment.local_key(path).ok_or_else(fail)?;
+                let bindings = &mut self.locals.last_mut().unwrap().bindings;
+                let binding = bindings.iter_mut().rev().find(|local| local.key == key);
+                binding.ok_or_else(fail)?.value = Some(value);
+                Ok(())
+            }
+            Expr::Index { base, index, .. } => {
+                let index = self.expression(index, None, depth + 1)?;
+                let whole = self.expression(base, None, depth + 1)?;
+                let (
+                    Some(index),
+                    Value::Array {
+                        element,
+                        values,
+                        left,
+                        descending,
+                    },
+                ) = (index.integer(), whole)
+                else {
+                    return Err(fail());
+                };
+                let offset = array_offset(index, left, descending).ok_or_else(fail)?;
+                let mut values = values.to_vec();
+                *values.get_mut(offset).ok_or_else(fail)? = value;
+                let whole = Value::Array {
+                    element,
+                    values: values.into(),
+                    left,
+                    descending,
+                };
+                self.write_part(base, whole, depth + 1)
+            }
+            Expr::Field { base, field, .. } => {
+                let whole = self.expression(base, None, depth + 1)?;
+                let Value::Record { owner, fields } = whole else {
+                    return Err(fail());
+                };
+                let source = self.environment.source().ok_or_else(fail)?;
+                let structure = source.structure(owner).ok_or_else(fail)?;
+                let mut declared = structure.fields.iter();
+                let position = declared.position(|declared| declared.name.text == field.text);
+                let mut fields = fields.to_vec();
+                *position
+                    .and_then(|position| fields.get_mut(position))
+                    .ok_or_else(fail)? = value;
+                let whole = Value::Record {
+                    owner,
+                    fields: fields.into(),
+                };
+                self.write_part(base, whole, depth + 1)
             }
             _ => Err(fail()),
         }
@@ -839,5 +1896,158 @@ impl<'a> Interpreter<'a> {
                 _ => return None,
             }
         }
+    }
+}
+
+/// A string or bit-string literal's element characters, MSB first: a plain
+/// string per character, a radix one its digits' bits (`x"A"` is `1010`).
+fn literal_bits(expression: &Expr) -> Option<String> {
+    match expression {
+        Expr::StrLit { text, .. } => Some(text.clone()),
+        Expr::BitStrLit { base, digits, .. } if crate::syntax::is_radix_prefix(*base) => {
+            let bits = crate::syntax::bits_per_digit(*base) as usize;
+            crate::syntax::radix_digits(digits)
+                .map(|digit| {
+                    let digit = digit.to_digit(crate::syntax::radix_of(*base))?;
+                    Some(format!("{digit:0bits$b}"))
+                })
+                .collect()
+        }
+        Expr::BitStrLit { digits, .. } => Some(digits.clone()),
+        _ => None,
+    }
+}
+
+/// A bit pattern's characters at `width`: a literal as written, or a family
+/// constructor's argument resized (language §3.28): a number's low bits, a
+/// string zero-extended or truncated at the left.
+fn bits_text(expression: &Expr, width: u32) -> Option<String> {
+    let width = width as usize;
+    let Expr::Call { args, .. } = expression else {
+        return literal_bits(expression).filter(|text| text.chars().count() == width);
+    };
+    let [argument] = args.as_slice() else {
+        return None;
+    };
+    if let Some(text) = literal_bits(argument) {
+        let count = text.chars().count();
+        return Some(if count >= width {
+            text.chars().skip(count - width).collect()
+        } else {
+            "0".repeat(width - count) + &text
+        });
+    }
+    let number = match argument {
+        Expr::Int { text, .. } => Wide::parse_literal(text)?,
+        Expr::Unary { rhs, .. } => match rhs.as_ref() {
+            Expr::Int { text, .. } => Wide::parse_literal(text)?.neg(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let words = number.words(u32::try_from(width).ok()?);
+    Some(
+        (0..width)
+            .rev()
+            .map(|bit| {
+                if words[bit / 64] >> (bit % 64) & 1 == 1 {
+                    '1'
+                } else {
+                    '0'
+                }
+            })
+            .collect(),
+    )
+}
+
+/// What an indexed value's elements came from (`Interpreter::elements`).
+pub(super) enum Elements {
+    Array,
+    /// A vector family's bit pattern.
+    Pattern(DefId),
+    /// A packed word's exact number.
+    Number,
+}
+
+/// A packed word's format: its width and whether it is two's complement.
+#[derive(Clone, Copy)]
+pub(super) struct Word {
+    width: u32,
+    signed: bool,
+}
+
+/// The value of a word's low `width` bits: unsigned, or two's complement.
+fn wrap_word(value: &Wide, word: Word) -> Wide {
+    value.wrap(word.width, word.signed)
+}
+
+/// One operation at a packed format (wrapping; logical shifts, arithmetic
+/// for a signed word, that run out at the width) or, with no format, on
+/// exact integers. Signed `/` truncates and `%` takes the dividend's sign,
+/// as std::bits does.
+/// A binary bit string's number (`x"A5"`, `"1010"`), as an unsigned
+/// literal. `None` with a metavalue or a don't-care, which no exact integer
+/// holds, and for anything that is not a bit string.
+pub(super) fn bit_string_number(expression: &Expr) -> Option<Wide> {
+    let (prefix, digits) = match expression {
+        Expr::BitStrLit { base, digits, .. } => (base.to_string(), digits.as_str()),
+        // A plain string is per character, and `_` is a character there.
+        Expr::StrLit { text, .. } if !text.contains('_') => (String::new(), text.as_str()),
+        _ => return None,
+    };
+    if digits.is_empty() || digits.contains(['?', '-']) {
+        return None;
+    }
+    let (_, mut words) = crate::syntax::bit_pattern_mask(&format!("{prefix}\"{digits}\""))?;
+    // Unsigned: a clear top word above the digits.
+    words.push(0);
+    Some(Wide::from_words(&words))
+}
+
+pub(super) fn word_operation(
+    op: &BinOp,
+    left: &Wide,
+    right: &Wide,
+    word: Option<Word>,
+) -> Result<Wide, Reason> {
+    let value = match op {
+        BinOp::Add => left.add(right),
+        BinOp::Sub => left.sub(right),
+        BinOp::Mul => left.mul(right),
+        // A packed word's quotient and remainder by zero are 0, as at run
+        // time (language.md 3.25); an exact integer's are an error.
+        BinOp::Div | BinOp::Rem => match left.div_rem(right) {
+            Some((quotient, remainder)) => {
+                if matches!(op, BinOp::Div) {
+                    quotient
+                } else {
+                    remainder
+                }
+            }
+            None if word.is_some() => Wide::zero(),
+            None => return Err(Reason::DivisionByZero),
+        },
+        BinOp::Shl | BinOp::Shr => {
+            let shift = right
+                .to_i128()
+                .and_then(|shift| u32::try_from(shift).ok())
+                .ok_or(Reason::InvalidShift)?;
+            match (op, word) {
+                // Shifted out entirely: zero, or a signed word's sign.
+                (BinOp::Shl, Some(word)) if shift >= word.width => Wide::zero(),
+                (BinOp::Shr, Some(word)) => left.shr(shift.min(word.width)),
+                (BinOp::Shl, _) if shift > MAX_BITS => return Err(Reason::Overflow),
+                (BinOp::Shl, _) => left.shl(shift),
+                _ => left.shr(shift),
+            }
+        }
+        BinOp::And => left.and(right),
+        BinOp::Or => left.or(right),
+        _ => return Err(Reason::Unsupported),
+    };
+    match word {
+        Some(word) => Ok(wrap_word(&value, word)),
+        None if value.bits() > MAX_BITS => Err(Reason::Overflow),
+        None => Ok(value),
     }
 }

@@ -91,3 +91,102 @@ fn a_write_chain_lowers_in_linear_size() {
         .unwrap();
     assert!(per_write < 200, "{per_write} IR values per write");
 }
+
+/// Every `Logic` written at every run-time position of an `unsigned<8>`,
+/// combinationally (`y = a; y[i] = v`) and clocked (`r[i] = v`), and of a
+/// `[Logic; 5]`: the element holds what was written and the others keep
+/// theirs, in each of the four planes of their codes.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_run_time_element_write_keeps_every_other_element() {
+    const VALUES: &str = "01XZUWLH-";
+    let pick: String = VALUES
+        .chars()
+        .enumerate()
+        .map(|(c, value)| format!("if c == {c} {{ v = '{value}'; }}\n"))
+        .collect();
+    let elements = |name: &str, count: usize| {
+        (0..count)
+            .rev()
+            .map(|m| format!("{name}[{m}]"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let holes = "{}".repeat(8);
+    let source = format!(
+        r#"module writes;
+use std::logic::{{Bit, Logic, ClockLike}};
+use std::bits::unsigned;
+entity E {{
+    clk: Bit in, i: integer<0..7> in, j: integer<0..4> in, v: Logic in,
+    a: unsigned<8> in, la: [Logic; 5] in,
+    y: unsigned<8> out, r: unsigned<8> out, ly: [Logic; 5] out
+}}
+impl E {{
+    process {{ y = a; y[i] = v; }}
+    process {{ if clk.rising() {{ r[i] = v; }} }}
+    process {{ ly = la; ly[j] = v; }}
+}}
+#[test] entity T {{}}
+impl T {{
+    let clk: Bit; let i: integer<0..7>; let j: integer<0..4>; let v: Logic;
+    let a: unsigned<8>; let la: [Logic; 5];
+    let y: unsigned<8>; let r: unsigned<8>; let ly: [Logic; 5];
+    let dut: E = {{ .clk = clk, .i = i, .j = j, .v = v, .a = a, .la = la, .y = y, .r = r, .ly = ly }};
+    run: process {{
+        a = "1X0ZUW-H"; la = ['1', 'X', 'Z', 'L', 'U'];
+        for k in 0..7 {{
+            i = k; j = k % 5;
+            for c in 0..8 {{
+{pick}                clk = '0'; await 1ns; clk = '1'; await 1ns;
+                print!("|{holes} {holes} {{}}{{}}{{}}{{}}{{}}", {y}, {r}, {ly});
+            }}
+        }}
+    }}
+}}
+"#,
+        y = elements("y", 8),
+        r = elements("r", 8),
+        ly = elements("ly", 5),
+    );
+    let dir = std::env::temp_dir().join(format!("siox_run_time_writes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = dir.join("writes");
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("writes.siox"), source),
+            Emit::TestExecutable,
+        )
+        .with_output(&binary),
+    );
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let output = std::process::Command::new(&binary).output().unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    let quoted =
+        |elements: &[char]| -> String { elements.iter().rev().map(|e| format!("'{e}'")).collect() };
+    // Element `m` of each, lowest first.
+    let a: Vec<char> = "1X0ZUW-H".chars().rev().collect();
+    let la: Vec<char> = "1XZLU".chars().collect();
+    let mut r = vec!['0'; 8];
+    let mut expected = Vec::new();
+    for k in 0..8 {
+        for v in VALUES.chars() {
+            let mut y = a.clone();
+            y[k] = v;
+            r[k] = v;
+            let mut ly = la.clone();
+            ly[k % 5] = v;
+            expected.push(format!("|{} {} {}", quoted(&y), quoted(&r), quoted(&ly)));
+        }
+    }
+    let lines: Vec<&str> = report
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .collect();
+    assert_eq!(lines, expected, "{report}");
+}

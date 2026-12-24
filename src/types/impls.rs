@@ -133,7 +133,7 @@ impl<'a> Checker<'a> {
         let saved_params = self.push_generic_scope(&im.params);
         let concrete_self = self.ast_ty(self_ty(im));
         let saved_self = self.current_self_ty.replace(Some(concrete_self));
-        let saved_impl_owner = self.current_impl_owner.replace(self.type_key(&im.target));
+        let saved_impl_owner = self.current_impl_owner.replace(self.type_owner(&im.target));
         let saved_impl_target = self
             .current_impl_target
             .replace(Some(self.ast_ty(&im.target)));

@@ -37,6 +37,10 @@ class AggregateConstantWaveforms(unittest.TestCase):
             self.assertEqual(read_vcd(path), (changes, timestamps))
             return timestamps
 
+    def test_names_that_share_an_identifier_share_its_changes(self):
+        text = self.wave().replace("wire 3 v1 result", "wire 3 v0 result").replace("b101 v1\n", "")
+        self.assertEqual(self.verify(text.replace("b011 v1\n", "")), [0, 1_000_000, 2_000_000])
+
     def test_source_required_timeline_and_reader_compatibility(self):
         self.assertEqual(self.verify(self.wave()), [0, 1_000_000, 2_000_000])
 
@@ -86,7 +90,7 @@ class EntityAliasWaveforms(unittest.TestCase):
         check_profile("entity_aliases_test", self.wave("AliasTest", (7, 7, 7)))
 
     def test_ordered_connections(self):
-        check_profile("entity_alias_connections_test", self.wave("AliasOrder", (13, 13, 17)))
+        check_profile("entity_alias_connections_test", self.wave("AliasOrder", (17, 17, 17)))
 
     def test_wrong_element_value_is_rejected(self):
         with self.assertRaises(AssertionError):

@@ -19,8 +19,21 @@ pub fn print_module(module: &Module) -> String {
         pending: Vec::new(),
     };
     MACRO_ARGS.with(|args| args.borrow_mut().clone_from(&module.macro_args));
+    FAMILIES.with(|families| {
+        *families.borrow_mut() = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Struct(s) if s.vector && s.params.params.is_empty() => {
+                    Some(s.name.text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
     p.module(module);
     MACRO_ARGS.with(|args| args.borrow_mut().clear());
+    FAMILIES.with(|families| families.borrow_mut().clear());
     p.out
 }
 
@@ -77,6 +90,10 @@ thread_local! {
     /// arguments are not expressions. Expression printing is a free function
     /// tree, so this is how it reaches them.
     static MACRO_ARGS: std::cell::RefCell<MacroArgTable> =
+        std::cell::RefCell::default();
+    /// The printed module's own `#[vector]` families, whose bounds print in
+    /// angle brackets as the parser reads them (`Word<8>(x)`).
+    static FAMILIES: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::default();
 }
 
@@ -314,9 +331,17 @@ impl Printer {
             let traits: Vec<&str> = s.derives.iter().map(|t| t.text.as_str()).collect();
             self.line(&format!("#[derive({})]", traits.join(", ")));
         }
+        if s.vector {
+            self.line("#[vector]");
+        }
         let kw = pub_kw(s.is_pub);
-        // Newtype: `struct B(A);` — it never carries a body.
-        if let Some(t) = &s.base {
+        // Newtype: `struct B(A);` — it never carries a body; nor does a
+        // struct over an array, holding it as `.0`.
+        let tuple = match s.fields.as_slice() {
+            [field] if field.name.text == "0" => Some(&field.ty),
+            _ => None,
+        };
+        if let Some(t) = s.base.as_ref().or(tuple) {
             self.line(&format!(
                 "{kw}struct {}{}({});",
                 s.name.text,
@@ -942,10 +967,24 @@ fn pub_kw(is_pub: bool) -> &'static str {
 /// printing it raw closed the literal early and produced source that no
 /// longer parsed. This is the exact inverse of the parser's `unescape`.
 fn escape_str(text: &str) -> String {
+    escape(text, '"')
+}
+
+/// A character literal, quoted: `'\n'`, `'\''`. Printed as it is, a newline
+/// or a quote did not parse back (#978).
+fn char_literal(ch: char) -> String {
+    format!("'{}'", escape(ch.encode_utf8(&mut [0; 4]), '\''))
+}
+
+/// `text` as it is written between a pair of `quote`s.
+fn escape(text: &str, quote: char) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '"' => out.push_str("\\\""),
+            _ if c == quote => {
+                out.push('\\');
+                out.push(quote);
+            }
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
@@ -1133,7 +1172,7 @@ fn pattern(p: &Pattern) -> String {
                 hi.as_deref().map(expr_string).unwrap_or_default()
             ),
         },
-        Pattern::CharLit { ch, .. } => format!("'{ch}'"),
+        Pattern::CharLit { ch, .. } => char_literal(*ch),
         Pattern::Tuple { elems, .. } => {
             format!(
                 "({})",
@@ -1300,7 +1339,7 @@ fn expr_inner(e: &Expr) -> (String, u8) {
         Expr::Int { text, .. } => (text.clone(), u8::MAX),
         Expr::SuffixLit { text, suffix, .. } => (format!("{text}{}", suffix.text), u8::MAX),
         Expr::BitStrLit { base, digits, .. } => (format!("{base}\"{digits}\""), u8::MAX),
-        Expr::CharLit { ch, .. } => (format!("'{ch}'"), u8::MAX),
+        Expr::CharLit { ch, .. } => (char_literal(*ch), u8::MAX),
         Expr::StrLit { text, .. } => (format!("\"{}\"", escape_str(text)), u8::MAX),
         Expr::Path(p) => (path(p), u8::MAX),
         Expr::Field { base, field, .. } => (
@@ -1353,7 +1392,13 @@ fn expr_inner(e: &Expr) -> (String, u8) {
                     let val = match a.body.stmts.as_slice() {
                         [Stmt::Expr(e)] => expr(e),
                         [Stmt::Return { value: Some(e), .. }] => expr(e),
-                        _ => "{ .. }".to_string(),
+                        // Not a value, which the checker says; printed all
+                        // the same, on the arm's line (#977).
+                        stmts => {
+                            let text = print_stmts(stmts);
+                            let text: Vec<&str> = text.lines().map(str::trim).collect();
+                            format!("{{ {} }}", text.join(" "))
+                        }
                     };
                     format!("{} => {}", pattern(&a.pattern), val)
                 })
@@ -1480,11 +1525,15 @@ fn expr_inner(e: &Expr) -> (String, u8) {
     }
 }
 
-/// `unsigned` or `signed`, whose bounds are written in angle brackets.
+/// A vector family whose bounds are written in angle brackets: std's
+/// `unsigned`/`signed`, or the module's own `#[vector]` struct, the set the
+/// parser knows before resolution.
 fn is_vector_family_path(p: &Path) -> bool {
-    p.segments
-        .last()
-        .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
+    p.segments.last().is_some_and(|last| {
+        last.text == "unsigned"
+            || last.text == "signed"
+            || p.segments.len() == 1 && FAMILIES.with(|f| f.borrow().contains(&last.text))
+    })
 }
 
 #[cfg(test)]
@@ -1610,7 +1659,7 @@ mod tests {
              enum State { Idle = 0, Run = 1 }\n\
              struct Header { valid: Bit }\n\
              struct Packet { header: Header, data: unsigned<8> }\n\
-             struct Word([Bit]);\n",
+             #[vector] struct Word([Bit]);\n",
         );
     }
 

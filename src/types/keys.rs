@@ -24,7 +24,7 @@ impl<'a> Checker<'a> {
             Ty::Array {
                 family: Some(family),
                 ..
-            } => self.is_array_family(family),
+            } => self.is_array_family(*family),
             _ => false,
         }
     }
@@ -48,7 +48,7 @@ impl<'a> Checker<'a> {
         Some(MemberVisibility {
             is_pub: field.is_pub,
             type_private: true,
-            owner: self.definition_key(owner)?,
+            owner: Some((owner, None)),
             module: self.module_of(field.span),
             span: field.name.span,
         })
@@ -97,18 +97,62 @@ impl<'a> Checker<'a> {
     }
 
     /// Prefer an explicitly registered alias method, otherwise its checked owner.
-    pub(super) fn associated_owner_key(&self, path: &Path) -> Option<String> {
+    pub(super) fn associated_owner_key(&self, path: &Path) -> Option<MethodOwner> {
         let owner = path.segments.get(path.segments.len().checked_sub(2)?)?;
-        let source = self.ident_key(owner).unwrap_or_else(|| owner.text.clone());
-        if self
-            .methods
-            .contains_key(&(source.clone(), path.segments.last()?.text.clone()))
-        {
-            return Some(source);
+        let member = &path.segments.last()?.text;
+        let source = self.resolved.resolved(owner.span).map(|id| (id, None));
+        if source.is_some_and(|source| self.has_method(source, member)) {
+            return source;
         }
         self.associated_owner_ty(path)
-            .and_then(|ty| self.ty_head(&ty))
-            .or(Some(source))
+            .and_then(|ty| self.checked_nominal_owner(&ty))
+            .map(|id| (id, None))
+            .or(source)
+    }
+
+    /// The collected contract of `owner`'s member `name`.
+    pub(super) fn method(&self, owner: MethodOwner, name: &str) -> Option<MethodContract<'a>> {
+        self.methods.get(&(Some(owner), name.to_owned())).copied()
+    }
+
+    pub(super) fn has_method(&self, owner: MethodOwner, name: &str) -> bool {
+        self.method(owner, name).is_some()
+    }
+
+    /// Whether any method is collected for `owner`.
+    pub(super) fn owns_methods(&self, owner: MethodOwner) -> bool {
+        self.methods.keys().any(|(key, _)| *key == Some(owner))
+    }
+
+    /// A blanket impl's member, which every type has unless it declares its own.
+    pub(super) fn blanket_method(&self, name: &str) -> Option<MethodContract<'a>> {
+        self.methods.get(&(None, name.to_owned())).copied()
+    }
+
+    /// The module-qualified display name of a method owner (`a::Foo`,
+    /// `a::View@b::Bus`, `*` for a blanket impl), for diagnostics only.
+    pub(super) fn method_owner_name(&self, owner: Option<MethodOwner>) -> String {
+        let Some((owner, backing)) = owner else {
+            return "*".to_string();
+        };
+        let name = self.definition_key(owner).unwrap_or_default();
+        match backing.and_then(|backing| self.definition_key(backing)) {
+            Some(backing) => format!("{name}@{backing}"),
+            None => name,
+        }
+    }
+
+    /// The resolved method owner a written impl target names.
+    pub(super) fn type_owner(&self, ty: &Type) -> Option<MethodOwner> {
+        match ty {
+            Type::Path(path) => self.resolved.resolved(path.span).map(|id| (id, None)),
+            Type::Generic { base, .. } | Type::Indexed { base, .. } => self.type_owner(base),
+            Type::View { view, target, .. } => Some((
+                self.resolved.resolved(view.span)?,
+                Some(self.type_owner(target)?.0),
+            )),
+            Type::Tuple { .. } => None,
+        }
     }
 
     /// Interpret a qualifier using its resolver span, including aliases and `Self`.
@@ -132,6 +176,23 @@ impl<'a> Checker<'a> {
             )),
             Type::Tuple { .. } => None,
         }
+    }
+
+    /// The declaration a (possibly applied or indexed) type expression's
+    /// head resolves to.
+    pub(super) fn type_head_id(&self, ty: &Type) -> Option<DefId> {
+        match ty {
+            Type::Path(path) => self.resolved.resolved(path.span),
+            Type::Generic { base, .. } | Type::Indexed { base, .. } => self.type_head_id(base),
+            Type::View { .. } | Type::Tuple { .. } => None,
+        }
+    }
+
+    /// Whether a path resolves to a nominal array family.
+    pub(super) fn is_array_family_path(&self, path: &Path) -> bool {
+        self.resolved
+            .resolved(path.span)
+            .is_some_and(|owner| self.is_array_family(owner))
     }
 
     /// The key for a trait path.
@@ -267,15 +328,14 @@ impl<'a> Checker<'a> {
     }
 
     /// Compiler-created packed words use the library's designated owner.
-    pub(super) fn default_packed_word(&self) -> (Option<&str>, Ty) {
+    pub(super) fn default_packed_word(&self) -> (Option<DefId>, Ty) {
         let family = self
             .resolved
             .lang("packed_word")
-            .and_then(|owner| self.definition_key_str(owner))
-            .filter(|key| self.is_array_family(key));
+            .filter(|owner| self.is_array_family(*owner));
         (
             family,
-            family.map_or(Ty::Error, |key| self.array_element_ty(key)),
+            family.map_or(Ty::Error, |owner| self.array_element_ty(owner)),
         )
     }
 
@@ -322,13 +382,13 @@ impl<'a> Checker<'a> {
         matches!(t, Ty::Named(id, _) if self.resolved.lang("String") == Some(*id))
     }
 
-    /// The key of std's `Vec` (the `vec` lang item), when it is loaded.
-    pub(super) fn vec_key(&self) -> Option<String> {
-        self.definition_key(self.resolved.lang("vec")?)
+    /// The method owner of std's `Vec` (the `vec` lang item), when it is loaded.
+    pub(super) fn vec_owner(&self) -> Option<MethodOwner> {
+        self.resolved.lang("vec").map(|id| (id, None))
     }
 
     /// Methods on a view retain the uniquely selected original backing owner.
-    pub(super) fn method_head(&self, t: &Ty) -> Option<String> {
+    pub(super) fn method_head(&self, t: &Ty) -> Option<MethodOwner> {
         // A runtime store of elements (`Vec<T>`, `[T]`) takes `Vec`'s methods,
         // `Vec<Char>` too: a `String` is its own type while checking (#773).
         if matches!(
@@ -339,24 +399,25 @@ impl<'a> Checker<'a> {
                 ..
             }
         ) {
-            if let Some(key) = self.vec_key() {
-                return Some(key);
+            if let Some(owner) = self.vec_owner() {
+                return Some(owner);
             }
         }
-        let head = self.ty_head(t)?;
-        if let Some(target) = self.view_backing_type(t) {
-            if let Some(backing) = self.type_key(target) {
-                let view = format!("{head}@{backing}");
-                if self.methods.keys().any(|(owner, _)| owner == &view) {
-                    return Some(view);
-                }
+        let head = self.checked_nominal_owner(t)?;
+        if let Some((backing, _)) = self
+            .view_backing_type(t)
+            .and_then(|target| self.type_owner(target))
+        {
+            let view = (head, Some(backing));
+            if self.owns_methods(view) {
+                return Some(view);
             }
         }
-        Some(head)
+        Some((head, None))
     }
 
     /// The lexical view on `self` affects method dispatch, not field storage.
-    fn self_view_method_head(&self, base: &Expr) -> Option<String> {
+    fn self_view_method_head(&self, base: &Expr) -> Option<MethodOwner> {
         if !is_self_value(base) {
             return None;
         }
@@ -365,11 +426,11 @@ impl<'a> Checker<'a> {
             return None;
         };
         (self.resolved.kind_of(*view) == Some(DefKind::View))
-            .then(|| self.current_impl_owner.borrow().clone())
+            .then(|| *self.current_impl_owner.borrow())
             .flatten()
     }
 
-    pub(super) fn receiver_method_head(&self, base: &Expr, ty: &Ty) -> Option<String> {
+    pub(super) fn receiver_method_head(&self, base: &Expr, ty: &Ty) -> Option<MethodOwner> {
         self.self_view_method_head(base)
             .or_else(|| self.method_head(ty))
     }
@@ -380,9 +441,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Inherent backing methods remain available when the view has no match.
-    pub(super) fn receiver_method_backing(&self, base: &Expr, ty: &Ty) -> Option<(Ty, String)> {
+    pub(super) fn receiver_method_backing(
+        &self,
+        base: &Expr,
+        ty: &Ty,
+    ) -> Option<(Ty, MethodOwner)> {
         if let Some(target) = self.view_backing_type(ty) {
-            return Some((self.ast_ty(target), self.type_key(target)?));
+            return Some((self.ast_ty(target), self.type_owner(target)?));
         }
         if self.self_view_method_head(base).is_some() {
             return Some((ty.clone(), self.method_head(ty)?));
@@ -399,8 +464,9 @@ impl<'a> Checker<'a> {
             Ty::Natural => "natural".to_string(),
             Ty::Char => "Char".to_string(),
             Ty::Array {
-                family: Some(name), ..
-            } => name.clone(),
+                family: Some(family),
+                ..
+            } => self.definition_key(*family)?,
             _ => return None,
         })
     }
@@ -433,7 +499,7 @@ impl<'a> Checker<'a> {
             Ty::Array {
                 family: Some(family),
                 ..
-            } => self.array_families.get(family).copied(),
+            } => Some(*family),
             _ => None,
         }
     }
@@ -462,7 +528,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The element type of an array family.
-    pub(super) fn array_element_ty(&self, family: &str) -> Ty {
+    pub(super) fn array_element_ty(&self, family: DefId) -> Ty {
         let Some(id) = self.array_element_id(family) else {
             return Ty::Error;
         };
@@ -479,10 +545,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn array_element_id(&self, family: &str) -> Option<DefId> {
-        self.array_elements
-            .get(self.array_families.get(family)?)
-            .copied()
+    fn array_element_id(&self, family: DefId) -> Option<DefId> {
+        self.array_elements.get(&family).copied()
     }
 
     /// The declared name of an operand's type when it is a user struct/enum
@@ -496,8 +560,9 @@ impl<'a> Checker<'a> {
                     .then(|| self.definition_key(id))?
             }
             Ty::Array {
-                family: Some(name), ..
-            } => Some(name),
+                family: Some(family),
+                ..
+            } => self.definition_key(family),
             _ => None,
         }
     }
@@ -505,8 +570,14 @@ impl<'a> Checker<'a> {
     /// Whether a nominal array family is represented by one packed word
     /// sequence rather than flattened aggregate fields. These newtypes retain
     /// the backend's intrinsic arithmetic fallback.
-    pub(super) fn is_packed_array_newtype(&self, name: &str) -> bool {
-        self.is_array_family(name)
+    pub(super) fn is_packed_array_newtype(&self, ty: &Ty) -> bool {
+        self.checked_nominal_owner(ty)
+            .is_some_and(|owner| self.is_array_family(owner))
+    }
+
+    /// A family's declared name, as diagnostics spell it (`unsigned`).
+    pub(super) fn family_name(&self, family: DefId) -> &str {
+        self.resolved.def(family).map_or("", |d| d.name.as_str())
     }
 
     /// A constant initializer must lie inside a value-range-constrained

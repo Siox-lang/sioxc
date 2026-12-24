@@ -189,6 +189,39 @@ impl T {
     }
 }
 
+/// An element of a function's result, read through the slice that cuts the
+/// result to its declared width, at widths on both sides of one word.
+#[cfg(feature = "llvm")]
+#[test]
+fn elements_of_function_results_keep_metavalues() {
+    let report = run(
+        "result_elements",
+        r#"module g;
+use std::bits::unsigned;
+use std::logic::Logic;
+fn narrow(u: unsigned<5>) -> unsigned<5> { return not u; }
+fn wide(u: unsigned<70>) -> unsigned<70> { return not u; }
+entity E { n: unsigned<5> in, w: unsigned<70> in, a: Logic out, b: Logic out, c: Logic out, d: Logic out, e: Logic out }
+impl E { a = narrow(n)[4]; b = narrow(n)[3..1][1]; c = wide(w)[68]; d = wide(w)[69..60][3]; e = wide(w)[0]; }
+#[test] entity T {}
+impl T {
+    let n: unsigned<5> = 0; let w: unsigned<70> = 0;
+    let dut: E = { .n = n, .w = w };
+    check: process {
+        n[4] = 'X'; n[2] = 'U'; w[68] = 'Z'; w[63] = 'U'; w[0] = 'H';
+        await 1ns;
+        print!("|TB {} {} {} {} {}\n", narrow(n)[4], narrow(n)[3..1][1], wide(w)[68], wide(w)[69..60][3], wide(w)[0]);
+        print!("|HW {} {} {} {} {}\n", dut.a, dut.b, dut.c, dut.d, dut.e);
+    }
+}
+"#,
+    );
+    for engine in ["TB", "HW"] {
+        let expected = format!("|{engine} 'X' 'U' 'X' 'U' '0'\n");
+        assert!(report.contains(&expected), "{engine}: {report}");
+    }
+}
+
 #[cfg(feature = "llvm")]
 #[test]
 fn logic_vector_conversions_change_width() {
@@ -335,6 +368,116 @@ impl T {
         let expected = format!("|{engine} 244 114 5479 8 -4\n");
         assert!(report.contains(&expected), "{engine}: {report}");
     }
+}
+
+/// A call whose arguments are all constants ran on plain integers: `x or 1`
+/// of 4 was the boolean 1, `not x` was 0, and `x - 5` of an `unsigned<8>` 4
+/// was -1. A constant argument also kept only the bits it needs, so a user's
+/// operator complemented three bits of `0 - 3`.
+#[cfg(feature = "llvm")]
+#[test]
+fn functions_of_constants_are_the_functions_of_variables() {
+    let calls = [
+        ("either(4)", "5"),
+        ("both(12)", "4"),
+        ("flip(4)", "251"),
+        ("flip(either(4))", "250"),
+        ("wrap(4)", "127"),
+        ("large(1)", "1"),
+        ("mixed(0 - 3)", "-4"),
+        ("wide(0 - 3)", "2"),
+        ("kernel(8)", "7"),
+        ("flags(false, true)", "true"),
+    ];
+    let types = [
+        "unsigned<8>",
+        "unsigned<8>",
+        "unsigned<8>",
+        "unsigned<8>",
+        "unsigned<8>",
+        "unsigned<8>",
+        "signed<8>",
+        "signed<70>",
+        "integer",
+        "Bool",
+    ];
+    let mut ports = Vec::new();
+    let (mut drivers, mut prints) = (String::new(), String::new());
+    for (index, ((call, _), ty)) in calls.iter().zip(types).enumerate() {
+        ports.push(format!("y{index}: {ty} out"));
+        drivers.push_str(&format!("y{index} = {call};\n"));
+        prints.push_str(&format!(
+            "print!(\"|t{index} {{}}|h{index} {{}}|\", {call}, e.y{index});\n"
+        ));
+    }
+    let report = run(
+        "constant_calls",
+        &format!(
+            r#"module g;
+use std::bits::{{unsigned, signed}};
+use std::numeric::clog2;
+impl BinaryOperator<"mine", signed, signed> for signed {{
+    attr precedence = 35;
+    fn apply(rhs: signed) -> signed {{ return (self or rhs) and (not (self and rhs)); }}
+}}
+fn either(x: unsigned<8>) -> unsigned<8> {{ return x or 1; }}
+fn both(x: unsigned<8>) -> unsigned<8> {{ return x and 6; }}
+fn flip(x: unsigned<8>) -> unsigned<8> {{ return not x; }}
+fn wrap(x: unsigned<8>) -> unsigned<8> {{ return (x - 5) / 2; }}
+fn large(x: unsigned<8>) -> unsigned<8> {{ if (not x) > 200 {{ return 1; }} return 2; }}
+fn mixed(x: signed<8>) -> signed<8> {{ return x mine 1; }}
+fn wide(x: signed<70>) -> signed<70> {{ return not x; }}
+fn kernel(x: integer) -> integer {{ return x / 2 + clog2(x); }}
+fn flags(a: Bool, b: Bool) -> Bool {{ return (not a) and (a or b); }}
+entity E {{ {} }}
+impl E {{ {drivers} }}
+#[test] entity T {{}}
+impl T {{
+    let e: E = {{}};
+    check: process {{ await 1ns; {prints} }}
+}}
+"#,
+            ports.join(", ")
+        ),
+    );
+    for (index, (call, expected)) in calls.iter().enumerate() {
+        for (engine, tag) in [("testbench", 't'), ("hardware", 'h')] {
+            assert!(
+                report.contains(&format!("|{tag}{index} {expected}|")),
+                "{call} in {engine} is not {expected}: {report}"
+            );
+        }
+    }
+}
+
+/// A custom operator in another operator's body found no impl in hardware
+/// unless it was one of std's `xor`, `nand`, `nor` and `xnor`.
+#[cfg(feature = "llvm")]
+#[test]
+fn custom_operators_compose_in_operator_bodies() {
+    let report = run(
+        "nested_operators",
+        r#"module g;
+use std::bits::unsigned;
+impl BinaryOperator<"andn", unsigned, unsigned> for unsigned {
+    attr precedence = 35;
+    fn apply(rhs: unsigned) -> unsigned { return self and (not rhs); }
+}
+impl BinaryOperator<"differ", unsigned, unsigned> for unsigned {
+    attr precedence = 35;
+    fn apply(rhs: unsigned) -> unsigned { return (self andn rhs) or (rhs andn self); }
+}
+entity E { a: unsigned<8> in, b: unsigned<8> in, y: unsigned<8> out }
+impl E { y = a differ b; }
+#[test] entity T {}
+impl T {
+    let a: unsigned<8> = 12; let b: unsigned<8> = 10;
+    let e: E = { .a = a, .b = b };
+    check: process { await 1ns; print!("|TB {}|HW {}|", a differ b, e.y); }
+}
+"#,
+    );
+    assert!(report.contains("|TB 6|HW 6|"), "{report}");
 }
 
 #[cfg(feature = "llvm")]

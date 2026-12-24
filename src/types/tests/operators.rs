@@ -171,7 +171,7 @@ fn string_literal_gets_a_targeted_hint() {
     let h = strlit_help(
         &Ty::Array {
             elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-            family: Some("unsigned".to_string()),
+            family: Some(crate::resolve::DefId(1)),
             len: 4,
             low: 0,
         },
@@ -228,7 +228,7 @@ fn nominal_array_newtype_forwards_matching_blanket_array_operator() {
              impl<T: And<T, T>> And<T, T> for [T] {\n\
                fn and(rhs: [T]) -> [T] { return self and rhs; }\n\
              }\n\
-             struct Flags([Bit]);\n\
+             #[vector] struct Flags([Bit]);\n\
              entity E { a: Flags<4> in, b: Flags<4> in, y: Flags<4> out }\n\
              impl E { y = a and b; }\n",
     );
@@ -244,7 +244,7 @@ fn nominal_array_newtype_does_not_forward_unsatisfied_array_operator() {
              impl<T: And<T, T>> And<T, T> for [T] {\n\
                fn and(rhs: [T]) -> [T] { return self and rhs; }\n\
              }\n\
-             struct Cells([Cell]);\n\
+             #[vector] struct Cells([Cell]);\n\
              entity E { a: Cells<4> in, b: Cells<4> in, y: Cells<4> out }\n\
              impl E { y = a and b; }\n",
     );

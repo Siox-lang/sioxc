@@ -173,6 +173,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `p` names a kernel scalar (`integer`, `natural`, `real`,
+    /// `Char`) by its declaration, through aliases: a user namesake does not.
+    pub(super) fn names_kernel_scalar(&self, p: &Path) -> bool {
+        matches!(
+            self.resolved
+                .resolved(p.span)
+                .and_then(|id| self.resolved.kind_of(id)),
+            Some(DefKind::Builtin | DefKind::TypeAlias)
+        ) && matches!(
+            self.path_ty(p),
+            Ty::Integer | Ty::Natural | Ty::Real | Ty::Char
+        )
+    }
+
     /// Convert a resolved type path into a checked type. An ordinary import
     /// can use a kernel spelling without becoming that kernel declaration.
     pub(super) fn path_ty(&self, p: &Path) -> Ty {
@@ -201,8 +215,8 @@ impl<'a> Checker<'a> {
     }
 
     /// `S::Item` with `S` a generic parameter: the type its binding's trait
-    /// impl names, kept by `syntax::assoc` as the hidden alias `IntSrc$Item`
-    /// (#901). Unbound, as in a generic body checked on its own, it is
+    /// impl names, kept by `syntax::assoc` as the hidden alias
+    /// `app.IntSrc$app.Source$Item` (#901, #947). Unbound, as in a generic body checked on its own, it is
     /// opaque.
     fn parameter_projection(&self, p: &Path) -> Option<Ty> {
         let [first, name] = p.segments.as_slice() else {
@@ -215,11 +229,13 @@ impl<'a> Checker<'a> {
         let Ty::Named(definition, _) = self.named_ty(first.span) else {
             return Some(Ty::Error);
         };
-        let key = format!(
-            "{}${}",
-            self.resolved.qualified_name_str(definition)?,
-            name.text
-        );
+        // Declared beside the impl under the type's and the trait's names;
+        // `syntax::assoc` wrote the bound's trait into the name read here.
+        let owner = self
+            .resolved
+            .qualified_name_str(definition)?
+            .replace("::", ".");
+        let key = format!("{owner}${}", name.text);
         let alias = self
             .resolved
             .defs()
@@ -227,9 +243,7 @@ impl<'a> Checker<'a> {
             .enumerate()
             .find_map(|(index, def)| {
                 let id = DefId(u32::try_from(index).ok()?);
-                (def.kind == DefKind::TypeAlias
-                    && self.resolved.qualified_name_str(id) == Some(key.as_str()))
-                .then_some(id)
+                (def.kind == DefKind::TypeAlias && def.name == key).then_some(id)
             });
         Some(
             alias
@@ -258,10 +272,10 @@ impl<'a> Checker<'a> {
         {
             return self.ast_ty(&Type::Path(path.clone()));
         }
-        let Some(key) = self.path_key(path) else {
+        let Some(owner) = self.resolved.resolved(path.span) else {
             return self.named_ty(path.span);
         };
-        match self.is_array_family(&key) {
+        match self.is_array_family(owner) {
             // A nominal array family (`struct F([Logic])`): the first index
             // supplies its unconstrained base length.
             // A sized base (`struct Word([Logic; 15..8])`, `struct Byte(
@@ -269,9 +283,8 @@ impl<'a> Checker<'a> {
             // gave any width (#244).
             true => {
                 let base = self
-                    .resolved
-                    .resolved(path.span)
-                    .and_then(|owner| self.declarations.structure(owner))
+                    .declarations
+                    .structure(owner)
                     .and_then(|structure| structure.base.as_ref())
                     .and_then(|base| self.declarations.array_representation(base));
                 let sized = match base.as_deref() {
@@ -293,8 +306,8 @@ impl<'a> Checker<'a> {
                     .and_then(|(len, low)| Some((u32::try_from(len).ok()?, low)))
                     .unwrap_or((0, 0));
                 Ty::Array {
-                    elem: Box::new(self.array_element_ty(&key)),
-                    family: Some(key),
+                    elem: Box::new(self.array_element_ty(owner)),
+                    family: Some(owner),
                     len,
                     low,
                 }

@@ -93,7 +93,7 @@ impl<'a> Checker<'a> {
             operator_precedence: HashMap::new(),
             conversion_sigs: HashSet::new(),
             array_bounds: std::cell::RefCell::new(HashMap::new()),
-            array_families: HashMap::new(),
+            array_families: HashSet::new(),
             array_elements: HashMap::new(),
             blanket_array_impls: HashMap::new(),
             void_extern_fns: HashSet::new(),
@@ -124,6 +124,7 @@ impl<'a> Checker<'a> {
             partial_ranges: HashMap::new(),
             slice_constants: HashMap::new(),
             packed_slices: HashSet::new(),
+            literal_elements: Default::default(),
             conflicting_attr_reads: HashSet::new(),
             conflicting_expr_types: HashSet::new(),
             promotions: HashMap::new(),
@@ -150,7 +151,7 @@ impl<'a> Checker<'a> {
         Typed {
             array_families: self
                 .array_families
-                .into_values()
+                .into_iter()
                 .filter_map(|id| Some((id, self.resolved.persistent_id(id)?.clone())))
                 .collect(),
             enum_values: std::sync::Arc::new(self.enum_values),
@@ -167,6 +168,9 @@ impl<'a> Checker<'a> {
             shared_calls: std::collections::HashSet::new(),
             slice_constants: self.slice_constants,
             packed_slices: self.packed_slices,
+            literal_elements: (self.literal_elements.into_inner().into_iter())
+                .filter_map(|(span, element)| Some((span, element?)))
+                .collect(),
         }
     }
 
@@ -192,7 +196,7 @@ impl<'a> Checker<'a> {
                 _ => None,
             })
         {
-            let Some(owner) = self.type_key(&implementation.target) else {
+            let Some(owner) = self.type_owner(&implementation.target) else {
                 continue;
             };
             let Some(contract) = implementation
@@ -205,7 +209,7 @@ impl<'a> Checker<'a> {
             };
             for function in contract.items.iter().filter(|method| method.body.is_some()) {
                 self.methods
-                    .entry((owner.clone(), function.name.text.clone()))
+                    .entry((Some(owner), function.name.text.clone()))
                     .or_insert(MethodContract {
                         function,
                         implementation,
@@ -283,15 +287,19 @@ impl<'a> Checker<'a> {
                     return;
                 };
                 self.attr_targets.insert(id, a.targets.clone());
-                let boolean = matches!(self.ast_ty(&a.ty), Ty::Named(id, _)
-                    if self.resolved.lang_of(id) == Some("bool"));
-                let kind = match type_head_name(&a.ty) {
-                    _ if boolean => AttrValueTy::Bool,
-                    Some("string") | Some("str") => AttrValueTy::Str,
-                    Some("Char") if matches!(a.ty, Type::Indexed { index: None, .. }) => {
-                        AttrValueTy::Str
+                // The declared type's identity, through aliases: `[Char]` is
+                // text, never a spelling (`type I = integer;` is an integer).
+                let kind = match self.ast_ty(&a.ty) {
+                    Ty::Named(id, _) if self.resolved.lang_of(id) == Some("bool") => {
+                        AttrValueTy::Bool
                     }
-                    Some("integer") => AttrValueTy::Integer,
+                    Ty::Integer => AttrValueTy::Integer,
+                    Ty::Array {
+                        elem,
+                        len: 0,
+                        family: None,
+                        ..
+                    } if *elem == Ty::Char => AttrValueTy::Str,
                     _ => AttrValueTy::Other,
                 };
                 self.attr_value_kinds.insert(id, kind);
@@ -309,9 +317,9 @@ impl<'a> Checker<'a> {
                 // A blanket impl's (`impl<T> ToString for T`) are every
                 // type's, under `*`.
                 let owner = if im.is_blanket() {
-                    Some("*".to_string())
+                    Some(None)
                 } else {
-                    self.type_key(&im.target)
+                    self.type_owner(&im.target).map(Some)
                 };
                 if let Some(ty) = owner {
                     let entity = self.declarations.entity_type_id(&im.target);
@@ -329,7 +337,7 @@ impl<'a> Checker<'a> {
                         }
                         match it {
                             ImplItem::Fn(f) => {
-                                let key = (ty.clone(), f.name.text.clone());
+                                let key = (ty, f.name.text.clone());
                                 let method = MethodContract {
                                     function: f,
                                     implementation: im,
@@ -372,8 +380,7 @@ impl<'a> Checker<'a> {
                             [only] if im.params.params.iter().any(|p| p.name.text == only.text && !p.is_value())
                         ))
                     };
-                    let trait_leaf = tr.segments.last().map(|s| s.text.as_str());
-                    if trait_leaf == Some("From") && parameter(&im.target) {
+                    if trait_name.as_deref() == Some("From") && parameter(&im.target) {
                         self.error_with_help(
                             codes::TYPE_MISMATCH,
                             crate::syntax::ast::type_span(&im.target),
@@ -740,36 +747,29 @@ impl<'a> Checker<'a> {
         self.declarations.structure(owner).map(|_| owner)
     }
 
-    /// Whether `name` is a nominal newtype over an array, directly or through
-    /// another nominal array family. There is no signedness — that lives in
-    /// the family's operator impls.
-    pub(super) fn is_array_family(&self, name: &str) -> bool {
-        self.array_families.contains_key(name)
+    /// Whether `owner` is a vector family: declared `#[vector]`, or a newtype
+    /// over another family. Signedness is no part of a family: it
+    /// lives in its operator impls and, for std's words, a lang role.
+    pub(super) fn is_array_family(&self, owner: DefId) -> bool {
+        self.array_families.contains(&owner)
     }
 
-    /// Fieldless nominal bases borrow their array representation, independent
-    /// of collection order and without a marker trait.
+    /// `#[vector]` structs and newtypes over them borrow their array
+    /// representation, independent of collection order.
     pub(super) fn resolve_array_families(&mut self) {
-        for (owner, structure) in self.declarations.structures() {
-            if !structure.fields.is_empty()
-                || structure
-                    .base
-                    .as_ref()
-                    .and_then(|base| self.declarations.array_representation(base))
-                    .is_none()
-            {
-                continue;
-            }
-            if let Some(name) = self.definition_key(owner) {
-                self.array_families.insert(name, owner);
-            }
-        }
+        let families: Vec<DefId> = self
+            .declarations
+            .structures()
+            .filter(|&(owner, _)| self.declarations.vector_family(owner))
+            .map(|(owner, _)| owner)
+            .collect();
+        self.array_families.extend(families);
     }
 
     /// Resolve each array family's element type, following newtype chains to the
     /// underlying element.
     pub(super) fn resolve_array_elements(&mut self) {
-        for &owner in self.array_families.values() {
+        for &owner in &self.array_families {
             let mut current = owner;
             let mut seen = HashSet::new();
             while seen.insert(current) {
@@ -789,10 +789,7 @@ impl<'a> Checker<'a> {
                 let Some(element) = self.declarations.scalar_type_id(head) else {
                     break;
                 };
-                if self
-                    .definition_key_str(element)
-                    .is_some_and(|key| self.is_array_family(key))
-                {
+                if self.is_array_family(element) {
                     current = element;
                 } else {
                     self.array_elements.insert(owner, element);
@@ -855,7 +852,7 @@ fn runtime_representation(ty: &Ty, vec: Option<DefId>, string: Option<DefId>) ->
         } => runtime_representation(elem, vec, string).map(|elem| Ty::Array {
             elem: Box::new(elem),
             len: *len,
-            family: family.clone(),
+            family: *family,
             low: *low,
         }),
         Ty::Tuple(elements) => {

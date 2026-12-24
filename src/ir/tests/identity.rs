@@ -97,11 +97,13 @@ fn renamed_trait_hook_keeps_its_operator_without_granting_it_to_a_namesake() {
             _ => None,
         }) {
             index.insert_operator_impl(implementation);
-            let owner = index.type_head_key(&implementation.target).unwrap();
+            let owner = index.impl_owner(&implementation.target).unwrap();
             let role = index
                 .trait_path_key(implementation.trait_.as_ref().unwrap())
                 .unwrap();
-            let executable = index.get_binary_operator("+", &owner, Some(&owner));
+            let executable = index
+                .select_binary_operator("+", owner, Some(&index.type_input(owner.0)))
+                .map(|selected| selected.function);
             if role == "Add" {
                 let expected = implementation
                     .items
@@ -131,19 +133,6 @@ fn renamed_trait_hook_keeps_its_operator_without_granting_it_to_a_namesake() {
             Some(&crate::types::Ty::Integer)
         );
     }
-}
-
-/// These historical fixtures inspect small normalized expression bodies;
-/// production compiler products and dedicated projection tests retain IDs.
-fn lower(
-    modules: &[Module],
-    resolved: &Resolved,
-    hierarchy: &Hierarchy,
-    sink: &mut DiagnosticSink,
-) -> Design {
-    let mut design = crate::ir::lower(modules, resolved, hierarchy, sink);
-    expand_fixture_expressions(&mut design);
-    design
 }
 
 #[test]
@@ -178,7 +167,7 @@ fn equal_entity_leaves_lower_the_resolved_bodies() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     let names: HashSet<&str> = design
         .signals
         .iter()
@@ -312,7 +301,7 @@ fn equal_root_entity_leaves_get_distinct_qualified_paths() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -326,11 +315,7 @@ fn equal_root_entity_leaves_get_distinct_qualified_paths() {
             .iter()
             .position(|signal| signal.path == path)
             .expect("missing root output") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(signal))
     };
     assert!(matches!(driven("a::Root.value"), Some(Expr::Const(11))));
     assert!(matches!(driven("b::Root.value"), Some(Expr::Const(22))));
@@ -363,7 +348,7 @@ fn equal_free_function_leaves_lower_the_resolved_bodies() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -377,11 +362,7 @@ fn equal_free_function_leaves_lower_the_resolved_bodies() {
             .iter()
             .position(|signal| signal.path == path)
             .expect("missing output signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(signal))
     };
     assert!(matches!(driven("Top.left"), Some(Expr::Const(11))));
     assert!(matches!(driven("Top.right"), Some(Expr::Const(22))));
@@ -426,7 +407,7 @@ fn entity_associated_functions_keep_resolved_owner_identity() {
     assert_eq!(owner_keys, ["a::Device", "b::Device", "user::Top"]);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -440,11 +421,7 @@ fn entity_associated_functions_keep_resolved_owner_identity() {
             .iter()
             .position(|signal| signal.path == path)
             .expect("missing output signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(signal))
     };
     let left = driven("Top.left");
     let right = driven("Top.right");
@@ -483,7 +460,7 @@ fn equal_type_alias_leaves_keep_the_resolved_representation() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -514,7 +491,7 @@ fn equal_enum_leaves_keep_variants_widths_and_symbols_distinct() {
             FileId(0),
         ),
         (
-            "module b; pub enum Base { Low = 1, High = 9 } pub enum State(Base);",
+            "module b; pub enum Base { Low = 1, Mid = 4, High = 9 } pub enum State(Base);",
             FileId(1),
         ),
         (
@@ -531,7 +508,7 @@ fn equal_enum_leaves_keep_variants_widths_and_symbols_distinct() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -546,32 +523,24 @@ fn equal_enum_leaves_keep_variants_widths_and_symbols_distinct() {
             .find(|signal| signal.path.ends_with(suffix))
             .expect("missing enum signal")
     };
-    assert_eq!(signal(".left").width, 3);
+    assert_eq!(signal(".left").width, 1);
     assert_eq!(signal(".left").enum_type.as_deref(), Some("a::State"));
-    assert_eq!(signal(".right").width, 4);
+    assert_eq!(signal(".right").width, 2);
     assert_eq!(signal(".right").enum_type.as_deref(), Some("b::State"));
-    assert_eq!(
-        design.enum_syms["a::State"].get(&7).map(String::as_str),
-        Some("Run")
-    );
-    assert_eq!(
-        design.enum_syms["b::State"].get(&9).map(String::as_str),
-        Some("High")
-    );
+    let run = code_of(&design, "a::State", "Run");
+    let high = code_of(&design, "b::State", "High");
+    assert_eq!(design.enum_number("a::State", run), 7);
+    assert_eq!(design.enum_number("b::State", high), 9);
     let driven = |suffix: &str| {
         let target = design
             .signals
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing driven enum signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
-    assert!(matches!(driven(".left"), Some(Expr::Const(7))));
-    assert!(matches!(driven(".right"), Some(Expr::Const(9))));
+    assert!(matches!(driven(".left"), Some(Expr::Const(code)) if code == run));
+    assert!(matches!(driven(".right"), Some(Expr::Const(code)) if code == high));
 }
 
 #[test]
@@ -601,7 +570,7 @@ fn equal_struct_leaves_keep_fields_layouts_and_drivers_distinct() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -643,11 +612,7 @@ fn equal_struct_leaves_keep_fields_layouts_and_drivers_distinct() {
             .iter()
             .position(|candidate| std::ptr::eq(candidate, signal))
             .expect("signal index") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(id))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(id))
     };
     assert!(matches!(driver_value(left), Some(Expr::Const(5))));
     assert!(matches!(driver_value(right), Some(Expr::Const(17))));
@@ -669,7 +634,7 @@ fn applied_view_methods_dispatch_on_view_and_backing_identity() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -683,11 +648,7 @@ fn applied_view_methods_dispatch_on_view_and_backing_identity() {
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing applied-view field") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
     assert!(matches!(driven(".stream.value"), Some(Expr::Const(11))));
     assert!(matches!(driven(".queue.value"), Some(Expr::Const(22))));
@@ -748,7 +709,7 @@ fn equal_view_and_trait_leaves_keep_module_specific_semantics() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -762,11 +723,7 @@ fn equal_view_and_trait_leaves_keep_module_specific_semantics() {
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing driven signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
     assert!(matches!(driven(".left_tag"), Some(Expr::Const(11))));
     assert!(matches!(driven(".right_tag"), Some(Expr::Const(22))));
@@ -831,7 +788,7 @@ fn borrowed_view_layouts_keep_normalized_roles_and_source_directions() {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-        let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+        let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
         assert_eq!(sink.error_count(), 0, "{:?}", sink.diagnostics());
         for field in [
             "direct",
@@ -894,7 +851,7 @@ fn custom_traits_named_like_hooks_keep_their_module_identity() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -908,11 +865,7 @@ fn custom_traits_named_like_hooks_keep_their_module_identity() {
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing trait-default output") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
     assert!(matches!(driven(".left"), Some(Expr::Const(11))));
     assert!(matches!(driven(".right"), Some(Expr::Const(22))));
@@ -953,7 +906,7 @@ fn custom_logic_encoding_trait_cannot_create_backend_metadata() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -972,7 +925,10 @@ fn custom_logic_encoding_trait_cannot_create_backend_metadata() {
 fn nominal_array_shape_selects_array_family_not_a_trait_name() {
     let sources = [
         ("module scalar; pub struct Word(integer);", FileId(0)),
-        ("module arrays; pub struct Word([integer]);", FileId(1)),
+        (
+            "module arrays; #[vector] pub struct Word([integer]);",
+            FileId(1),
+        ),
     ];
     let mut sink = DiagnosticSink::new();
     let mut modules: Vec<Module> = sources
@@ -981,7 +937,10 @@ fn nominal_array_shape_selects_array_family_not_a_trait_name() {
         .collect();
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let fns = FunctionIndex::new(&resolved);
-    let families = array_families(&modules, &fns);
+    let families: std::collections::HashSet<String> = array_families(&modules, &fns)
+        .into_iter()
+        .filter_map(|family| fns.nominal_type_key(family))
+        .collect();
     assert_eq!(
         sink.error_count(),
         0,
@@ -998,9 +957,9 @@ fn nominal_array_families_share_alias_and_applied_declaration_contracts() {
         "module left;
          pub enum Digit { '0' = 5, '1' = 17 }
          pub type Storage = [Digit; 9..7];
-         pub struct Words(Storage);
+         #[vector] pub struct Words(Storage);
          pub struct Chained(Words);
-         pub struct Array<N: integer>([Digit; N]);
+         #[vector] pub struct Array<N: integer>([Digit; N]);
          pub struct Applied(Array<3>);",
         "module right;
          pub struct Words { pub payload: real }
@@ -1021,7 +980,10 @@ fn nominal_array_families_share_alias_and_applied_declaration_contracts() {
         assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
         let functions = FunctionIndex::new(&resolved);
         assert_eq!(
-            array_families(&modules, &functions),
+            array_families(&modules, &functions)
+                .into_iter()
+                .filter_map(|family| functions.nominal_type_key(family))
+                .collect::<std::collections::HashSet<_>>(),
             [
                 "left::Words",
                 "left::Chained",
@@ -1048,9 +1010,9 @@ fn nominal_array_layouts_keep_scalar_elements_and_packed_enum_metadata() {
          type NumberStorage = [integer; 6..4];
          type RateStorage = [real; 12..10];
          type DigitStorage = [Digit; 7..5];
-         struct Digits(DigitStorage);
+         #[vector] struct Digits(DigitStorage);
          struct DigitChain(Digits);
-         struct Store<N: integer>([Digit; N]);
+         #[vector] struct Store<N: integer>([Digit; N]);
          struct Applied(Store<3>);
          entity Top { text: TextStorage in, numbers: NumberStorage in,
                       rates: RateStorage in, digits: DigitChain in, applied: Applied in }",
@@ -1066,7 +1028,7 @@ fn nominal_array_layouts_keep_scalar_elements_and_packed_enum_metadata() {
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
     let mut checked = 0;
     for item in &modules[0].items {
@@ -1170,7 +1132,7 @@ fn equal_operator_operand_leaves_select_the_resolved_overload() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -1184,11 +1146,7 @@ fn equal_operator_operand_leaves_select_the_resolved_overload() {
             .iter()
             .position(|signal| signal.path.ends_with(suffix))
             .expect("missing driven output") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(target))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(target))
     };
     let left = driven(".left");
     let right = driven(".right");
@@ -1216,7 +1174,7 @@ fn equal_module_constant_leaves_lower_the_resolved_values() {
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     let typed = crate::types::check(&modules, &resolved, &mut sink);
     let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-    let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+    let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
     assert_eq!(
         sink.error_count(),
         0,
@@ -1230,11 +1188,7 @@ fn equal_module_constant_leaves_lower_the_resolved_values() {
             .iter()
             .position(|signal| signal.path == path)
             .expect("missing output signal") as u32;
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(signal))
-            .map(|driver| driver.expr.clone())
+        written(&design, SignalId(signal))
     };
     assert!(matches!(driven("Top.left"), Some(Expr::Const(11))));
     assert!(matches!(driven("Top.right"), Some(Expr::Const(22))));
@@ -1264,11 +1218,7 @@ fn module_range_constant_keeps_its_qualified_width_identity() {
         .position(|signal| signal.path == "Top.len")
         .expect("missing length output") as u32;
     assert!(matches!(
-        design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(len))
-            .map(|driver| &driver.expr),
+        written(&design, SignalId(len)),
         Some(Expr::Const(8))
     ));
 }
@@ -1314,7 +1264,7 @@ fn evaluated_hardware_ranges_keep_identity_and_endpoint_order() {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-        let design = lower(&modules, &resolved, &hierarchy, &mut sink);
+        let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
         assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
         for (path, left, right) in [
             ("Top.descending", 7, 5),

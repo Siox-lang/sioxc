@@ -3,11 +3,29 @@
 
 #include <stdint.h>
 
+/* How the compiler lays out a companion: so many groups after each other, one
+ * bit for every element in each. The value plane has the lowest bit of an
+ * element's code, and group `n` its bit `n + 1`. */
+extern const uint32_t sx_companion_groups;
+
+/* How many bits of a companion are one element's. */
+static inline uint32_t sx_companion_bits(void) { return sx_companion_groups; }
+
+/* Where the companion of `total` elements has bit `index` of `element`'s. */
+static inline uint32_t sx_companion_bit(uint32_t total, uint32_t element,
+                                        uint32_t index) {
+    return index * total + element;
+}
+
 /* Run one immutable Process IR test descriptor. Zero means success. */
 int sx_runtime_run_test(uint32_t test);
 
 /* Human-readable explanation for the most recent nonzero result. */
 const char *sx_runtime_error(void);
+
+/* Fail a test whose design still changes after `limit` delta cycles at one
+ * simulation time; zero lets it run on. The default is 10000. */
+void sx_runtime_stop_delta(uint64_t limit);
 
 /* Current simulation time in femtoseconds. */
 uint64_t sx_runtime_now(void);
@@ -73,6 +91,8 @@ void sx_runtime_format_unsigned(const uint64_t *words, uint32_t word_count,
                                 uint32_t width);
 void sx_runtime_format_signed(const uint64_t *words, uint32_t word_count,
                               uint32_t width);
+void sx_runtime_format_unsigned_word(uint64_t word, uint32_t width);
+void sx_runtime_format_signed_word(uint64_t word, uint32_t width);
 void sx_runtime_format_real(uint64_t bits);
 void sx_runtime_format_char(uint32_t value);
 /* How the next number is written: form 0 decimal, 1/2 scientific (e/E),
@@ -120,7 +140,8 @@ uint64_t sx_runtime_array_text(uint64_t handle, uint32_t kind, uint32_t width,
                                uint32_t debug);
 uint64_t sx_runtime_array_from(const uint64_t *words, uint64_t count,
                                uint64_t width);
-uint64_t sx_runtime_read_symbols(const char *path, const char *alphabet);
+uint64_t sx_runtime_read_symbols(const char *path, const char *alphabet,
+                                 const uint64_t *codes);
 uint64_t sx_runtime_string_from_utf8(const char *text);
 uint64_t sx_runtime_string_from_bytes(const char *text, uint64_t length);
 uint64_t sx_runtime_array_push(uint64_t handle, const uint64_t *words,

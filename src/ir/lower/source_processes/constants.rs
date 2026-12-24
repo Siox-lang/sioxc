@@ -57,19 +57,51 @@ impl ConstantTarget for ProcessConstant<'_, '_> {
                 spread: None,
             },
             LayoutKind::Array { .. } => ProcessValueKind::Array(children),
+            // Elements that share a register are joined, the first one highest.
+            _ if is_plain_packed(layout) => ProcessValueKind::Concat(children),
             _ => return None,
         };
         self.emit(value, layout, kind)
     }
+
+    /// A bit pattern as the literal spelling it: binary bits, or a logic
+    /// string in the packed layout (value and companion planes).
+    fn bits(&mut self, value: &Value, layout: &SourceLayout, text: &str) -> Option<ProcessValueId> {
+        let width = layout.packed_width().filter(|width| *width != 0)?;
+        if !text.chars().all(|bit| matches!(bit, '0' | '1')) {
+            return self.emit(value, layout, ProcessValueKind::String(text.to_string()));
+        }
+        let mut words = vec![0u64; width.div_ceil(64) as usize];
+        for (position, _) in text
+            .chars()
+            .rev()
+            .enumerate()
+            .filter(|(_, bit)| *bit == '1')
+        {
+            words[position / 64] |= 1 << (position % 64);
+        }
+        self.emit(value, layout, ProcessValueKind::BitString { width, words })
+    }
 }
 
+/// `declared`, when given, restores the written ranges a checked type
+/// drops (`Word<0..3>` ascends), as a local's layout does.
 pub(super) fn materialize(
     value: &Value,
     target: &crate::types::Ty,
+    declared: Option<&ast::Type>,
     span: crate::diag::Span,
     context: &mut LoweringContext<'_>,
 ) -> Option<ProcessValueId> {
     let mut layout = process_layout_for_type(target, span, context)?;
+    if let Some(declared) = declared {
+        super::apply_process_declared_ranges(
+            &mut layout,
+            declared,
+            context,
+            &mut Default::default(),
+        )?;
+    }
     let first = context.process_ir.values.len();
     let functions = context.functions;
     let mut builder = ProcessConstant { span, context };
@@ -98,14 +130,12 @@ pub(super) fn selected_call(
     context: &mut LoweringContext<'_>,
 ) -> Option<ProcessValueId> {
     let implementation = implementation?;
-    let owner = context.functions.type_head_key(&implementation.target)?;
-    let trait_ = context
-        .functions
-        .trait_path_key(implementation.trait_.as_ref()?)?;
-    let owner = format!("{owner}#{trait_}");
+    let trait_path = implementation.trait_.as_ref()?;
+    let trait_id = context.resolved.resolved(trait_path.span)?;
+    let owner = context.functions.impl_owner(&implementation.target)?;
     let selected = context
         .functions
-        .get_associated(&owner, &function.name.text)?;
+        .get_trait_associated(owner, trait_id, &function.name.text)?;
     if !std::ptr::eq(selected, function) {
         return None;
     }
@@ -115,7 +145,12 @@ pub(super) fn selected_call(
         span,
         None,
         None,
-        ProcessValueKind::Intrinsic(format!("{owner}::{}", function.name.text)),
+        // Its consumer selects by the same identities.
+        ProcessValueKind::Associated {
+            owner: Some(owner),
+            trait_: Some(trait_id),
+            name: function.name.text.clone(),
+        },
         context,
     );
     let id = push_value(

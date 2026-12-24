@@ -281,10 +281,7 @@ impl<'a> Checker<'a> {
         // family named by its path is the family's sized type, not a value
         // to index.
         if let Expr::Path(path) = base {
-            if self
-                .path_key(path)
-                .is_some_and(|key| self.is_array_family(&key))
-            {
+            if self.is_array_family_path(path) {
                 return;
             }
         }

@@ -9,16 +9,27 @@ impl<'a> Checker<'a> {
     /// no conversion is an error. Unchecked, the port read zero in silence.
     /// Scalar and record-struct ports are checked in elaboration.
     pub(super) fn check_port_connections(&mut self, l: &LetDecl, sym: &HashMap<String, Ty>) {
-        let Some(Expr::Construct { args, .. }) = &l.value else {
+        let entity =
+            l.ty.as_ref()
+                .and_then(|ty| self.declarations.entity_type_id(ty));
+        if let Some(value) = &l.value {
+            self.check_instance_connections(entity, value, sym);
+        }
+    }
+
+    /// The connections of an instance of `entity`, or of the entity the
+    /// construct names: also one assigned to an element of an instance array
+    /// (`subs[k] = Sub { .. };`, #958).
+    pub(super) fn check_instance_connections(
+        &mut self,
+        entity: Option<DefId>,
+        value: &Expr,
+        sym: &HashMap<String, Ty>,
+    ) {
+        let Expr::Construct { ty, args, .. } = value else {
             return;
         };
-        let entity = match (&l.ty, &l.value) {
-            (Some(ty), _) => self.declarations.entity_type_id(ty),
-            (None, Some(Expr::Construct { ty: Some(ty), .. })) => {
-                self.declarations.entity_type_id(ty)
-            }
-            _ => None,
-        };
+        let entity = entity.or_else(|| self.declarations.entity_type_id(ty.as_ref()?));
         let Some(ports) = entity.and_then(|id| self.entities.get(&id)).cloned() else {
             return;
         };
@@ -447,21 +458,7 @@ impl<'a> Checker<'a> {
     /// Check a value against a ranged numeric's declared domain, so an
     /// out-of-range constant is rejected at compile time.
     pub(super) fn check_value_range(&mut self, decl_ty: &Type, value: &Expr) {
-        let Some(resolved) = self.declarations.normalize_type(decl_ty) else {
-            return;
-        };
-        let t = resolved.as_ref();
-        let Type::Generic { base, args, .. } = t else {
-            return;
-        };
-        let Type::Path(p) = base.as_ref() else { return };
-        if p.segments.last().map(|s| s.text.as_str()) != Some("integer") {
-            return;
-        }
-        let [GenericArg::Positional(Expr::Range { lo, hi, .. })] = args.as_slice() else {
-            return;
-        };
-        let (Some(a), Some(b)) = (signed_lit(lo), signed_lit(hi)) else {
+        let Some((a, b)) = self.declared_range(decl_ty) else {
             return;
         };
         let (min, max) = (a.min(b), a.max(b));

@@ -48,7 +48,7 @@ impl<'a> Checker<'a> {
             Ty::Array {
                 family: Some(family),
                 ..
-            } => self.array_families.get(family).copied(),
+            } => Some(*family),
             Ty::Integer => self.resolved.builtin("integer"),
             Ty::Natural => self.resolved.builtin("natural"),
             Ty::Real => self.resolved.builtin("real"),
@@ -137,8 +137,24 @@ impl<'a> Checker<'a> {
                 "declare it `pub attr` to read it outside the type's implementation".to_string(),
             );
         }
-        if let Some(value) = &declaration.default {
-            let mut value = value.clone();
+        if let Some(value) = self.applied_attr_value(owner, declaration, receiver, 0) {
+            self.type_attr_reads.insert(span, value);
+        }
+    }
+
+    /// A type attribute's value for one application: its impl's parameters
+    /// as numbers, in the attributes of `self` it reads in turn too (`total =
+    /// self::w + 1` beside `w = W`): expanded later, `W` had lost the
+    /// application it stood for (#961).
+    fn applied_attr_value(
+        &self,
+        owner: DefId,
+        declaration: &AttrDecl,
+        receiver: Option<&Ty>,
+        depth: u32,
+    ) -> Option<Expr> {
+        {
+            let mut value = declaration.default.clone()?;
             if let Some((receiver, contract)) = receiver.zip(
                 self.type_attrs
                     .get(&(owner, declaration.name.text.clone()))
@@ -148,6 +164,33 @@ impl<'a> Checker<'a> {
                             .find(|contract| std::ptr::eq(contract.declaration, declaration))
                     }),
             ) {
+                if depth < 16 {
+                    walk_expr(&mut value, &mut |expression| {
+                        let Expr::SysAttr { base, attr, .. } = expression else {
+                            return true;
+                        };
+                        let on_self = matches!(base.as_ref(), Expr::Path(path)
+                            if matches!(path.segments.as_slice(), [s] if s.text == "self" || s.text == "Self"));
+                        let nested = on_self
+                            .then(|| self.select_type_attr(receiver, &attr.text))
+                            .flatten()
+                            .and_then(|(owner, declaration, _)| {
+                                self.applied_attr_value(
+                                    owner,
+                                    declaration,
+                                    Some(receiver),
+                                    depth + 1,
+                                )
+                            });
+                        match nested {
+                            Some(nested) => {
+                                *expression = nested;
+                                false
+                            }
+                            None => true,
+                        }
+                    });
+                }
                 self.with_impl_scope(receiver, contract.implementation, || {
                     let bound = self.value_bindings.borrow();
                     walk_expr(&mut value, &mut |expression| {
@@ -165,7 +208,7 @@ impl<'a> Checker<'a> {
                     });
                 });
             }
-            self.type_attr_reads.insert(span, value);
+            Some(value)
         }
     }
 
@@ -230,8 +273,8 @@ impl<'a> Checker<'a> {
                 crate::syntax::ast::expr_span(value),
                 format!(
                     "type attribute `::{name}` is declared {} but its value is {}",
-                    ty_name(&expected),
-                    ty_name(&self.type_of(value, &sym))
+                    self.ty_name(&expected),
+                    self.ty_name(&self.type_of(value, &sym))
                 ),
             );
         }
@@ -469,10 +512,14 @@ pub fn fold_value_lengths(modules: &mut [Module], resolved: &Resolved, typed: &T
                 _ => None,
             };
             let replacement = if let ("ascending", Some((left, right))) = (attribute, labels) {
+                // Only the order of the ends matters. A negative end is an
+                // expression of its own, and with this read's span it had
+                // this read's type, `Bool` (#957).
+                let (lhs, rhs) = if left <= right { (0, 1) } else { (1, 0) };
                 Some(Expr::Binary {
                     op: BinOp::Le,
-                    lhs: Box::new(integer_literal(left, *span)),
-                    rhs: Box::new(integer_literal(right, *span)),
+                    lhs: Box::new(integer_literal(lhs, *span)),
+                    rhs: Box::new(integer_literal(rhs, *span)),
                     span: *span,
                 })
             } else {
@@ -514,20 +561,31 @@ pub fn fold_value_lengths(modules: &mut [Module], resolved: &Resolved, typed: &T
 /// write through one did not lower (#262). Constant bounds only.
 pub fn flatten_slice_chains(
     modules: &mut [Module],
-    typed: &Typed,
+    typed: &mut Typed,
     sink: &mut crate::diag::DiagnosticSink,
 ) {
     let mut outside: Vec<(Span, String)> = Vec::new();
+    let mut tables: Vec<(Span, u32)> = Vec::new();
+    let checked: &Typed = typed;
     // Until nothing changes: `arr[0..5][1..3][0]` becomes `arr[0..5][1]`,
     // itself a chain, which one pass left (#655).
     let mut flatten = |e: &mut Expr| {
-        while flatten_once(e, typed, &mut outside) {}
+        while flatten_once(e, checked, &mut outside, &mut tables) {}
         true
     };
     for module in modules {
         for item in &mut module.items {
             walk_item(item, &mut flatten);
         }
+    }
+    for (span, len) in tables {
+        let ty = Ty::Array {
+            elem: Box::new(Ty::Integer),
+            len,
+            family: None,
+            low: 0,
+        };
+        typed.expr_types.insert(span, ty);
     }
     for (span, message) in outside {
         sink.emit(
@@ -539,7 +597,14 @@ pub fn flatten_slice_chains(
 }
 
 /// One step of [`flatten_slice_chains`]: true when `e` was rewritten.
-fn flatten_once(e: &mut Expr, typed: &Typed, outside: &mut Vec<(Span, String)>) -> bool {
+/// `outside` takes the constant positions past a slice, `tables` the span and
+/// length of each position table a run-time index reads through.
+fn flatten_once(
+    e: &mut Expr,
+    typed: &Typed,
+    outside: &mut Vec<(Span, String)>,
+    tables: &mut Vec<(Span, u32)>,
+) -> bool {
     fn written(e: &Expr) -> Option<i64> {
         match e {
             Expr::Int { text, .. } => text.replace('_', "").parse().ok(),
@@ -566,7 +631,7 @@ fn flatten_once(e: &mut Expr, typed: &Typed, outside: &mut Vec<(Span, String)>) 
     };
     // The inner slices first: `arr[1..3][0..99][0]` checks `0..99`
     // against `arr[1..3]` before the outer index replaces it (#695).
-    while flatten_once(base, typed, outside) {}
+    while flatten_once(base, typed, outside, tables) {}
     let Expr::Index {
         base: inner,
         index: range,
@@ -639,9 +704,11 @@ fn flatten_once(e: &mut Expr, typed: &Typed, outside: &mut Vec<(Span, String)>) 
             }
             _ => return false,
         },
-        // A runtime index counts the same way: `arr[1..3][i]` is
-        // `arr[1 + i]` (#315). ponytail: checked against the array's
-        // bounds, not the slice's.
+        // A runtime index counts the same way (#315), checked against the
+        // slice's bounds and not the array's (#956): the positions the slice
+        // covers are a table it reads, `arr[1..3][i]` as `arr[[1, 2, 3][i]]`.
+        // ponytail: past 4096 elements it is `arr[1 + i]`, checked against
+        // the array only; a table that long costs more than it guards.
         single => match literal(single) {
             Some(position) => {
                 if !inside(position) {
@@ -656,11 +723,28 @@ fn flatten_once(e: &mut Expr, typed: &Typed, outside: &mut Vec<(Span, String)>) 
                 }
                 at(position)
             }
+            None if len <= 4096 => {
+                let at_bound = crate::syntax::ast::expr_span(lo);
+                let at_index = crate::syntax::ast::expr_span(single);
+                // A span of its own: the range's has the slice's type.
+                let table = at_bound.to(at_index);
+                tables.push((table, len as u32));
+                let elems = (0..len as i64)
+                    .map(|position| integer_literal((origin + step * position).into(), at_bound))
+                    .collect();
+                Expr::Index {
+                    base: Box::new(Expr::Array { elems, span: table }),
+                    index: Box::new(single.clone()),
+                    span: at_index,
+                }
+            }
             None => Expr::Binary {
                 op: if step > 0 { BinOp::Add } else { BinOp::Sub },
                 lhs: Box::new(at(0)),
                 rhs: Box::new(single.clone()),
-                span: *span,
+                // The bound's span, so the sum is an integer as the bound is.
+                // With the read's own it had the width of an element.
+                span: crate::syntax::ast::expr_span(lo),
             },
         },
     };

@@ -85,11 +85,7 @@ fn link_process_runtime(
     std::fs::create_dir_all(&temporary).map_err(|error| error.to_string())?;
     let object = temporary.join("design.o");
     let result = (|| {
-        if debug {
-            siox::llvm::emit_object_with_debug(design, sources, &object)?;
-        } else {
-            siox::llvm::emit_object_with_sources(design, sources, &object)?;
-        }
+        siox::llvm::emit_test_object(design, sources, &object, debug)?;
 
         // Empty embedded objects are intentional fallback markers written by
         // build.rs when the host cannot precompile the fixed runtime.

@@ -391,7 +391,11 @@ pub struct StructDecl {
     /// The traits `#[derive(..)]` asks for (`Eq`, `Ord`), expanded into
     /// ordinary impls with the macros, before names resolve.
     pub derives: Vec<Ident>,
-    /// `struct` keyword through the closing brace.
+    /// `#[vector]`: a vector family (`#[vector] struct unsigned([Logic]);`),
+    /// packed, sized `unsigned<8>`. Without it a struct over an array is an
+    /// ordinary struct holding the array as its position `.0`.
+    pub vector: bool,
+    /// `struct` keyword (or its `pub`) through the closing brace.
     pub span: Span,
 }
 
@@ -460,6 +464,10 @@ pub struct EnumDecl {
     pub variants: Vec<EnumVariant>,
     /// `enum` keyword through the closing brace.
     pub span: Span,
+    /// The tag enum `syntax::sum` generates for a payload enum
+    /// (`Option__Tag`), set where it is generated; its struct's layout is an
+    /// overlay. A user enum, whatever its name, is never one.
+    pub sum_tag: bool,
 }
 
 /// A variant pattern's payload part.

@@ -84,9 +84,11 @@ pub enum Ty {
         elem: Box<Ty>,
         /// Element count. Widths are concrete by this stage.
         len: u32,
-        /// The nominal family for a library newtype such as `unsigned`, which
-        /// drives method and operator dispatch. `None` for a plain array.
-        family: Option<String>,
+        /// The nominal family declaration for a library newtype such as
+        /// `unsigned`, which drives method and operator dispatch. `None` for
+        /// a plain array. An identity, never a spelling: a user namesake of
+        /// a std family is a different family.
+        family: Option<DefId>,
         /// The lowest declared index of any array: 10 for `integer[10..11]`,
         /// 0 for `unsigned<8>` (`7..0`), -4 for `sfixed<8, 4>` (`3..-4`).
         /// With `len` it is the whole index domain, which
@@ -209,6 +211,42 @@ impl Ty {
     }
 }
 
+/// The rungs of the numeric promotion ladder (spec 3.17), each the std
+/// family that registers the lang role: `(role, rung, signed)`. Rung 1 is
+/// an integer word, 2 fixed point, 3 floating point. The role, never the
+/// spelling, makes a family numeric: a user `signed` is an ordinary family.
+const NUMERIC_ROLES: [(&str, u8, bool); 5] = [
+    ("packed_word", 1, false),
+    ("signed_word", 1, true),
+    ("unsigned_fixed", 2, false),
+    ("signed_fixed", 2, true),
+    ("floating_point", 3, true),
+];
+
+/// The `(rung, signed)` a family's lang role places it on the numeric
+/// promotion ladder, if any.
+pub(crate) fn numeric_rung(resolved: &Resolved, family: DefId) -> Option<(u8, bool)> {
+    let role = resolved.lang_of(family)?;
+    NUMERIC_ROLES
+        .iter()
+        .find(|(name, ..)| *name == role)
+        .map(|&(_, rung, signed)| (rung, signed))
+}
+
+/// The family registered for one rung of the numeric ladder.
+pub(crate) fn numeric_family(resolved: &Resolved, rung: u8, signed: bool) -> Option<DefId> {
+    let (role, ..) = NUMERIC_ROLES
+        .iter()
+        .find(|(_, r, s)| *r == rung && *s == signed)?;
+    resolved.lang(role)
+}
+
+/// Whether a family is the two's-complement integer word (`signed`), whose
+/// top bit is a sign: by its lang role, never by its name.
+pub(crate) fn is_signed_word(resolved: &Resolved, family: DefId) -> bool {
+    numeric_rung(resolved, family) == Some((1, true))
+}
+
 /// The scheduler's delay operand follows the registered duration type.
 pub(crate) fn is_time_operand(operand: &Expr, ty: Option<&Ty>, resolved: &Resolved) -> bool {
     if let Some(time) = resolved.lang("time") {
@@ -229,6 +267,9 @@ pub struct Typed {
     pub(crate) enum_values: std::sync::Arc<enum_values::EnumValues>,
     /// Checked type of each expression, keyed by its span.
     expr_types: HashMap<Span, Ty>,
+    /// The element enum a string literal spells out (`"1X0Z"` stored into a
+    /// vector of them), by the literal's span.
+    literal_elements: HashMap<Span, DefId>,
     /// Each read of a type attribute (`x::integers`), keyed by the read's
     /// span, to the attribute's declared value in terms of `self`. See
     /// [`expand_type_attrs`].
@@ -301,9 +342,10 @@ impl Typed {
         &self.array_from_calls
     }
 
-    /// Whether the tuple `match` at `span` covers its scrutinee without a
-    /// `_` arm.
-    pub fn covers_tuple_match(&self, span: Span) -> bool {
+    /// Whether the `match` at `span` covers its scrutinee without a `_`
+    /// arm: its arms name every variant of an enum, every value of a number
+    /// or every combination of a tuple.
+    pub fn covers_match(&self, span: Span) -> bool {
         self.covered_tuple_matches.contains(&span)
     }
 
@@ -320,11 +362,6 @@ impl Typed {
     /// Every implicit conversion, keyed by the converted value's span.
     pub fn conversions(&self) -> &HashMap<Span, Conversion> {
         &self.conversions
-    }
-
-    /// The matches [`Self::covers_tuple_match`] answers for.
-    pub fn covered_matches(&self) -> &HashSet<Span> {
-        &self.covered_tuple_matches
     }
 
     /// Every operand promotion, keyed by the operand's span.
@@ -346,6 +383,11 @@ impl Typed {
     /// Every expression type, keyed by the expression's span.
     pub fn expr_types(&self) -> &HashMap<Span, Ty> {
         &self.expr_types
+    }
+
+    /// The element enum each string literal of a vector spells out, by its span.
+    pub fn literal_elements(&self) -> &HashMap<Span, DefId> {
+        &self.literal_elements
     }
 }
 
@@ -439,6 +481,15 @@ type GenericInstantiation = (DefId, Vec<(DefId, Ty)>);
 /// named types in scope, and declared numeric ranges.
 type ImplEnvironment = (PortDirs, HashMap<String, Ty>, HashMap<String, (i64, i64)>);
 
+/// Resolved owner of a collected method: the implementing declaration and,
+/// for a view applied to a backing type (`impl Source for Stream`), that
+/// backing declaration. Spelling, imports and module order never enter it.
+type MethodOwner = (DefId, Option<DefId>);
+
+/// An owner-qualified member. A `None` owner is a blanket `impl<T> Tr for T`,
+/// whose members every type has; only member labels are text.
+type MethodKey = (Option<MethodOwner>, String);
+
 /// Signature and implementation context belong to the original declarations.
 #[derive(Clone, Copy)]
 struct MethodContract<'a> {
@@ -476,8 +527,8 @@ struct MemberVisibility {
     /// Inherent members and representation fields belong to the owning type.
     /// Trait methods instead inherit the trait declaration's module boundary.
     type_private: bool,
-    /// Type or trait that declares the member.
-    owner: String,
+    /// Resolved type that declares the member; `None` for a blanket impl.
+    owner: Option<MethodOwner>,
     /// Module the visibility boundary is drawn around.
     module: String,
     /// Declaration span, so a violation can point at it.
@@ -566,7 +617,7 @@ struct Checker<'a> {
         conversion_heads::ConversionHead,
     )>,
     /// Nominal newtypes whose representation is an array (`struct F([T])`).
-    array_families: HashMap<String, DefId>,
+    array_families: HashSet<DefId>,
     /// Resolved array owner -> resolved element, following derived array bases.
     array_elements: HashMap<DefId, DefId>,
     /// Trait/operator keys implemented generically for an unconstrained array
@@ -600,14 +651,14 @@ struct Checker<'a> {
     /// length 8, while their valid labels are 8..15 rather than 0..7. The
     /// declaration is therefore authoritative for vectors and data arrays.
     array_bounds: std::cell::RefCell<HashMap<String, (i64, i64)>>,
-    /// Borrow original inherent/trait method contracts; owner-name keys remain debt.
-    methods: HashMap<(String, String), MethodContract<'a>>,
+    /// Original inherent/trait method contracts by resolved owner and member.
+    methods: HashMap<MethodKey, MethodContract<'a>>,
     /// Methods of blanket `impl .. for [T]` blocks, which every array has.
     array_methods: HashSet<String>,
     /// Every parameter list declared for a `(type, method)`: trait impls may
     /// overload one name by argument type (`Index<integer, _>` and
     /// `Index<Range, _>` both give `index`).
-    method_overloads: HashMap<(String, String), Vec<MethodContract<'a>>>,
+    method_overloads: HashMap<MethodKey, Vec<MethodContract<'a>>>,
     /// Entity implementation state is never part of the entity's structural
     /// interface. Keep its declaration site so `instance.hidden` is diagnosed
     /// as a privacy violation instead of falling through as an unchecked
@@ -615,6 +666,9 @@ struct Checker<'a> {
     private_entity_members: HashMap<(DefId, String), Span>,
     /// Persistent Stage-4 facts keyed by the AST expression's stable span.
     expr_types: std::cell::RefCell<HashMap<Span, Ty>>,
+    /// As [`Typed::literal_elements`]; `None` for a literal that a generic body
+    /// or a macro reads as more than one.
+    literal_elements: std::cell::RefCell<HashMap<Span, Option<DefId>>>,
     /// Expressions of a generic body two instantiations typed differently;
     /// their type is left unrecorded.
     conflicting_expr_types: HashSet<Span>,
@@ -636,7 +690,7 @@ struct Checker<'a> {
     /// Semantic impl target while checking an implementation. Applied views
     /// have the backing struct as `Self` but remain a distinct method owner,
     /// so privacy checks need both identities.
-    current_impl_owner: std::cell::RefCell<Option<String>>,
+    current_impl_owner: std::cell::RefCell<Option<MethodOwner>>,
     /// The actual implementation target, distinct from a view's backing Self.
     current_impl_target: std::cell::RefCell<Option<Ty>>,
     /// Whether the implementation being checked is an entity's inherent one,

@@ -27,7 +27,7 @@ impl<'a> Checker<'a> {
             if constant(self, operand).is_some() {
                 continue;
             }
-            let Some(v) = constant(self, lit) else {
+            let Some(v) = constant(self, lit).filter(|_| !self.packed_value(lit)) else {
                 continue;
             };
             if let Ty::Array {
@@ -234,7 +234,7 @@ impl<'a> Checker<'a> {
             })
             // No exact overload: an `integer` adopts an overload's operand
             // that is the impl's own type parameter, bound from the receiver
-            // to a sized number (`m * 2` on a `Matrix<unsigned<8>, ..>` is its
+            // to a sized vector (`m * 2` on a `Matrix<unsigned<8>, ..>` is its
             // `Mul<T, ..>`). A concrete operand type still needs that type
             // (`Vec2 * 3` against `Mul<unsigned<8>, Vec2>` stays an error).
             .or_else(|| {
@@ -267,13 +267,11 @@ impl<'a> Checker<'a> {
                         let (input, output) =
                             self.operator_operand_signature(implementation, left, None)?;
                         let input = input?;
-                        let numeric = matches!(&input, Ty::Array { len, family: Some(family), .. }
-                            if *len > 0
-                                && matches!(
-                                    self.key_leaf(family),
-                                    "unsigned" | "signed" | "ufixed" | "sfixed" | "float"
-                                ));
-                        numeric.then(|| {
+                        // The kernel coercion `integer` has beside any sized
+                        // family vector (`numeric_kernel_coercion`); no family
+                        // is named here.
+                        let sized_family = matches!(&input, Ty::Array { len, family: Some(_), .. } if *len > 0);
+                        sized_family.then(|| {
                             output.map(|output| self.operator_result_type(output, left, &input))
                         })
                     })
@@ -347,8 +345,9 @@ impl<'a> Checker<'a> {
     /// takes that format. `None` when the operands already share a type, or
     /// are not two such numbers.
     pub(super) fn numeric_promotion(&self, left: &Ty, right: &Ty) -> Option<Ty> {
-        // (rung, signed, integer bits, fraction bits) of a sized family.
-        let shape = |ty: &Ty| -> Option<(u8, bool, i64, i64, String, Ty)> {
+        // (rung, signed, integer bits, fraction bits, element) of a sized
+        // family; its lang role, never its name, places it on the ladder.
+        let shape = |ty: &Ty| -> Option<(u8, bool, i64, i64, Ty)> {
             let Ty::Array {
                 elem,
                 len,
@@ -361,21 +360,13 @@ impl<'a> Checker<'a> {
             if *len == 0 {
                 return None;
             }
-            let (rung, signed) = match self.key_leaf(family) {
-                "unsigned" => (1, false),
-                "signed" => (1, true),
-                "ufixed" => (2, false),
-                "sfixed" => (2, true),
-                "float" => (3, true),
-                _ => return None,
-            };
+            let (rung, signed) = numeric_rung(self.resolved, *family)?;
             let fraction = (-*low).max(0);
             Some((
                 rung,
                 signed,
                 i64::from(*len) - fraction,
                 fraction,
-                family.clone(),
                 elem.as_ref().clone(),
             ))
         };
@@ -392,41 +383,28 @@ impl<'a> Checker<'a> {
         if left == right {
             return None;
         }
-        let sibling = |family: &str, leaf: &str| match family.rsplit_once("::") {
-            Some((module, _)) => format!("{module}::{leaf}"),
-            None => leaf.to_string(),
-        };
-        let elem = a.5.clone();
+        let elem = a.4.clone();
         if a.0 == 3 || b.0 == 3 {
             // Float: the wider exponent and mantissa of the float operands.
             let floats = [&a, &b].into_iter().filter(|shape| shape.0 == 3);
             let (exponent, mantissa) =
                 floats.fold((0, 0), |(e, m), shape| (e.max(shape.2 - 1), m.max(shape.3)));
-            let family = if a.0 == 3 { a.4.clone() } else { b.4.clone() };
             return Some(Ty::Array {
                 elem: Box::new(elem),
                 len: u32::try_from(exponent + mantissa + 1).ok()?,
-                family: Some(family),
+                family: Some(numeric_family(self.resolved, 3, true)?),
                 low: -mantissa,
             });
         }
         let signed = a.1 || b.1;
-        let integer =
-            |shape: &(u8, bool, i64, i64, String, Ty)| shape.2 + i64::from(signed && !shape.1);
+        let integer = |shape: &(u8, bool, i64, i64, Ty)| shape.2 + i64::from(signed && !shape.1);
         let integer_bits = integer(&a).max(integer(&b));
         let fraction = a.3.max(b.3);
         let rung = a.0.max(b.0);
-        let leaf = match (rung, signed) {
-            (1, false) => "unsigned",
-            (1, true) => "signed",
-            (_, false) => "ufixed",
-            (_, true) => "sfixed",
-        };
-        let base = if a.0 == rung { &a.4 } else { &b.4 };
         Some(Ty::Array {
             elem: Box::new(elem),
             len: u32::try_from(integer_bits + fraction).ok()?,
-            family: Some(sibling(base, leaf)),
+            family: Some(numeric_family(self.resolved, rung, signed)?),
             low: -fraction,
         })
     }
@@ -589,7 +567,11 @@ impl<'a> Checker<'a> {
         let nominal = self.is_struct_ty(left) || self.is_enum_ty(left);
         if owner == rhs
             || !nominal
-            || self.method_trait_ids(&owner, method).next().is_some()
+            || self.checked_nominal_owner(left).is_some_and(|owner| {
+                self.method_trait_ids((owner, None), method)
+                    .next()
+                    .is_some()
+            })
             || self.operator_accepts("<", right, left, false)
             || self.promotes_to_real(left, right)
         {
@@ -765,13 +747,11 @@ impl<'a> Checker<'a> {
             (self.callee_declaration(function)?, None)
         } else {
             let method_name = &path.segments.last()?.text;
-            let owner = self.associated_owner_key(path).or_else(|| {
-                if path.segments.len() != 1 {
-                    return None;
-                }
-                self.static_method_owner(method_name)?.map(str::to_owned)
-            })?;
-            let method = self.methods.get(&(owner, method_name.clone()))?;
+            let method = match self.associated_owner_key(path) {
+                Some(owner) => self.method(owner, method_name)?,
+                None if path.segments.len() == 1 => self.static_method_owner(method_name)??.1,
+                None => return None,
+            };
             if !method.function.is_static || method.has_receiver() {
                 return None;
             }
@@ -1050,7 +1030,7 @@ impl<'a> Checker<'a> {
             // `[a, b, c]` fills an array target: length must match and every
             // element must be assignable to the element type (element literals
             // read through it, as in an initialiser).
-            Expr::Array { elems, .. } => match lhs {
+            Expr::Array { elems, span } => match lhs {
                 Ty::Array {
                     elem,
                     len,
@@ -1058,8 +1038,14 @@ impl<'a> Checker<'a> {
                     ..
                 } => {
                     // An unconstrained `[T]` takes the literal's length.
-                    (*len == 0 || elems.len() as u32 == *len)
-                        && elems.iter().all(|e| self.assignable(elem, e, sym))
+                    let fits = (*len == 0 || elems.len() as u32 == *len)
+                        && elems.iter().all(|e| self.assignable(elem, e, sym));
+                    // Lowering stores the literal by its target's elements:
+                    // `['1', a]` alone is an array of `Char`.
+                    if fits && *len != 0 && matches!(elem.as_ref(), Ty::Named(..)) {
+                        self.expr_types.borrow_mut().insert(*span, lhs.clone());
+                    }
+                    fits
                 }
                 Ty::Error => true,
                 _ => false,
@@ -1104,31 +1090,33 @@ impl<'a> Checker<'a> {
                 }
                 _ => compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec")),
             },
-            // A string is a sequence of characters: assigned to a `Logic`-vector
-            // it fills each element with the matching `std_ulogic` (like `b"…"`),
-            // and assigned to an array of a char-enum each character is a variant
-            // — a string of logic values *is* a logic array, no prefix needed.
-            Expr::StrLit { text, .. } => {
+            // A string is a sequence of characters: assigned to a vector or an
+            // array of a char enum, each is the element's variant (`'1'` of
+            // `Logic`, `'r'` of `[Color; 3] = "rgb"`), no prefix needed.
+            Expr::StrLit { text, span } => {
                 let n = text.chars().count() as u32;
                 match lhs {
+                    Ty::Array {
+                        elem, len, family, ..
+                    } if matches!(elem.as_ref(), Ty::Named(..)) => {
+                        let Ty::Named(id, ..) = elem.as_ref() else {
+                            unreachable!()
+                        };
+                        let fits = (*len == 0 || n == *len)
+                            && text.chars().all(|c| self.enum_has_char_variant(*id, c));
+                        if fits && family.is_some() {
+                            let mut elements = self.literal_elements.borrow_mut();
+                            let element = elements.entry(*span).or_insert(Some(*id));
+                            *element = element.filter(|element| element == id);
+                        }
+                        fits
+                    }
+                    // The element is an error reported where it is declared.
                     Ty::Array {
                         len,
                         family: Some(_),
                         ..
-                    } => (*len == 0 || n == *len) && text.chars().all(|c| "01ZXUWLH-".contains(c)),
-                    // A char-enum array (`[Color; 3] = "rgb"`): each char a variant.
-                    Ty::Array {
-                        elem,
-                        len,
-                        family: None,
-                        ..
-                    } if matches!(elem.as_ref(), Ty::Named(_, _)) => {
-                        let Ty::Named(id, _) = elem.as_ref() else {
-                            unreachable!()
-                        };
-                        (*len == 0 || n == *len)
-                            && text.chars().all(|c| self.enum_has_char_variant(*id, c))
-                    }
+                    } => *len == 0 || n == *len,
                     // `[Char]` (a `string`) and everything else keep the existing
                     // structural check.
                     _ => compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec")),

@@ -18,7 +18,9 @@ use std::sync::Arc;
 mod aggregates;
 mod defaults;
 mod source;
+mod wide;
 pub(crate) use source::Source;
+pub(crate) use wide::Wide;
 
 /// Width-only packed vectors start at the MSB; ordinary array counts start
 /// at zero. Explicit ranges are evaluated separately, in their written order.
@@ -40,6 +42,10 @@ fn array_offset(label: i128, left: i64, descending: bool) -> Option<usize> {
     };
     usize::try_from(offset).ok()
 }
+
+/// A constant `for` runs at most this many passes, as many as hardware
+/// lowering unrolls (`ir::lower::calls`).
+const MAX_LOOP_ITERATIONS: u128 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reason {
@@ -92,6 +98,9 @@ impl IntegerDomain {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     Integer(i128),
+    /// An exact integer outside `i128`, such as a wide packed word's number.
+    /// A number that fits is always an `Integer`.
+    Wide(Wide),
     Natural(u64),
     Real(f64),
     Character(char),
@@ -121,7 +130,7 @@ pub(crate) enum Value {
 impl Value {
     pub(crate) fn ty(&self) -> Option<Ty> {
         Some(match self {
-            Value::Integer(_) => Ty::Integer,
+            Value::Integer(_) | Value::Wide(_) => Ty::Integer,
             Value::Natural(_) => Ty::Natural,
             Value::Real(_) => Ty::Real,
             Value::Character(_) => Ty::Char,
@@ -151,6 +160,23 @@ impl Value {
         match self {
             Self::Integer(value) => Some(*value),
             _ => None,
+        }
+    }
+
+    /// An integer's exact number, whatever its size.
+    pub(crate) fn exact(&self) -> Option<Wide> {
+        match self {
+            Self::Integer(value) => Some(Wide::from_i128(*value)),
+            Self::Wide(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    /// The integer holding an exact number.
+    pub(crate) fn from_exact(value: Wide) -> Self {
+        match value.to_i128() {
+            Some(value) => Self::Integer(value),
+            None => Self::Wide(value),
         }
     }
 
@@ -198,6 +224,11 @@ impl<'a> SelectedFunction<'a> {
     }
 }
 
+/// An integer literal's exact value, as every stage reads a number.
+pub(crate) fn literal_number(text: &str) -> Option<i128> {
+    i128::try_from(unsigned_lit_magnitude(text)?).ok()
+}
+
 /// A stage supplies declaration identities and bound values without upward
 /// dependencies. Unsupported operations remain unknown, never fabricated.
 pub(crate) trait Environment {
@@ -214,14 +245,20 @@ pub(crate) trait Environment {
     }
 
     fn literal(&self, text: &str) -> Option<i128> {
-        i128::try_from(unsigned_lit_magnitude(text)?).ok()
+        literal_number(text)
     }
 
     fn literal_value(&self, text: &str) -> Option<Value> {
         if text.contains('.') {
             text.replace('_', "").parse().ok().map(Value::Real)
+        } else if let Some(value) = self.literal(text) {
+            Some(Value::Integer(value))
         } else {
-            self.literal(text).map(Value::Integer)
+            // A literal past `i128` is a number too, beyond the native word.
+            matches!(self.domain(), IntegerDomain::Analysis)
+                .then(|| Wide::parse_literal(text))
+                .flatten()
+                .map(Value::Wide)
         }
     }
 
@@ -393,17 +430,28 @@ pub(crate) fn integer<'a>(
     )
 }
 
+/// The exact number of closed integer arithmetic, past `i128` too.
+pub(crate) fn exact_integer(expression: &Expr) -> Option<Wide> {
+    let environment = ConstantExpressions(|_: &Path| None, std::marker::PhantomData);
+    evaluate_value(expression, &environment, None, 0)
+        .ok()?
+        .exact()
+}
+
 pub(crate) fn evaluate(
     expression: &Expr,
     environment: &dyn Environment,
     depth: u32,
 ) -> Result<i128, NotConstant> {
-    evaluate_value(expression, environment, None, depth)?
-        .integer()
-        .ok_or(NotConstant {
-            span: expr_span(expression),
-            reason: Reason::Unsupported,
-        })
+    let value = evaluate_value(expression, environment, None, depth)?;
+    value.integer().ok_or(NotConstant {
+        span: expr_span(expression),
+        reason: if matches!(value, Value::Wide(_)) {
+            Reason::Overflow
+        } else {
+            Reason::Unsupported
+        },
+    })
 }
 
 pub(crate) fn evaluate_value(
@@ -541,21 +589,6 @@ pub(crate) fn evaluate_impl_function(
     .invoke_selected(selected, arguments, depth, function.name.span)
 }
 
-/// Evaluate an existing call's borrowed parts without erasing argument types.
-pub(crate) fn evaluate_call(
-    callee: &Expr,
-    arguments: &[Expr],
-    environment: &dyn Environment,
-    depth: u32,
-) -> Result<Value, NotConstant> {
-    Interpreter {
-        environment,
-        locals: Vec::new(),
-        operators: Vec::new(),
-    }
-    .call(callee, &[], arguments, depth, expr_span(callee))
-}
-
 struct LocalBinding<'a> {
     key: LocalKey<'a>,
     value: Option<Value>,
@@ -612,7 +645,12 @@ impl<'a> Interpreter<'a> {
                     .ok_or_else(|| fail(Reason::Unsupported))?,
                 None => Value::Character(*ch),
             },
-            Expr::Path(path) => self.path_value(path, depth)?,
+            Expr::Path(path) => match self.path_value(path, depth)? {
+                // A packed word already holds its declared width, which is
+                // no native integer word: a `signed<65>` reads in full.
+                (value, true) => return Ok(value),
+                (value, false) => value,
+            },
             Expr::Range { lo, hi, .. } => {
                 let left = self.expression(lo, None, depth + 1)?;
                 let right = self.expression(hi, None, depth + 1)?;
@@ -630,8 +668,27 @@ impl<'a> Interpreter<'a> {
                 self.project_field(value, field)
                     .ok_or_else(|| fail(Reason::Unsupported))?
             }
+            // A slice of a named table, family pattern or packed word, or of
+            // an element or field of one (`TABLE[1..2]`, `W[2..1]`,
+            // `T[1][2..1]`, `P.a[2..1]`, `wd()[2..1]`), as IR's constant
+            // tables are sliced.
+            Expr::Index { base, index, .. }
+                if matches!(
+                    base.as_ref(),
+                    Expr::Path(_) | Expr::Index { .. } | Expr::Field { .. } | Expr::Call { .. }
+                ) && matches!(
+                    index.as_ref(),
+                    Expr::Range { .. } | Expr::PartialRange { .. }
+                ) =>
+            {
+                let value = self.expression(base, None, depth + 1)?;
+                let (value, elements) = self.elements(base, value, depth)?;
+                let value = self.slice(value, index, depth + 1)?;
+                self.rejoin_elements(elements, value, expr_span(expression))?
+            }
             Expr::Index { base, index, .. } => {
                 let value = self.expression(base, None, depth + 1)?;
+                let (value, _) = self.elements(base, value, depth)?;
                 let index = self
                     .expression(index, None, depth + 1)?
                     .integer()
@@ -656,6 +713,14 @@ impl<'a> Interpreter<'a> {
                 Some(value) => Value::Integer(value),
                 None => self.aggregate_attribute(base, attr, *span, depth + 1)?,
             },
+            Expr::Unary {
+                op: UnOp::Neg | UnOp::Not,
+                rhs,
+                ..
+            } if self.has_word(rhs) => self.word_expression(expression, depth)?,
+            Expr::Binary { lhs, rhs, .. } if self.has_word(lhs) || self.has_word(rhs) => {
+                self.word_expression(expression, depth)?
+            }
             Expr::Unary { op, rhs, .. } => {
                 if matches!(op, UnOp::Neg)
                     && matches!(environment.domain(), IntegerDomain::Analysis)
@@ -690,9 +755,11 @@ impl<'a> Interpreter<'a> {
                     result?
                 } else {
                     match (op, value) {
-                        (UnOp::Neg, Value::Integer(value)) => Value::Integer(
-                            value.checked_neg().ok_or_else(|| fail(Reason::Overflow))?,
-                        ),
+                        (UnOp::Neg, Value::Integer(value)) => match value.checked_neg() {
+                            Some(value) => Value::Integer(value),
+                            None => Value::from_exact(Wide::from_i128(value).neg()),
+                        },
+                        (UnOp::Neg, Value::Wide(value)) => Value::from_exact(value.neg()),
                         (UnOp::Neg, Value::Real(value)) => Value::Real(-value),
                         (_, value) => environment
                             .unary_value(expression, &value)
@@ -702,8 +769,10 @@ impl<'a> Interpreter<'a> {
             }
             Expr::Binary { op, lhs, rhs, .. } => {
                 // The typed operand, not the enclosing Bool result, supplies enum literal context.
-                let (left, right) = if matches!(lhs.as_ref(), Expr::CharLit { .. })
-                    || Self::numeric_literal_parts(lhs).is_some()
+                let (left, right) = if matches!(
+                    lhs.as_ref(),
+                    Expr::CharLit { .. } | Expr::StrLit { .. } | Expr::BitStrLit { .. }
+                ) || Self::numeric_literal_parts(lhs).is_some()
                 {
                     let right = self.expression(rhs, None, depth + 1)?;
                     (self.contextual_expression(lhs, &right, depth + 1)?, right)
@@ -740,9 +809,79 @@ impl<'a> Interpreter<'a> {
                 args,
                 ..
             } => self.call(callee, type_args, args, depth, expr_span(expression))?,
+            Expr::SuffixLit {
+                text, suffix, span, ..
+            } => self.suffix_literal(text, &suffix.text, depth, *span)?,
             _ => return Err(fail(Reason::Unsupported)),
         };
         self.checked_value(value, expr_span(expression))
+    }
+
+    /// A table's elements from one label to another, in that order and
+    /// labelled from the first (`TABLE[1..2]`); an open end is the table's
+    /// own (`DOWN[2..]`).
+    fn slice(&mut self, value: Value, range: &Expr, depth: u32) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span: expr_span(range),
+            reason: Reason::Unsupported,
+        };
+        let Value::Array {
+            element,
+            values,
+            left,
+            descending,
+        } = value
+        else {
+            return Err(fail());
+        };
+        let last =
+            i64::try_from(values.len().checked_sub(1).ok_or_else(fail)?).map_err(|_| fail())?;
+        let right = if descending {
+            left.checked_sub(last)
+        } else {
+            left.checked_add(last)
+        }
+        .ok_or_else(fail)?;
+        let (lo, hi) = match range {
+            Expr::Range { lo, hi, .. } => (Some(lo.as_ref()), Some(hi.as_ref())),
+            Expr::PartialRange { lo, hi, .. } => (lo.as_deref(), hi.as_deref()),
+            _ => return Err(fail()),
+        };
+        let mut bound = |bound: Option<&Expr>, open: i64| match bound {
+            Some(bound) => self
+                .expression(bound, None, depth)?
+                .integer()
+                .and_then(|label| i64::try_from(label).ok())
+                .ok_or_else(fail),
+            None => Ok(open),
+        };
+        let (first, end) = (bound(lo, left)?, bound(hi, right)?);
+        // Both ends inside the table before any label between them is made.
+        if [first, end].into_iter().any(|label| {
+            array_offset(i128::from(label), left, descending).is_none_or(|at| at >= values.len())
+        }) {
+            return Err(fail());
+        }
+        let labels: Vec<i64> = if first <= end {
+            (first..=end).collect()
+        } else {
+            (end..=first).rev().collect()
+        };
+        let selected = labels
+            .into_iter()
+            .map(|label| {
+                values
+                    .get(array_offset(i128::from(label), left, descending)?)
+                    .cloned()
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(fail)?;
+        Ok(Value::Array {
+            element,
+            values: selected.into(),
+            left: first,
+            descending: first > end,
+        })
     }
 
     fn numeric_literal_parts(expression: &Expr) -> Option<(&str, bool)> {
@@ -800,10 +939,14 @@ impl<'a> Interpreter<'a> {
         if let Some(value) = expected.and_then(|ty| self.numeric_literal(expression, &ty)) {
             return value;
         }
+        if let Some(value) = self.peer_bits(expression, peer) {
+            return value;
+        }
         self.expression(expression, peer.enum_owner(), depth)
     }
 
-    fn path_value(&mut self, path: &Path, depth: u32) -> Result<Value, NotConstant> {
+    /// A named value, and whether it is a constant packed word.
+    fn path_value(&mut self, path: &Path, depth: u32) -> Result<(Value, bool), NotConstant> {
         let fail = || NotConstant {
             span: path.span,
             reason: Reason::UnknownConstant,
@@ -819,16 +962,21 @@ impl<'a> Interpreter<'a> {
                 .map(|binding| binding.value.clone())
         });
         if let Some(value) = local {
-            value.ok_or_else(fail)
-        } else {
-            match environment.binding(path).ok_or_else(fail)? {
-                Binding::Value(value) => Ok(value),
-                Binding::Expression(value) => self.expression(value, None, depth + 1),
-                Binding::TypedExpression { value, ty } => {
-                    self.declared_expression(value, ty, None, depth + 1)
-                }
-            }
+            return Ok((value.ok_or_else(fail)?, false));
         }
+        Ok(match environment.binding(path).ok_or_else(fail)? {
+            Binding::Value(value) => (value, false),
+            Binding::Expression(value) => (self.expression(value, None, depth + 1)?, false),
+            Binding::TypedExpression { value, ty } => {
+                let packed = environment
+                    .source()
+                    .is_some_and(|source| source.packed_word_index(ty).is_some());
+                (
+                    self.declared_expression(value, ty, None, depth + 1)?,
+                    packed,
+                )
+            }
+        })
     }
 
     fn select_arm<'m>(
@@ -880,8 +1028,11 @@ impl<'a> Interpreter<'a> {
                 Ok(false)
             }
             Pattern::Path(path) => {
-                let other = self.path_value(path, depth + 1)?;
-                let other = self.checked_value(other, path.span)?;
+                // A packed word holds its declared width, as an operand does.
+                let other = match self.path_value(path, depth + 1)? {
+                    (other, true) => other,
+                    (other, false) => self.checked_value(other, path.span)?,
+                };
                 equivalent(&other).ok_or_else(fail)
             }
             Pattern::CharLit { ch, .. } => {
@@ -995,6 +1146,9 @@ impl<'a> Interpreter<'a> {
         } else {
             match (left, right) {
                 (Value::Integer(left), Value::Integer(right)) => return Ok(left <= right),
+                (Value::Integer(_) | Value::Wide(_), Value::Integer(_) | Value::Wide(_)) => {
+                    return Ok(left.exact() <= right.exact())
+                }
                 (Value::Character(left), Value::Character(right)) => return Ok(left <= right),
                 _ => {}
             }
@@ -1040,7 +1194,14 @@ impl<'a> Interpreter<'a> {
                         return result;
                     }
                 }
-                return self.derived_conversion(target, value, depth + 1, span);
+                return self
+                    .derived_conversion(target, value, depth + 1, span)
+                    .or_else(|error| match argument {
+                        Expr::Int { .. } | Expr::Unary { .. } | Expr::Array { .. } => {
+                            self.wrapped_literal(target, argument, depth + 1, span)
+                        }
+                        _ => Err(error),
+                    });
             }
         }
         if environment.transparent_conversion(callee) {
@@ -1054,6 +1215,10 @@ impl<'a> Interpreter<'a> {
             return self.checked_value(value, span);
         }
         let (selected, receiver) = if let Expr::Field { base, field, .. } = callee {
+            // A packed word's number is no `integer` receiver.
+            if self.has_word(base) {
+                return Err(fail(Reason::Unsupported));
+            }
             let receiver = self.expression(base, None, depth + 1)?;
             (
                 environment.method_function(field, &receiver),
@@ -1097,7 +1262,14 @@ impl<'a> Interpreter<'a> {
                             .ok_or_else(|| fail(Reason::Unsupported))?,
                         None => std::borrow::Cow::Borrowed(ty),
                     };
-                    self.declared_expression(argument, &ty, receiver_owner, depth + 1)?
+                    let value =
+                        self.declared_expression(argument, &ty, receiver_owner, depth + 1)?;
+                    // A packed word's arithmetic needs its number: a bit
+                    // pattern holding metavalues (`"0000X001"`) has none.
+                    if self.is_word_type(&ty) && value.exact().is_none() {
+                        return Err(fail(Reason::Unsupported));
+                    }
+                    value
                 }
                 None => self.expression(argument, None, depth + 1)?,
             });
@@ -1117,6 +1289,12 @@ impl<'a> Interpreter<'a> {
                     span,
                     reason: Reason::Overflow,
                 }),
+            Value::Wide(_) if matches!(self.environment.domain(), IntegerDomain::NativeWord) => {
+                Err(NotConstant {
+                    span,
+                    reason: Reason::Overflow,
+                })
+            }
             _ => Ok(value),
         }
     }
@@ -1133,12 +1311,44 @@ impl<'a> Interpreter<'a> {
             span: expr_span(expression),
             reason,
         };
+        let exact = |op| match (left.exact(), right.exact()) {
+            (Some(a), Some(b)) => aggregates::word_operation(op, &a, &b, None)
+                .map(Value::from_exact)
+                .map_err(fail),
+            _ => Err(fail(Reason::Unsupported)),
+        };
+        // A wide number (a packed word past `i128`) computes exactly.
+        if (matches!(left, Value::Wide(_)) || matches!(right, Value::Wide(_)))
+            && matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::Shl
+                    | BinOp::Shr
+            )
+        {
+            return exact(op);
+        }
         if let (Value::Integer(a), Value::Integer(b)) = (&left, &right) {
             let (a, b) = (*a, *b);
+            // Past `i128` the number carries on exactly; a consumer's
+            // native word rejects it.
             let value = match op {
-                BinOp::Add => a.checked_add(b).ok_or_else(|| fail(Reason::Overflow))?,
-                BinOp::Sub => a.checked_sub(b).ok_or_else(|| fail(Reason::Overflow))?,
-                BinOp::Mul => a.checked_mul(b).ok_or_else(|| fail(Reason::Overflow))?,
+                BinOp::Add => match a.checked_add(b) {
+                    Some(value) => value,
+                    None => return exact(op),
+                },
+                BinOp::Sub => match a.checked_sub(b) {
+                    Some(value) => value,
+                    None => return exact(op),
+                },
+                BinOp::Mul => match a.checked_mul(b) {
+                    Some(value) => value,
+                    None => return exact(op),
+                },
                 BinOp::Div | BinOp::Rem if b == 0 => return Err(fail(Reason::DivisionByZero)),
                 BinOp::Div | BinOp::Rem
                     if matches!(self.environment.domain(), IntegerDomain::NativeWord)
@@ -1147,7 +1357,10 @@ impl<'a> Interpreter<'a> {
                 {
                     return Err(fail(Reason::Overflow))
                 }
-                BinOp::Div => a.checked_div(b).ok_or_else(|| fail(Reason::Overflow))?,
+                BinOp::Div => match a.checked_div(b) {
+                    Some(value) => value,
+                    None => return exact(op),
+                },
                 BinOp::Rem => a.checked_rem(b).ok_or_else(|| fail(Reason::Overflow))?,
                 BinOp::Shl | BinOp::Shr => {
                     let shift = u32::try_from(b)
@@ -1421,23 +1634,25 @@ impl<'a> Interpreter<'a> {
             }
             match statement {
                 Stmt::Use(_) => {}
+                // Its value is what an earlier call left there.
+                Stmt::Let(declaration) if declaration.is_static => {
+                    return Err(fail(Reason::Unsupported));
+                }
                 Stmt::Let(declaration) => {
                     let key = self
                         .environment
                         .declaration_key(&declaration.name)
                         .ok_or_else(|| fail(Reason::Unsupported))?;
-                    let expression = declaration
-                        .value
-                        .as_ref()
-                        .ok_or_else(|| fail(Reason::Unsupported))?;
-                    let value = match declaration.ty.as_ref() {
-                        Some(ty) => self.declared_expression(
-                            expression,
-                            ty,
-                            self.locals.last().unwrap().receiver,
-                            depth,
-                        )?,
-                        None => self.expression(expression, None, depth)?,
+                    let receiver = self.locals.last().unwrap().receiver;
+                    let value = match (declaration.ty.as_ref(), declaration.value.as_ref()) {
+                        (Some(ty), Some(expression)) => {
+                            self.declared_expression(expression, ty, receiver, depth)?
+                        }
+                        (None, Some(expression)) => self.expression(expression, None, depth)?,
+                        (Some(ty), None) => {
+                            self.default_value(ty, receiver, depth, declaration.name.span)?
+                        }
+                        (None, None) => return Err(fail(Reason::Unsupported)),
                     };
                     self.locals
                         .last_mut()
@@ -1494,6 +1709,21 @@ impl<'a> Interpreter<'a> {
                         .unwrap()
                         .value = Some(value);
                 }
+                // `r[k] = v`, `r.f = v`: the local with that part replaced.
+                Stmt::Assign {
+                    target: target @ (Expr::Index { .. } | Expr::Field { .. }),
+                    value,
+                    after: None,
+                    ..
+                } => {
+                    let previous = self.expression(target, None, depth)?;
+                    let receiver = self.locals.last().unwrap().receiver;
+                    let value = match self.declared_type(target) {
+                        Some(ty) => self.declared_expression(value, &ty, receiver, depth)?,
+                        None => self.contextual_expression(value, &previous, depth)?,
+                    };
+                    self.write_part(target, value, depth)?;
+                }
                 Stmt::Return { value, .. } => {
                     let value = value.as_ref().ok_or_else(|| fail(Reason::Unsupported))?;
                     return match self.locals.last().unwrap().return_type {
@@ -1526,6 +1756,48 @@ impl<'a> Interpreter<'a> {
                 }
                 Stmt::Expr(expression) => {
                     self.expression(expression, None, depth)?;
+                }
+                // `for i in lo..hi`: inclusive, in the bounds' direction, as
+                // hardware unrolls it, and bounded like that unrolling.
+                Stmt::For {
+                    var,
+                    range: Expr::Range { lo, hi, .. },
+                    body,
+                    ..
+                } => {
+                    let key = self
+                        .environment
+                        .declaration_key(var)
+                        .ok_or_else(|| fail(Reason::Unsupported))?;
+                    let mut bound = |e: &'a Expr| {
+                        self.expression(e, None, depth + 1)?
+                            .integer()
+                            .ok_or_else(|| fail(Reason::Unsupported))
+                    };
+                    let (first, last) = (bound(lo)?, bound(hi)?);
+                    if first.abs_diff(last) >= MAX_LOOP_ITERATIONS {
+                        return Err(fail(Reason::RecursionLimit));
+                    }
+                    let step = if first <= last { 1 } else { -1 };
+                    let mut index = first;
+                    loop {
+                        let frame = self.locals.last_mut().unwrap();
+                        let start = frame.bindings.len();
+                        frame.bindings.push(LocalBinding {
+                            key,
+                            value: Some(Value::Integer(index)),
+                            ty: None,
+                        });
+                        let result = self.statements(&body.stmts, expected_enum, depth + 1);
+                        self.locals.last_mut().unwrap().bindings.truncate(start);
+                        if let Some(value) = result? {
+                            return Ok(Some(value));
+                        }
+                        if index == last {
+                            break;
+                        }
+                        index += step;
+                    }
                 }
                 _ => return Err(fail(Reason::Unsupported)),
             }

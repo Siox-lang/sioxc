@@ -272,9 +272,9 @@ fn borrowed_struct_classification_and_array_bases_keep_aliases_labels_and_scope(
         "module left;
          pub enum Level { Low = 9, High = 21 }
          pub type Storage = [Level; 9..7];
-         pub struct Words(Storage);
+         #[vector] pub struct Words(Storage);
          pub struct Chained(Words);
-         pub struct Generic<N: integer>([Level; N]);
+         #[vector] pub struct Generic<N: integer>([Level; N]);
          pub struct Applied(Generic<3>);
          pub struct Packet { pub payload: integer }
          pub struct Scalar(integer);
@@ -284,7 +284,7 @@ fn borrowed_struct_classification_and_array_bases_keep_aliases_labels_and_scope(
                   packet: Packet, scalar: Scalar, empty: EmptyAlias) {}",
         "module right;
          pub enum Level { Low = 4, High = 13 }
-         pub struct Words([Level; 4..2]);
+         #[vector] pub struct Words([Level; 4..2]);
          pub struct Chained(Words);
          pub struct Packet { pub payload: real }
          pub struct Scalar(real);
@@ -325,11 +325,7 @@ fn borrowed_struct_classification_and_array_bases_keep_aliases_labels_and_scope(
                             .unwrap();
                         let element = Ty::named(level);
                         assert!(!checker.is_struct_ty(&element));
-                        let family = format!(
-                            "{}::{}",
-                            module.path.segments[0].text,
-                            if name == "words" { "Words" } else { "Chained" }
-                        );
+                        let family = checker.declarations.scalar_type_id(declared).unwrap();
                         let array_owner = checker.declarations.scalar_type_id(declared).unwrap();
                         assert_eq!(checker.array_elements.get(&array_owner), Some(&level));
                         assert_eq!(
@@ -383,7 +379,7 @@ fn borrowed_struct_classification_and_array_bases_keep_aliases_labels_and_scope(
                             checked,
                             Ty::Array {
                                 elem: Box::new(checker.ast_ty(base)),
-                                family: Some("left::Applied".into()),
+                                family: checker.declarations.scalar_type_id(declared),
                                 len: 3,
                                 low: 0,
                             }
@@ -482,7 +478,7 @@ fn borrowed_struct_fields_stop_at_array_storage_instead_of_its_element() {
     let (modules, resolved) = parse(&["module model;
         struct Record { pub value: integer }
         type Storage = [Record];
-        struct Family(Storage);
+        #[vector] struct Family(Storage);
         struct Chained(Family);"]);
     let mut sink = DiagnosticSink::default();
     let mut checker = Checker::new(&mut sink, &resolved, &modules);
@@ -568,10 +564,7 @@ fn field_contracts_borrow_resolved_source_without_legacy_struct_maps() {
                 let visibility = checker.field_visibility_for(owner(name), "value").unwrap();
                 assert!(visibility.is_pub);
                 assert_eq!(visibility.span, base.fields[0].name.span);
-                assert_eq!(
-                    visibility.owner,
-                    checker.definition_key(owner("Base")).unwrap()
-                );
+                assert_eq!(visibility.owner, Some((owner("Base"), None)));
                 assert!(checker.field_decl_ty(owner(name), "missing").is_none());
             }
             if module.path.segments[0].text == "left" {
@@ -760,12 +753,41 @@ fn const_context_pure_scalar_receiver_locals_retain_self_type() {
     );
 }
 
+/// A local without a value has its type's default, and a part of one can be
+/// written, as in hardware and in a process.
+#[test]
+fn const_context_locals_start_at_their_default_and_take_writes_to_a_part() {
+    for (body, expected) in [
+        ("let value: integer; return value;", 0),
+        (
+            "let r: [integer; 3]; r[1] = 4; r[2] = r[1] + 1; return r[0] + r[1] * 10 + r[2];",
+            45,
+        ),
+        (
+            "let p: Pair; p.b[1] = 7; p.a = p.b[1] + 1; return p.a * 10 + p.b[1] + p.b[0];",
+            87,
+        ),
+    ] {
+        let source = format!(
+            "module model; struct Pair {{ pub a: integer, pub b: [integer; 2] }}
+            fn calculate() -> integer {{ {body} }}
+            const RESULT: integer = calculate();"
+        );
+        let (modules, resolved) = parse(&[&source]);
+        let declarations = DeclarationIndex::collect(&resolved, &modules);
+        assert_eq!(
+            evaluate(&constant(&modules[0], "RESULT").value, &declarations, 0),
+            Ok(expected),
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn const_context_pure_scalar_locals_reject_nonlocal_and_delayed_writes() {
     for body in [
         "TARGET = 2; return TARGET;",
         "let value: integer = 1; value = 2 after 1; return value;",
-        "let value: integer; return value;",
     ] {
         let source = format!(
             "module model; const TARGET: integer = 7;
@@ -1186,7 +1208,7 @@ fn malformed_enum_bases_do_not_invent_members_or_hide_valid_neighbors() {
                 assert_eq!(variants.len(), 2);
                 assert_eq!(variants[0].1.name.text, "First");
                 assert_eq!(variants[1].1.name.text, "Last");
-                assert_eq!(values.width(owner), Some(4));
+                assert_eq!(values.width(owner), Some(1));
             }
         }
         sources.reverse();
@@ -1218,10 +1240,17 @@ fn generated_enum_members_keep_their_resolved_declaration_owner() {
         })
         .collect();
     assert_eq!(enums.len(), 3);
-    assert_eq!(
+    // The two expansions' variants share the body's bytes, told apart only
+    // by their expansion.
+    let (left_low, right_low) = (
         enums[0].variants[0].name.span,
-        enums[1].variants[0].name.span
+        enums[1].variants[0].name.span,
     );
+    assert_eq!(
+        (left_low.file, left_low.start, left_low.end),
+        (right_low.file, right_low.start, right_low.end)
+    );
+    assert_ne!(left_low.expansion, right_low.expansion);
     for enumeration in &enums[..2] {
         let owner = resolved.declared(enumeration.name.span).unwrap();
         for ((id, source), expected) in declarations
@@ -1451,7 +1480,7 @@ fn layout_contracts_borrow_struct_bases_fields_ports_and_alias_targets() {
     let (modules, resolved) = parse(&["module model;
         enum Wire { Low, High }
         struct Packet<N: integer> { data: [integer; N] }
-        struct Derived<N: integer>([Wire; N]);
+        #[vector] struct Derived<N: integer>([Wire; N]);
         entity Bus<N: integer> { data: [integer; N] in }
         type Alias<N: integer> = Packet<N>;"]);
     let index = DeclarationIndex::collect(&resolved, &modules);

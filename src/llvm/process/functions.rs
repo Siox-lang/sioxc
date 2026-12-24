@@ -1,33 +1,17 @@
 //! Shared value functions: one internal LLVM function per Process IR
-//! function, called wherever a recorded call can replace its inlined copy.
+//! function, for the calls [`super::super::calls`] chose to make.
 
 use super::*;
 use inkwell::types::BasicMetadataTypeEnum;
-
-/// Whether `call` may be emitted as a call of its shared function. Its
-/// value must have no metavalues, and an argument may carry metavalues only
-/// when no node of the body reads them to compute its value: then the body
-/// computes the same value from the value planes alone.
-pub(super) fn shared_call_eligible(
-    design: &Design,
-    call: &siox::ir::ProcessCall,
-    meta_free: &[bool],
-) -> bool {
-    let free = |id: ProcessValueId| meta_free.get(id.0 as usize).copied().unwrap_or(false);
-    let Some(shared) = design.process_ir.functions.get(call.function.0 as usize) else {
-        return false;
-    };
-    free(call.value)
-        && free(shared.result)
-        && (call.arguments.iter().all(|argument| free(*argument))
-            || body_ignores_parameter_metadata(design, shared))
-}
 
 /// Whether no value in `shared`'s body is computed from a parameter's
 /// metavalue plane. A value carries its parameters' planes through ordinary
 /// operations; converting to a kernel integer or real leaves the logic
 /// domain and drops them.
-fn body_ignores_parameter_metadata(design: &Design, shared: &siox::ir::ProcessFunction) -> bool {
+pub(in crate::llvm) fn body_ignores_parameter_metadata(
+    design: &Design,
+    shared: &siox::ir::ProcessFunction,
+) -> bool {
     let values = &design.process_ir.values;
     let first = shared
         .parameters
@@ -69,30 +53,50 @@ fn body_ignores_parameter_metadata(design: &Design, shared: &siox::ir::ProcessFu
     true
 }
 
-/// Emit the value of `call` as a call of its shared function, or `None` when
-/// its inlined copy must be emitted instead.
+/// Whether `kind` is a call to make only where it is selected: elsewhere a
+/// recursive one need not end.
+pub(super) fn selected_call(design: &Design, kind: &ProcessValueKind) -> bool {
+    match kind {
+        ProcessValueKind::Call { .. } => true,
+        ProcessValueKind::SharedCall { function, .. } => (design.process_ir.functions)
+            .get(function.0 as usize)
+            .is_none_or(|function| function.recursive),
+        _ => false,
+    }
+}
+
+/// Whether `kind` is a call that may fail. It is made wherever its value is
+/// built, as other arithmetic is, and its failure counts where it is
+/// selected.
+pub(in crate::llvm) fn failing_call(design: &Design, kind: &ProcessValueKind) -> bool {
+    matches!(kind, ProcessValueKind::SharedCall { function, .. }
+        if (design.process_ir.functions.get(function.0 as usize))
+            .is_none_or(|function| function.fails))
+}
+
+/// Emit `id`, a call of a shared function.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn shared_call<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
-    call: &siox::ir::ProcessCall,
+    id: ProcessValueId,
     active: Option<IntValue<'ctx>>,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
-    if !shared_call_eligible(design, call, cache.meta_free) {
+    let ProcessValueKind::SharedCall {
+        function: called,
+        arguments: passed,
+    } = &design.process_ir.values.get(id.0 as usize)?.kind
+    else {
         return None;
-    }
-    let shared = design.process_ir.functions.get(call.function.0 as usize)?;
+    };
+    let shared = design.process_ir.functions.get(called.0 as usize)?;
     if cache.debug.is_some() {
         if let Some(active) = active {
-            let width = design
-                .process_ir
-                .values
-                .get(call.value.0 as usize)?
-                .bit_width?;
+            let width = design.process_ir.values.get(id.0 as usize)?.bit_width?;
             return debug::active_value(
                 context,
                 builder,
@@ -105,7 +109,7 @@ pub(super) fn shared_call<'ctx>(
                         module,
                         builder,
                         design,
-                        call,
+                        id,
                         None,
                         index_sites,
                         cache,
@@ -114,21 +118,17 @@ pub(super) fn shared_call<'ctx>(
             );
         }
     }
-    let width = design
-        .process_ir
-        .values
-        .get(call.value.0 as usize)?
-        .bit_width?;
+    let width = design.process_ir.values.get(id.0 as usize)?.bit_width?;
     debug::call_value(
         context,
         builder,
-        (call.value, width, false, None),
+        (id, width, false, None),
         cache,
         |builder, cache| {
             let function = shared_function(context, module, design, shared, index_sites, cache)?;
             // Each argument at its parameter's width, extended as its own type is.
-            let mut arguments = Vec::with_capacity(call.arguments.len());
-            for (argument, parameter) in call.arguments.iter().zip(&shared.parameters) {
+            let mut arguments = Vec::with_capacity(passed.len());
+            for (argument, parameter) in passed.iter().zip(&shared.parameters) {
                 let width = design
                     .process_ir
                     .values
@@ -148,6 +148,10 @@ pub(super) fn shared_call<'ctx>(
                 )?;
                 arguments.push(value.into());
             }
+            // One made only where it is selected, as a recursive one is,
+            // latches its failure itself.
+            let failure = (shared.fails && !shared.recursive && active.is_some())
+                .then(|| CalledFailure::expect(context, module, builder));
             let returned = debug::call_return(
                 context,
                 builder,
@@ -156,32 +160,22 @@ pub(super) fn shared_call<'ctx>(
                 "pv.shared",
                 cache.debug,
             )?;
+            if let Some(failure) = failure {
+                let check = failure?.taken(context, builder)?;
+                cache.check(context, module, builder, design, id, check, active)?;
+            } else if shared.fails {
+                latch_emitted();
+            }
             // A recursion too deep for the stack set the test's error; the
             // calling process stops on it. Inside a shared body there is no
             // failure block, and the check is a no-op.
-            if recursive_function(design, call.function) {
-                let span = design.process_ir.values.get(call.value.0 as usize)?.span;
+            if shared.recursive {
+                let span = design.process_ir.values.get(id.0 as usize)?.span;
                 emit_host_read_check(context, module, builder, span)?;
             }
             Some(returned)
         },
     )
-}
-
-/// Whether `function` calls itself: a recursive call of it is registered as
-/// a call whose value is still a `Call` node.
-pub(super) fn recursive_function(design: &Design, function: siox::ir::ProcessFunctionId) -> bool {
-    design.process_ir.calls.iter().any(|call| {
-        call.function == function
-            && matches!(
-                design
-                    .process_ir
-                    .values
-                    .get(call.value.0 as usize)
-                    .map(|value| &value.kind),
-                Some(ProcessValueKind::Call { .. })
-            )
-    })
 }
 
 /// The LLVM function for `shared`, emitted on first use: its parameters bind
@@ -287,6 +281,7 @@ fn shared_function<'ctx>(
     let mut body = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
     body.debug = cache.debug;
     body.debug_root = cache.debug_root;
+    body.deferred = (cache.deferred.as_ref()).map(|deferred| Deferred::new(deferred.keyed));
     for (index, parameter) in shared.parameters.iter().enumerate() {
         let argument = function
             .get_nth_param(index as u32 + result.parameter_offset())?
@@ -296,7 +291,7 @@ fn shared_function<'ctx>(
     // A recursive body first asks the runtime for stack room: recursion too
     // deep for the native stack returns at once with the test's error set,
     // which the calling process reports, instead of crashing the executable.
-    if recursive_function(design, shared.id) {
+    if shared.recursive {
         let name = private_string(
             context,
             module,
@@ -388,11 +383,58 @@ fn shared_function<'ctx>(
             &mut body,
         )
     }
-    .and_then(|value| result.emit_return(body.debug, &builder, value));
+    .and_then(|value| {
+        flush_checks(context, module, &builder, design, &body)?;
+        result.emit_return(body.debug, &builder, value)
+    });
     if returned.is_none() {
         // SAFETY: the function was created above and nothing calls it yet.
         unsafe { function.delete() };
         return None;
     }
     Some(function)
+}
+
+/// The arithmetic failure latched before a call that may fail, which is made
+/// where it need not be selected: what the call latches is taken out again,
+/// for the caller to latch where it is.
+struct CalledFailure<'ctx> {
+    /// `arith_error` and `arith_kind`, with what they held.
+    before: [(PointerValue<'ctx>, IntValue<'ctx>); 2],
+}
+
+impl<'ctx> CalledFailure<'ctx> {
+    fn expect(
+        context: &'ctx Context,
+        module: &Module<'ctx>,
+        builder: &Builder<'ctx>,
+    ) -> Option<Self> {
+        let i32 = context.i32_type();
+        let held = |name| {
+            let pointer = module.get_global(name)?.as_pointer_value();
+            let value = builder.build_load(i32, pointer, "pv.call.before").ok()?;
+            Some((pointer, value.into_int_value()))
+        };
+        let before = [held("arith_error")?, held("arith_kind")?];
+        builder.build_store(before[0].0, i32.const_zero()).ok()?;
+        Some(Self { before })
+    }
+
+    fn taken(self, context: &'ctx Context, builder: &Builder<'ctx>) -> Option<Check<'ctx>> {
+        let i32 = context.i32_type();
+        let [site, kind] = self.before.map(|(pointer, held)| {
+            let value = builder.build_load(i32, pointer, "pv.call.failure").ok()?;
+            builder.build_store(pointer, held).ok()?;
+            Some(value.into_int_value())
+        });
+        let site = site?;
+        let failed = builder
+            .build_int_compare(IntPredicate::NE, site, i32.const_zero(), "pv.call.failed")
+            .ok()?;
+        Some(Check::Called {
+            failed,
+            site,
+            kind: kind?,
+        })
+    }
 }

@@ -281,6 +281,8 @@ pub struct Resolved {
     implicit_fields: HashMap<Span, String>,
     /// Qualified accesses selected as attributes rather than namespace members.
     attribute_accesses: HashSet<Span>,
+    /// The generated struct each tuple arity lowers to.
+    tuple_structs: HashMap<usize, DefId>,
 }
 
 impl Resolved {
@@ -330,6 +332,16 @@ impl Resolved {
             self.parameter_kinds.insert(id, kind);
         }
         id
+    }
+
+    /// Record the generated struct a tuple of `arity` elements lowers to.
+    pub(crate) fn register_tuple_struct(&mut self, arity: usize, id: DefId) {
+        self.tuple_structs.insert(arity, id);
+    }
+
+    /// The generated struct a tuple of `arity` elements lowers to.
+    pub(crate) fn tuple_struct(&self, arity: usize) -> Option<DefId> {
+        self.tuple_structs.get(&arity).copied()
     }
 
     /// Generated references have their own source spans, distinct from checked user uses.
@@ -397,6 +409,14 @@ impl Resolved {
     /// library declares one.
     pub fn lang(&self, role: &str) -> Option<DefId> {
         self.lang.get(role).copied()
+    }
+
+    /// Bind a lang role in a unit-test fixture that declares its library
+    /// types in a user module, where `attr lang` is reserved.
+    #[cfg(test)]
+    pub(crate) fn bind_lang(&mut self, role: &str, id: DefId) {
+        self.lang.insert(role.to_string(), id);
+        self.lang_of.insert(id, role.to_string());
     }
 
     /// The compiler role `id` plays, if it is a lang item.
@@ -471,6 +491,13 @@ impl Resolved {
 
     pub(crate) fn builtin(&self, name: &str) -> Option<DefId> {
         self.builtins.get(name).copied()
+    }
+
+    /// The kernel name `id` declares, when it is a kernel builtin: a user
+    /// declaration spelled like one is not.
+    pub(crate) fn builtin_name(&self, id: DefId) -> Option<&str> {
+        let name = self.def(id)?.name.as_str();
+        (self.builtin(name) == Some(id)).then_some(name)
     }
 }
 
@@ -765,8 +792,8 @@ fn resolve_names(
     r.resolve_entity_ports(modules);
     r.check_declaration_cycles(modules);
     r.check_constant_cycles();
-    let vector_families = families::collect(&r.out, modules);
-    r.check_generic_arity(&vector_families);
+    let (vector_families, plain_arrays) = families::collect(&r.out, modules);
+    r.check_generic_arity(&vector_families, &plain_arrays);
     r.check_trait_impls(modules);
     r.check_public_interfaces(modules);
     // The std library is not linted (its imports serve the whole library, not
@@ -1024,6 +1051,9 @@ struct Resolver<'a> {
     /// Each `G<..>` as (head span, argument count, application span), checked
     /// once every declaration is known. Evaluated widths belong to `types`.
     generic_uses: Vec<(Span, usize, Span)>,
+    /// `(callee path span, explicit argument count, call span)` of a call with
+    /// generic arguments, `Word<8>(x)`; checked only for family syntax.
+    generic_calls: Vec<(Span, usize, Span)>,
     /// The constant whose value is being resolved, and the constants each
     /// such value reads, for the cycle check.
     resolving_const: Option<DefId>,
@@ -1177,6 +1207,7 @@ impl<'a> Resolver<'a> {
             decl_params: HashMap::new(),
             decl_param_order: HashMap::new(),
             generic_uses: Vec::new(),
+            generic_calls: Vec::new(),
             resolving_const: None,
             const_edges: Vec::new(),
             current_impl_renames: HashMap::new(),
@@ -1955,13 +1986,54 @@ impl<'a> Resolver<'a> {
     /// `G<integer>` for `struct G<A, B>`, or `G<integer, integer>` for
     /// `struct G<A>`: an argument count that does not match the declaration
     /// passed silently, then failed in code generation (#151).
-    fn check_generic_arity(&mut self, vector_families: &HashSet<DefId>) {
-        for (head, args, span) in std::mem::take(&mut self.generic_uses) {
+    fn check_generic_arity(
+        &mut self,
+        vector_families: &HashSet<DefId>,
+        plain_arrays: &HashMap<DefId, Span>,
+    ) {
+        let calls = std::mem::take(&mut self.generic_calls);
+        let uses = std::mem::take(&mut self.generic_uses);
+        let types = uses.len();
+        for (index, (head, args, span)) in uses.into_iter().chain(calls).enumerate() {
             let Some(owner) = self.out.resolved(head) else {
                 continue;
             };
             // `Word<8>` supplies bounds, not a generic application.
             if vector_families.contains(&owner) && args == 1 {
+                continue;
+            }
+            // `Word<8>` for `struct Word([Logic]);`: family syntax on an
+            // ordinary struct over an array.
+            if let (Some(declaration), 1) = (plain_arrays.get(&owner), args) {
+                let name = self
+                    .out
+                    .def(owner)
+                    .map(|d| d.name.as_str())
+                    .unwrap_or("<type>");
+                self.sink.emit(
+                    Diagnostic::error(format!(
+                        "`{name}` is not a vector family: sizing it as `{name}<..>` needs `#[vector]`"
+                    ))
+                    .with_code(codes::VECTOR_FAMILY)
+                    .at(span)
+                    .label(*declaration, "declared without `#[vector]` here")
+                    .help(format!(
+                        "declare it `#[vector] struct {name}(..);`; without the directive a struct \
+                         over an array is an ordinary struct, holding the array as `.0`"
+                    ))
+                    .suggest(
+                        Span {
+                            end: declaration.start,
+                            ..*declaration
+                        },
+                        "#[vector] ",
+                        crate::diag::Applicability::MachineApplicable,
+                    ),
+                );
+                continue;
+            }
+            // Explicit arguments on a call are checked by the call's callee.
+            if index >= types {
                 continue;
             }
             let declared = match self.decl_param_order.get(&owner) {
@@ -3152,11 +3224,15 @@ impl<'a> Resolver<'a> {
                 type_args,
                 qualifier,
                 args,
+                span,
                 ..
             } => {
                 if let Expr::Path(path) = callee.as_ref() {
                     // Parentheses select a function, not an attribute read.
                     self.resolve_value_path(path);
+                    if !type_args.is_empty() {
+                        self.generic_calls.push((path.span, type_args.len(), *span));
+                    }
                 } else {
                     self.resolve_expr(callee);
                 }
@@ -3435,9 +3511,8 @@ impl<'a> Resolver<'a> {
             return;
         };
         let at = Span {
-            file: p.span.file,
-            start: p.span.start,
             end: p.span.start,
+            ..p.span
         };
         self.out.uses.insert(at, receiver);
         self.out.implicit_fields.insert(p.span, field);
@@ -3446,6 +3521,10 @@ impl<'a> Resolver<'a> {
     /// The field names a member of an implementation of `target` sees
     /// through its receiver: a struct's own and its derivation bases'.
     fn receiver_fields(&self, target: &Type) -> Vec<String> {
+        // `impl Stream Sink`: the fields are the backing struct's (#960).
+        if let Type::View { target, .. } = target {
+            return self.receiver_fields(target);
+        }
         let mut names = Vec::new();
         let mut current = type_head_path(target).and_then(|path| {
             self.out
@@ -4196,9 +4275,8 @@ pub fn rewrite_implicit_fields(modules: &mut [Module], resolved: &Resolved) {
                     if let Some(field) = resolved.implicit_field(path.span) {
                         let span = path.span;
                         let at = Span {
-                            file: span.file,
-                            start: span.start,
                             end: span.start,
+                            ..span
                         };
                         *e = Expr::Field {
                             base: Box::new(Expr::Path(Path {
@@ -5557,7 +5635,7 @@ mod tests {
     fn counter_resolves_clean() {
         let (_, errors) = resolve_src(
             "module m;\n\
-             struct unsigned([Logic]);\n\
+             #[vector] struct unsigned([Logic]);\n\
              entity Counter<W: integer> {\n\
                clk: Bit in,\n\
                rst: Logic in,\n\
@@ -5585,7 +5663,8 @@ mod tests {
     /// The obsolete `Vector` marker is not a compiler trait: array families are
     /// recognized structurally instead.
     fn obsolete_vector_marker_is_not_a_compiler_trait() {
-        let (_, errors) = resolve_src("module m;\nstruct Word([Bit]);\nimpl Vector for Word {}\n");
+        let (_, errors) =
+            resolve_src("module m;\n#[vector] struct Word([Bit]);\nimpl Vector for Word {}\n");
         assert_eq!(errors, 1, "array representation follows the base type");
     }
 

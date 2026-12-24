@@ -477,6 +477,7 @@ impl<'a> Checker<'a> {
                 target: target @ Expr::Tuple { .. },
                 value,
                 after,
+                span,
                 ..
             } => {
                 for leaf in tuple_target_leaves(target) {
@@ -488,18 +489,24 @@ impl<'a> Checker<'a> {
                 self.check_expr(value, sym);
                 if let Some(delay) = after {
                     self.check_expr(delay, sym);
+                    self.check_delay_context(*span);
                 }
             }
             Stmt::Assign {
                 target,
                 value,
                 after,
+                span,
                 ..
             } => {
                 self.check_write_target(target, dirs);
                 self.check_instance_output_write(target, sym);
                 self.check_assign_range(target, value, ranged);
                 self.check_compound_target(target, value);
+                if matches!(value, Expr::Construct { .. }) {
+                    let entity = self.entity_id(&self.type_of(target, sym));
+                    self.check_instance_connections(entity, value, sym);
+                }
                 let custom_index = self.check_index_assign(target, value, sym);
                 if !custom_index {
                     self.check_assignment(target, value, sym);
@@ -521,6 +528,7 @@ impl<'a> Checker<'a> {
                 if let Some(delay) = after {
                     self.check_expr(delay, sym);
                     self.check_delayed_target(target);
+                    self.check_delay_context(*span);
                 }
             }
             Stmt::If(i) => self.check_if(i, dirs, sym, ranged, expected_return),
@@ -545,6 +553,23 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 self.check_expr(range, sym);
+                // `for v in ARR` in an entity's body: a hardware loop is
+                // generated over a constant range (#207).
+                if !matches!(range, Expr::Range { .. } | Expr::PartialRange { .. })
+                    && !self.in_testbench.get()
+                    && !self.in_fn_body.get()
+                {
+                    self.error_with_help(
+                        codes::UNSUPPORTED_EXPR,
+                        expr_span(range),
+                        format!(
+                            "a hardware `for` runs over a constant range, not `{}`",
+                            crate::syntax::pretty::expr_string(range)
+                        ),
+                        "loop over its indices and index it: `for k in 0..N - 1 { .. ARR[k] .. }`"
+                            .to_string(),
+                    );
+                }
                 let loop_ty = match range {
                     Expr::Range { lo, hi, .. } => {
                         self.check_index_value(lo, sym, "range bound");
@@ -890,6 +915,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `after` schedules stimulus: hardware has no delayed assignment, so
+    /// only a testbench, or a function it calls, writes one.
+    fn check_delay_context(&mut self, span: Span) {
+        if self.in_testbench.get() {
+            return;
+        }
+        if self.in_fn_body.get() {
+            if let Some(current) = self.current_fn.get() {
+                self.testbench_only_fns
+                    .borrow_mut()
+                    .insert(current, "after".to_string());
+            }
+            return;
+        }
+        self.error(
+            codes::TYPE_MISMATCH,
+            span,
+            "`after` delays are only allowed in #[test] testbenches (Phase 1)".to_string(),
+        );
+    }
+
     pub(super) fn check_stimulus_context(&mut self, e: &Expr) {
         if self.in_testbench.get() {
             return;
@@ -1043,7 +1089,7 @@ impl Checker<'_> {
                 format!(
                     "give it a width, e.g. `{}: {}<8>`{}",
                     name.text,
-                    ty_name(ty),
+                    self.ty_name(ty),
                     if signal { "" } else { ", or an initializer" }
                 ),
             );
@@ -1052,10 +1098,40 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// `let v: Sink;` for `view Sink for Stream`: the applied type writes the
+    /// struct first, `Stream Sink`. Alone, the view passed as a type and had
+    /// no layout (#960).
+    fn report_bare_view(&mut self, written: &crate::syntax::ast::Type) {
+        let head = match written {
+            crate::syntax::ast::Type::Generic { base, .. } => base.as_ref(),
+            crate::syntax::ast::Type::Indexed { base, .. } => return self.report_bare_view(base),
+            other => other,
+        };
+        let crate::syntax::ast::Type::Path(path) = head else {
+            return;
+        };
+        let Some(view) = self
+            .resolved
+            .resolved(path.span)
+            .and_then(|id| self.declarations.view(id))
+        else {
+            return;
+        };
+        let name = &view.name.text;
+        let backing = crate::syntax::pretty::type_str(&view.target);
+        self.error_with_help(
+            codes::TYPE_MISMATCH,
+            path.span,
+            format!("`{name}` is a view, not a type of its own"),
+            format!("write the struct it is a view of first: `{backing} {name}`"),
+        );
+    }
+
     /// `let b: Box;` or `b: Box in` for `struct Box<T>`: a declared type
     /// names its arguments; bare, the struct had no layout and native code
     /// generation failed (#575).
     pub(super) fn report_bare_generic(&mut self, written: &crate::syntax::ast::Type) {
+        self.report_bare_view(written);
         let crate::syntax::ast::Type::Path(path) = written else {
             return;
         };
@@ -1233,7 +1309,7 @@ impl Checker<'_> {
         }
         let returns = |ty: &Ty, method: &str| {
             let head = self.method_head(ty)?;
-            let contract = *self.methods.get(&(head, method.to_string()))?;
+            let contract = self.method(head, method)?;
             Some(self.ast_ty_for_method(contract.function.ret.as_ref()?, ty, contract))
         };
         let iterator = if self.implements_role(ty, "iterator") {

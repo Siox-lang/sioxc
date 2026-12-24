@@ -91,6 +91,15 @@ cargo test                                   # unit + integration
 ./scripts/test-corpus.sh /home/max/siox-tests          # compile + run corpus
 ```
 
+**Tests run optimized; debug one test at a time.** `[profile.dev]` (and so
+`cargo test`) builds with `opt-level = 1`: we do not debug unless needed, and
+an optimized compiler makes the suite several times faster. When a failure
+does need a debugger, build and run only that test unoptimized, in a separate
+target directory so the shared one is not rebuilt:
+`CARGO_PROFILE_DEV_OPT_LEVEL=0 CARGO_TARGET_DIR=target/debug-o0 cargo test
+--test NAME FILTER`. Never lower the optimization level of the whole suite or
+of CI to debug.
+
 Anything touching lowering or codegen must also exercise the emitted native
 binary directly (`sioxc --test <file> --out <bin>`, then run the binary), in
 addition to the corpus gate.

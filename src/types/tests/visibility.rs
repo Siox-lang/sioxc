@@ -36,7 +36,7 @@ fn static_field_metadata_does_not_expose_private_inherited_fields() {
 fn rejected_record_array_newtypes_do_not_inherit_element_fields_during_recovery() {
     let model = "module model;
         pub struct Record { secret: integer, pub visible: real }
-        pub struct Family([Record]);";
+        #[vector] pub struct Family([Record]);";
     let client = "module client;
         fn direct_secret(value: model::Family) -> integer { return value.secret; }
         fn direct_public(value: model::Family) -> real { return value.visible; }
@@ -88,7 +88,7 @@ fn rejected_record_array_views_do_not_expose_element_fields_during_recovery() {
     let sink = check_modules(&[(
         "module model;
          struct Record { pub value: integer }
-         struct Family([Record]);
+         #[vector] struct Family([Record]);
          view Invalid for Family { value out }
          view Valid for Record { value out }",
         FileId(0),

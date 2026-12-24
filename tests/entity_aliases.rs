@@ -115,8 +115,9 @@ fn an_entity_instantiated_through_an_alias_is_not_an_extra_structural_root() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A connection is concurrent wherever it is written: each follows `value`.
 #[test]
-fn runtime_connections_to_aliased_instances_and_array_elements_keep_source_order() {
+fn runtime_connections_to_aliased_instances_and_array_elements_follow_their_source() {
     let (compiler, dir) = setup("ordered");
     let source = r#"module alias_order;
 use entity_alias_provider::{Link, Group};
@@ -130,8 +131,8 @@ impl AliasOrder {
     value = 5;
     group[1] = Link { .input = take(value) };
     await 1ns;
-    assert!(direct.value == 13);
-    assert!(group[0].value == 13);
+    assert!(direct.value == 17);
+    assert!(group[0].value == 17);
     assert!(group[1].value == 17);
 }
 "#;

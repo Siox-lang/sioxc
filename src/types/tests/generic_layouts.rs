@@ -77,7 +77,7 @@ fn layouts_check_named_forwarding_nested_types_aliases_and_newtypes() {
         "struct Packet<N: integer> { data: [integer; N] }",
         "struct Inner<M: integer> { data: [integer; M] } struct Packet<N: integer> { inner: Inner<M = N> }",
         "struct Inner<M: integer> { data: [integer; M] } type Packet<N: integer> = Inner<N>;",
-        "enum Bit { '0', '1' } struct Packet<N: integer>([Bit; N]);",
+        "enum Bit { '0', '1' } #[vector] struct Packet<N: integer>([Bit; N]);",
         "entity Packet<N: integer> { data: [integer; N] out }",
     ] {
         for width in ["0", "-2", "4294967296"] {

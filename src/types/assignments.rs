@@ -3,6 +3,18 @@
 
 use super::*;
 
+/// Whether an assignment can write `target`: a name, a field, an element or
+/// a slice of one, or a tuple or concatenation of those.
+fn is_place(target: &Expr) -> bool {
+    match target {
+        Expr::Path(_) => true,
+        Expr::Field { base, .. } | Expr::Index { base, .. } => is_place(base),
+        Expr::Tuple { elems, .. } => elems.iter().all(is_place),
+        Expr::Concat { parts, .. } => parts.iter().all(is_place),
+        _ => false,
+    }
+}
+
 /// Metadata integers use the kernel integer domain, not wider analysis results.
 struct MetadataIntegers<'a, 's>(consteval::Source<'a, 's>);
 
@@ -27,6 +39,22 @@ impl<'a> Checker<'a> {
     /// bare port (`a = ..`), an `in` bus-mode leaf (`bus.ready = ..`), and any
     /// field/index of a plain (non-bus) `in` port (`a[3] = ..`, `p.f = ..`).
     pub(super) fn check_write_target(&mut self, target: &Expr, dirs: &PortDirs) {
+        // `f(a) = ..`: a value is nowhere to write. Lowering wrote through
+        // the call to its argument, or failed in the backend.
+        if !is_place(target) {
+            self.error_with_help(
+                codes::INVALID_ASSIGN_TARGET,
+                expr_span(target),
+                format!(
+                    "`{}` cannot be assigned to",
+                    crate::syntax::pretty::expr_string(target)
+                ),
+                "an assignment target is a signal, a field, an index, a slice, \
+                 or a concatenation of those"
+                    .to_string(),
+            );
+            return;
+        }
         // The exact name for the bare / bus-leaf case.
         let exact = match target {
             Expr::Path(p) if p.segments.len() == 1 => Some(p.segments[0].text.clone()),
@@ -388,18 +416,17 @@ impl<'a> Checker<'a> {
         let Expr::Path(called) = callee.as_ref() else {
             return;
         };
-        let same_family = matches!(
-            (family.segments.last(), called.segments.as_slice()),
-            (Some(declared), [name]) if declared.text == name.text
-        );
+        // The call names the declared family itself, whatever either spelling.
+        let declared = self.resolved.resolved(family.span);
+        let same_family = called.segments.len() == 1
+            && declared.is_some()
+            && self.resolved.resolved(called.span) == declared;
         // Only a target written with a range, as a format (`ufixed<8, 4>` is
         // `ufixed[3..-4]` by here): std reads a value's raw bits as
         // `let bits: unsigned<N> = unsigned(value);`, an unsized constructor
         // into a width that must stay a reinterpretation.
         let ranged = matches!(index.as_ref(), Expr::Range { .. });
-        let family_key = self
-            .type_key(base)
-            .is_some_and(|key| self.is_array_family(&key));
+        let family_key = declared.is_some_and(|owner| self.is_array_family(owner));
         if same_family && type_args.is_empty() && arguments.len() == 1 && ranged && family_key {
             self.constructor_formats
                 .insert(*span, index.as_ref().clone());
@@ -507,6 +534,19 @@ impl<'a> Checker<'a> {
     /// A constant that a sized vector cannot hold is an error in an
     /// initializer or assignment, as it already is in a conversion or a
     /// comparison: `let k: unsigned<8> = 300;` stored 44 in silence.
+    /// A packed value already has a width: `A + B` of two `unsigned<8>`
+    /// wraps at 8 bits, and a call returning one is that word. It is no
+    /// integer to fit, and its division by zero is 0 (language.md 3.25).
+    pub(super) fn packed_value(&self, value: &Expr) -> bool {
+        matches!(
+            self.expr_types.borrow().get(&expr_span(value)),
+            Some(Ty::Array {
+                family: Some(_),
+                ..
+            })
+        ) && Self::fit_literal(value).is_none()
+    }
+
     pub(super) fn check_literal_fit(&mut self, lhs: &Ty, value: &Expr) {
         match (lhs, value) {
             (
@@ -517,6 +557,9 @@ impl<'a> Checker<'a> {
                 },
                 _,
             ) => {
+                if self.packed_value(value) {
+                    return;
+                }
                 if let Some(constant) = self
                     .constant_value(value)
                     .map(i128::from)
@@ -647,7 +690,7 @@ impl<'a> Checker<'a> {
         };
         if self
             .associated_owner_key(p)
-            .is_some_and(|owner| self.methods.contains_key(&(owner, name.text.clone())))
+            .is_some_and(|owner| self.has_method(owner, &name.text))
         {
             return;
         }
@@ -869,11 +912,9 @@ impl<'a> Checker<'a> {
         let mut bindings = HashMap::new();
         let mut key = Some(Vec::new());
         for gp in generics {
-            let value_parameter = gp
-                .bound
-                .as_ref()
-                .and_then(type_head_name)
-                .is_some_and(|head| head == "integer");
+            let value_parameter = gp.bound.as_ref().is_some_and(|bound| {
+                self.declarations.scalar_type_id(bound) == self.resolved.builtin("integer")
+            });
             if value_parameter {
                 continue;
             }

@@ -2,13 +2,6 @@
 
 use super::SignalId;
 
-/// The std type a bare, otherwise-untyped logic literal defaults to. Its
-/// variants (`'0','1','Z','X','U','W','L','H','-'`) and their positions come
-/// from `std/logic.siox` — the compiler names the type but holds no value
-/// table of its own. A typed context (an enum signal/local or a comparison
-/// counterpart) overrides this via `enum_variants`.
-pub const DEFAULT_LOGIC_TYPE: &str = "ULogic";
-
 /// Stable index into [`super::Design::lookup_tables`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LookupTableId(pub usize);
@@ -30,12 +23,8 @@ pub struct LookupTable {
 /// them directly; `clk.rising()` lowers into `Event`/`Old`/`Current`.
 #[derive(Clone, Debug)]
 pub enum Expr {
-    /// A derived scheduler view of an arena-owned value. Behavior and width
-    /// remain authoritative in `Design::process_ir`; `reads` is only a cached
-    /// sensitivity list, checked against that arena during Design validation.
-    /// Cloning a derived write therefore never expands a shared value graph.
-    /// In a finalized scheduler view this is a root, not a child of a legacy
-    /// tree expression; activity and width come from the canonical emitter.
+    /// A value of the arena, which decides its width and what it does.
+    /// `reads` caches the signals it depends on.
     Canonical {
         /// Value in the design's canonical arena.
         value: super::ProcessValueId,

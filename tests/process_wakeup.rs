@@ -1,0 +1,150 @@
+//! A delta cycle costs what changes in it, not what the design holds.
+//!
+//! The runtime asked every process after every commit whether something in its
+//! sensitivity list had changed, and the commit asked every signal whether it
+//! was written. A test of 1,024 registers whose clock never moved took 10 s
+//! beside one counter. The commit now lists what changed, the object lists who
+//! waits for it, and a block of signals that nothing wrote is skipped whole.
+#![cfg(feature = "llvm")]
+
+use std::process::Command;
+
+use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+
+/// Two clocks, `stages` registers in a row on the second, and a counter on
+/// the first. The registers take several blocks of signals.
+fn design(stages: usize) -> String {
+    let mut source = String::from(
+        "module m;\n\
+         use std::logic::Bit;\n\
+         use std::bits::unsigned;\n\
+         entity R { clk: Bit in, d: unsigned<8> in, q: unsigned<8> out }\n\
+         impl R { process { if clk.rising() { q = d; } } }\n\
+         entity Count { clk: Bit in, q: unsigned<8> out }\n\
+         impl Count { process { if clk.rising() { q = q + 1; } } }\n\
+         entity Top { clk: Bit in, slow: Bit in, c: unsigned<8> out, o: unsigned<8> out }\n\
+         impl Top {\n\
+         let n: unsigned<8>; let count: Count = { .clk = clk, .q = n }; c = n;\n",
+    );
+    for stage in 0..stages {
+        let input = match stage {
+            0 => "n".to_string(),
+            _ => format!("w{}", stage - 1),
+        };
+        source += &format!(
+            "let w{stage}: unsigned<8>; \
+             let r{stage}: R = {{ .clk = slow, .d = {input}, .q = w{stage} }};\n"
+        );
+    }
+    source + &format!("o = w{};\n}}\n", stages - 1)
+}
+
+/// Compile and run the `#[test]` entities of `source`; give what they print.
+fn run(name: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("siox_wakeup_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{name}.siox"));
+    std::fs::write(&file, source).unwrap();
+    let bin = dir.join(format!("{name}.bin"));
+    let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args([
+            "--std",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/std"),
+            "--test",
+        ])
+        .arg(&file)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new(&bin).output().unwrap();
+    let printed = String::from_utf8_lossy(&ran.stdout).to_string();
+    assert!(
+        ran.status.success(),
+        "{printed}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    printed
+}
+
+/// Registers in every block hold while only the other clock runs, and all of
+/// them take their input at one edge of their own.
+#[test]
+fn only_the_registers_of_a_clock_wake_with_it() {
+    let source = design(150)
+        + "#[test] entity T {}\n\
+           impl T {\n\
+           let clk: Bit = '0'; let slow: Bit = '0'; let c: unsigned<8>; let o: unsigned<8>;\n\
+           let t: Top = { .clk = clk, .slow = slow, .c = c, .o = o };\n\
+           process {\n\
+           for i in 1..7 { clk = '1'; await 1ns; clk = '0'; await 1ns; }\n\
+           print!(\"held {} {}\", c, o);\n\
+           for i in 1..149 { slow = '1'; await 1ns; slow = '0'; await 1ns; }\n\
+           print!(\"before {} {}\", c, o);\n\
+           slow = '1'; await 1ns;\n\
+           print!(\"after {} {}\", c, o);\n\
+           }\n}\n";
+    let printed = run("clocks", &source);
+    for line in ["held 7 0", "before 7 0", "after 7 7"] {
+        assert!(printed.contains(line), "no `{line}` in\n{printed}");
+    }
+}
+
+/// A process waiting for a condition, one with a timeout and a testbench
+/// process waiting for another's variable all see the change they wait for.
+#[test]
+fn processes_waiting_for_a_condition_wake() {
+    let source = "module m;\n\
+         use std::logic::Bit;\n\
+         #[test] entity T {}\n\
+         impl T {\n\
+         let a: Bit = '0'; let b: Bit = '0'; let n: integer = 0;\n\
+         process { await 2ns; b = '1'; await 1ns; a = '1'; n = 5; await 5ns; }\n\
+         process { await a == '1'; print!(\"a at 3\"); }\n\
+         process { await a == '1' and b == '1' for 1ns; print!(\"timed out\"); \
+         await a.rising(); print!(\"a rose\"); }\n\
+         process { await n == 5; print!(\"n is {}\", n); }\n\
+         }\n";
+    let printed = run("conditions", source);
+    for line in ["a at 3", "timed out", "a rose", "n is 5"] {
+        assert!(printed.contains(line), "no `{line}` in\n{printed}");
+    }
+}
+
+/// The object lists the processes that wait for each signal once, and a
+/// commit tests the flags of a block of signals together.
+#[test]
+fn a_commit_tests_blocks_of_signals() {
+    let emitted = |count| {
+        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(SourceInput::memory("wakeup.siox", design(count)), Emit::Ir),
+        );
+        assert!(
+            compilation.succeeded(),
+            "{}",
+            compilation.render_diagnostics()
+        );
+        siox::llvm::emit_module_ir(&compilation.design.expect("digital IR")).unwrap()
+    };
+    let commit = |ir: &str| {
+        let start = ir.find("define i8 @sx_process_commit()").unwrap();
+        ir[start..start + ir[start..].find("\n}").unwrap()].to_string()
+    };
+    let ir = emitted(150);
+    let commit_all = commit(&ir);
+    let blocks = commit_all
+        .lines()
+        .filter(|line| line.contains("load <64 x i8>, ptr"))
+        .count();
+    assert_eq!(blocks, 1, "one loop over the blocks:\n{commit_all}");
+    // The loop and what commits a signal are written once, however many
+    // signals there are.
+    let few = commit(&emitted(3));
+    assert_eq!(few.lines().count(), commit_all.lines().count());
+    assert!(ir.contains("@sx_process_waiters = constant"));
+}

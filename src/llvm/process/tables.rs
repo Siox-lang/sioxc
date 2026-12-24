@@ -108,6 +108,28 @@ pub(super) fn private_string<'ctx>(
     global.as_pointer_value()
 }
 
+/// A private constant table of `values`, named `name`.
+pub(super) fn private_u32_table<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    name: &str,
+    values: &[u32],
+) -> PointerValue<'ctx> {
+    if let Some(global) = module.get_global(name) {
+        return global.as_pointer_value();
+    }
+    let i32 = context.i32_type();
+    let values: Vec<_> = (values.iter())
+        .map(|&value| i32.const_int(u64::from(value), false))
+        .collect();
+    let initializer = i32.const_array(&values);
+    let global = module.add_global(initializer.get_type(), None, name);
+    global.set_initializer(&initializer);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+    global.as_pointer_value()
+}
+
 /// Record the source read before leaving an entry on a host failure. The
 /// legacy reset helper has no entry failure block; its caller checks the error.
 pub(super) fn emit_host_read_check<'ctx>(
@@ -273,6 +295,7 @@ pub(super) fn public_string<'ctx>(
 
 /// Emit an externally visible `const char *const[]`. The strings themselves
 /// remain private object data; the fixed runtime consumes only their pointers.
+/// Equal ones are one string: each signal of an enum has the same symbols.
 pub(super) fn string_table<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -281,11 +304,14 @@ pub(super) fn string_table<'ctx>(
     values: &[String],
 ) {
     let pointer = context.ptr_type(AddressSpace::default());
+    let mut held = HashMap::new();
     let values = values
         .iter()
         .enumerate()
         .map(|(index, value)| {
-            private_string(context, module, &format!("{value_prefix}.{index}"), value)
+            *(held.entry(value.as_str())).or_insert_with(|| {
+                private_string(context, module, &format!("{value_prefix}.{index}"), value)
+            })
         })
         .collect::<Vec<_>>();
     let fallback = [pointer.const_null()];
@@ -814,10 +840,14 @@ pub(super) fn emit_frame_pop<'ctx>(
     Some(result)
 }
 
-/// The bit width of an integer state global, when it exists.
-pub(super) fn state_global_width(module: &Module<'_>, name: &str) -> Option<u32> {
-    match module.get_global(name)?.get_value_type() {
-        inkwell::types::AnyTypeEnum::IntType(ty) => Some(ty.get_bit_width()),
+/// The bit width of an integer state, when it exists.
+pub(super) fn state_width<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    name: &str,
+) -> Option<u32> {
+    match state_slot(module, builder, name)?.1 {
+        inkwell::types::BasicTypeEnum::IntType(ty) => Some(ty.get_bit_width()),
         _ => None,
     }
 }

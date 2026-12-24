@@ -7,7 +7,8 @@ use super::{Binding, Environment, LocalKey, Reason, SelectedFunction, Value};
 use crate::resolve::declarations::{AppliedArguments, DeclarationIndex};
 use crate::resolve::{DefId, DefKind, Resolved};
 use crate::syntax::ast::{
-    BinOp, Expr, FnDecl, FnParam, GenericArg, Ident, ImplItem, Path, StructDecl, Type, UnOp,
+    BinOp, ConstDecl, Expr, FnDecl, FnParam, GenericArg, Ident, ImplItem, Path, StructDecl, Type,
+    UnOp,
 };
 use crate::types::enum_values::EnumValues;
 
@@ -59,7 +60,7 @@ impl<'i, 'a> Source<'i, 'a> {
     pub(crate) fn word(&self, value: Value) -> Option<i64> {
         match value {
             Value::Integer(value) => i64::try_from(value).ok(),
-            Value::Natural(_) | Value::Real(_) => None,
+            Value::Wide(_) | Value::Natural(_) | Value::Real(_) => None,
             Value::Character(ch) => Some(i64::from(u32::from(ch))),
             Value::Enum { discriminant, .. } => Some(discriminant as i64),
             Value::Variant { owner, variant } => Some(self.enums?.value(owner, variant)? as i64),
@@ -104,7 +105,21 @@ impl<'i, 'a> Source<'i, 'a> {
 
     fn enum_number(&self, value: &Value) -> Option<i128> {
         match value {
-            Value::Enum { discriminant, .. } => Some(i128::from(*discriminant)),
+            // Its 64 bits may be a negative number's.
+            Value::Enum {
+                owner,
+                discriminant,
+            } => {
+                let members = self.enums.and_then(|enums| enums.members(*owner));
+                let mut numbers = members
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(_, number)| *number);
+                let number = numbers.find(|number| {
+                    super::super::enum_values::EnumValues::word(*number) == Some(*discriminant)
+                });
+                Some(number.unwrap_or(i128::from(*discriminant)))
+            }
             Value::Variant { owner, variant } => self.enums?.number(*owner, *variant),
             _ => None,
         }
@@ -191,12 +206,9 @@ impl<'i, 'a> Source<'i, 'a> {
             }
             _ => {}
         }
-        self.type_id(ty, receiver).is_some_and(|id| {
-            self.supported_scalar_at(id, active)
-                || self
-                    .structure(id)
-                    .is_some_and(|s| s.base.is_none() && s.params.params.is_empty())
-        })
+        self.type_id(ty, receiver)
+            .is_some_and(|id| self.supported_scalar_at(id, active))
+            || self.structure_fields(ty, receiver).is_some()
     }
 
     fn supported_scalar(&self, id: DefId) -> bool {
@@ -222,6 +234,37 @@ impl<'i, 'a> Source<'i, 'a> {
         self.resolved().kind_of(owner) == Some(DefKind::Enum)
     }
 
+    /// A plain struct type's owner and field types: a generic one's
+    /// (`Duo<unsigned<8>>`, a tuple's `(,)<A, B>`) with its type arguments
+    /// bound. `None` for a newtype or an unapplied generic.
+    pub(super) fn structure_fields(
+        &self,
+        ty: &Type,
+        receiver: Option<DefId>,
+    ) -> Option<(DefId, Vec<Type>)> {
+        let normalized = self.declarations.normalize_type(ty)?;
+        let (owner, args) = match normalized.as_ref() {
+            Type::Generic { base, args, .. } => (self.type_id(base, receiver)?, Some(args)),
+            _ => (self.type_id(ty, receiver)?, None),
+        };
+        let structure = self.structure(owner).filter(|s| s.base.is_none())?;
+        let types = match args {
+            None if structure.params.params.is_empty() => {
+                structure.fields.iter().map(|f| f.ty.clone()).collect()
+            }
+            Some(args) if !structure.params.params.is_empty() => {
+                let applied = self.declarations.arguments(&structure.params, args).ok()?;
+                structure
+                    .fields
+                    .iter()
+                    .map(|field| Some(self.instantiated_type(&applied, &field.ty)?.into_owned()))
+                    .collect::<Option<_>>()?
+            }
+            _ => return None,
+        };
+        Some((owner, types))
+    }
+
     pub(super) fn derived_base(&self, owner: DefId) -> Option<&'a Type> {
         let structure = self.structure(owner)?;
         if !structure.params.params.is_empty() || !structure.fields.is_empty() {
@@ -230,6 +273,58 @@ impl<'i, 'a> Source<'i, 'a> {
         let base = structure.base.as_ref()?;
         self.declarations.scalar_type_id(base)?;
         Some(base)
+    }
+
+    /// The newtype `ty` is of an array, and that array's type with its
+    /// arguments bound: `[[unsigned<8>; 2]; 3]` for a `Matrix<unsigned<8>, 3, 2>`.
+    pub(super) fn array_newtype(
+        &self,
+        ty: &Type,
+        receiver: Option<DefId>,
+    ) -> Option<(DefId, Type)> {
+        let normalized = self.declarations.normalize_type(ty)?;
+        let (owner, args) = match normalized.as_ref() {
+            Type::Generic { base, args, .. } => (self.type_id(base, receiver)?, args.as_slice()),
+            Type::Path(_) => (self.type_id(&normalized, receiver)?, &[][..]),
+            _ => return None,
+        };
+        let structure = self.structure(owner).filter(|s| s.base.is_none())?;
+        // Its position `0` is the array.
+        let base = match structure.fields.as_slice() {
+            [field] if field.name.text == "0" => &field.ty,
+            _ => return None,
+        };
+        let applied = self.declarations.arguments(&structure.params, args).ok()?;
+        let base = self.instantiated_type(&applied, base)?.into_owned();
+        let array = matches!(
+            self.normalized_type(&base)?.as_ref(),
+            Type::Indexed { vector: false, .. }
+        );
+        array.then_some((owner, base))
+    }
+
+    /// The argument of a construction of the newtype `owner`, `P([2, 3])` or
+    /// `Matrix<unsigned<8>, 2, 2>([[1, 2], [3, 4]])`.
+    pub(super) fn constructor_argument<'e>(
+        &self,
+        expression: &'e Expr,
+        owner: DefId,
+    ) -> Option<&'e Expr> {
+        let Expr::Call { callee, args, .. } = expression else {
+            return None;
+        };
+        let mut head = callee.as_ref();
+        while let Expr::Index { base, .. } = head {
+            head = base;
+        }
+        let Expr::Path(path) = head else {
+            return None;
+        };
+        let constructs = self.type_id(&Type::Path(path.clone()), None) == Some(owner);
+        match args.as_slice() {
+            [argument] if constructs => Some(argument),
+            _ => None,
+        }
     }
 
     pub(super) fn nominal_constructor(
@@ -371,6 +466,19 @@ impl<'i, 'a> Source<'i, 'a> {
         None
     }
 
+    /// The number a ranged type holds: `integer` for `integer<1..10>`, whose
+    /// range limits its values.
+    pub(super) fn ranged_base(&self, ty: &Type) -> Option<Type> {
+        let normalized = self.normalized_type(ty)?;
+        let Type::Generic { base, .. } = normalized.as_ref() else {
+            return None;
+        };
+        let id = self.type_id(base, None)?;
+        (["integer", "real"].iter())
+            .any(|name| self.primitive_id(name) == Some(id))
+            .then(|| base.as_ref().clone())
+    }
+
     pub(super) fn normalized_type<'t>(&self, ty: &'t Type) -> Option<std::borrow::Cow<'t, Type>>
     where
         'a: 't,
@@ -437,7 +545,7 @@ impl<'i, 'a> Source<'i, 'a> {
 
     pub(super) fn value_type(&self, value: &Value) -> Option<DefId> {
         match value {
-            Value::Integer(_) => self.resolved().builtin("integer"),
+            Value::Integer(_) | Value::Wide(_) => self.resolved().builtin("integer"),
             Value::Natural(_) => self.resolved().builtin("natural"),
             Value::Real(_) => self.resolved().builtin("real"),
             Value::Character(_) => self.resolved().builtin("Char"),
@@ -603,28 +711,57 @@ impl<'i, 'a> Source<'i, 'a> {
         Ok(selected)
     }
 
+    /// The `suffix` function of the one `impl Suffix<"symbol", _>`, by the
+    /// trait's lang role: `10ns` is `time`'s. `None` when none or several
+    /// declare the symbol.
+    pub(super) fn suffix_function(&self, symbol: &str) -> Option<SelectedFunction<'a>> {
+        let mut seen = HashSet::new();
+        let mut found = None;
+        for implementation in self.declarations.implementations().chain(
+            self.functions
+                .into_iter()
+                .flat_map(|functions| functions.implementations()),
+        ) {
+            if !seen.insert(std::ptr::from_ref(implementation))
+                || implementation
+                    .trait_
+                    .as_ref()
+                    .and_then(|path| self.resolved().resolved(path.span))
+                    .and_then(|id| self.resolved().lang_of(id))
+                    != Some("suffix")
+                || !matches!(implementation.trait_args.first(),
+                    Some(GenericArg::Positional(Expr::StrLit { text, .. })) if text == symbol)
+            {
+                continue;
+            }
+            let function = implementation.items.iter().find_map(|item| match item {
+                ImplItem::Fn(function) if function.name.text == "suffix" => Some(function),
+                _ => None,
+            })?;
+            if found.is_some() {
+                return None;
+            }
+            found = Some(self.selected_impl_function(function, implementation)?);
+        }
+        found
+    }
+
     pub(crate) fn binding(&self, path: &Path) -> Option<Binding<'a>> {
         if let Some(constant) = self.declarations.constant_path(path).or_else(|| {
             self.functions
                 .and_then(|functions| functions.constant_path(path))
         }) {
-            if !self.supported(&constant.ty, None) {
-                // A packed `unsigned` constant (`MASK: unsigned<64> =
-                // 0x8000_0000_0000_0000`) reads as its literal's value, as
-                // main's module constants did, so a generate `if MASK > 0`
-                // folds (#624). The checker already fit the literal to the
-                // width, and it is read here, not by the environment's literal
-                // adapter, which in a native word would wrap it negative.
-                // ponytail: literal initializers only; a computed one needs the
-                // width's wrap, so it stays unknown.
-                let Expr::Int { text, .. } = &constant.value else {
-                    return None;
-                };
-                if !self.is_packed_word(&constant.ty) {
-                    return None;
-                }
-                let value = crate::types::helpers::unsigned_lit_magnitude(text)?;
-                return Some(Binding::Value(Value::Integer(i128::try_from(value).ok()?)));
+            // A packed word (`MASK: unsigned<64> = 1 << 63`) is evaluated at
+            // its declared width by the interpreter, like any typed constant.
+            // So is a vector family's bit pattern (`Word<4> = "10XZ"`), and a
+            // table of them (`[Word<4>; 2] = ["1010", "X01Z"]`).
+            let folds = self.supported_constant(&constant.ty)
+                || (self.packed_word_index(&constant.ty).is_some()
+                    && self.closed_word(&constant.value, true, &mut HashSet::new()))
+                || (self.family_elements(&constant.ty)
+                    && self.written_bits(&constant.ty, &constant.value));
+            if !folds {
+                return None;
             }
             return Some(Binding::TypedExpression {
                 value: &constant.value,
@@ -635,18 +772,445 @@ impl<'i, 'a> Source<'i, 'a> {
         Some(Binding::Value(Value::Variant { owner, variant }))
     }
 
-    fn is_packed_word(&self, ty: &Type) -> bool {
+    /// Whether `ty` is a sized vector family or a table of them, at any depth.
+    fn family_elements(&self, ty: &Type) -> bool {
+        self.vector_family_index(ty).is_some()
+            || self
+                .declarations
+                .normalize_type(ty)
+                .is_some_and(|normalized| match normalized.as_ref() {
+                    Type::Indexed {
+                        base,
+                        vector: false,
+                        ..
+                    } => self.family_elements(base),
+                    _ => false,
+                })
+    }
+
+    /// A constant's type the interpreter folds: a supported type, or an
+    /// array or tuple holding sized packed words (`[unsigned<8>; 4]`). A
+    /// packed scalar itself folds only from a closed initializer.
+    fn supported_constant(&self, ty: &Type) -> bool {
         let Some(normalized) = self.declarations.normalize_type(ty) else {
             return false;
         };
+        match normalized.as_ref() {
+            Type::Indexed { base, .. } if self.packed_word_index(ty).is_none() => {
+                self.packed_word_index(base)
+                    .is_some_and(|(index, _)| index.is_some())
+                    || self.supported_constant(base)
+            }
+            Type::Tuple { elems, .. } => elems.iter().all(|ty| {
+                self.packed_word_index(ty)
+                    .is_some_and(|(index, _)| index.is_some())
+                    || self.supported_constant(ty)
+            }),
+            _ => self.supported(ty, None),
+        }
+    }
+
+    /// The width index of a registered integer word and whether it is two's
+    /// complement: `unsigned<8>` stores the low bits of an unsigned number,
+    /// `signed<8>` of a signed one, by their lang roles. `(None, _)` is
+    /// unsized.
+    pub(super) fn packed_word_index(&self, ty: &Type) -> Option<(Option<Expr>, bool)> {
+        let normalized = self.declarations.normalize_type(ty)?;
         let Type::Indexed {
-            base, vector: true, ..
+            base,
+            index,
+            vector: true,
+            ..
         } = normalized.as_ref()
         else {
+            return None;
+        };
+        let family = self.declarations.scalar_type_id(base)?;
+        let (rung, signed) = crate::types::numeric_rung(self.resolved(), family)?;
+        (rung == 1).then(|| (index.as_deref().cloned(), signed))
+    }
+
+    /// A sized vector family type, any `DeclarationIndex::vector_family`
+    /// (`Word<4>` of `#[vector] struct Word([Logic])`, `unsigned<8>`): the
+    /// family and its width index. Its value is a bit pattern of the
+    /// family's element enum (`Interpreter::family_bits`).
+    pub(super) fn vector_family_index(&self, ty: &Type) -> Option<(DefId, Expr)> {
+        let normalized = self.declarations.normalize_type(ty)?;
+        let Type::Indexed {
+            base,
+            index: Some(index),
+            vector: true,
+            ..
+        } = normalized.as_ref()
+        else {
+            return None;
+        };
+        let family = self.declarations.scalar_type_id(base)?;
+        self.declarations
+            .vector_family(family)
+            .then(|| (family, index.as_ref().clone()))
+    }
+
+    /// A vector family of a fixed size and its index: `States` of `#[vector]
+    /// struct States([State; 3])`, whose own array fixes its labels (`true`),
+    /// or a sized `Loose<3>`.
+    pub(super) fn sized_family(&self, ty: &Type) -> Option<(DefId, Expr, bool)> {
+        if let Some((family, index)) = self.vector_family_index(ty) {
+            return Some((family, index, false));
+        }
+        let normalized = self.declarations.normalize_type(ty)?;
+        let family = self.declarations.scalar_type_id(&normalized)?;
+        let Some(Type::Indexed {
+            index: Some(index), ..
+        }) = self.structure(family)?.base.as_ref()
+        else {
+            return None;
+        };
+        self.is_vector_family(family)
+            .then(|| (family, index.as_ref().clone(), true))
+    }
+
+    /// The type of a vector family's elements, as its base writes it.
+    pub(super) fn family_element_type(&self, family: DefId) -> Option<Type> {
+        let base = self.structure(family)?.base.as_ref()?;
+        match self.declarations.array_representation(base)?.as_ref() {
+            Type::Indexed { base, .. } => Some(base.as_ref().clone()),
+            _ => None,
+        }
+    }
+
+    /// The element enum of a vector family: `Logic` of `struct Word([Logic])`.
+    pub(super) fn family_element(&self, family: DefId) -> Option<DefId> {
+        let base = self.structure(family)?.base.as_ref()?;
+        let representation = self.declarations.array_representation(base)?;
+        let Type::Indexed { base: element, .. } = representation.as_ref() else {
+            return None;
+        };
+        self.enum_type(element, None)
+    }
+
+    /// Whether `family` is a vector family, whose `==` without an `Eq` impl
+    /// is the kernel's element-wise equality.
+    pub(super) fn is_vector_family(&self, family: DefId) -> bool {
+        self.declarations.vector_family(family)
+    }
+
+    /// An element of a bit pattern as its character: `'X'` of `Logic`.
+    pub(crate) fn element_character(&self, value: &Value) -> Option<char> {
+        let Value::Variant { variant, .. } = value else {
+            return None;
+        };
+        let name = &self.resolved().def(*variant)?.name;
+        let mut characters = name.strip_prefix('\'')?.strip_suffix('\'')?.chars();
+        let character = characters.next()?;
+        characters.next().is_none().then_some(character)
+    }
+
+    /// Whether a vector family's initializer is a bit pattern the
+    /// interpreter builds: a string or bit-string literal, a family
+    /// constructor on a literal (`Word<4>(10)`, `Word<8>("10XZ")`), or
+    /// another such constant.
+    pub(super) fn bits_literal(&self, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
+        match expression {
+            Expr::StrLit { .. } | Expr::BitStrLit { .. } => true,
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } => {
+                let Some(family) = self
+                    .family_constructor(callee, type_args)
+                    .and_then(|ty| self.vector_family_index(&ty))
+                    .map(|(family, _)| family)
+                else {
+                    return false;
+                };
+                // A number is the family's raw bits only without a `From`
+                // impl for it: `ufixed<8, 4>(3)` is 3.0, not 3 steps (#706).
+                matches!(args.as_slice(), [argument] if bits_argument(argument))
+                    && (matches!(
+                        args.as_slice(),
+                        [Expr::StrLit { .. } | Expr::BitStrLit { .. }]
+                    ) || matches!(
+                        self.conversion_function(family, &Value::Integer(0)),
+                        Ok(None)
+                    ))
+            }
+            Expr::Path(path) => {
+                let Some(owner) = self.resolved().resolved(path.span) else {
+                    return false;
+                };
+                let Some(constant) = self
+                    .declarations
+                    .constant(owner)
+                    .or_else(|| self.functions?.constant(owner))
+                else {
+                    return false;
+                };
+                if self.vector_family_index(&constant.ty).is_none() || !active.insert(owner) {
+                    return false;
+                }
+                let closed = self.written_bits_in(&constant.ty, &constant.value, active);
+                active.remove(&owner);
+                closed
+            }
+            // A concatenation of such patterns and of packed words' numbers
+            // (`{ U, "1X" }`), each part at its own width.
+            Expr::Concat { parts, .. } => parts.iter().all(|part| {
+                matches!(part, Expr::CharLit { .. })
+                    || self.bits_literal(part, active)
+                    || self.closed_word(part, true, active)
+            }),
+            // A part of a constant whose patterns are all written: `T[1]`
+            // of a table, `W[2..1]`, `T[1][2..1]`, a struct's field at any
+            // depth (`P.a`, `P.a[2..1]`, `T[1].inner.a[0]`).
+            Expr::Index { .. } | Expr::Field { .. } => {
+                let mut root = expression;
+                while let Expr::Index { base, .. } | Expr::Field { base, .. } = root {
+                    root = base;
+                }
+                let Expr::Path(path) = root else {
+                    return false;
+                };
+                let Some((owner, constant)) =
+                    self.resolved().resolved(path.span).and_then(|owner| {
+                        let constant = self
+                            .declarations
+                            .constant(owner)
+                            .or_else(|| self.functions?.constant(owner))?;
+                        Some((owner, constant))
+                    })
+                else {
+                    return false;
+                };
+                if !active.insert(owner) {
+                    return false;
+                }
+                let written = self.written_bits_in(&constant.ty, &constant.value, active);
+                active.remove(&owner);
+                written
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a constant's vector family values are all written bit
+    /// patterns, whose evaluated values its consumers read as such.
+    pub(crate) fn bits_constant(&self, constant: &ConstDecl) -> bool {
+        self.written_bits(&constant.ty, &constant.value)
+    }
+
+    /// Whether every vector family value an initializer of type `ty` holds
+    /// is a written bit pattern (`bits_literal`), at any depth of struct
+    /// and array literals, `if` branches and the constants they name:
+    /// `Pair { .a = "10XZ" }` and `["1010", "X01Z"]`. A builtin or enum leaf holds none; any other
+    /// leaf (a call building a struct) may hold a converted one (#706).
+    pub(crate) fn written_bits(&self, ty: &Type, expression: &Expr) -> bool {
+        self.written_bits_in(ty, expression, &mut HashSet::new())
+    }
+
+    fn written_bits_in(&self, ty: &Type, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
+        // Either branch is the value: `if K > 0 { W } else { V }`.
+        if let Expr::IfExpr { then, els, .. } = expression {
+            return self.written_bits_in(ty, then, active) && self.written_bits_in(ty, els, active);
+        }
+        // Its elements, one by one: `States([State::Idle, State::Run])`.
+        if let Some((family, ..)) = self.sized_family(ty) {
+            if let Some(Expr::Array { .. }) = self.constructor_argument(expression, family) {
+                return true;
+            }
+        }
+        if self.vector_family_index(ty).is_some() {
+            // A packed word's exact number stays its number, no pattern.
+            return self.bits_literal(expression, active)
+                || (self.packed_word_index(ty).is_some()
+                    && self.closed_word(expression, true, active));
+        }
+        if let Expr::Path(path) = expression {
+            let constant = self.resolved().resolved(path.span).and_then(|owner| {
+                let constant = self
+                    .declarations
+                    .constant(owner)
+                    .or_else(|| self.functions?.constant(owner))?;
+                Some((owner, constant))
+            });
+            if let Some((owner, constant)) = constant {
+                if !active.insert(owner) {
+                    return false;
+                }
+                let written = self.written_bits_in(&constant.ty, &constant.value, active);
+                active.remove(&owner);
+                return written;
+            }
+        }
+        let Some(normalized) = self.declarations.normalize_type(ty) else {
             return false;
         };
-        let word = self.resolved().lang("packed_word");
-        word.is_some() && self.declarations.scalar_type_id(base) == word
+        match (normalized.as_ref(), expression) {
+            (
+                Type::Indexed {
+                    base,
+                    vector: false,
+                    ..
+                },
+                Expr::Array { elems, .. },
+            ) => elems
+                .iter()
+                .all(|element| self.written_bits_in(base, element, active)),
+            (
+                _,
+                Expr::Construct {
+                    args, spread: None, ..
+                },
+            ) => {
+                let Some(structure) = self
+                    .declarations
+                    .scalar_type_id(&normalized)
+                    .and_then(|owner| self.structure(owner))
+                else {
+                    return false;
+                };
+                args.iter().enumerate().all(|(position, argument)| {
+                    let field = match &argument.field {
+                        Some(name) => structure.fields.iter().find(|f| f.name.text == name.text),
+                        None => structure.fields.get(position),
+                    };
+                    match (field, &argument.value) {
+                        (Some(field), Some(value)) => {
+                            self.written_bits_in(&field.ty, value, active)
+                        }
+                        _ => false,
+                    }
+                })
+            }
+            (Type::Path(path), _) => matches!(
+                self.resolved()
+                    .resolved(path.span)
+                    .and_then(|owner| self.resolved().kind_of(owner)),
+                Some(DefKind::Builtin | DefKind::Enum)
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether a packed word's initializer folds to its number.
+    pub(super) fn exact_word(&self, expression: &Expr) -> bool {
+        self.closed_word(expression, true, &mut HashSet::new())
+    }
+
+    /// The sized vector family a constructor builds: `Word<4>(x)` (the
+    /// parser's `Word[4]` callee) or `T<4>(x)` with type arguments.
+    pub(super) fn family_constructor(
+        &self,
+        callee: &Expr,
+        type_args: &[GenericArg],
+    ) -> Option<Type> {
+        let ty = match callee {
+            Expr::Index { .. } if type_args.is_empty() => {
+                crate::syntax::ast::type_from_expr(callee)?
+            }
+            Expr::Path(path) if !type_args.is_empty() => Type::Generic {
+                base: Box::new(Type::Path(path.clone())),
+                args: type_args.to_vec(),
+                span: path.span,
+            },
+            _ => return None,
+        };
+        self.vector_family_index(&ty).map(|_| ty)
+    }
+
+    /// The sized packed word a family constructor builds: `unsigned<8>(x)`
+    /// (the parser's `unsigned[8]` callee) or `T<8>(x)` with type arguments.
+    pub(super) fn word_constructor(&self, callee: &Expr, type_args: &[GenericArg]) -> Option<Type> {
+        let ty = self.family_constructor(callee, type_args)?;
+        self.packed_word_index(&ty)?.0.is_some().then_some(ty)
+    }
+
+    /// Whether the interpreter alone folds this constant: a sized packed
+    /// word whose initializer is closed. No stage may fold it another way.
+    pub(crate) fn owns_word(&self, constant: &ConstDecl) -> bool {
+        self.packed_word_index(&constant.ty)
+            .is_some_and(|(index, _)| index.is_some())
+            && self.closed_word(&constant.value, false, &mut HashSet::new())
+    }
+
+    /// A sized packed word the interpreter reads but does not own: one
+    /// built by a call it runs. A stage that folded it, with the
+    /// interpreter first, reads its own folded value.
+    pub(crate) fn shares_word(&self, constant: &ConstDecl) -> bool {
+        self.packed_word_index(&constant.ty)
+            .is_some_and(|(index, _)| index.is_some())
+            && !self.owns_word(constant)
+    }
+
+    /// Whether a packed word's initializer folds at a width: literals,
+    /// binary bit strings, operators, parameters and other such words. One
+    /// built by a call or holding a metavalue keeps its stage's own fallback.
+    /// With `calls`, a call to a function the interpreter runs is closed
+    /// too, at its declared result format.
+    fn closed_word(&self, expression: &Expr, calls: bool, active: &mut HashSet<DefId>) -> bool {
+        match expression {
+            Expr::Int { text, .. } => !text.contains('.'),
+            Expr::BitStrLit { .. } | Expr::StrLit { .. } => {
+                super::aggregates::bit_string_number(expression).is_some()
+            }
+            Expr::Path(path) => {
+                let Some(owner) = self.resolved().resolved(path.span) else {
+                    return true;
+                };
+                let Some(constant) = self
+                    .declarations
+                    .constant(owner)
+                    .or_else(|| self.functions?.constant(owner))
+                else {
+                    return true;
+                };
+                if self.packed_word_index(&constant.ty).is_none() {
+                    return true;
+                }
+                if !active.insert(owner) {
+                    return false;
+                }
+                let closed = self.closed_word(&constant.value, calls, active);
+                active.remove(&owner);
+                closed
+            }
+            Expr::Unary {
+                op: UnOp::Neg | UnOp::Not,
+                rhs,
+                ..
+            } => self.closed_word(rhs, calls, active),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                !matches!(op, BinOp::Custom { .. })
+                    && self.closed_word(lhs, calls, active)
+                    && self.closed_word(rhs, calls, active)
+            }
+            Expr::IfExpr {
+                cond, then, els, ..
+            } => [cond, then, els]
+                .into_iter()
+                .all(|part| self.closed_word(part, calls, active)),
+            // A family constructor on a literal: the literal's number at the
+            // word's format (`unsigned<8>("1010")`, `signed<4>(x"A")`).
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } if self.word_constructor(callee, type_args).is_some() => {
+                matches!(args.as_slice(), [argument] if word_literal(argument))
+            }
+            Expr::Call { callee, args, .. } if calls && self.function(callee).is_some() => args
+                .iter()
+                .all(|argument| self.closed_word(argument, calls, active)),
+            // An element or field of a constant (`TABLE[1]`, `PAIR.b`).
+            Expr::Index { base, index, .. } => {
+                self.closed_word(base, calls, active) && self.closed_word(index, calls, active)
+            }
+            Expr::Field { base, .. } => self.closed_word(base, calls, active),
+            _ => false,
+        }
     }
 
     pub(super) fn local_key<'p>(&self, path: &'p Path) -> Option<LocalKey<'p>> {
@@ -683,22 +1247,33 @@ impl<'i, 'a> Source<'i, 'a> {
             self.functions
                 .and_then(|functions| functions.function_path(path))
         })?;
-        self.supports_function(function).then_some(function)
+        // `Tag<integer, 3>::id`: the path names a member several specialized
+        // impls share, and only the applied type says which (#949). Not
+        // folded here; lowering reads the checker's selection.
+        let specialized = self
+            .resolved()
+            .declared(function.name.span)
+            .and_then(|id| self.declarations.impl_method(id))
+            .is_some_and(|(_, implementation)| implementation.has_specialized_receiver());
+        (!specialized && self.supports_function(function)).then_some(function)
     }
 
+    /// A function the interpreter runs: no generics, and supported or sized
+    /// packed-word parameters and result (a packed value keeps its declared
+    /// format through every operator), or tables of them, as a constant's.
     pub(crate) fn supports_function(&self, function: &FnDecl) -> bool {
+        let supported = |ty: &Type| {
+            self.supported_constant(ty)
+                || self
+                    .packed_word_index(ty)
+                    .is_some_and(|(index, _)| index.is_some())
+        };
         function.generics.params.is_empty()
+            && function.ret.as_ref().is_some_and(supported)
             && function
-                .ret
-                .as_ref()
-                .is_some_and(|ty| self.supported(ty, None))
-            && function.params.iter().all(|parameter| {
-                !parameter.is_self
-                    && parameter
-                        .ty
-                        .as_ref()
-                        .is_some_and(|ty| self.supported(ty, None))
-            })
+                .params
+                .iter()
+                .all(|parameter| !parameter.is_self && parameter.ty.as_ref().is_some_and(supported))
     }
 
     pub(super) fn method_function(
@@ -1186,12 +1761,25 @@ impl<'i, 'a> Source<'i, 'a> {
                 right = b;
             }
         }
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            if let Some(same) = self.kernel_equal(left, right) {
+                return self.boolean(same == matches!(op, BinOp::Eq));
+            }
+        }
         let order = match (left, right) {
             (Value::Integer(left), Value::Integer(right)) => match op {
                 BinOp::And => return Some(Value::Integer(left & right)),
                 BinOp::Or => return Some(Value::Integer(left | right)),
                 _ => left.cmp(right),
             },
+            (Value::Integer(_) | Value::Wide(_), Value::Integer(_) | Value::Wide(_)) => {
+                let (left, right) = (left.exact()?, right.exact()?);
+                match op {
+                    BinOp::And => return Some(Value::from_exact(left.and(&right))),
+                    BinOp::Or => return Some(Value::from_exact(left.or(&right))),
+                    _ => left.cmp(&right),
+                }
+            }
             (Value::Natural(left), Value::Natural(right)) => match op {
                 BinOp::And => return Some(Value::Natural(left & right)),
                 BinOp::Or => return Some(Value::Natural(left | right)),
@@ -1252,6 +1840,63 @@ impl<'i, 'a> Source<'i, 'a> {
     }
 }
 
+impl Source<'_, '_> {
+    /// Whether `owner` implements the trait with this lang role.
+    fn implements_role(&self, owner: DefId, role: &str) -> bool {
+        self.declarations
+            .implementations_for(owner)
+            .chain(
+                self.functions
+                    .into_iter()
+                    .flat_map(|functions| functions.implementations_for(owner)),
+            )
+            .any(|implementation| {
+                implementation
+                    .trait_
+                    .as_ref()
+                    .and_then(|path| self.resolved().resolved(path.span))
+                    .and_then(|id| self.resolved().lang_of(id))
+                    == Some(role)
+            })
+    }
+
+    /// The kernel's equality of two vector family bit patterns: equal
+    /// element by element, `'1'` is not `'H'`. `None` for anything else,
+    /// and for a family with its own `Eq` impl, which means that impl: the
+    /// interpreter runs it where it can (selected before this), and
+    /// otherwise the comparison is not constant.
+    fn kernel_equal(&self, left: &Value, right: &Value) -> Option<bool> {
+        let (
+            Value::Record {
+                owner: a,
+                fields: af,
+            },
+            Value::Record {
+                owner: b,
+                fields: bf,
+            },
+        ) = (left, right)
+        else {
+            return None;
+        };
+        let ([Value::Array { values: av, .. }], [Value::Array { values: bv, .. }]) =
+            (af.as_ref(), bf.as_ref())
+        else {
+            return None;
+        };
+        if a != b
+            || !self.is_vector_family(*a)
+            || av.len() != bv.len()
+            || self.implements_role(*a, "eq")
+        {
+            return None;
+        }
+        av.iter()
+            .zip(bv.iter())
+            .try_fold(true, |same, (x, y)| Some(same && self.equivalent(x, y)?))
+    }
+}
+
 impl Environment for Source<'_, '_> {
     fn source(&self) -> Option<Source<'_, '_>> {
         Some(*self)
@@ -1259,5 +1904,34 @@ impl Environment for Source<'_, '_> {
 
     fn local_name<'p>(&self, path: &'p Path) -> Option<&'p str> {
         self.declarations.local_name(path)
+    }
+}
+
+/// A literal a family constructor reads as a bit pattern: a whole number
+/// (negated too), or a string or bit-string literal, metavalues included.
+fn bits_argument(expression: &Expr) -> bool {
+    match expression {
+        Expr::Int { text, .. } => !text.contains('.'),
+        Expr::Unary {
+            op: UnOp::Neg, rhs, ..
+        } => matches!(rhs.as_ref(), Expr::Int { text, .. } if !text.contains('.')),
+        Expr::BitStrLit { .. } | Expr::StrLit { .. } => true,
+        _ => false,
+    }
+}
+
+/// A literal a family constructor reads as its number: a whole number
+/// (negated too) or a binary bit string. A packed operand would convert
+/// through its family's `From` impl, which the evaluator does not run here.
+pub(super) fn word_literal(expression: &Expr) -> bool {
+    match expression {
+        Expr::Int { text, .. } => !text.contains('.'),
+        Expr::Unary {
+            op: UnOp::Neg, rhs, ..
+        } => matches!(rhs.as_ref(), Expr::Int { text, .. } if !text.contains('.')),
+        Expr::BitStrLit { .. } | Expr::StrLit { .. } => {
+            super::aggregates::bit_string_number(expression).is_some()
+        }
+        _ => false,
     }
 }

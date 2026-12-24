@@ -45,11 +45,14 @@ fn checked(sources: &[(&str, &str)], identity: &CrateIdentity) -> (Resolved, Typ
     (resolved, typed)
 }
 
-fn family_type(typed: &Typed, key: &str) -> Ty {
+fn family_type(typed: &Typed, resolved: &Resolved, key: &str) -> Ty {
     typed
         .expr_types()
         .values()
-        .find(|ty| matches!(ty, Ty::Array { family: Some(family), .. } if family == key))
+        .find(|ty| {
+            matches!(ty, Ty::Array { family: Some(family), .. }
+            if resolved.qualified_name_str(*family) == Some(key))
+        })
         .unwrap()
         .clone()
 }
@@ -322,7 +325,7 @@ fn imported_nominal_type_projection_is_consumer_independent_and_version_specific
                 "module app; use vendor::Word; fn take(value: Word<16>) -> Word<16> { return value; }"), Emit::Metadata)
                 .with_crate_identity(CrateIdentity::new(consumer, "consumer-version"))
                 .with_module_sources([ModuleSource::new("vendor", SourceInput::memory(path,
-                    "module vendor; pub enum Element { Low, High } pub struct Word([Element]);"))
+                    "module vendor; pub enum Element { Low, High } #[vector] pub struct Word([Element]);"))
                     .with_crate_identity(CrateIdentity::new("vendor", version))]))
     };
     let first = compile("first", "v1", "/one/vendor.siox");
@@ -336,11 +339,9 @@ fn imported_nominal_type_projection_is_consumer_independent_and_version_specific
             compilation.failure
         );
         let typed = compilation.typed.as_ref().unwrap();
+        let resolved = compilation.resolved.as_ref().unwrap();
         typed
-            .persistent_type(
-                &family_type(typed, "vendor::Word"),
-                compilation.resolved.as_ref().unwrap(),
-            )
+            .persistent_type(&family_type(typed, resolved, "vendor::Word"), resolved)
             .unwrap()
     };
     assert_eq!(persistent(&first), persistent(&relocated));
@@ -766,8 +767,8 @@ fn checked_trait_contracts_retain_distinct_method_identities_and_defaults() {
 fn checked_array_families_keep_defining_identity_through_imports_and_derivation() {
     let (resolved, typed) = checked(
         &[
-            ("a.siox", "module a; pub enum Element { Low, High } pub struct Word([Element]);"),
-            ("b.siox", "module b; pub enum Element { Low, High } pub struct Word([Element]);"),
+            ("a.siox", "module a; pub enum Element { Low, High } #[vector] pub struct Word([Element]);"),
+            ("b.siox", "module b; pub enum Element { Low, High } #[vector] pub struct Word([Element]);"),
             ("app.siox", "module app; use Imported = a::Word; struct Derived(Imported); fn first(value: Imported<16>) -> Imported<16> { return value; } fn second(value: b::Word<16>) -> b::Word<16> { return value; } fn third(value: Derived<16>) -> Derived<16> { return value; }"),
         ],
         &CrateIdentity::new("library", "v1"),
@@ -779,7 +780,7 @@ fn checked_array_families_keep_defining_identity_through_imports_and_derivation(
     ] {
         let id = item(&resolved, module, name, DefKind::Struct);
         let PersistentTy::Array { family, len, .. } = typed
-            .persistent_type(&family_type(&typed, key), &resolved)
+            .persistent_type(&family_type(&typed, &resolved, key), &resolved)
             .unwrap()
         else {
             panic!("array");
@@ -788,14 +789,14 @@ fn checked_array_families_keep_defining_identity_through_imports_and_derivation(
         assert_eq!(len, 16);
     }
     assert_ne!(
-        typed.persistent_type(&family_type(&typed, "a::Word"), &resolved),
-        typed.persistent_type(&family_type(&typed, "b::Word"), &resolved),
+        typed.persistent_type(&family_type(&typed, &resolved, "a::Word"), &resolved),
+        typed.persistent_type(&family_type(&typed, &resolved, "b::Word"), &resolved),
     );
 }
 
 #[test]
 fn persistent_checked_types_survive_relocation_and_distinguish_crate_versions() {
-    let source = "module m; pub enum Element { Low, High } pub struct Word([Element]); fn take(value: Word<16>) -> Word<16> { return value; }";
+    let source = "module m; pub enum Element { Low, High } #[vector] pub struct Word([Element]); fn take(value: Word<16>) -> Word<16> { return value; }";
     let identity = CrateIdentity::new("library", "v1");
     let (first, first_typed) = checked(&[("original.siox", source)], &identity);
     let (second, second_typed) = checked(
@@ -809,8 +810,8 @@ fn persistent_checked_types_survive_relocation_and_distinguish_crate_versions() 
         &[("version.siox", source)],
         &CrateIdentity::new("library", "v2"),
     );
-    let first_ty = family_type(&first_typed, "m::Word");
-    let second_ty = family_type(&second_typed, "m::Word");
+    let first_ty = family_type(&first_typed, &first, "m::Word");
+    let second_ty = family_type(&second_typed, &second, "m::Word");
     assert_ne!(first_ty, second_ty, "element DefIds are session-local");
     let persistent = first_typed.persistent_type(&first_ty, &first).unwrap();
     assert_eq!(
@@ -820,7 +821,7 @@ fn persistent_checked_types_survive_relocation_and_distinguish_crate_versions() 
     assert_ne!(
         persistent,
         third_typed
-            .persistent_type(&family_type(&third_typed, "m::Word"), &third)
+            .persistent_type(&family_type(&third_typed, &third, "m::Word"), &third)
             .unwrap()
     );
 }
@@ -830,7 +831,7 @@ fn persistent_types_preserve_nested_shapes_bounds_and_primitives() {
     let (resolved, typed) = checked(
         &[(
             "m.siox",
-            "module m; pub enum Element { Low, High } pub struct Word([Element]);",
+            "module m; pub enum Element { Low, High } #[vector] pub struct Word([Element]);",
         )],
         &CrateIdentity::new("library", ""),
     );
@@ -838,7 +839,7 @@ fn persistent_types_preserve_nested_shapes_bounds_and_primitives() {
     let packed = Ty::Array {
         elem: Box::new(nominal),
         len: 32,
-        family: Some("m::Word".into()),
+        family: Some(item(&resolved, "m", "Word", DefKind::Struct)),
         low: -8,
     };
     let shape = Ty::Tuple(vec![
@@ -896,7 +897,7 @@ fn persistent_types_reject_unchecked_types_and_never_guess_family_leaf_names() {
     let (resolved, typed) = checked(
         &[(
             "m.siox",
-            "module m; enum Element { Low, High } struct Word([Element]);",
+            "module m; enum Element { Low, High } #[vector] struct Word([Element]);",
         )],
         &CrateIdentity::new("library", ""),
     );
@@ -908,15 +909,18 @@ fn persistent_types_reject_unchecked_types_and_never_guess_family_leaf_names() {
         typed.persistent_type(&Ty::named(DefId(u32::MAX)), &resolved),
         Err(TypeIdentityError::MissingDefinition(DefId(u32::MAX)))
     );
+    // A family is a checked declaration identity; any other declaration,
+    // whatever it is called, is not one.
+    let element = item(&resolved, "m", "Element", DefKind::Enum);
     let guessed = Ty::Array {
         elem: Box::new(Ty::Integer),
         len: 8,
-        family: Some("Word".into()),
+        family: Some(element),
         low: 0,
     };
     assert_eq!(
         typed.persistent_type(&guessed, &resolved),
-        Err(TypeIdentityError::UnknownArrayFamily("Word".into()))
+        Err(TypeIdentityError::UnknownArrayFamily(element))
     );
     let nested_error = Ty::Tuple(vec![
         Ty::Integer,
@@ -936,7 +940,7 @@ fn persistent_types_reject_unchecked_types_and_never_guess_family_leaf_names() {
 #[test]
 fn portable_types_restore_consumer_allocations_and_canonical_family_keys() {
     let identity = CrateIdentity::new("library", "version-1");
-    let source = "module m; pub enum Element { Low, High } pub struct Word([Element]); pub struct Value { pub bits: integer }";
+    let source = "module m; pub enum Element { Low, High } #[vector] pub struct Word([Element]); pub struct Value { pub bits: integer }";
     let (producer, producer_types) = checked(&[("/producer/lib.siox", source)], &identity);
     let (consumer, consumer_types) = checked(
         &[
@@ -955,7 +959,7 @@ fn portable_types_restore_consumer_allocations_and_canonical_family_keys() {
             Ty::Array {
                 elem: Box::new(Ty::named(item(resolved, "m", "Element", DefKind::Enum))),
                 len: 32,
-                family: Some("m::Word".into()),
+                family: Some(item(resolved, "m", "Word", DefKind::Struct)),
                 low: -8,
             },
             Ty::named(item(resolved, "m", "Value", DefKind::Struct)),
@@ -1016,7 +1020,7 @@ fn imported_type_restoration_requires_the_library_version_not_consumer_identity(
                 "vendor",
                 SourceInput::memory(
                     "/vendor.siox",
-                    "module vendor; pub enum Element { Low, High } pub struct Word([Element]);",
+                    "module vendor; pub enum Element { Low, High } #[vector] pub struct Word([Element]);",
                 ),
             )
             .with_crate_identity(CrateIdentity::new("vendor", version))]),
@@ -1102,7 +1106,7 @@ fn portable_type_restoration_requires_checked_nominal_family_registration() {
     let (resolved, typed) = checked(
         &[(
             "m.siox",
-            "module m; enum Element { Low, High } struct Word([Element]); struct Plain {}",
+            "module m; enum Element { Low, High } #[vector] struct Word([Element]); struct Plain {}",
         )],
         &CrateIdentity::new("library", "v1"),
     );
@@ -1128,7 +1132,7 @@ fn portable_type_restoration_requires_checked_nominal_family_registration() {
 #[test]
 fn type_import_context_rejects_a_registry_from_a_different_resolution() {
     let identity = CrateIdentity::new("library", "v1");
-    let source = "module m; enum Element { Low, High } struct Word([Element]);";
+    let source = "module m; enum Element { Low, High } #[vector] struct Word([Element]);";
     let (_, typed) = checked(&[("m.siox", source)], &identity);
     let (other, _) = checked(
         &[

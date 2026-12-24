@@ -37,6 +37,21 @@ pub(crate) struct DeclarationIndex<'a> {
     resolved: &'a Resolved,
     declarations: HashMap<DefId, Declaration<'a>>,
     implementations: HashMap<DefId, Vec<&'a ImplDecl>>,
+    /// `implementations_for`, built once: every call used to normalize every
+    /// impl's target, and constant evaluation calls it per operator use
+    /// (building a 9-value truth table spent most of a compile there).
+    /// Reset by `insert_item`. Positions, not references, so the index
+    /// stays covariant in `'a` (a cell of `&'a` would make it invariant).
+    by_owner: std::sync::OnceLock<ImplsByOwner>,
+}
+
+/// Impls keyed by the owner each selects (its entity, or its struct or
+/// scalar type) as positions `(key, index)` in `implementations`, in the
+/// order it yields them.
+#[derive(Default)]
+struct ImplsByOwner {
+    entity: HashMap<DefId, Vec<(DefId, usize)>>,
+    other: HashMap<DefId, Vec<(DefId, usize)>>,
 }
 
 /// One checked application; reuse its parameter identities for bounds and methods.
@@ -170,6 +185,7 @@ impl<'a> DeclarationIndex<'a> {
             resolved,
             declarations: HashMap::new(),
             implementations: HashMap::new(),
+            by_owner: std::sync::OnceLock::new(),
         }
     }
 
@@ -182,6 +198,7 @@ impl<'a> DeclarationIndex<'a> {
     }
 
     pub(crate) fn insert_item(&mut self, item: &'a Item) {
+        self.by_owner = std::sync::OnceLock::new();
         match item {
             Item::Struct(declaration) => {
                 if let Some(id) = self.resolved.declared(declaration.name.span) {
@@ -332,6 +349,48 @@ impl<'a> DeclarationIndex<'a> {
             Declaration::Struct(declaration) => Some(declaration),
             _ => None,
         }
+    }
+
+    /// Whether `id` is a vector family: a struct declared `#[vector]` over an
+    /// array, or a newtype over another family (`struct Byte(unsigned<8>)`).
+    /// Without the directive a struct over an array is an ordinary struct.
+    pub(crate) fn vector_family(&self, id: DefId) -> bool {
+        let mut current = id;
+        let mut seen = HashSet::new();
+        while seen.insert(current) {
+            let Some(declaration) = self.structure(current) else {
+                return false;
+            };
+            let Some(base) = declaration
+                .base
+                .as_ref()
+                .filter(|_| declaration.fields.is_empty())
+            else {
+                return false;
+            };
+            if declaration.vector {
+                return self.array_representation(base).is_some();
+            }
+            let Some(base) = self.normalize_type(base) else {
+                return false;
+            };
+            let mut head = base.as_ref();
+            while let Type::Indexed {
+                base, vector: true, ..
+            }
+            | Type::Generic { base, .. } = head
+            {
+                head = base;
+            }
+            let Some(next) = (match head {
+                Type::Path(path) => self.type_path_id(path),
+                _ => None,
+            }) else {
+                return false;
+            };
+            current = next;
+        }
+        false
     }
 
     pub(crate) fn structures(&self) -> impl Iterator<Item = (DefId, &'a StructDecl)> + '_ {
@@ -506,25 +565,47 @@ impl<'a> DeclarationIndex<'a> {
         self.resolved.resolved(path.span)
     }
 
+    /// Every implementation, in no particular order.
+    pub(crate) fn implementations(&self) -> impl Iterator<Item = &'a ImplDecl> + '_ {
+        self.implementations.values().flatten().copied()
+    }
+
     pub(crate) fn implementations_for(
         &self,
         owner: DefId,
     ) -> impl Iterator<Item = &'a ImplDecl> + '_ {
-        let entity = self.entity(owner).is_some();
-        self.implementations
-            .values()
-            .flatten()
-            .copied()
-            .filter(move |implementation| {
-                let selected = if entity {
-                    self.entity_type_id(&implementation.target)
-                } else {
-                    self.structure_for_type(&implementation.target)
+        let index = self.by_owner.get_or_init(|| {
+            let mut index = ImplsByOwner::default();
+            for (key, implementations) in &self.implementations {
+                for (position, implementation) in implementations.iter().enumerate() {
+                    if let Some(owner) = self.entity_type_id(&implementation.target) {
+                        index
+                            .entity
+                            .entry(owner)
+                            .or_default()
+                            .push((*key, position));
+                    }
+                    if let Some(owner) = self
+                        .structure_for_type(&implementation.target)
                         .map(|(owner, _)| owner)
                         .or_else(|| self.scalar_type_id(&implementation.target))
-                };
-                selected == Some(owner)
-            })
+                    {
+                        index.other.entry(owner).or_default().push((*key, position));
+                    }
+                }
+            }
+            index
+        });
+        let table = if self.entity(owner).is_some() {
+            &index.entity
+        } else {
+            &index.other
+        };
+        table
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|(key, position)| self.implementations[key][*position])
     }
 
     /// Inherited members borrow the base declaration; the selected enum keeps its own ID.
@@ -715,40 +796,6 @@ impl<'a> DeclarationIndex<'a> {
             Cow::Owned(normalized) => normalized,
         };
         Some(Cow::Owned(normalized))
-    }
-
-    /// Specialize a hardware inline directly from its original binder IDs.
-    pub(crate) fn instantiate_function(
-        &self,
-        function: &FnDecl,
-        types: HashMap<DefId, Type>,
-        values: &HashMap<DefId, crate::syntax::ast::Expr>,
-    ) -> Option<FnDecl> {
-        if types.is_empty() && values.is_empty() {
-            return None;
-        }
-        let bindings = types
-            .into_iter()
-            .map(|(id, ty)| (id, substitute::Argument::Type(ty)))
-            .chain(
-                values
-                    .iter()
-                    .map(|(id, value)| (*id, substitute::Argument::Value(value))),
-            )
-            .collect();
-        let mut instantiated = function.clone();
-        for parameter in &mut instantiated.params {
-            if let Some(ty) = &mut parameter.ty {
-                substitute::ty(ty, &bindings, self.resolved)?;
-            }
-        }
-        if let Some(ty) = &mut instantiated.ret {
-            substitute::ty(ty, &bindings, self.resolved)?;
-        }
-        if let Some(body) = &mut instantiated.body {
-            substitute::block(body, &bindings, self.resolved)?;
-        }
-        Some(instantiated)
     }
 
     fn normalize_type_inner<'t>(&self, ty: &'t Type, seen: &mut Expansion) -> Option<Cow<'t, Type>>

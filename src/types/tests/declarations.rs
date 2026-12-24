@@ -65,9 +65,9 @@ fn into_array_contracts_keep_element_identity_and_declared_widths() {
         impl Into<Fixed<8>> for Token { fn into() -> Fixed<8> { return 0; } }
         pub enum Cell { Low, High }
         pub struct Token { pub value: integer }
-        pub struct Word([Cell]);
-        pub struct Fixed([Cell]);";
-    let other = "module right; pub enum Cell { Low, High } pub struct Word([Cell]);";
+        #[vector] pub struct Word([Cell]);
+        #[vector] pub struct Fixed([Cell]);";
+    let other = "module right; pub enum Cell { Low, High } #[vector] pub struct Word([Cell]);";
     for reversed in [false, true] {
         for (name, parameter, result, expected_errors) in [
             ("unconstrained", "[left::Cell; 3]", "left::Word<3>", 0),
@@ -373,33 +373,46 @@ fn array_aliases_preserve_declared_index_bounds() {
 /// underlying array.
 fn vector_names_its_real_family() {
     // A known family displays by name; anonymous vectors fall back to unsigned.
+    let (signed, byte, unsigned) = (
+        crate::resolve::DefId(1),
+        crate::resolve::DefId(2),
+        crate::resolve::DefId(3),
+    );
+    let names = |family: crate::resolve::DefId| {
+        match family.0 {
+            1 => "signed",
+            2 => "Byte",
+            _ => "unsigned",
+        }
+        .to_string()
+    };
     let int8 = Ty::Array {
         elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-        family: Some("signed".to_string()),
+        family: Some(signed),
         len: 8,
         low: 0,
     };
-    assert_eq!(ty_name(&int8), "signed<8>");
+    assert_eq!(ty_name(&int8, &names), "signed<8>");
     let byte = Ty::Array {
         elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-        family: Some("Byte".to_string()),
+        family: Some(byte),
         len: 0,
         low: 0,
     };
-    assert_eq!(ty_name(&byte), "Byte");
+    assert_eq!(ty_name(&byte, &names), "Byte");
     let anon = Ty::Array {
         elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-        family: Some("unsigned".to_string()),
+        family: Some(unsigned),
         len: 4,
         low: 0,
     };
-    assert_eq!(ty_name(&anon), "unsigned<4>");
+    assert_eq!(ty_name(&anon, &names), "unsigned<4>");
     // Width still ignores the family: unsigned<8> and signed<8> stay compatible.
     assert!(compatible(
         &int8,
         &Ty::Array {
             elem: Box::new(Ty::named(crate::resolve::DefId(0))),
-            family: Some("unsigned".to_string()),
+            family: Some(unsigned),
             len: 8,
             low: 0,
         },
@@ -462,7 +475,7 @@ fn nominal_array_newtype_preserves_its_declared_element_type() {
     let errors = check_src(
         "module m;\n\
              enum Cell { Off, On }\n\
-             struct Cells([Cell]);\n\
+             #[vector] struct Cells([Cell]);\n\
              entity E { a: Cells<4> in, y: Cell out }\n\
              impl E { y = a[0]; }\n",
     );
@@ -907,7 +920,7 @@ fn process_is_only_valid_on_an_inherent_entity_impl() {
 fn struct_newtype_and_composition_are_the_two_shapes() {
     let newtype = check_src("module m;\nstruct A { x: Bit }\nstruct B(A);\n");
     assert_eq!(newtype, 0, "a newtype over another struct");
-    let over_array = check_src("module m;\nstruct Word([Bit]);\n");
+    let over_array = check_src("module m;\n#[vector] struct Word([Bit]);\n");
     assert_eq!(over_array, 0, "a newtype over an array");
     let composed = check_src("module m;\nstruct A { x: Bit }\nstruct B { a: A, y: Bit }\n");
     assert_eq!(composed, 0, "composition builds the bigger type");
@@ -931,7 +944,8 @@ fn enum_newtype_base_must_be_an_enum() {
 /// point: `Q<3..-4>` into `Q<5..-2>` (a fixed format's fraction moved) is a
 /// mismatch, while label-only ranges of equal length still assign.
 fn a_binary_point_is_part_of_a_family_type() {
-    let base = "module m;\nstruct Q([Logic]);\nentity E { y: Bit out, }\nimpl E {\n  DECLS\n}\n";
+    let base =
+        "module m;\n#[vector] struct Q([Logic]);\nentity E { y: Bit out, }\nimpl E {\n  DECLS\n}\n";
     let mismatch = check_src(&base.replace("DECLS", "let a: Q<3..-4>;\n  let b: Q<5..-2> = a;"));
     assert_eq!(mismatch, 1);
     let same_point = check_src(&base.replace("DECLS", "let a: Q<3..-4>;\n  let b: Q<3..-4> = a;"));

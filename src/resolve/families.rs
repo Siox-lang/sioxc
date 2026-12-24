@@ -4,16 +4,33 @@ use super::{declarations::DeclarationIndex, DefId, DefKind, Resolved};
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
 use crate::syntax::ast::{Expr, GenericArg, Module, Type};
 use crate::syntax::walk::{visit_item, Visit};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-/// One resolution-local set for generic arity and the subsequent AST rewrite.
-pub(super) fn collect(resolved: &Resolved, modules: &[Module]) -> HashSet<DefId> {
+/// One resolution-local set for generic arity and the subsequent AST rewrite,
+/// and the parameterless structs over an array that are not families (`struct
+/// Word([Logic]);` without `#[vector]`), with the declaration span the
+/// missing directive goes before.
+pub(super) fn collect(
+    resolved: &Resolved,
+    modules: &[Module],
+) -> (HashSet<DefId>, HashMap<DefId, Span>) {
     let declarations = DeclarationIndex::collect(resolved, modules);
+    let plain = declarations
+        .structures()
+        .filter(|(_, declaration)| {
+            !declaration.vector
+                && declaration.params.params.is_empty()
+                && matches!(declaration.fields.as_slice(), [field]
+                    if field.name.text == "0"
+                        && matches!(field.ty, Type::Indexed { vector: false, .. }))
+        })
+        .map(|(id, declaration)| (id, declaration.span))
+        .collect();
     let mut families: HashSet<_> = declarations
         .structures()
         .filter_map(|(id, declaration)| {
             let base = declaration.base.as_ref()?;
-            (declaration.fields.is_empty()
+            (declarations.vector_family(id)
                 && declaration.params.params.is_empty()
                 && matches!(
                     declarations.array_representation(base).as_deref(),
@@ -44,7 +61,7 @@ pub(super) fn collect(resolved: &Resolved, modules: &[Module]) -> HashSet<DefId>
         })
         .collect();
     families.extend(aliases);
-    families
+    (families, plain)
 }
 
 /// Preserve source spans so the rewritten bound and its base keep their
@@ -136,7 +153,7 @@ mod tests {
     #[test]
     fn family_sizing_uses_the_resolved_head_and_plain_arrays_keep_nesting() {
         let texts = [
-            "module packed; pub struct Word([integer]);",
+            "module packed; #[vector] pub struct Word([integer]);",
             "module records; pub struct Word<T> { pub data: T }",
             "module consumer;
              type Packed = packed::Word;

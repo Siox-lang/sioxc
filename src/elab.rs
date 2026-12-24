@@ -72,6 +72,29 @@ pub enum EType {
     Other(String),
 }
 
+/// The first array or text literal in `value` whose length is not that of
+/// the array of `ty` it is connected to, with its length and that type.
+fn misfit_literal<'a>(value: &'a Expr, ty: &'a EType) -> Option<(&'a Expr, usize, &'a EType)> {
+    let EType::Array { elem, len, packed } = ty else {
+        return None;
+    };
+    let length = match value {
+        Expr::Array { elems, .. } => elems.len(),
+        Expr::StrLit { text, .. } if *packed => text.chars().filter(|c| *c != '_').count(),
+        Expr::StrLit { text, .. } => text.chars().count(),
+        _ => return None,
+    };
+    if len.is_some_and(|len| len as usize != length) {
+        return Some((value, length, ty));
+    }
+    match value {
+        Expr::Array { elems, .. } if !packed => elems
+            .iter()
+            .find_map(|element| misfit_literal(element, elem)),
+        _ => None,
+    }
+}
+
 /// Whether two instantiations of one generic type differ in their value
 /// arguments, folded: `SrcPkt<8>` wired to a `SrcPkt<16>` port connected
 /// (#779). A position where both are numbers and differ is a mismatch; a
@@ -218,6 +241,8 @@ pub struct Hierarchy {
     /// expression's span. Lowering reads them from here rather than
     /// re-deriving types over the elaborated tree.
     pub(crate) expr_types: HashMap<Span, Ty>,
+    /// As [`Typed::literal_elements`].
+    pub(crate) literal_elements: HashMap<Span, DefId>,
     /// Operands of mixed numeric operations that widen, by span, to the type
     /// they widen to (Stage 4's `Typed::promotions`).
     pub(crate) promotions: HashMap<Span, Ty>,
@@ -228,9 +253,6 @@ pub struct Hierarchy {
     pub(crate) array_from_calls: HashMap<Span, crate::types::ArrayFromCall>,
     /// Receiver methods selected from specialized nominal implementations.
     pub(crate) specialized_calls: HashMap<Span, DefId>,
-    /// Matches proved to cover their scrutinee without a `_` arm (see
-    /// `Typed::covered_matches`).
-    pub(crate) covered_matches: std::collections::HashSet<Span>,
     /// Stable display/storage spelling for each entity declaration. Keeping it
     /// beside the instance forest lets downstream consumers disambiguate equal
     /// root leaves without rediscovering module ownership from source text.
@@ -513,12 +535,12 @@ fn elaborate_roots(
         out: Hierarchy::default(),
     };
     e.out.expr_types = typed.expr_types().clone();
+    e.out.literal_elements = typed.literal_elements().clone();
     e.out.enum_values = std::sync::Arc::clone(&typed.enum_values);
     e.out.promotions = typed.promotions().clone();
     e.out.conversions = typed.conversions().clone();
     e.out.array_from_calls = typed.array_from_calls().clone();
     e.out.specialized_calls = typed.specialized_calls().clone();
-    e.out.covered_matches = typed.covered_matches().clone();
     e.collect(modules);
 
     let mut stack = Vec::new();
@@ -1466,6 +1488,17 @@ impl<'a> Elaborator<'a> {
             }
             let signal = render_signal(e, render_env, self.source());
             let ty = self.concrete_ty(port_ty, env);
+            if let Some((literal, length, ty)) = misfit_literal(e, &ty) {
+                self.error(
+                    codes::TYPE_MISMATCH,
+                    expr_span(literal),
+                    format!(
+                        "width mismatch on port `{port}`: the port takes `{ty}` but `{}` has \
+                         {length} element(s)",
+                        crate::syntax::pretty::expr_string(literal)
+                    ),
+                );
+            }
             connected.insert(port.clone());
             conns.push(Connection {
                 port,
@@ -1704,9 +1737,16 @@ impl<'a> Elaborator<'a> {
                 } else {
                     index.trim().parse::<i128>().ok()?;
                     if *packed {
-                        return None;
+                        // A vector's element names its family (`unsigned<8>`):
+                        // the type of `v[3]` is what the family is declared over.
+                        let representation = self.vector_representation(elem)?;
+                        let Type::Indexed { base, .. } = representation.as_ref() else {
+                            return None;
+                        };
+                        self.concrete_ty(base, &HashMap::new())
+                    } else {
+                        elem.as_ref().clone()
                     }
-                    elem.as_ref().clone()
                 };
                 rest = after;
             } else if let Some(after) = rest.strip_prefix('.') {
@@ -1985,10 +2025,6 @@ impl<W: Copy + Into<i128>> Environment for Parameters<'_, '_, W> {
         IntegerDomain::Analysis
     }
 
-    fn literal(&self, text: &str) -> Option<i128> {
-        parse_int(text)
-    }
-
     fn binding(&self, path: &Path) -> Option<Binding<'_>> {
         self.source.binding(path).or_else(|| {
             let name = self.source.local_name(path)?;
@@ -2121,22 +2157,6 @@ fn render_expr(e: &Expr) -> String {
         Expr::Index { base, index, .. } => format!("{}[{}]", render_expr(base), render_expr(index)),
         _ => "?".to_string(),
     }
-}
-
-/// Parse an integer literal, honouring `0x`/`0b` prefixes and `_`
-/// separators. `None` when the text is not a literal.
-/// Keep an unsigned ABI word positive in the wider analysis domain (#624).
-fn parse_int(text: &str) -> Option<i128> {
-    let normalized = text.trim().replace('_', "");
-    let t = normalized.as_str();
-    let wide = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        u64::from_str_radix(h, 16).ok()
-    } else if let Some(b) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
-        u64::from_str_radix(b, 2).ok()
-    } else {
-        t.parse::<u64>().ok()
-    };
-    wide.map(i128::from)
 }
 
 /// Render the local signal a port connects to. Bare paths render as their name;
@@ -2393,7 +2413,9 @@ mod tests {
     /// the hierarchy and its error count.
     fn elaborate_src(src: &str) -> (Hierarchy, usize) {
         // Numeric vectors and Boolean semantics come from source, not seeded values.
-        let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n");
+        let src = format!(
+            "{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n"
+        );
         let src = src.as_str();
         let mut sink = DiagnosticSink::new();
         let module = crate::syntax::parse_module(FileId(0), src, &mut sink);
@@ -2408,7 +2430,9 @@ mod tests {
 
     /// As `elaborate_src`, but through the root selection `check` uses.
     fn check_src(src: &str) -> usize {
-        let src = format!("{src}\nstruct unsigned([Logic]);\nstruct signed([Logic]);\n");
+        let src = format!(
+            "{src}\n#[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n"
+        );
         let mut sink = DiagnosticSink::new();
         let module = crate::syntax::parse_module(FileId(0), &src, &mut sink);
         assert_eq!(sink.error_count(), 0, "source failed to parse:\n{src}");
@@ -2883,7 +2907,7 @@ mod tests {
               let y: Bit;\n\
               let dut: Sub = { .a = a, .y = y };\n\
             }\n\
-            struct unsigned([Logic]);\nstruct signed([Logic]);\n";
+            #[vector] struct unsigned([Logic]);\n#[vector] struct signed([Logic]);\n";
         let mut sink = DiagnosticSink::new();
         let mut module = crate::syntax::parse_module(FileId(0), src, &mut sink);
         let modules = std::slice::from_mut(&mut module);
@@ -3007,7 +3031,7 @@ mod tests {
     /// structurally rather than through a marker trait.
     fn nominal_array_connection_width_is_checked_without_a_marker_trait() {
         let src = "module m; \
-                   struct Word([integer]); \
+                   #[vector] struct Word([integer]); \
                    entity Sub { a: Word<8> in } impl Sub {} \
                    entity Top {} \
                    impl Top { let a: Word<4>; let dut: Sub = { .a = a }; }";

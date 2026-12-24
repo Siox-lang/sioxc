@@ -16,7 +16,8 @@ def read_vcd(
             raise AssertionError(f"{path}: missing {required}")
 
     scopes: list[str] = []
-    identifiers: dict[str, str] = {}
+    # Names of one signal share its identifier.
+    identifiers: dict[str, list[str]] = {}
     wire_widths: dict[str, int] = {}
     changes: dict[str, list[tuple[int, str]]] = {}
     timestamps: list[int] = []
@@ -28,9 +29,10 @@ def read_vcd(
             scopes.pop()
         elif line.startswith("$var "):
             fields = line.split()
-            identifiers[fields[3]] = ".".join([*scopes, fields[4]])
+            name = ".".join([*scopes, fields[4]])
+            identifiers.setdefault(fields[3], []).append(name)
             if declarations is not None:
-                declarations[identifiers[fields[3]]] = (fields[1], int(fields[2]))
+                declarations[name] = (fields[1], int(fields[2]))
             if fields[1] == "wire":
                 wire_widths[fields[3]] = int(fields[2])
         elif line.startswith("#"):
@@ -38,18 +40,18 @@ def read_vcd(
             timestamps.append(now)
         elif line and line[0] in "01xzXZ":
             identifier = line[1:]
-            if identifier in identifiers:
-                changes.setdefault(identifiers[identifier], []).append((now, line[0].lower()))
+            for name in identifiers.get(identifier, []):
+                changes.setdefault(name, []).append((now, line[0].lower()))
         elif line and line[0] in "bBrRsS":
             value, identifier = line[1:].split(maxsplit=1)
             if line[0] in "bB" and identifier in wire_widths:
                 if len(value) > wire_widths[identifier]:
                     raise AssertionError(
-                        f"{identifiers[identifier]}: {len(value)} waveform bits "
+                        f"{identifiers[identifier][0]}: {len(value)} waveform bits "
                         f"exceed the declared width {wire_widths[identifier]}"
                     )
-            if identifier in identifiers:
-                changes.setdefault(identifiers[identifier], []).append((now, value.lower()))
+            for name in identifiers.get(identifier, []):
+                changes.setdefault(name, []).append((now, value.lower()))
 
     if timestamps != sorted(timestamps):
         raise AssertionError(f"{path}: timestamps are not monotonic")
@@ -162,7 +164,7 @@ def check_profile(
     elif profile in ("entity_aliases_test", "entity_alias_connections_test"):
         root, expected = (
             ("AliasTest", (7, 7, 7)) if profile == "entity_aliases_test"
-            else ("AliasOrder", (13, 13, 17))
+            else ("AliasOrder", (17, 17, 17))
         )
         for instance, value in zip(("direct", "group[0]", "group[1]"), expected):
             path = f"{root}.{instance}.value"

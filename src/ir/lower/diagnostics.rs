@@ -3,59 +3,67 @@
 use super::*;
 
 impl<'a> Lowering<'a> {
-    /// Combinational-loop lint (W-P010): a combinational signal whose value
-    /// depends on itself through only combinational drivers is a zero-delay
-    /// cycle with no register to break it — it has no well-defined settled
-    /// value (the engines stop it at an arbitrary point). Event-block
-    /// (sequential) targets break a cycle, so only comb→comb edges count.
+    /// Combinational-loop lint (W-P010): what a write gives a signal depends
+    /// on itself through continuous writes only, a zero-delay cycle with no
+    /// register to break it, so it has no settled value. A clocked write
+    /// holds: no loop runs through it.
+    ///
+    /// Judged element by element: a write depends on the writes of the bits it
+    /// reads, so `x[i] = x[i - 1] xor a[i]` is a chain, not a loop. Of a loop
+    /// through logic the connections on it are not named beside that logic; one
+    /// of connections alone is theirs.
     pub(super) fn lint_combinational_loops(&mut self) {
-        use std::collections::{BTreeSet, HashMap, HashSet};
-        // Signals driven combinationally, and for each its comb dependencies
-        // (reads that are themselves combinational targets).
-        let comb_targets: HashSet<u32> = self
-            .hardware
-            .drivers
-            .iter()
-            .map(|write| write.target.0)
-            .collect();
-        let mut deps: HashMap<u32, Vec<u32>> = HashMap::new();
-        for write in &self.hardware.drivers {
-            let mut reads = Vec::new();
-            if let Some(condition) = &write.cond {
-                read_set(condition, &mut reads);
-            }
-            read_set(&write.expr, &mut reads);
-            let e = deps.entry(write.target.0).or_default();
-            for r in reads {
-                if comb_targets.contains(&r.0) {
-                    e.push(r.0);
-                }
-            }
+        use std::collections::BTreeSet;
+        struct Node<'f> {
+            write: &'f crate::ir::item_facts::ItemWrite,
+            copy: bool,
         }
-        // A signal on a cycle can reach itself. Report each such signal once.
-        let reaches_self = |start: u32| -> bool {
-            let mut stack = deps.get(&start).cloned().unwrap_or_default();
-            let mut seen: HashSet<u32> = HashSet::new();
-            while let Some(n) = stack.pop() {
-                if n == start {
-                    return true;
+        let writes: Vec<Node<'_>> = (self.item_facts.iter())
+            .zip(&self.out.procedural_items)
+            .flat_map(|(facts, item)| {
+                let copy = matches!(item.body, ItemBody::Copy { .. });
+                (facts.writes.iter()).map(move |write| Node { write, copy })
+            })
+            .filter(|node| !node.write.clocked)
+            .collect();
+        let mut writers: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (index, node) in writes.iter().enumerate() {
+            writers.entry(node.write.signal.0).or_default().push(index);
+        }
+        let edges: Vec<BTreeSet<usize>> = (writes.iter())
+            .map(|node| {
+                let mut next = BTreeSet::new();
+                for &(signal, hi, lo) in &node.write.reads {
+                    next.extend(
+                        (writers.get(&signal).into_iter().flatten()).filter(|&&writer| {
+                            let (h, l) = writes[writer].write.bits;
+                            l <= hi && lo <= h
+                        }),
+                    );
                 }
-                if seen.insert(n) {
-                    if let Some(next) = deps.get(&n) {
-                        stack.extend(next.iter().copied());
+                next
+            })
+            .collect();
+        let reaches_self = |start: usize| {
+            let (mut stack, mut seen) = (vec![start], HashSet::new());
+            while let Some(at) = stack.pop() {
+                for &next in &edges[at] {
+                    if next == start {
+                        return true;
+                    }
+                    if (writes[next].copy || !writes[start].copy) && seen.insert(next) {
+                        stack.push(next);
                     }
                 }
             }
             false
         };
-        let mut looped: BTreeSet<u32> = BTreeSet::new();
-        for &t in &comb_targets {
-            if reaches_self(t) {
-                looped.insert(t);
-            }
-        }
-        for t in looped {
-            let signal = &self.out.signals[t as usize];
+        let looped: BTreeSet<u32> = (writes.iter().enumerate())
+            .filter(|(index, _)| reaches_self(*index))
+            .map(|(_, node)| node.write.signal.0)
+            .collect();
+        for signal in looped {
+            let signal = &self.out.signals[signal as usize];
             let path = signal.path.clone();
             self.sink.emit(
                 crate::diag::Diagnostic::warning(format!(
@@ -70,32 +78,17 @@ impl<'a> Lowering<'a> {
     }
 
     /// Undriven-output lint (W-P011): a plain `out` port (non-bus, non-`inout`,
-    /// non-extern) with no combinational driver and no event-block update is
-    /// never driven inside its entity — its value is stuck at the reset default.
+    /// non-extern) that no item writes, continuously or clocked, is never driven inside its entity — its value is stuck at the reset default.
     pub(super) fn lint_undriven_outputs(&mut self) {
-        let mut driven: std::collections::HashSet<u32> = self.procedural_driven.clone();
-        for d in &self.hardware.drivers {
-            driven.insert(d.target.0);
-        }
-        for eb in &self.hardware.event_blocks {
-            for u in &eb.updates {
-                driven.insert(u.target.0);
-            }
-        }
+        let driven = std::mem::take(&mut self.procedural_driven);
         let ports = std::mem::take(&mut self.plain_out_ports);
         let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for sig in ports {
             if !seen.insert(sig.0) || driven.contains(&sig.0) {
                 continue;
             }
-            let signal = &self.out.signals[sig.0 as usize];
-            let path = signal.path.clone();
-            self.sink.emit(
-                crate::diag::Diagnostic::warning(format!("output port `{path}` is never driven"))
-                    .with_code(crate::diag::codes::UNDRIVEN_OUTPUT)
-                    .at(signal.declaration_span)
-                    .help("drive it inside the entity, or make it an `in`/`inout` port"),
-            );
+            let path = self.out.signals[sig.0 as usize].path.clone();
+            self.warn_undriven(sig, &path, true);
         }
         // Internal value-less `let` signals that are never driven — a forgotten
         // assignment (they read `0` forever).
@@ -112,14 +105,8 @@ impl<'a> Lowering<'a> {
             {
                 continue;
             }
-            let signal = &self.out.signals[sig.0 as usize];
-            let path = signal.path.clone();
-            self.sink.emit(
-                crate::diag::Diagnostic::warning(format!("signal `{path}` is never driven"))
-                    .with_code(crate::diag::codes::UNDRIVEN_OUTPUT)
-                    .at(signal.declaration_span)
-                    .help("assign it, give it an initial value, or remove it"),
-            );
+            let path = self.out.signals[sig.0 as usize].path.clone();
+            self.warn_undriven(sig, &path, false);
         }
     }
 
@@ -128,34 +115,11 @@ impl<'a> Lowering<'a> {
     /// behavior. Root locals are excluded because an external harness
     /// reads them outside the hardware IR.
     pub(super) fn lint_unused_signals(&mut self) {
-        let mut reads = Vec::new();
-        for write in &self.hardware.drivers {
-            if let Some(condition) = &write.cond {
-                read_set(condition, &mut reads);
-            }
-            read_set(&write.expr, &mut reads);
-        }
-        for event in &self.hardware.event_blocks {
-            read_set(&event.condition, &mut reads);
-            for write in &event.updates {
-                if let Some(condition) = &write.cond {
-                    read_set(condition, &mut reads);
-                }
-                read_set(&write.expr, &mut reads);
-            }
-        }
-        let read: std::collections::HashSet<u32> = reads.into_iter().map(|id| id.0).collect();
-        let driven: std::collections::HashSet<u32> = self
-            .hardware
-            .drivers
-            .iter()
-            .map(|driver| driver.target.0)
-            .chain(
-                self.hardware
-                    .event_blocks
-                    .iter()
-                    .flat_map(|block| block.updates.iter().map(|update| update.target.0)),
-            )
+        let read: std::collections::HashSet<u32> = (self.item_facts.iter())
+            .flat_map(|facts| facts.reads.iter().copied())
+            .collect();
+        let driven: std::collections::HashSet<u32> = (self.written().iter())
+            .map(|write| write.target.0)
             .collect();
         let mut seen = std::collections::HashSet::new();
         for signal in std::mem::take(&mut self.unused_lets) {
@@ -181,41 +145,138 @@ impl<'a> Lowering<'a> {
     /// so both are excluded to avoid false positives.
     pub(super) fn lint_possible_latches(&mut self) {
         use std::collections::{BTreeMap, BTreeSet};
+        let written = self.written();
+        let elementwise = self.lint_elements(&written);
         // Sequential state: any signal a clocked block updates.
-        let mut sequential: BTreeSet<u32> = BTreeSet::new();
-        for eb in &self.hardware.event_blocks {
-            for u in &eb.updates {
-                sequential.insert(u.target.0);
-            }
-        }
+        let sequential: BTreeSet<u32> = (written.iter())
+            .filter(|write| write.clocked)
+            .map(|write| write.target.0)
+            .collect();
         // Per signal: its driver contexts, and whether any driver is a default.
         let mut ctxs: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
         let mut has_default: BTreeMap<u32, bool> = BTreeMap::new();
-        for d in &self.hardware.drivers {
-            ctxs.entry(d.target.0).or_default().insert(d.ctx);
-            let e = has_default.entry(d.target.0).or_insert(false);
-            *e |= d.cond.is_none();
+        for write in written.iter().filter(|write| !write.clocked) {
+            ctxs.entry(write.target.0).or_default().insert(write.ctx);
+            *has_default.entry(write.target.0).or_insert(false) |= write.always;
         }
         for (t, default) in &has_default {
-            if *default
-                || sequential.contains(t)
-                || ctxs[t].len() > 1
-                || self.lint_defaulted.contains(t)
-            {
+            if *default || sequential.contains(t) || ctxs[t].len() > 1 || elementwise.contains(t) {
                 continue;
             }
-            let signal = &self.out.signals[*t as usize];
-            let path = signal.path.clone();
-            self.sink.emit(
-                crate::diag::Diagnostic::warning(format!(
-                    "`{path}` is only assigned under a condition, so it holds its \
-                     previous value otherwise (inferred latch)"
-                ))
-                .with_code(crate::diag::codes::POSSIBLE_LATCH)
-                .at(signal.declaration_span)
-                .help("give it an unconditional default assignment"),
-            );
+            let path = self.out.signals[*t as usize].path.clone();
+            self.warn_latch(SignalId(*t), &path);
         }
+    }
+
+    /// Both lints above for arrays written in parts: each element that is
+    /// never driven, or only under a condition, as if it were a signal of its
+    /// own. Returns the arrays.
+    fn lint_elements(
+        &mut self,
+        written: &[item_writes::Written],
+    ) -> std::collections::BTreeSet<u32> {
+        use std::collections::BTreeMap;
+        #[derive(Clone, Default)]
+        struct Writers {
+            context: Option<u32>,
+            several: bool,
+            defaulted: bool,
+            clocked: bool,
+        }
+        let writes: Vec<_> = (written.iter())
+            .map(|w| (w.target, w.ctx, w.always, w.clocked, &w.part))
+            .collect();
+        let mut arrays: BTreeMap<u32, Vec<Writers>> = BTreeMap::new();
+        for (target, .., part) in &writes {
+            let signal = &self.out.signals[target.0 as usize];
+            let layout = self.out.source_layouts.get(&signal.path);
+            if let Some(layout) = layout.filter(|l| !part.is_empty() && l.is_packed_array()) {
+                let count = (signal.width / layout.field()) as usize;
+                let elements = arrays.entry(target.0);
+                elements.or_insert_with(|| vec![Writers::default(); count]);
+            }
+        }
+        for (target, ctx, default, clocked, part) in writes {
+            let Some(elements) = arrays.get_mut(&target.0) else {
+                continue;
+            };
+            let field = self.signal_field(target);
+            let whole = [(elements.len() as u32 * field - 1, 0)];
+            let part = if part.is_empty() { &whole } else { &part[..] };
+            for &(hi, lo) in part {
+                for element in &mut elements[(lo / field) as usize..=(hi / field) as usize] {
+                    element.several |= *element.context.get_or_insert(ctx) != ctx;
+                    element.defaulted |= default;
+                    element.clocked |= clocked;
+                }
+            }
+        }
+        for (&target, elements) in &arrays {
+            let signal = SignalId(target);
+            let field = self.signal_field(signal);
+            // Neighbours with the same fault make one warning, from the first
+            // element on.
+            let runs = |faulty: &dyn Fn(&Writers) -> bool| {
+                let mut runs: Vec<(u32, u32)> = Vec::new();
+                let count = elements.len() as u32;
+                for (at, _) in (0..count).zip(elements).rev().filter(|(_, e)| faulty(e)) {
+                    match runs.last_mut() {
+                        Some((_, lo)) if *lo == at + 1 => *lo = at,
+                        _ => runs.push((at, at)),
+                    }
+                }
+                let bits = |(hi, lo): (u32, u32)| (hi * field + field - 1, lo * field);
+                runs.into_iter().map(bits).collect::<Vec<_>>()
+            };
+            let latches =
+                runs(&|e| e.context.is_some() && !e.several && !e.defaulted && !e.clocked);
+            let undriven = runs(&|e| e.context.is_none());
+            for (hi, lo) in latches {
+                let name = self.element_name(signal, hi, lo);
+                self.warn_latch(signal, &name);
+            }
+            let port = self.plain_out_ports.contains(&signal);
+            let expected = port || self.undriven_lets.contains(&signal);
+            if expected && !self.unbuilt.contains(&target) {
+                for (hi, lo) in undriven {
+                    let name = self.element_name(signal, hi, lo);
+                    self.warn_undriven(signal, &name, port);
+                }
+            }
+        }
+        arrays.into_keys().collect()
+    }
+
+    fn warn_latch(&mut self, signal: SignalId, name: &str) {
+        self.sink.emit(
+            crate::diag::Diagnostic::warning(format!(
+                "`{name}` is only assigned under a condition, so it holds its \
+                 previous value otherwise (inferred latch)"
+            ))
+            .with_code(crate::diag::codes::POSSIBLE_LATCH)
+            .at(self.out.signals[signal.0 as usize].declaration_span)
+            .help("give it an unconditional default assignment"),
+        );
+    }
+
+    fn warn_undriven(&mut self, signal: SignalId, name: &str, port: bool) {
+        let (what, help) = if port {
+            (
+                "output port",
+                "drive it inside the entity, or make it an `in`/`inout` port",
+            )
+        } else {
+            (
+                "signal",
+                "assign it, give it an initial value, or remove it",
+            )
+        };
+        self.sink.emit(
+            crate::diag::Diagnostic::warning(format!("{what} `{name}` is never driven"))
+                .with_code(crate::diag::codes::UNDRIVEN_OUTPUT)
+                .at(self.out.signals[signal.0 as usize].declaration_span)
+                .help(help),
+        );
     }
 
     /// Report value names that matched no signal, constant or parameter.
@@ -235,6 +296,29 @@ impl<'a> Lowering<'a> {
                 .is_some_and(|declaration| self.unfolded_constants.contains(&declaration))
         });
         for (name, span) in names {
+            // A constant the checker accepted but hardware holds no value
+            // for is no unknown name: say so at the constant, once.
+            if let Some(constant) = self
+                .resolved
+                .resolved(span)
+                .and_then(|id| self.free_fns.declarations().constant(id))
+            {
+                if self.unfolded_constants.insert(constant.name.span) {
+                    self.sink.emit(
+                        crate::diag::Diagnostic::error(format!(
+                            "the value of `{name}` has no hardware form",
+                        ))
+                        .with_code(crate::diag::codes::NON_CONSTANT_INITIALIZER)
+                        .at(ast::expr_span(&constant.value))
+                        .label(span, "hardware reads it here")
+                        .help(
+                            "hardware reads a constant's value folded when the design \
+                             is built, and this initializer does not fold to one",
+                        ),
+                    );
+                }
+                continue;
+            }
             self.sink.emit(
                 crate::diag::Diagnostic::error(format!("no value named `{name}` is in scope"))
                     .with_code(crate::diag::codes::UNKNOWN_NAME)
@@ -260,62 +344,6 @@ impl<'a> Lowering<'a> {
                     .iter()
                     .any(|param| param.is_value() && !self.cur_env.contains_key(&param.name.text))
             })
-    }
-
-    /// A generic entity analysed without a concrete parameter set may not yet
-    /// know either its instance-array bounds or which generate branches build
-    /// its slots. Do not turn that uncertainty into E-P017; concrete
-    /// instantiations carry a hierarchy fact and are handled above.
-    pub(super) fn is_unresolved_instance_array_reference(&self, e: &ast::Expr) -> bool {
-        let Some(path) = self.folded_elem_path(e).or_else(|| expr_path(e)) else {
-            return false;
-        };
-        let Some((root, _)) = path.split_once('[') else {
-            return false;
-        };
-        self.instance_arrays.contains(root)
-            && !self
-                .instance_array_facts
-                .get(&self.cur_instance_path)
-                .is_some_and(|facts| facts.iter().any(|fact| fact.name == root))
-    }
-
-    /// An assignment whose left side lowering cannot place. Two different
-    /// mistakes arrive here and used to share one message that carried no
-    /// span, no code and no help: an index form with no lowering contract, and
-    /// an expression that is not a place at all.
-    pub(super) fn report_bad_assign_target(&mut self, target: &ast::Expr) {
-        // An array sized by an unbound parameter has no elements to place.
-        if self.has_unbound_parameters() {
-            self.parametric_unknown.set(true);
-            return;
-        }
-        let text = crate::syntax::pretty::expr_string(target);
-        let span = ast::expr_span(target);
-        let diag = if matches!(target, ast::Expr::Index { .. }) {
-            crate::diag::Diagnostic::error(format!("cannot assign to `{text}`"))
-                .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
-                .help(
-                    "runtime indices may traverse declared arrays and packed vectors; \
-                     packed-vector slice bounds must be constant, and a custom container needs \
-                     an `IndexAssign` implementation",
-                )
-        } else if matches!(target, ast::Expr::Tuple { .. }) {
-            crate::diag::Diagnostic::error(format!("`{text}` cannot be assigned to"))
-                .with_code(crate::diag::codes::INVALID_ASSIGN_TARGET)
-                .help(
-                    "each position of a tuple target is a signal or a field of one, or `_`; \
-                     a local declared inside a block is not yet supported here",
-                )
-        } else {
-            crate::diag::Diagnostic::error(format!("`{text}` cannot be assigned to"))
-                .with_code(crate::diag::codes::INVALID_ASSIGN_TARGET)
-                .help(
-                    "an assignment target is a signal, a field, an index, a slice, \
-                     or a concatenation of those",
-                )
-        };
-        self.sink.emit(diag.at(span));
     }
 
     /// Report field/index expressions that reached no hardware form. From the
@@ -372,11 +400,13 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             // Worded exactly as the `types` check words it, so the two routes
-            // to the same mistake read the same.
+            // to the same mistake read the same: an array's element is named
+            // by its index.
             let unit = if noun == "bit" { "vector" } else { "array" };
+            let named = if noun == "element" { "index" } else { noun };
             self.sink.emit(
                 crate::diag::Diagnostic::error(format!(
-                    "{noun} {value} is outside `{lo}..{hi}` of this {len}-{noun} {unit}"
+                    "{named} {value} is outside `{lo}..{hi}` of this {len}-{noun} {unit}"
                 ))
                 .with_code(crate::diag::codes::TYPE_MISMATCH)
                 .at(span)
@@ -544,7 +574,11 @@ impl<'a> Lowering<'a> {
             let (lo, hi) = (left.min(right), left.max(right));
             if v < lo || v > hi {
                 let len = (hi - lo + 1) as usize;
-                out.push((path.to_string(), v, lo, hi, len, "bit", span));
+                // An array of vectors or structs in one signal has elements.
+                let composite = (self.persisted_layout(path))
+                    .is_some_and(|layout| layout.composite_element().is_some());
+                let noun = if composite { "element" } else { "bit" };
+                out.push((path.to_string(), v, lo, hi, len, noun, span));
             }
         }
     }
@@ -657,91 +691,14 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Report a binary operator with no impl for its right operand's type.
-    pub(super) fn report_bad_operators(&mut self) {
-        let mut items = std::mem::take(&mut *self.bad_operators.borrow_mut());
-        items.sort_by_key(|(o, l, r, sp)| (sp.start, o.clone(), l.clone(), r.clone()));
-        items.dedup();
-        for (op, lhs, rhs, span) in items {
-            let with = match &rhs {
-                Some(r) => format!("a right operand of type `{r}`"),
-                None => "this right operand".to_string(),
-            };
-            self.sink.emit(
-                crate::diag::Diagnostic::error(format!(
-                    "no `{op}` operator for `{lhs}` with {with}"
-                ))
-                .with_code(crate::diag::codes::TYPE_MISMATCH)
-                .at(span)
-                .help(
-                    "an operator impl names its right operand type (`impl Add<Rhs, Out> \
-                     for T`), and the \
-                     right operand has to match `Rhs` — a bare integer literal only \
-                     matches an `Rhs` of the same type as the left operand, so convert \
-                     it explicitly (`x * unsigned<8>(3)`)",
-                ),
-            );
-        }
-    }
-
-    /// Report a conversion with no route from its argument's type.
-    ///
-    /// `T(x)` on a named type dispatches to `impl From<S> for T` or to a total
-    /// derivation (spec 3.17/3.28). With neither, lowering left an `Unknown`
-    /// and the failure surfaced after every stage had reported success:
-    /// "the driver for `T.e.y`: contains an Unknown (unlowered) expression",
-    /// naming a signal rather than the expression, with no code and no span.
-    /// `Bit(l)` on a `Logic` is the shape that finds this — narrowing away
-    /// `'X'`/`'Z'` is exactly what std declines to provide a `From` for, and
-    /// it is what anyone writes when shifting a bit out of a vector.
-    pub(super) fn report_bad_conversions(&mut self) {
-        let mut items = std::mem::take(&mut *self.bad_conversions.borrow_mut());
-        items.sort_by_key(|(t, s, span)| (span.start, t.clone(), s.clone()));
-        items.dedup();
-        for (target, src, span) in items {
-            let from = match &src {
-                Some(s) => format!("`{s}`"),
-                None => "this argument's type".to_string(),
-            };
-            self.sink.emit(
-                crate::diag::Diagnostic::error(format!("no conversion from {from} to `{target}`"))
-                    .with_code(crate::diag::codes::TYPE_MISMATCH)
-                    .at(span)
-                    .help(
-                        "`T(x)` needs an `impl From<S> for T`, or a derivation \
-                     chain between the two types; conversions are never implicit",
-                    ),
-            );
-        }
-    }
-
-    /// Report any function whose inlining hit the depth guard. Recursion in
-    /// hardware has to terminate at elaboration — either the arguments
-    /// const-fold, or the recursion is unbounded and there is no finite circuit
-    /// for it. Without this the bail-out silently leaves `Unknown` mid-driver.
-    pub(super) fn report_depth_exceeded(&mut self) {
-        let mut calls = std::mem::take(&mut *self.depth_exceeded.borrow_mut());
-        calls.sort_by_key(|(name, span)| (span.file.0, span.start, name.clone()));
-        calls.dedup();
-        for (name, span) in calls {
-            self.sink.emit(
-                crate::diag::Diagnostic::error(format!(
-                    "`{name}` recursed deeper than the inline limit, so it has no \
-                     finite hardware form"
-                ))
-                .with_code(crate::diag::codes::UNBOUNDED_RECURSION)
-                .at(span)
-                .help(
-                    "recursion must terminate at compile time — give it a \
-                     constant-foldable argument, or rewrite it as a loop",
-                ),
-            );
-        }
-    }
-
-    /// Hand an item with a loop that does not unroll to Process lowering,
-    /// which simulates it as a CFG, and warn that it has no RTL form (W-P019).
-    pub(super) fn defer_procedural_item(&mut self, item: &ast::ImplItem, bound: crate::diag::Span) {
+    /// Hand an item to Process lowering, which simulates it as a CFG, in the
+    /// driver context it was lowered in.
+    pub(super) fn defer_procedural_item(
+        &mut self,
+        item: &ast::ImplItem,
+        bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
+    ) {
         let (span, label) = match item {
             ast::ImplItem::Process(process) => (process.span, process.label.as_ref()),
             ast::ImplItem::Stmt(statement) => (
@@ -759,26 +716,120 @@ impl<'a> Lowering<'a> {
             .out
             .procedural_items
             .iter()
-            .any(|item| item.path == path && item.span == span)
+            .any(|item| item.path == path && item.span == span && item.bindings == bindings)
         {
             return;
         }
-        self.out
-            .procedural_items
-            .push(crate::ir::ProceduralItem { path, span, label });
-        if !self.procedural_bounds.insert(bound) {
+        self.push_item(span, ItemBody::Source, label, bindings, instances);
+    }
+
+    /// Hand the assignment of `value` to `target` that a port connection is
+    /// to Process lowering, in a driver context of its own.
+    pub(super) fn connect(&mut self, target: ast::Expr, value: ast::Expr, span: crate::diag::Span) {
+        if self.has_unbound_parameters() {
             return;
         }
-        self.sink.emit(
-            crate::diag::Diagnostic::warning(
-                "this loop bound is not a constant: the loop simulates, but has no RTL form",
-            )
-            .with_code(crate::diag::codes::NON_CONSTANT_LOOP_BOUND)
-            .at(bound)
-            .help(
-                "an RTL loop unrolls at elaboration: bound it by a constant, a generic \
-                 parameter or an argument's shape (`x::length`)",
-            ),
-        );
+        let saved = self.cur_ctx;
+        self.next_ctx_at(span);
+        let wiring = self.is_net(&target) && self.is_net(&value);
+        let body = ItemBody::Connection {
+            assignment: Box::new(ast::Stmt::Assign {
+                label: None,
+                target,
+                value,
+                after: None,
+                span,
+            }),
+            wiring,
+        };
+        match self.test_wiring {
+            true => {
+                let item = self.item(span, body, None, Vec::new(), Vec::new());
+                self.out.test_connections.push(item);
+            }
+            false => self.push_item(span, body, None, Vec::new(), Vec::new()),
+        }
+        self.cur_ctx = saved;
+    }
+
+    /// Whether a connection with `side` is of a net, as VHDL has it: a
+    /// constant, a name with indices that do not change, or a conversion of
+    /// one, which is any function of one argument (IEEE 1076, 6.5.7.1).
+    fn is_net(&self, side: &ast::Expr) -> bool {
+        match side {
+            ast::Expr::Path(_) => true,
+            ast::Expr::Field { base, .. } => self.is_net(base),
+            ast::Expr::Index { base, index, .. } => {
+                let fixed = |bound: &ast::Expr| self.eval_const(bound, &self.cur_env).is_some();
+                self.is_net(base)
+                    && match index.as_ref() {
+                        ast::Expr::Range { lo, hi, .. } => fixed(lo) && fixed(hi),
+                        ast::Expr::PartialRange { lo, hi, .. } => {
+                            [lo, hi].into_iter().flatten().all(|bound| fixed(bound))
+                        }
+                        index => fixed(index),
+                    }
+            }
+            ast::Expr::Call { callee, args, .. } => match (callee.as_ref(), args.as_slice()) {
+                // `f(x)`, and `signed<8>(x)`, whose `<8>` is an index here.
+                (ast::Expr::Path(_) | ast::Expr::Index { .. }, [argument]) => self.is_net(argument),
+                (ast::Expr::Field { base, .. }, []) => self.is_net(base),
+                _ => false,
+            },
+            constant => super::collect::connection_value_is_static(constant, self.resolved),
+        }
+    }
+
+    /// Connect a whole port to a whole signal: `to` has the value of `from`,
+    /// in the current driver context.
+    pub(super) fn connect_whole(&mut self, to: SignalId, from: SignalId) {
+        let span = (self.ctx_span.get(&self.cur_ctx).copied())
+            .unwrap_or(self.out.signals[to.0 as usize].declaration_span);
+        let body = ItemBody::Copy { to, from };
+        self.push_item(span, body, None, Vec::new(), Vec::new());
+    }
+
+    fn push_item(
+        &mut self,
+        span: crate::diag::Span,
+        body: ItemBody,
+        label: Option<String>,
+        bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
+    ) {
+        let item = self.item(span, body, label, bindings, instances);
+        self.out.procedural_items.push(item);
+        self.item_contexts.push(self.cur_ctx);
+    }
+
+    fn item(
+        &self,
+        span: crate::diag::Span,
+        body: ItemBody,
+        label: Option<String>,
+        bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
+    ) -> crate::ir::ProceduralItem {
+        let path = self.cur_instance_path.clone();
+        let aliases = self.port_aliases.get(&path).cloned().unwrap_or_default();
+        crate::ir::ProceduralItem {
+            path,
+            span,
+            body,
+            label,
+            bindings,
+            instances,
+            // Found from its process, once that is lowered.
+            writes: Vec::new(),
+            parts: Vec::new(),
+            registers: Vec::new(),
+            parameters: self.cur_env.clone(),
+            parameter_enums: (self.cur_env.keys())
+                .filter_map(|name| Some((name.clone(), self.parameter_enum(name)?)))
+                .collect(),
+            contributions: Vec::new(),
+            aliases,
+            neutral: Vec::new(),
+        }
     }
 }

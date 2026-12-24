@@ -1,17 +1,59 @@
 //! Source-defined logic encodings, signal construction, and metavalue planes.
 
 use super::*;
-
-/// A guarded companion graph larger than this binds to a temporary. Lower
-/// limits bind many large but unchained companions (aggregate writes), whose
-/// extra temporaries cost more than they save: 2048 compiled
-/// `hardware_aggregate_writes_test` in 27 s against 16 s, 8192 in 16 s while a
-/// 200-write chain still compiles in 65 s against 280 s.
-const BIND_COMPANION_ABOVE: usize = 8192;
+use crate::ir::storage::{companion_width, counted_codes, logic_codes, stored_as};
+use crate::types::enum_values::EnumValues;
 
 impl<'a> Lowering<'a> {
-    pub(super) fn install_logic_encodings(&mut self) {
-        let encodings = self.compute_logic_encodings();
+    /// Read the logic encodings and store each enum as codes: a logic enum as
+    /// those [`logic_codes`] gives it, any other as [`counted_codes`]. From
+    /// here on a lowered variant is its code ([`Self::code_of`]);
+    /// [`Design::enum_numbers`] keeps the way back to the source's number.
+    ///
+    /// An enum and its newtypes (`Logic` over `ULogic`) convert as they are,
+    /// so the base's codes are theirs too. One with an unknown number was
+    /// reported and keeps its numbers.
+    pub(super) fn store_codes(&mut self) {
+        let mut encodings = self.compute_logic_encodings();
+        let mut stored = HashMap::new();
+        for (owner, _) in self.free_fns.declarations().enumerations() {
+            let mut root = owner;
+            let mut seen = std::collections::HashSet::from([owner]);
+            while let Some(base) = self.free_fns.declarations().enum_base(root) {
+                if !seen.insert(base) {
+                    break;
+                }
+                root = base;
+            }
+            let numbers = |owner| -> Option<Vec<u64>> {
+                let members = self.free_fns.enum_members(owner)?.iter();
+                members
+                    .map(|(_, number)| EnumValues::word((*number)?))
+                    .collect()
+            };
+            let (Some(own), Some(base)) = (numbers(owner), numbers(root)) else {
+                continue;
+            };
+            let codes = encodings.get(&root).and_then(logic_codes);
+            let codes = codes.unwrap_or_else(|| counted_codes(base));
+            if own.iter().all(|number| codes.contains_key(number)) {
+                stored.insert(owner, codes);
+            } else {
+                stored.insert(owner, counted_codes(own));
+            }
+        }
+        for (&owner, codes) in &stored {
+            if let Some(encoding) = encodings.get_mut(&owner) {
+                *encoding = stored_as(encoding, codes);
+            }
+            if codes.iter().any(|(number, code)| number != code) {
+                if let Some(name) = self.free_fns.enum_id_key(owner) {
+                    let numbers = codes.iter().map(|(&number, &code)| (code, number));
+                    self.out.enum_numbers.insert(name, numbers.collect());
+                }
+            }
+        }
+        self.free_fns.set_enum_codes(stored);
         self.encoded_enum_owners = encodings.keys().copied().collect();
         self.out.logic_encodings = encodings
             .into_iter()
@@ -19,17 +61,35 @@ impl<'a> Lowering<'a> {
             .collect();
     }
 
+    /// The code the variant of `owner` that the source numbers `number` is
+    /// stored as; `None` when no variant has that number.
+    pub(super) fn code_of(&self, owner: DefId, number: u64) -> Option<u64> {
+        self.free_fns.enum_code(owner, number)
+    }
+
+    /// The source's number of the variant of `owner` stored as `code`.
+    pub(super) fn number_of(&self, owner: DefId, code: u64) -> u64 {
+        self.free_fns.enum_number(owner, code)
+    }
+
     /// Elaborate the std-owned `LogicEncoding` behaviour and ordinary logic
     /// operator implementations into data. VHDL's `std_logic_1164` keeps its
     /// value normalization and truth tables in the package; SIOX follows that
     /// dependency direction instead of teaching IR passes the enum order.
+    ///
+    /// The tables are over the source's numbers, as the evaluator computes
+    /// them; [`Self::store_codes`] turns them into codes.
     fn compute_logic_encodings(&self) -> HashMap<DefId, LogicEncoding> {
+        // A compiler hook trait keeps its short key (`is_compiler_trait`).
+        const CONTRACT: &str = "LogicEncoding";
         let constants = super::constant_values::EnumConstants::new(self);
         let mut out = HashMap::new();
-        for (trait_name, ty, methods) in self.op_impls.iter() {
-            if trait_name != "LogicEncoding" {
-                continue;
-            }
+        let mut contracts = (self.op_impls.iter())
+            .filter(|(name, ..)| *name == CONTRACT)
+            .map(|(_, ty, methods)| (ty, methods))
+            .collect::<Vec<_>>();
+        contracts.sort_by_key(|(ty, _)| (ty.0 .0, ty.1.map(|backing| backing.0)));
+        for (ty, methods) in contracts {
             let Some(owner) = methods.iter().find_map(|(_, _, implementation)| {
                 let hook = self
                     .resolved
@@ -47,7 +107,7 @@ impl<'a> Lowering<'a> {
             };
             let variants = members
                 .iter()
-                .filter_map(|(_, disc)| u64::try_from((*disc)?).ok());
+                .filter_map(|(_, disc)| EnumValues::word((*disc)?));
             let method = |name: &str| {
                 methods
                     .iter()
@@ -142,23 +202,24 @@ impl<'a> Lowering<'a> {
                 let Some(base) = self.free_fns.declarations().enum_base(current) else {
                     break;
                 };
-                out.insert(base, encoding.clone());
+                // Its own contract is the base's, whichever is read first.
+                if self.op_impls.get(CONTRACT, (base, None)).is_some() {
+                    break;
+                }
+                out.entry(base).or_insert_with(|| encoding.clone());
                 current = base;
             }
         }
         // A packed vector over a plain enum (`struct States([State; 2])`, no
         // `impl LogicEncoding`) packs as `Logic` does: the first two variants
-        // are the value bit's 0 and 1, every other one is carried whole by
-        // the companion plane (4 bits, so up to 16 variants). A plain enum
-        // has no metavalues, so nothing is unknown (#561). One of a single
-        // variant or more than 16 is reported instead
+        // are the value bit's 0 and 1, and the companion has the bits of
+        // every code above its lowest (a code is 4 bits, so up to 16
+        // variants). A plain enum has no metavalues, so nothing is unknown
+        // (#561). One of a single variant or more than 16 is reported instead
         // (`report_unpackable_enum_families`, #775).
-        let families: Vec<String> = self.array_families.iter().cloned().collect();
+        let families: Vec<DefId> = self.array_families.iter().copied().collect();
         for family in families {
-            let Some(element) = self.array_element_enum(&family) else {
-                continue;
-            };
-            let Some(owner) = self.free_fns.enum_key_id(&element) else {
+            let Some(owner) = self.free_fns.family_element_enum(family) else {
                 continue;
             };
             if out.contains_key(&owner) {
@@ -169,9 +230,10 @@ impl<'a> Lowering<'a> {
             };
             let mut discriminants: Vec<u64> = variants
                 .iter()
-                .filter_map(|(_, value)| u64::try_from((*value)?).ok())
+                .filter_map(|(_, value)| EnumValues::word((*value)?))
                 .collect();
-            discriminants.sort_unstable();
+            // As `counted_codes` orders them: negative ones first.
+            discriminants.sort_unstable_by_key(|&number| number as i64);
             if discriminants.len() < 2 || discriminants.len() > 16 {
                 continue;
             }
@@ -187,30 +249,35 @@ impl<'a> Lowering<'a> {
         out
     }
 
-    /// A packed vector over a plain enum carries each element whole in the
-    /// 4-bit companion plane, so its enum may have at most 16 variants; one
+    /// A packed vector over a plain enum carries each element's code whole in
+    /// its value plane and companion, [`CODE_BITS`](crate::ir::storage::CODE_BITS)
+    /// bits, so its enum may have at most 16 variants; one
     /// of a single variant carries nothing. Either had no encoding, and its
     /// elements were silently truncated to their value bit, or a testbench
     /// write aborted the run (#775).
     pub(super) fn report_unpackable_enum_families(&mut self) {
-        let mut families: Vec<String> = self.array_families.iter().cloned().collect();
-        families.sort();
-        for family in families {
-            let Some(element) = self.array_element_enum(&family) else {
+        let mut families: Vec<(String, DefId)> = self
+            .array_families
+            .iter()
+            .filter_map(|&owner| Some((self.free_fns.nominal_type_key(owner)?, owner)))
+            .collect();
+        families.sort_by(|left, right| left.0.cmp(&right.0));
+        for (family, owner) in families {
+            let Some(element_enum) = self.free_fns.family_element_enum(owner) else {
+                continue;
+            };
+            // The encoding table is keyed by the element's output name.
+            let Some(element) = self.free_fns.enum_id_key(element_enum) else {
                 continue;
             };
             if self.logic_encoding(&element).is_some() {
                 continue;
             }
-            let Some(members) = self
-                .free_fns
-                .enum_key_id(&element)
-                .and_then(|owner| self.free_fns.enum_members(owner))
-            else {
+            let Some(members) = self.free_fns.enum_members(element_enum) else {
                 continue;
             };
             let count = members.len();
-            let Some(declaration) = self.free_fns.structure_by_key(&family) else {
+            let Some(declaration) = self.free_fns.declarations().structure(owner) else {
                 continue;
             };
             if (2..=16).contains(&count) {
@@ -242,12 +309,8 @@ impl<'a> Lowering<'a> {
     /// Allocate the next driver context. Writes within one context override;
     /// writes across contexts resolve.
     pub(super) fn next_ctx(&mut self) -> u32 {
-        self.cur_ctx += 1;
-        if !self.cur_instance_path.is_empty() {
-            self.hardware
-                .context_paths
-                .insert(self.cur_ctx, self.cur_instance_path.clone());
-        }
+        self.last_ctx += 1;
+        self.cur_ctx = self.last_ctx;
         self.cur_ctx
     }
 
@@ -284,9 +347,10 @@ impl<'a> Lowering<'a> {
     }
 
     /// Ensure a `Logic`-vector signal has its metavalue companion — an extra
-    /// signal, 4 bits per element, holding each element's full `std_ulogic`
-    /// discriminant (nibble *i* = element *i*'s 9-value), so a read reconstructs
-    /// the exact value (`'X'` vs `'Z'` vs …). The companion is a normal signal,
+    /// signal holding what the value plane does not say of each element's code,
+    /// laid out as [`companion_parts`](crate::ir::storage::companion_parts)
+    /// gives, so a read reconstructs the exact value (`'X'` vs `'Z'` vs …). The
+    /// companion is a normal signal,
     /// so the engines store/reset it for free. Created only where a metavalue
     /// appears, so metavalue-free designs are untouched. Initial discriminants
     /// are arbitrary-width word vectors, so the companion scales with the
@@ -300,7 +364,7 @@ impl<'a> Lowering<'a> {
         let companion = Signal {
             path: format!("{}$meta", sig.path),
             declaration_span: sig.declaration_span,
-            width: sig.width * 4,
+            width: self.companion_bits(sig.width),
             real: false,
             integer: false,
             char: false,
@@ -323,7 +387,7 @@ impl<'a> Lowering<'a> {
         let companion = Signal {
             path: format!("{}$meta", sig.path),
             declaration_span: sig.declaration_span,
-            width: sig.width * 4,
+            width: self.companion_bits(sig.width),
             real: false,
             integer: false,
             char: false,
@@ -382,19 +446,7 @@ impl<'a> Lowering<'a> {
                         if matches!(
                             binding.direction,
                             LayoutDirection::In | LayoutDirection::InOut
-                        ) && self
-                            .out
-                            .array_element_enums
-                            .get(&binding.signal.0)
-                            .is_some_and(|element| {
-                                self.logic_encoding(element)
-                                    // Any value the value bit alone does
-                                    // not hold: a metavalue, or a plain
-                                    // enum's third variant (#561).
-                                    .is_some_and(|encoding| {
-                                        encoding.value_bits.len() > encoding.binary.len()
-                                    })
-                            })
+                        ) && self.carries_metavalues(binding.signal)
                         {
                             inputs.insert(binding.signal.0);
                         }
@@ -407,892 +459,18 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The metavalue disc-array a driver expression produces, or `None` if it is
-    /// provably clean. `width` is the expression's result element count (for
-    /// the poison pattern); recursive operands derive their own widths from the
-    /// IR rather than inheriting a narrowed destination width. Covers: a signal
-    /// read (its companion — copies and port
-    /// connections carry the metavalue), `numeric_std` arithmetic (any metavalue
-    /// operand poisons the whole result to `'X'`), and a mux (per branch).
-    /// Logical/relational is a follow-on.
-    pub(super) fn lower_meta_ir(
-        &self,
-        e: &Expr,
-        width: u32,
-        temps: &mut MetaTemps,
-    ) -> Option<Expr> {
-        match e {
-            Expr::Canonical { value, .. } => {
-                if let Some(meta) = self.source_values.borrow().explicit_meta.get(value) {
-                    return Some(meta.clone());
-                }
-                if !self
-                    .source_values
-                    .borrow_mut()
-                    .may_have_meta(*value, &self.out.meta_of)
-                {
-                    return None;
-                }
-                let key = (*value, width, temps.ctx, temps.guard);
-                if let Some(result) = temps.source_meta.get(&key) {
-                    return result.clone();
-                }
-                // Built under an enclosing selection's activity, which holds
-                // whenever this one does.
-                for frame in temps.shared.iter().rev() {
-                    let key = (*value, width, temps.ctx, frame.guard);
-                    if let Some(result) = temps.source_meta.get(&key) {
-                        return result.clone();
-                    }
-                }
-                // Read by both arms of an enclosing selection: build it under
-                // that selection's activity, so the other arm finds it above.
-                // Built per arm, a chain of writes doubled at every link.
-                if let Some(frame) = temps
-                    .shared
-                    .iter()
-                    .position(|frame| frame.values.contains(value))
-                {
-                    let inner = temps.shared.split_off(frame);
-                    let cond = std::mem::replace(&mut temps.cond, inner[0].cond.clone());
-                    let guard = std::mem::replace(&mut temps.guard, inner[0].guard);
-                    let result = self.lower_meta_ir(e, width, temps);
-                    temps.cond = cond;
-                    temps.guard = guard;
-                    temps.shared.extend(inner);
-                    return result;
-                }
-                let merge = self.source_values.borrow().merge_meta.get(value).cloned();
-                let mut guarded = false;
-                let meta = match merge {
-                    Some(merge) => Some(self.merged_meta(&merge, width, temps)),
-                    None if self.source_values.borrow().slice_merges.contains_key(value) => {
-                        let merge = self.source_values.borrow().slice_merges[value].clone();
-                        Some(self.slice_merged_meta(&merge, temps))
-                    }
-                    None if self.source_values.borrow().disjoint_joins.contains(value) => {
-                        match self.source_node(*value) {
-                            Expr::Binary {
-                                op: BinOp::Or,
-                                lhs,
-                                rhs,
-                            } => {
-                                let mut part = |part: &Expr| {
-                                    let part_width = self.meta_expr_width(part, width);
-                                    self.lower_meta_ir(part, part_width, temps)
-                                        .unwrap_or(Expr::Const(0))
-                                };
-                                let (lhs, rhs) = (part(&lhs), part(&rhs));
-                                Some(self.source_binary(BinOp::Or, &lhs, &rhs, temps.anchor))
-                            }
-                            node => self.lower_meta_ir(&node, width, temps),
-                        }
-                    }
-                    None => {
-                        let node = self.source_node(*value);
-                        guarded = matches!(node, Expr::Select { .. });
-                        self.lower_meta_ir(&node, width, temps)
-                    }
-                };
-                let meta = meta.map(|expression| {
-                    match self.bind_source_value(Val::Scalar(expression), temps.anchor, None) {
-                        Val::Scalar(expression) => expression,
-                        Val::Fields(_) => unreachable!(),
-                    }
-                });
-                // A guarded write's companion selects between the new value's
-                // and the previous one's, so a chain of guarded writes to one
-                // local grows by a write's companion each time. Once it is
-                // large, bind it to a temporary: the next write reads one
-                // signal, where inline every write carried the whole chain
-                // back to the first and each temporary re-emitted it.
-                let meta = meta.map(|expression| {
-                    if guarded && self.companion_exceeds(&expression, BIND_COMPANION_ABOVE) {
-                        materialize(expression, width * 4, temps)
-                    } else {
-                        expression
-                    }
-                });
-                temps.source_meta.insert(key, meta.clone());
-                meta
-            }
-            // A logic enum signal is its own discriminant: one element's
-            // companion nibble (`o[1] = a` with `a = 'X'` kept `'0'`).
-            Expr::Current(id) | Expr::Old(id) if !self.out.meta_of.contains_key(&id.0) => {
-                let logic = width == 1
-                    && self.out.signals[id.0 as usize]
-                        .enum_type
-                        .as_deref()
-                        .is_some_and(|ty| self.logic_encoding(ty).is_some());
-                logic.then(|| e.clone())
-            }
-            Expr::Current(id) => self
-                .out
-                .meta_of
-                .get(&id.0)
-                .map(|&c| Expr::Current(SignalId(c))),
-            Expr::Old(id) => self.out.meta_of.get(&id.0).map(|&c| Expr::Old(SignalId(c))),
-            Expr::Binary {
-                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
-                lhs,
-                rhs,
-            } => {
-                let lhs_width = self.meta_expr_width(lhs, width);
-                let rhs_width = self.meta_expr_width(rhs, width);
-                let anchor = temps.anchor;
-                let cond = [
-                    (self.lower_meta_ir(lhs, lhs_width, temps), lhs_width),
-                    (self.lower_meta_ir(rhs, rhs_width, temps), rhs_width),
-                ]
-                .into_iter()
-                .filter_map(|(meta, operand_width)| {
-                    let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
-                    // `any_unknown` reads the operand once per element, so an
-                    // inline operand is deep-copied `operand_width` times.
-                    // Bind it once and let the unroll read a leaf.
-                    meta.map(|meta| {
-                        let leaf = match &meta {
-                            Expr::Current(signal) => Some((false, signal.0, operand_width)),
-                            Expr::Old(signal) => Some((true, signal.0, operand_width)),
-                            _ => None,
-                        };
-                        if let Some(test) = leaf.and_then(|leaf| temps.unknown_tests.get(&leaf)) {
-                            return test.clone();
-                        }
-                        let meta = materialize(meta, operand_width * 4, temps);
-                        let test = self.source_values.borrow_mut().unknown_elements(
-                            &meta,
-                            operand_width,
-                            encoding,
-                            temps.anchor,
-                        );
-                        if let Some(leaf) = leaf {
-                            temps.unknown_tests.insert(leaf, test.clone());
-                        }
-                        test
-                    })
-                })
-                .reduce(|a, b| self.source_binary(BinOp::Or, &a, &b, anchor))?;
-                let mut all_x = vec![0u64; (width as usize).div_ceil(16)];
-                for i in 0..width {
-                    all_x[i as usize / 16] |= self.x_disc() << (4 * (i % 16));
-                }
-                Some(self.source_select(&cond, &words_const(all_x), &Expr::Const(0), temps.anchor))
-            }
-            Expr::Select { cond, then, els } => {
-                let outer = temps.cond.clone();
-                let outer_guard = temps.guard;
-                let shared = self.shared_meta_values(then, els);
-                let frames = temps.shared.len();
-                if !shared.is_empty() {
-                    temps.shared.push(crate::ir::passes::SharedArms {
-                        values: shared,
-                        cond: outer.clone(),
-                        guard: outer_guard,
-                    });
-                }
-                let then_guard =
-                    self.source_write_guard(&outer, cond.as_ref().clone(), temps.anchor);
-                self.set_meta_guard(temps, then_guard);
-                let mt = self.lower_meta_ir(then, width, temps);
-                let negative = self.source_binary(BinOp::Eq, cond, &Expr::Const(0), temps.anchor);
-                let else_guard = self.source_write_guard(&outer, negative, temps.anchor);
-                self.set_meta_guard(temps, else_guard);
-                let me = self.lower_meta_ir(els, width, temps);
-                temps.shared.truncate(frames);
-                temps.cond = outer;
-                temps.guard = outer_guard;
-                if mt.is_none() && me.is_none() {
-                    return None;
-                }
-                Some(self.source_select(
-                    cond,
-                    &mt.unwrap_or(Expr::Const(0)),
-                    &me.unwrap_or(Expr::Const(0)),
-                    temps.anchor,
-                ))
-            }
-            Expr::Binary { op, lhs, rhs } if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) => {
-                self.logical_meta(*op, lhs, rhs, width, temps)
-            }
-            // A slice selects elements, so it selects their discriminants: the
-            // companion holds four bits per element, so the nibble range is
-            // four times the element range. Without this a slice had no
-            // companion and `"0000X100"[3..0]` came back `1100`, the metavalue
-            // replaced by the value plane's bit for it.
-            Expr::Slice { base, hi, lo } => {
-                let base_width = self.meta_expr_width(base, width.max(hi + 1));
-                let m = self.lower_meta_ir(base, base_width, temps)?;
-                Some(self.source_values.borrow_mut().raw_slice(
-                    &m,
-                    hi * 4 + 3,
-                    lo * 4,
-                    temps.anchor,
-                ))
-            }
-            // A shift moves elements, so it moves their discriminants with
-            // them: the companion holds four bits per element, so it shifts by
-            // four times as much. Without this the result had no companion at
-            // all and `"0000X100" << 2` came back `00110000` -- the metavalue
-            // silently replaced by the value plane's bit for it -- where VHDL
-            // gives `00X10000`. Elements shifted in are `'0'`, which is a zero
-            // nibble, exactly what shifting in zeroes produces.
-            Expr::Binary {
-                op: op @ (BinOp::Shl | BinOp::Shr),
-                lhs,
-                rhs,
-            } => {
-                let lhs_width = self.meta_expr_width(lhs, width);
-                let m = self.lower_meta_ir(lhs, lhs_width, temps)?;
-                let offset = self.source_binary(BinOp::Mul, rhs, &Expr::Const(4), temps.anchor);
-                Some(self.source_binary(*op, &m, &offset, temps.anchor))
-            }
-            // `not` as an IR unary. A vector `not` no longer arrives here --
-            // it lowers to `x xor all-ones` and is handled as an `Xor` above --
-            // so nothing in the corpus or the nvc differential reaches this,
-            // and its `'U'` handling below is consistent by construction rather
-            // than by test. It is kept because the shape is still a valid one
-            // for the IR to hold, and a handler that disagreed with the `Xor`
-            // path would be worse than one that is merely unused.
-            Expr::Unary { op: UnOp::Not, rhs } => {
-                let rhs_width = self.meta_expr_width(rhs, width);
-                let m = self.lower_meta_ir(rhs, rhs_width, temps)?;
-                let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
-                let table = encoding.unary_ops.get("not")?;
-                // Both planes are read once per element below; bind each once
-                // rather than deep-copying the operand `width` times.
-                let m = materialize(m, rhs_width * 4, temps);
-                let value = materialize(rhs.as_ref().clone(), rhs_width, temps);
-                let mut acc = Expr::Const(0);
-                let arena = &mut *self.source_values.borrow_mut();
-                for i in 0..width {
-                    let input = arena.element_disc(&value, &m, i, encoding, temps.anchor);
-                    let result = arena.unary_table(&input, table, temps.anchor);
-                    let binary = arena.disc_in(&result, &encoding.binary, temps.anchor);
-                    let meta = arena.binary(BinOp::Eq, &binary, &Expr::Const(0), temps.anchor);
-                    let nibble = arena.meta_nibble(&meta, i, &result, temps.anchor);
-                    acc = arena.binary(BinOp::Or, &acc, &nibble, temps.anchor);
-                }
-                Some(acc)
-            }
-            _ => None,
-        }
+    /// Whether a packed signal's elements take a value its value bit alone
+    /// does not hold: a metavalue, or a plain enum's third variant (#561).
+    fn carries_metavalues(&self, signal: SignalId) -> bool {
+        self.out
+            .array_element_enums
+            .get(&signal.0)
+            .and_then(|element| self.logic_encoding(element))
+            .is_some_and(|encoding| encoding.value_bits.len() > encoding.binary.len())
     }
 
-    /// The companion of a range write: the base's nibbles outside `lo..=hi`
-    /// and the value's inside, each plane taken bit for bit.
-    fn slice_merged_meta(
-        &self,
-        merge: &super::source_values::SliceMerge,
-        temps: &mut MetaTemps,
-    ) -> Expr {
-        let anchor = temps.anchor;
-        let slice_width = merge.hi - merge.lo + 1;
-        let base = self
-            .lower_meta_ir(&merge.base, merge.width, temps)
-            .unwrap_or(Expr::Const(0));
-        let value_width = self.meta_expr_width(&merge.value, slice_width);
-        let value = self
-            .lower_meta_ir(&merge.value, value_width, temps)
-            .unwrap_or(Expr::Const(0));
-        let nibbles = |from: u32, to: u32| {
-            let mut words = vec![0u64; (merge.width as usize * 4).div_ceil(64)];
-            for element in from..to {
-                words[element as usize / 16] |= 0xF << (4 * (element % 16));
-            }
-            words_const(words)
-        };
-        let mut keep = vec![0u64; (merge.width as usize * 4).div_ceil(64)];
-        for element in (0..merge.width).filter(|element| *element < merge.lo || *element > merge.hi)
-        {
-            keep[element as usize / 16] |= 0xF << (4 * (element % 16));
-        }
-        let kept = self.source_binary(BinOp::And, &base, &words_const(keep), anchor);
-        let written = self.source_binary(BinOp::And, &value, &nibbles(0, slice_width), anchor);
-        let placed = self.source_binary(
-            BinOp::Shl,
-            &written,
-            &Expr::Const(u64::from(merge.lo) * 4),
-            anchor,
-        );
-        self.source_binary(BinOp::Or, &kept, &placed, anchor)
-    }
-
-    /// The companion of an element write: the base's, with the element's
-    /// nibble replaced by the written value's discriminant (a literal's own,
-    /// or a copied element's companion). A known element's nibble is its
-    /// binary discriminant, which defers to the value plane.
-    fn merged_meta(
-        &self,
-        merge: &super::source_values::MetaMerge,
-        width: u32,
-        temps: &mut MetaTemps,
-    ) -> Expr {
-        let anchor = temps.anchor;
-        let base = self
-            .lower_meta_ir(&merge.base, width, temps)
-            .unwrap_or(Expr::Const(0));
-        let nibble = match merge.literal {
-            Some(discriminant) => Expr::Const(discriminant),
-            None if merge.discriminant => merge.element.clone(),
-            None => self
-                .lower_meta_ir(&merge.element, 1, temps)
-                .unwrap_or(Expr::Const(0)),
-        };
-        let mut keep = vec![0u64; (width as usize * 4).div_ceil(64)];
-        for element in (0..width).filter(|element| *element != merge.bit) {
-            keep[element as usize / 16] |= 0xF << (4 * (element % 16));
-        }
-        let kept = self.source_binary(BinOp::And, &base, &words_const(keep), anchor);
-        let nibble = self.source_binary(BinOp::And, &nibble, &Expr::Const(0xF), anchor);
-        let placed = self.source_binary(
-            BinOp::Shl,
-            &nibble,
-            &Expr::Const(u64::from(merge.bit) * 4),
-            anchor,
-        );
-        self.source_binary(BinOp::Or, &kept, &placed, anchor)
-    }
-
-    /// Best available element width for a lowered value expression. Constants
-    /// inherit their contextual fallback; signal reads and slices are exact.
-    /// Keeping this structural avoids baking type-family widths into the IR and
-    /// is enough to prevent a narrow outer slice from hiding unknown elements
-    /// in a wider computed operand.
-    pub(super) fn meta_expr_width(&self, expr: &Expr, fallback: u32) -> u32 {
-        match expr {
-            Expr::Canonical { value, .. } => {
-                let key = (*value, fallback);
-                if let Some(width) = self.source_values.borrow().meta_width.get(&key).copied() {
-                    return width;
-                }
-                let width = self.meta_expr_width(&self.source_node(*value), fallback);
-                self.source_values
-                    .borrow_mut()
-                    .meta_width
-                    .insert(key, width);
-                width
-            }
-            Expr::Current(id) | Expr::Old(id) => self
-                .out
-                .signals
-                .get(id.0 as usize)
-                .map(|signal| signal.width)
-                .unwrap_or(fallback),
-            Expr::Slice { hi, lo, .. } => hi.saturating_sub(*lo) + 1,
-            Expr::Select { then, els, .. } => self
-                .meta_expr_width(then, fallback)
-                .max(self.meta_expr_width(els, fallback)),
-            Expr::Unary { rhs, .. } => self.meta_expr_width(rhs, fallback),
-            Expr::Binary {
-                op: BinOp::Shl | BinOp::Shr | BinOp::AShr,
-                lhs,
-                ..
-            } => self.meta_expr_width(lhs, fallback),
-            Expr::Binary { lhs, rhs, .. } => self
-                .meta_expr_width(lhs, fallback)
-                .max(self.meta_expr_width(rhs, fallback)),
-            _ => fallback,
-        }
-    }
-
-    /// The metavalue companion of a per-element logical op (`std_logic_1164`),
-    /// unrolled per element: a result element is `'X'` when an operand is
-    /// a metavalue *and* no operand forces the output — `0 and X = 0`,
-    /// `1 or X = 1`, `X xor _ = X`.
-    pub(super) fn logical_meta(
-        &self,
-        op: BinOp,
-        lhs: &Expr,
-        rhs: &Expr,
-        width: u32,
-        temps: &mut MetaTemps,
-    ) -> Option<Expr> {
-        let lhs_width = self.meta_expr_width(lhs, width);
-        let rhs_width = self.meta_expr_width(rhs, width);
-        let (ma, mb) = (
-            self.lower_meta_ir(lhs, lhs_width, temps),
-            self.lower_meta_ir(rhs, rhs_width, temps),
-        );
-        if ma.is_none() && mb.is_none() {
-            return None;
-        }
-        let encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE)?;
-        let symbol = match op {
-            BinOp::And => "and",
-            BinOp::Or => "or",
-            BinOp::Xor => "xor",
-            _ => return None,
-        };
-        let table = encoding.binary_ops.get(symbol)?;
-        // The unroll below reads both planes of both operands once per element.
-        // Binding all four once turns `4 * width` deep copies of whole operand
-        // subtrees into `4 * width` leaf reads -- the difference between
-        // `width^depth` and `width * depth` growth for nested expressions.
-        let ma = ma.map(|m| materialize(m, lhs_width * 4, temps));
-        let mb = mb.map(|m| materialize(m, rhs_width * 4, temps));
-        let lhs = materialize(lhs.clone(), lhs_width, temps);
-        let rhs = materialize(rhs.clone(), rhs_width, temps);
-        let mut acc = Expr::Const(0);
-        let arena = &mut *self.source_values.borrow_mut();
-        for i in 0..width {
-            let left_meta = ma.clone().unwrap_or(Expr::Const(0));
-            let right_meta = mb.clone().unwrap_or(Expr::Const(0));
-            let left = arena.element_disc(&lhs, &left_meta, i, encoding, temps.anchor);
-            let right = arena.element_disc(&rhs, &right_meta, i, encoding, temps.anchor);
-            let result = arena.binary_table(&left, &right, table, temps.anchor);
-            let binary = arena.disc_in(&result, &encoding.binary, temps.anchor);
-            let meta = arena.binary(BinOp::Eq, &binary, &Expr::Const(0), temps.anchor);
-            let nibble = arena.meta_nibble(&meta, i, &result, temps.anchor);
-            acc = arena.binary(BinOp::Or, &acc, &nibble, temps.anchor);
-        }
-        Some(acc)
-    }
-
-    /// Whether the arena graph under `expression` holds more than `limit`
-    /// nodes; the walk stops at the limit.
-    fn companion_exceeds(&self, expression: &Expr, limit: usize) -> bool {
-        let Expr::Canonical { value, .. } = expression else {
-            return false;
-        };
-        let arena = self.source_values.borrow();
-        let mut seen = std::collections::HashSet::new();
-        let mut pending = vec![*value];
-        while let Some(id) = pending.pop() {
-            if seen.insert(id) {
-                if seen.len() > limit {
-                    return true;
-                }
-                crate::ir::process::for_each_process_value_dependency(
-                    &arena.ir.values[id.0 as usize].kind,
-                    |dependency| pending.push(dependency),
-                );
-            }
-        }
-        false
-    }
-
-    /// The values with companions that both arms of a selection read.
-    fn shared_meta_values(
-        &self,
-        then: &Expr,
-        els: &Expr,
-    ) -> std::collections::HashSet<ProcessValueId> {
-        let (Expr::Canonical { value: then, .. }, Expr::Canonical { value: els, .. }) = (then, els)
-        else {
-            return Default::default();
-        };
-        let arena = &mut *self.source_values.borrow_mut();
-        let mut reach = |root: ProcessValueId| {
-            let mut seen = std::collections::HashSet::new();
-            let mut pending = vec![root];
-            while let Some(id) = pending.pop() {
-                if arena.may_have_meta(id, &self.out.meta_of) && seen.insert(id) {
-                    pending.extend(crate::ir::process::process_value_dependencies(
-                        &arena.ir.values[id.0 as usize].kind,
-                    ));
-                }
-            }
-            seen
-        };
-        let then = reach(*then);
-        let els = reach(*els);
-        then.intersection(&els).copied().collect()
-    }
-
-    /// Record activity as an arena identity so hoists and companion memo keys
-    /// use the same guard. A value under another guard must not reuse an
-    /// inactive temporary from an earlier write.
-    pub(super) fn set_meta_guard(&self, temps: &mut MetaTemps, condition: Option<Expr>) {
-        match condition {
-            Some(condition) => {
-                let arena = &mut *self.source_values.borrow_mut();
-                let guard = arena.append(&condition, temps.anchor, None);
-                temps.cond = Some(arena.reference(guard));
-                temps.guard = Some(guard);
-            }
-            None => {
-                temps.cond = None;
-                temps.guard = None;
-            }
-        }
-    }
-
-    /// Discovery needs existence, not an unrolled companion expression. Keep
-    /// this query aligned with lower_meta_ir and memoize canonical DAG nodes
-    /// for one discovery epoch without appending discarded source values.
-    fn source_meta_exists(
-        &self,
-        expression: &Expr,
-        memo: &mut HashMap<ProcessValueId, bool>,
-    ) -> bool {
-        match expression {
-            Expr::Canonical { value, .. } => {
-                if self
-                    .source_values
-                    .borrow()
-                    .explicit_meta
-                    .contains_key(value)
-                {
-                    return true;
-                }
-                // An element write of a metavalue or a logic enum value: the
-                // merged expression's operands carry no companion of their own.
-                if self
-                    .source_values
-                    .borrow()
-                    .merge_meta
-                    .get(value)
-                    .is_some_and(|merge| merge.metavalue || merge.discriminant)
-                {
-                    return true;
-                }
-                if let Some(present) = memo.get(value) {
-                    return *present;
-                }
-                if !self
-                    .source_values
-                    .borrow_mut()
-                    .may_have_meta(*value, &self.out.meta_of)
-                {
-                    memo.insert(*value, false);
-                    return false;
-                }
-                let present = self.source_meta_exists(&self.source_node(*value), memo);
-                memo.insert(*value, present);
-                present
-            }
-            Expr::Current(signal) | Expr::Old(signal) => self.out.meta_of.contains_key(&signal.0),
-            Expr::Select { then, els, .. } => {
-                self.source_meta_exists(then, memo) || self.source_meta_exists(els, memo)
-            }
-            Expr::Slice { base, .. }
-            | Expr::Unary {
-                op: UnOp::Not,
-                rhs: base,
-            } => self.source_meta_exists(base, memo),
-            Expr::Binary {
-                op:
-                    BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::Div
-                    | BinOp::Rem
-                    | BinOp::And
-                    | BinOp::Or
-                    | BinOp::Xor,
-                lhs,
-                rhs,
-            } => self.source_meta_exists(lhs, memo) || self.source_meta_exists(rhs, memo),
-            Expr::Binary {
-                op: BinOp::Shl | BinOp::Shr,
-                lhs,
-                ..
-            } => self.source_meta_exists(lhs, memo),
-            _ => false,
-        }
-    }
-
-    /// Propagate metavalues through operators: drive each vector target's
-    /// companion from [`Self::lower_meta_ir`] of its value. Runs after drivers are
-    /// lowered.
-    pub(super) fn propagate_metavalues(&mut self) {
-        // First discover the complete set of signals that need companions.
-        // A newly discovered companion can make a downstream copy discoverable,
-        // so this is a fixed point over the finite set of value signals. No
-        // companion drivers are added during discovery: that keeps companion
-        // expressions terminal and makes the bound explicit.
-        loop {
-            let mut presence = HashMap::new();
-            let companion_ids: std::collections::HashSet<u32> =
-                self.out.meta_of.values().copied().collect();
-            let mut discovered = Vec::new();
-            for d in &self.hardware.drivers {
-                if companion_ids.contains(&d.target.0) || self.out.meta_of.contains_key(&d.target.0)
-                {
-                    continue;
-                }
-                let n = self.out.signals[d.target.0 as usize].width;
-                if n != 0 && (d.meta.is_some() || self.source_meta_exists(&d.expr, &mut presence)) {
-                    discovered.push(d.target);
-                }
-            }
-            for block in &self.hardware.event_blocks {
-                for update in &block.updates {
-                    if companion_ids.contains(&update.target.0)
-                        || self.out.meta_of.contains_key(&update.target.0)
-                    {
-                        continue;
-                    }
-                    let n = self.out.signals[update.target.0 as usize].width;
-                    if n != 0
-                        && (update.meta.is_some()
-                            || self.source_meta_exists(&update.expr, &mut presence))
-                    {
-                        discovered.push(update.target);
-                    }
-                }
-            }
-            discovered.sort_by_key(|signal| signal.0);
-            discovered.dedup();
-            if discovered.is_empty() {
-                break;
-            }
-            for target in discovered {
-                self.driven_companion(target);
-            }
-        }
-
-        // Then emit exactly one companion write beside every write of a signal
-        // that has a companion. Clean writes deliberately emit zero: without
-        // that write a later clean override changed the value plane while an
-        // earlier `X`/`Z` remained stale in the discriminant plane.
-        let companion_ids: std::collections::HashSet<u32> =
-            self.out.meta_of.values().copied().collect();
-        // Operands hoisted out of the per-element unrolls below. Ids continue
-        // from the current signal count and the signals are appended, in
-        // creation order, once both write kinds are lowered.
-        // Seeded only so the sink is constructible; every lowering below sets
-        // `ctx`/`anchor` from the write it is lowering before using it.
-        let anchor = self
-            .out
-            .signals
-            .first()
-            .map(|signal| signal.declaration_span)
-            .unwrap_or_else(|| crate::diag::Span::new(crate::diag::FileId(0), 0..0));
-        let mut temps = MetaTemps::new(self.out.signals.len() as u32, 0, anchor);
-        let mut drivers = Vec::with_capacity(self.hardware.drivers.len() * 2);
-        for mut driver in std::mem::take(&mut self.hardware.drivers) {
-            if companion_ids.contains(&driver.target.0) {
-                driver.meta = None;
-                drivers.push(driver);
-                continue;
-            }
-            let companion = self.out.meta_of.get(&driver.target.0).copied();
-            temps.ctx = driver.ctx;
-            temps.anchor = self.out.signals[driver.target.0 as usize].declaration_span;
-            self.set_meta_guard(&mut temps, driver.cond.clone());
-            let meta = companion.map(|_| {
-                let width = self.out.signals[driver.target.0 as usize].width;
-                driver
-                    .meta
-                    .take()
-                    .or_else(|| self.lower_meta_ir(&driver.expr, width, &mut temps))
-                    .unwrap_or(Expr::Const(0))
-            });
-            let cond = driver.cond.clone();
-            let ctx = driver.ctx;
-            let span = driver.span;
-            drivers.push(driver);
-            if let (Some(companion), Some(expr)) = (companion, meta) {
-                drivers.push(Driver {
-                    target: SignalId(companion),
-                    cond,
-                    expr,
-                    meta: None,
-                    ctx,
-                    span,
-                });
-            }
-        }
-        self.hardware.drivers = drivers;
-
-        for block_index in 0..self.hardware.event_blocks.len() {
-            let block_ctx = self.hardware.event_blocks[block_index].ctx;
-            let block_condition = self.hardware.event_blocks[block_index].condition.clone();
-            let mut updates =
-                Vec::with_capacity(self.hardware.event_blocks[block_index].updates.len() * 2);
-            for mut update in std::mem::take(&mut self.hardware.event_blocks[block_index].updates) {
-                if companion_ids.contains(&update.target.0) {
-                    update.meta = None;
-                    updates.push(update);
-                    continue;
-                }
-                let companion = self.out.meta_of.get(&update.target.0).copied();
-                temps.ctx = block_ctx;
-                temps.anchor = self.out.signals[update.target.0 as usize].declaration_span;
-                let guard = match &update.cond {
-                    Some(condition) => self.source_write_guard(
-                        &Some(block_condition.clone()),
-                        condition.clone(),
-                        update.span.unwrap_or(temps.anchor),
-                    ),
-                    None => Some(block_condition.clone()),
-                };
-                self.set_meta_guard(&mut temps, guard);
-                let meta = companion.map(|_| {
-                    let width = self.out.signals[update.target.0 as usize].width;
-                    update
-                        .meta
-                        .take()
-                        .or_else(|| self.lower_meta_ir(&update.expr, width, &mut temps))
-                        .unwrap_or(Expr::Const(0))
-                });
-                let cond = update.cond.clone();
-                let span = update.span;
-                updates.push(update);
-                if let (Some(companion), Some(expr)) = (companion, meta) {
-                    updates.push(NextUpdate {
-                        target: SignalId(companion),
-                        cond,
-                        expr,
-                        meta: None,
-                        span,
-                    });
-                }
-            }
-            self.hardware.event_blocks[block_index].updates = updates;
-        }
-
-        // A comparison whose operand is computed (`(a or b) != a`) tests that
-        // operand's companion, built here where every companion is known and
-        // driven into a signal the comparison can read when it is resolved.
-        // So does an element of a computed vector (`f(l)[0]`), which read
-        // `'0'` for an `'X'`.
-        let computed: Vec<(ProcessValueId, u32)> = {
-            let arena = self.source_values.borrow();
-            let mut seen = std::collections::HashSet::new();
-            arena
-                .ir
-                .values
-                .iter()
-                .filter_map(|value| match &value.kind {
-                    ProcessValueKind::MetaCompare { operands, .. } => Some(operands.clone()),
-                    ProcessValueKind::BitSlice { base, high, low }
-                        if high == low
-                            && !matches!(
-                                arena.ir.values[base.0 as usize].kind,
-                                ProcessValueKind::Binary {
-                                    operation: ProcessBinaryOp::Shr,
-                                    ..
-                                }
-                            ) =>
-                    {
-                        Some(vec![*base])
-                    }
-                    _ => None,
-                })
-                .flatten()
-                .filter(|operand| {
-                    !matches!(
-                        arena.ir.values[operand.0 as usize].kind,
-                        ProcessValueKind::Signal { .. } | ProcessValueKind::Number(_)
-                    ) && seen.insert(*operand)
-                })
-                .map(|operand| (operand, 0))
-                .collect()
-        };
-        temps.cond = None;
-        temps.guard = None;
-        for (operand, _) in computed {
-            let expression = self.source_values.borrow().reference(operand);
-            // Widths are assigned later; the companion pass measures it.
-            let width = self.meta_expr_width(&expression, 0);
-            if width == 0 {
-                continue;
-            }
-            let Some(meta) = self.lower_meta_ir(&expression, width, &mut temps) else {
-                continue;
-            };
-            if let Expr::Current(signal) = materialize(meta, width * 4, &mut temps) {
-                self.compare_companions.insert(operand, (signal.0, width));
-            }
-        }
-
-        self.materialize_meta_temps(&mut temps);
-    }
-
-    /// Turn everything a sink hoisted into ordinary combinational signals.
-    ///
-    /// Temporaries are created inner-to-outer and `topo_order` sorts drivers by
-    /// dependency before emission, so appending them is enough. The ids were
-    /// handed out from the signal count when the sink was armed, which is why
-    /// nothing may create a signal between arming and draining.
-    pub(super) fn materialize_meta_temps(&mut self, temps: &mut MetaTemps) {
-        for temp in std::mem::take(&mut temps.made) {
-            debug_assert_eq!(temp.id as usize, self.out.signals.len());
-            self.out.signals.push(Signal {
-                path: format!("$metatmp{}", temp.id),
-                declaration_span: temp.anchor,
-                width: temp.width,
-                real: false,
-                integer: false,
-                char: false,
-                range: None,
-                init: vec![0],
-                enum_type: None,
-            });
-            self.out.metavalue_temps.insert(temp.id);
-            self.hardware.drivers.push(Driver {
-                target: SignalId(temp.id),
-                cond: temp.cond,
-                expr: temp.expr,
-                meta: None,
-                ctx: temp.ctx,
-                span: None,
-            });
-        }
-    }
-
-    /// Arm [`Lowering::meta_temps`] so the `&self` helpers hoist instead of
-    /// inlining. Ids continue from the current signal count.
-    pub(super) fn arm_meta_temps(&self, ctx: u32, anchor: crate::diag::Span, guard: Option<Expr>) {
-        let mut temps = MetaTemps::new(self.out.signals.len() as u32, ctx, anchor);
-        self.set_meta_guard(&mut temps, guard);
-        *self.meta_temps.borrow_mut() = temps;
-    }
-
-    /// Materialize whatever the armed sink collected and leave it non-hoisting
-    /// again. Safe to call when nothing was armed or nothing hoisted.
-    pub(super) fn flush_meta_temps(&mut self) {
-        let mut temps =
-            std::mem::replace(&mut *self.meta_temps.borrow_mut(), MetaTemps::inline_only());
-        self.materialize_meta_temps(&mut temps);
-    }
-
-    /// Rewrite each single-element read of a metavalue vector into its 9-value
-    /// reconstruction (companion nibble when a metavalue, else the value bit).
-    /// A post-pass so it sees driven companions (created in propagation), not
-    /// just init ones.
-    pub(super) fn reconstruct_reads(&mut self) {
-        let meta_of = self.out.meta_of.clone();
-        // Companion id -> how many elements it describes, so the comparison
-        // guard can ask its per-element question without the signal table.
-        let elems: HashMap<u32, u32> = meta_of
-            .iter()
-            .map(|(&base, &companion)| (companion, self.out.signals[base as usize].width))
-            .collect();
-        let encodings: HashMap<u32, LogicEncoding> = meta_of
-            .iter()
-            .filter_map(|(&base, &companion)| {
-                let element = self.out.array_element_enums.get(&base)?;
-                self.logic_encoding(element)
-                    .cloned()
-                    .map(|encoding| (companion, encoding))
-            })
-            .collect();
-        let default_encoding = self.logic_encoding(DEFAULT_LOGIC_TYPE).cloned();
-        let mut elems = elems;
-        let mut encodings = encodings;
-        for &(companion, width) in self.compare_companions.values() {
-            elems.insert(companion, width);
-            if let Some(encoding) = &default_encoding {
-                encodings
-                    .entry(companion)
-                    .or_insert_with(|| encoding.clone());
-            }
-        }
-        let computed = self.compare_companions.clone();
-        let arena = self.source_values.get_mut();
-        let mapped = arena.reconstruct_metavalues(
-            &meta_of,
-            &elems,
-            &encodings,
-            default_encoding.as_ref(),
-            &computed,
-        );
-        for expression in self.hardware.expressions_mut() {
-            arena.remap_expression(expression, &mapped);
-        }
+    /// The bits of a companion of `elements`.
+    fn companion_bits(&self, elements: u32) -> u32 {
+        companion_width(elements).unwrap_or(u32::MAX)
     }
 }

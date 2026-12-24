@@ -78,6 +78,7 @@ fn hash_value<H: Hasher>(value: &consteval::Value, state: &mut H) {
     std::mem::discriminant(value).hash(state);
     match value {
         Value::Integer(v) => v.hash(state),
+        Value::Wide(v) => v.hash(state),
         Value::Natural(v) => v.hash(state),
         Value::Real(v) => real_key(*v).hash(state),
         Value::Character(v) => v.hash(state),

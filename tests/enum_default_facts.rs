@@ -116,9 +116,9 @@ impl Probe {{
                 directory.display()
             );
             let design = compilation.design.as_ref().unwrap();
-            assert_eq!(design.new_defaults.get("providers::left::Wide"), Some(&1));
+            assert_eq!(design.new_defaults.get("providers::left::Wide"), Some(&0));
             assert_eq!(design.new_defaults.get("providers::right::Wide"), Some(&42));
-            for (name, width) in [("left_state", 5), ("right_state", 8), ("wide_state", 12)] {
+            for (name, width) in [("left_state", 1), ("right_state", 2), ("wide_state", 1)] {
                 let signal = design
                     .signals
                     .iter()
@@ -129,15 +129,15 @@ impl Probe {{
             let waveform = directory.join("test.vcd");
             let design = compilation.design.as_ref().unwrap();
             for (owner, value, symbol) in [
-                ("providers::left::Code", 19, "First"),
-                ("providers::left::Code", 7, "Last"),
-                ("providers::right::Code", 31, "First"),
-                ("providers::right::Code", 11, "Last"),
-                ("Derived", 7, "Last"),
-                ("providers::left::Palette", 6, "'r'"),
-                ("providers::left::Palette", 2, "'g'"),
-                ("providers::right::Palette", 5, "'r'"),
-                ("providers::right::Palette", 3, "'g'"),
+                ("providers::left::Code", 1, "First"),
+                ("providers::left::Code", 0, "Last"),
+                ("providers::right::Code", 1, "First"),
+                ("providers::right::Code", 0, "Last"),
+                ("Derived", 0, "Last"),
+                ("providers::left::Palette", 1, "'r'"),
+                ("providers::left::Palette", 0, "'g'"),
+                ("providers::right::Palette", 1, "'r'"),
+                ("providers::right::Palette", 0, "'g'"),
             ] {
                 assert_eq!(
                     design

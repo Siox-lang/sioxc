@@ -1,10 +1,10 @@
 //! Source-independent references for the checked type products.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::resolve::{DefId, DefKind, ParameterKind, PersistentDefId, Resolved};
 
-use super::{consteval::Value, ConstantArgument, Ty, TypeArgument, Typed};
+use super::{consteval::Value, consteval::Wide, ConstantArgument, Ty, TypeArgument, Typed};
 
 /// A checked type expressed without compilation-local definition indices.
 /// This is a semantic product, not a serialized artifact or generic body format.
@@ -55,6 +55,8 @@ pub enum PersistentTypeArgument {
 pub enum PersistentConstant {
     /// A kernel integer.
     Integer(i128),
+    /// An integer outside `i128`: two's complement words, low first.
+    WideInteger(Vec<u64>),
     /// A kernel natural.
     Natural(u64),
     /// Canonical IEEE-754 bits.
@@ -88,8 +90,8 @@ pub enum PersistentConstant {
 pub enum TypeIdentityError {
     /// The definition has no persistent identity in this resolution.
     MissingDefinition(DefId),
-    /// The family key is not a nominal array declaration checked by this `Typed`.
-    UnknownArrayFamily(String),
+    /// The family is not a nominal array declaration checked by this `Typed`.
+    UnknownArrayFamily(DefId),
     /// An error or deferred generic placeholder needs further checking first.
     UncheckedType,
 }
@@ -119,7 +121,7 @@ pub enum TypeImportError {
 pub struct TypeImportContext<'a> {
     resolved: &'a Resolved,
     definitions: HashMap<&'a PersistentDefId, (DefId, DefKind)>,
-    families: HashMap<DefId, &'a str>,
+    families: HashSet<DefId>,
 }
 
 impl std::fmt::Debug for TypeImportContext<'_> {
@@ -152,14 +154,14 @@ impl<'a> TypeImportContext<'a> {
                 )));
             }
         }
-        let mut families = HashMap::new();
+        let mut families = HashSet::new();
         for (id, identity) in &typed.array_families {
             let key = resolved
                 .qualified_name_str(*id)
                 .ok_or_else(|| TypeImportError::InvalidArrayFamily(format!("{id:?}")))?;
             if resolved.kind_of(*id) != Some(DefKind::Struct)
                 || resolved.persistent_id(*id) != Some(identity)
-                || families.insert(*id, key).is_some()
+                || !families.insert(*id)
             {
                 return Err(TypeImportError::InvalidArrayFamily(key.to_owned()));
             }
@@ -171,7 +173,7 @@ impl<'a> TypeImportContext<'a> {
         })
     }
 
-    /// Restore local definition IDs and canonical family keys while preserving
+    /// Restore local definition and family IDs while preserving
     /// shapes/bounds. Exact crate identities are required; aliases and producer
     /// allocation order are irrelevant. No name-only fallback is attempted.
     pub fn restore(&self, ty: &PersistentTy) -> Result<Ty, TypeImportError> {
@@ -223,12 +225,9 @@ impl<'a> TypeImportContext<'a> {
                     .as_ref()
                     .map(|identity| {
                         let (id, _) = self.definition(identity)?;
-                        self.families
-                            .get(&id)
-                            .map(|key| (*key).to_owned())
-                            .ok_or_else(|| {
-                                TypeImportError::UnknownArrayFamily(Box::new(identity.clone()))
-                            })
+                        self.families.contains(&id).then_some(id).ok_or_else(|| {
+                            TypeImportError::UnknownArrayFamily(Box::new(identity.clone()))
+                        })
                     })
                     .transpose()?,
                 low: *low,
@@ -270,6 +269,7 @@ impl<'a> TypeImportContext<'a> {
         };
         Ok(match constant {
             PersistentConstant::Integer(value) => Value::Integer(*value),
+            PersistentConstant::WideInteger(words) => Value::Wide(Wide::from_words(words)),
             PersistentConstant::Natural(value) => Value::Natural(*value),
             PersistentConstant::RealBits(value) => Value::Real(f64::from_bits(*value)),
             PersistentConstant::Character(value) => Value::Character(*value),
@@ -366,19 +366,11 @@ impl Typed {
                 len: *len,
                 family: family
                     .as_ref()
-                    .map(|key| {
-                        let missing = || TypeIdentityError::UnknownArrayFamily(key.clone());
-                        let mut matches =
-                            self.array_families.iter().filter_map(|(id, identity)| {
-                                (resolved.qualified_name_str(*id) == Some(key.as_str())
-                                    && resolved.persistent_id(*id) == Some(identity))
-                                .then_some(*id)
-                            });
-                        let id = matches.next().ok_or_else(&missing)?;
-                        if matches.next().is_some() {
-                            return Err(missing());
+                    .map(|&id| match self.array_families.get(&id) {
+                        Some(identity) if resolved.persistent_id(id) == Some(identity) => {
+                            definition(id)
                         }
-                        definition(id)
+                        _ => Err(TypeIdentityError::UnknownArrayFamily(id)),
                     })
                     .transpose()?,
                 low: *low,
@@ -408,6 +400,7 @@ impl Typed {
         let definition = |id| persistent_definition(resolved, id);
         Ok(match value {
             Value::Integer(value) => PersistentConstant::Integer(*value),
+            Value::Wide(value) => PersistentConstant::WideInteger(value.limbs().to_vec()),
             Value::Natural(value) => PersistentConstant::Natural(*value),
             Value::Real(value) => {
                 PersistentConstant::RealBits(if *value == 0.0 { 0 } else { value.to_bits() })
@@ -449,7 +442,7 @@ mod tests {
     fn checked_application(reversed: bool) -> (Typed, Resolved, Ty) {
         let api = "module api;
             enum Digit { Low, High }
-            struct Word([Digit]);
+            #[vector] struct Word([Digit]);
             struct Packet<T, N: natural, W: integer> { pub data: T }
             fn probe(x: Packet<W = -2, T = Word<6>, N = 18446744073709551615>) {}";
         let spare = "module spare; pub struct Packet { pub data: real }";

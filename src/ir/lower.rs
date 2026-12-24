@@ -9,57 +9,81 @@ mod block_locals;
 mod body;
 mod calls;
 mod collect;
+mod composites;
 mod constant_values;
 mod control;
 #[cfg(test)]
 mod conversion_identity_tests;
 mod diagnostics;
+mod element_writers;
 #[cfg(test)]
 mod enum_facts_tests;
 mod expressions;
 mod hardware;
 mod initializers;
+mod item_writes;
 mod layout;
 mod metavalue;
 mod operators;
 mod resolution;
 mod source_aggregates;
-mod source_array_ops;
 mod source_bindings;
-mod source_calls;
-mod source_impls;
-mod source_operators;
-mod source_places;
 mod source_processes;
 mod source_values;
+#[cfg(test)]
+pub(super) use source_values::digital_expression;
 mod values;
 mod writes;
 
-pub(crate) use source_processes::lower as lower_processes;
-
-/// A design ready to simulate: signals, combinational drivers, and event blocks.
-/// `(operator, left type, right type, span)` for an unmatched operator.
-type BadOperator = (String, String, Option<String>, crate::diag::Span);
-
-/// Lower the elaborated design into simulation IR. Relative file-read paths
-/// resolve against the current working directory (see [`lower_in`] to set a
-/// source-relative base directory).
+/// Lower the elaborated design into simulation IR, with no testbench.
+/// Relative file-read paths resolve against the current working directory
+/// (see [`lower_in`] to set a source-relative base directory and to lower a
+/// test plan).
 pub fn lower(
     modules: &[Module],
     resolved: &Resolved,
+    typed: &crate::types::Typed,
     hier: &Hierarchy,
     sink: &mut DiagnosticSink,
 ) -> Design {
-    lower_in(modules, resolved, hier, sink, std::path::Path::new(""))
+    let base = std::path::Path::new("");
+    lower_in(modules, resolved, typed, hier, None, sink, base, false)
 }
 
-/// Lower with `base_dir` as the root that relative `read<T>`
-/// paths resolve against (the design's source directory), so a program that
-/// bakes in a data file works regardless of the working directory.
+/// Lower the design, its hardware and then the tests of `plan`, with
+/// `base_dir` as the root that relative `read<T>` paths resolve against (the
+/// design's source directory), so a program that bakes in a data file works
+/// regardless of the working directory. With `keep_calls`, for a debug
+/// build, each source call stays a call a debugger stops in.
+///
+/// Every process is lowered one way, to a CFG: the hardware's items first,
+/// since what each writes decides how its signals resolve, then the
+/// testbench's.
+#[allow(clippy::too_many_arguments)]
 pub fn lower_in(
     modules: &[Module],
     resolved: &Resolved,
+    typed: &crate::types::Typed,
     hier: &Hierarchy,
+    plan: Option<&crate::testbench::TestPlan>,
+    sink: &mut DiagnosticSink,
+    base_dir: &std::path::Path,
+    keep_calls: bool,
+) -> Design {
+    let functions = source_processes::process_functions(modules, resolved, typed);
+    let procedures =
+        source_processes::Procedures::new(modules, resolved, typed, hier, &functions, keep_calls);
+    let mut design = lower_hardware(modules, resolved, hier, &procedures, sink, base_dir);
+    procedures.lower_tests(plan, &mut design, sink);
+    design
+}
+
+/// The hardware of the design: its signals, its wiring and its items.
+fn lower_hardware(
+    modules: &[Module],
+    resolved: &Resolved,
+    hier: &Hierarchy,
+    procedures: &source_processes::Procedures<'_>,
     sink: &mut DiagnosticSink,
     base_dir: &std::path::Path,
 ) -> Design {
@@ -67,16 +91,13 @@ pub fn lower_in(
     l.free_fns
         .set_enum_values(std::sync::Arc::clone(&hier.enum_values));
     l.expr_types = hier.expr_types.clone();
-    l.promotions = hier.promotions.clone();
+    l.literal_elements = hier.literal_elements.clone();
     l.conversions = hier.conversions.clone();
-    l.array_from_calls = Some(&hier.array_from_calls);
     l.specialized_calls = Some(&hier.specialized_calls);
-    l.covered_matches = hier.covered_matches.clone();
+    l.free_fns.set_specialized_calls(&hier.specialized_calls);
     l.base_dir = base_dir.to_path_buf();
     l.out.base_dir = base_dir.to_path_buf();
     // Enum phase facts already exist before `collect` folds variant constants.
-    // Constants need structural enum defaults before explicit overrides can fold.
-    l.out.new_defaults = enum_first_from_values(&hier.enum_values, &l.free_fns);
     let constant_decls = l.collect(modules);
     {
         for (owner, _) in l.free_fns.declarations().enumerations() {
@@ -92,15 +113,16 @@ pub fn lower_in(
         }
     }
     l.array_families = array_families(modules, &l.free_fns);
-    l.install_logic_encodings();
-    l.report_unpackable_enum_families();
-    l.fold_module_constants(&constant_decls);
-    l.explicit_defaults = l.compute_explicit_defaults();
-    l.out.new_defaults.extend(
-        l.explicit_defaults
-            .iter()
-            .filter_map(|(&owner, &value)| Some((l.free_fns.nominal_type_key(owner)?, value))),
-    );
+    l.store_codes();
+    // Constants need structural enum defaults before explicit overrides can fold.
+    l.out.new_defaults = (hier.enum_values.owners())
+        .filter_map(|owner| {
+            Some((
+                l.free_fns.enum_id_key(owner)?,
+                l.code_of(owner, l.free_fns.first_enum_value(owner)?)?,
+            ))
+        })
+        .collect();
     // Serialize symbols only for runtime/waveform consumers; source queries
     // continue borrowing the original owner/member phase facts.
     l.out.enum_syms = hier
@@ -112,9 +134,9 @@ pub fn lower_in(
                 l.free_fns
                     .enum_members(owner)?
                     .iter()
-                    .filter_map(|(variant, value)| {
+                    .filter_map(|(variant, _)| {
                         Some((
-                            u64::try_from((*value)?).ok()?,
+                            l.code_of(owner, l.free_fns.enum_value(owner, *variant)?)?,
                             resolved.def(*variant)?.name.clone(),
                         ))
                     })
@@ -122,14 +144,33 @@ pub fn lower_in(
             ))
         })
         .collect();
+    l.report_unpackable_enum_families();
+    l.fold_module_constants(&constant_decls);
+    l.explicit_defaults = l.compute_explicit_defaults();
+    l.out.new_defaults.extend(
+        l.explicit_defaults
+            .iter()
+            .filter_map(|(&owner, &value)| Some((l.free_fns.nominal_type_key(owner)?, value))),
+    );
     // Record what each family's elements are, so a consumer that sees only
     // the finished `Design` (the testbench emitter) can type a bit of a
     // packed vector the same way lowering does.
-    for family in &l.array_families {
-        if let Some(element) = l.array_element_enum(family) {
-            l.out
-                .array_element_of_family
-                .insert(family.clone(), element);
+    l.out.signed_families = l
+        .array_families
+        .iter()
+        .copied()
+        .filter(|&family| l.family_signed(family))
+        .collect();
+    l.out.bool_discriminants = resolved.lang("bool").and_then(|owner| {
+        let value = |name| {
+            let variant = resolved.enum_variant(owner, name)?;
+            l.code_of(owner, l.free_fns.enum_value(owner, variant)?)
+        };
+        Some([value("false")?, value("true")?])
+    });
+    for &family in &l.array_families {
+        if let Some(element) = l.family_element_enum(family) {
+            l.out.array_element_of_family.insert(family, element);
         }
     }
     // Retain concrete declaration shapes even when no instance flattens that
@@ -185,7 +226,7 @@ pub fn lower_in(
     // uses while recursively lowering bodies.
     for &root in &hier.roots {
         let path = hier.root_path(root);
-        l.collect_instance_array_facts(hier, root, &path);
+        l.collect_built_children(hier, root, &path);
     }
     // Lower only the selected root designs. Their
     // sub-instances (and a testbench's DUTs) are lowered recursively from there,
@@ -200,105 +241,39 @@ pub fn lower_in(
     for (entity, path) in &roots {
         l.lower_entity(*entity, path);
     }
-    l.report_depth_exceeded();
-    l.report_bad_operators();
-    l.report_bad_conversions();
+    let mut item_ir = ProcessIr::default();
+    let mut items = procedures.lower_items(&l.out, &mut item_ir);
+    l.read_item_facts(&item_ir, &items, procedures);
     l.report_unresolved_names();
     l.report_unsupported_exprs();
     l.lint_possible_latches();
     l.prepare_test_input_metavalues(modules, hier);
     l.report_clocked_conflicts();
-    l.resolve_driver_contexts();
-    l.propagate_metavalues();
-    // Finalized write/guard roots join their operands before representation
-    // passes. Reconstruction, literal resolution and lookup recognition all
-    // operate on the same dependency-ordered canonical arena.
-    hardware::canonicalize_draft(hier, &l.out, &mut l.hardware, l.source_values.get_mut());
-    l.reconstruct_reads();
+    let conflicts = l.report_conflicts();
+    let absorbed = l.resolve_writers(&conflicts);
     l.lint_combinational_loops();
     l.lint_undriven_outputs();
     l.lint_unused_signals();
-    // Resolve any logic literal that no typed context claimed to its position
-    // in std's default logic type, so the IR the backends consume carries only
-    // `Const`s — no raw chars, no compiler-side value table.
-    l.normalize_logic_literals();
-    l.compact_source_lookups();
-    l.source_values.get_mut().retain_reachable(&mut l.hardware);
-    l.out.process_ir = hardware::lower(
-        hier,
-        &l.out,
-        &l.hardware,
-        l.source_values.into_inner().ir,
-        l.sink,
-    );
-    // Values and CFGs now own every normalized write. Release source trees
-    // before allocating the derived compatibility view, rather than holding
-    // three complete behavior representations at the projection peak.
-    drop(l.hardware);
-    // Backend compatibility forms are always a projection of canonical CFGs,
-    // not the source normalization draft. Failed source expressions remain in
-    // Process IR for validation; the compiler reports projection failure.
-    l.out.parametric = l.parametric_unknown.get();
-    if let Err(error) = derive_scheduler_forms(&mut l.out) {
-        if !l.sink.has_errors() && !l.out.parametric {
-            let diagnostic = crate::diag::Diagnostic::error(format!(
-                "cannot construct the hardware scheduler view from canonical source CFGs: {error}"
-            ))
-            .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
-            .at(error.span);
-            l.sink.emit(diagnostic);
-        }
+    l.start_ranges_in_range();
+    let mut tables = std::mem::take(&mut l.out.lookup_tables);
+    let unresolved =
+        procedures.lower_wiring(&l.out, &absorbed, &mut tables, &mut item_ir, &mut items);
+    l.out.lookup_tables = tables;
+    for signal in unresolved {
+        l.report_no_resolve(signal);
     }
+    source_processes::finish_items(&l.out, &mut item_ir, &items);
+    l.out.process_ir = item_ir;
+    l.out.connected = (l.port_aliases.values().flatten())
+        .map(|(port, net)| (port.0, net.0))
+        .collect();
+    l.out.parametric = l.parametric_unknown.get();
     l.out
 }
 
-/// Folded values in declaration order, with the labels they are read through.
-#[derive(Clone)]
-struct ConstArray {
-    values: Vec<Expr>,
-    range: Option<LayoutRange>,
-}
-
-impl ConstArray {
-    fn new(values: Vec<Expr>, bounds: Option<(i64, i64)>) -> Self {
-        let range = values
-            .len()
-            .checked_sub(1)
-            .and_then(|last| bounds.or_else(|| Some((0, i64::try_from(last).ok()?))))
-            .map(|(left, right)| LayoutRange { left, right })
-            .filter(|range| range.len() == u64::try_from(values.len()).ok());
-        Self { values, range }
-    }
-
-    fn get(&self, label: i64) -> Option<&Expr> {
-        let range = self.range?;
-        let offset = if range.ascending() {
-            label.checked_sub(range.left)?
-        } else {
-            range.left.checked_sub(label)?
-        };
-        self.values.get(usize::try_from(offset).ok()?)
-    }
-
-    fn labelled(&self) -> impl DoubleEndedIterator<Item = (i64, &Expr)> + '_ {
-        self.values
-            .iter()
-            .enumerate()
-            .filter_map(|(offset, value)| Some((self.range?.label_at(offset)?, value)))
-    }
-}
-
-/// Source normalization state, confined to this lowering pass. Resolution and
-/// metavalue lowering need ordered guarded writes before constructing CFGs;
-/// these drafts are never executable products or published in `Design`.
-#[derive(Default)]
-struct HardwareDraft {
-    drivers: Vec<Driver>,
-    event_blocks: Vec<EventBlock>,
-    /// Source scope for context-owned implementation temporaries, including
-    /// constant helpers that have neither a hierarchical path nor signal reads.
-    context_paths: HashMap<u32, String>,
-}
+/// Stored bits folded from source values, by value and width: what
+/// `Lowering::constant_bits` gave, or `None` where it did not fold.
+type FoldedBits = HashMap<(ProcessValueId, u32), Option<Vec<u64>>>;
 
 /// Lowers one elaborated hierarchy to a [`Design`].
 ///
@@ -312,32 +287,20 @@ struct Lowering<'a> {
     resolved: &'a Resolved,
     /// Checked expression types from Stage 4, keyed by span.
     expr_types: HashMap<crate::diag::Span, crate::types::Ty>,
-    /// Operands of mixed numeric operations that widen (spec 3.17), by span.
-    promotions: HashMap<crate::diag::Span, crate::types::Ty>,
+    /// The element enum each string literal of a vector spells out.
+    literal_elements: HashMap<crate::diag::Span, crate::resolve::DefId>,
     /// Values an `impl Into` converts where stored.
     conversions: HashMap<crate::diag::Span, crate::types::Conversion>,
-    array_from_calls: Option<&'a HashMap<crate::diag::Span, crate::types::ArrayFromCall>>,
     specialized_calls: Option<&'a HashMap<crate::diag::Span, DefId>>,
-    /// Matches the checker proved complete without a `_` arm.
-    covered_matches: std::collections::HashSet<crate::diag::Span>,
-    /// Operands being widened now: their source value is lowered as written.
-    widening: std::cell::RefCell<HashSet<crate::diag::Span>>,
     /// Root for relative compile-time file reads (the source directory).
     base_dir: std::path::PathBuf,
-    /// Signals given a default by a match wildcard arm — excluded from the
-    /// possible-latch lint even though their lowered drivers are conditional.
-    lint_defaulted: std::collections::HashSet<u32>,
     /// Entity identity to its impl bodies, for recursive hierarchy
     /// lowering.
     impls: HashMap<DefId, Vec<&'a ast::ImplDecl>>,
-    /// Inherent implementations keyed by their complete nominal type. Unlike
-    /// `impls`, which groups entity bodies by declaration id for recursive
-    /// hierarchy lowering, this must distinguish applied views that share a
-    /// view declaration leaf but have different backing structs.
-    inherent_impls: HashMap<String, Vec<&'a ast::ImplDecl>>,
-    /// Selected type head -> resolved traits; source defaults are borrowed
-    /// from the shared declaration index, never recovered by trait spelling.
-    implemented_traits: HashMap<String, Vec<DefId>>,
+    /// Resolved implementing owner -> resolved traits; source defaults are
+    /// borrowed from the shared declaration index, never recovered by
+    /// trait spelling.
+    implemented_traits: HashMap<super::ImplOwner, Vec<DefId>>,
     /// Entity name -> its instance's concrete parameter values.
     entity_params: HashMap<DefId, HashMap<String, i64>>,
     /// Explicit constant `Default` impls, keyed by their source owner. The
@@ -350,51 +313,43 @@ struct Lowering<'a> {
     /// rhs type (the `integer` in `impl Add<integer> for T`; `None` reads as
     /// `Self`). Overloads select by that rhs, or the fn's rhs parameter type.
     op_impls: OperatorImpls<'a>,
-    /// Literal suffix -> borrowed impl/method; the target supplies Self's layout.
-    suffix_impls: HashMap<String, (&'a ast::ImplDecl, &'a ast::FnDecl)>,
     /// Module-level and static associated functions, inlined at call sites /
     /// const-evaluated without collapsing namespaced free functions by leaf.
     free_fns: FunctionIndex<'a>,
-    /// Inline depth guard (recursive fns must const-fold; runaway inlining
-    /// stops here).
-    inline_depth: std::cell::Cell<u32>,
-    /// The methods (`(type, "lt")`) being inlined. Inside a comparison
-    /// method, the comparison it answers is the built-in one.
-    inlining_methods: std::cell::RefCell<Vec<(String, String)>>,
     /// Structs whose fields are currently being expanded, so a cyclic
     /// derivation terminates instead of overflowing the stack.
     expanding_structs: std::cell::RefCell<std::collections::HashSet<DefId>>,
-    /// Functions whose inlining hit the depth guard. Lowering runs behind
-    /// `&self`, so the diagnostic is recorded here and flushed by `lower`
-    /// instead of silently leaving an `Unknown` in the driver.
-    depth_exceeded: std::cell::RefCell<Vec<(String, crate::diag::Span)>>,
-    /// The bound of a loop the item being lowered cannot unroll: the item is
-    /// then simulated as a procedural process (`Design::procedural_items`).
-    procedural_loop: std::cell::Cell<Option<crate::diag::Span>>,
     /// Set when an unbound generic parameter left a value `Unknown`: a
     /// generic root analysed on its own, whose projection is then incomplete
     /// by construction rather than wrong.
     parametric_unknown: std::cell::Cell<bool>,
     /// Signals a procedural item writes, for the undriven-output lint.
     procedural_driven: HashSet<u32>,
+    /// The driver context of each procedural item, as
+    /// `Design::procedural_items` has them.
+    item_contexts: Vec<u32>,
+    /// What each procedural item writes and reads, found from its process
+    /// (`read_item_facts`), for the lints.
+    item_facts: Vec<crate::ir::item_facts::ItemFacts>,
+    /// Each instance's `inout` ports that share a parent net, as the port's
+    /// own signal and that net's: its procedural items write and read the
+    /// net, as its drivers do.
+    port_aliases: HashMap<String, Vec<(SignalId, SignalId)>>,
     /// Loop bounds already warned about (one W-P019 per bound).
     procedural_bounds: HashSet<crate::diag::Span>,
+    /// Recursive calls already reported to have no end (one E-P015 a call).
+    endless_calls: HashSet<crate::diag::Span>,
     /// Arena-owned values bound by source functions and lexical locals.
     source_values: std::cell::RefCell<source_values::SourceValues>,
-    /// Operands hoisted out of a per-element metavalue unroll by a helper that
-    /// holds only `&self` -- resolution folding and the two partial-write
-    /// helpers. Those cannot append a signal themselves, so they hoist here and
-    /// the `&mut self` caller drains it with [`Lowering::flush_meta_temps`]
-    /// immediately afterwards. Nothing may create a signal in between: the
-    /// hoisted expressions already carry the ids they were promised.
-    ///
-    /// Left non-hoisting between those windows, so any other caller keeps the
-    /// fully inlined lowering.
-    meta_temps: std::cell::RefCell<MetaTemps>,
-    /// A computed comparison operand's companion (`(a or b) != a`): the
-    /// operand's canonical value -> (companion signal, elements). The
-    /// metavalue rule reads only signal companions when it is resolved.
-    compare_companions: HashMap<ProcessValueId, (u32, u32)>,
+    /// Packed signal -> the enum of its elements and the bits each takes, for a
+    /// plain array of elements wider than a bit. They are whole codes, so
+    /// nothing about them is in a companion. `array_element_enums` has the
+    /// signals that hold a value bit per element.
+    code_elements: HashMap<u32, (DefId, u32)>,
+    /// Packed signal -> the layout of its elements and the bits each takes,
+    /// for an array of vectors or structs, each element in a field as
+    /// `storage::stored_leaves` lays it out. It has no companion either.
+    composite_elements: HashMap<u32, (SourceLayout, u32)>,
     /// Value names that resolved to nothing while lowering. Name
     /// resolution deliberately leaves plain value identifiers to later
     /// stages, and this is the stage that knows every signal, constant
@@ -405,73 +360,28 @@ struct Lowering<'a> {
     /// Constants already reported as not folding (E-P021): a read of one is
     /// not reported again as an unknown name (#636).
     unfolded_constants: std::collections::HashSet<crate::diag::Span>,
-    /// The event-controlled `if` being lowered without an `else`: its edge
-    /// (with every enclosing condition) and the block-scope depth it opens
-    /// at. A block local from outside it, written in it by any statement,
-    /// holds only with that guard ([`Self::store_block_local`]).
-    edge_guard: std::cell::RefCell<Option<(Expr, usize)>>,
-    /// Lexical, storage-free values declared by `let` inside a hardware block.
-    /// Each assignment replaces the binding with an expression (a conditional
-    /// assignment becomes a `Select`), so event blocks retain next-state
-    /// semantics for signals while their local values update immediately.
-    block_scopes: std::cell::RefCell<Vec<HashMap<String, BlockLocal>>>,
     /// Field/index expressions with no hardware form. Recorded here with the
     /// source spelling, which the IR no longer has by the time validation sees
     /// an `Unknown`.
     unsupported_exprs: std::cell::RefCell<Vec<(String, crate::diag::Span)>>,
-    /// Concrete instance-array shapes from hierarchy elaboration, keyed by
-    /// the owning instance's dotted IR path.
-    instance_array_facts: HashMap<String, Vec<crate::elab::InstanceArrayFact>>,
     /// Each instance's children as elaboration built them, keyed by the same
     /// dotted path: a generate `if` lowering cannot fold follows these (#624).
     built_children: HashMap<String, std::collections::HashSet<String>>,
     /// Dotted path of the body currently being lowered.
     cur_instance_path: String,
-    /// The receiver signal bound to `self` while inlining a method body, so a
-    /// `self::event`/`self::old` sysattr in the body resolves to the receiver's
-    /// signal (the `ClockLike` edge methods are defined this way in std).
-    self_signal: std::cell::Cell<Option<SignalId>>,
-    /// Type-family of each generic-fn parameter during inlining (param name ->
-    /// the concrete argument's family), so operator dispatch in the body uses
-    /// the caller's type (e.g. signed's signed `Ord`, not the kernel compare).
-    param_types: std::cell::RefCell<HashMap<String, String>>,
-    /// Parameters of the function currently being inlined whose *declared*
-    /// type is the kernel `integer`.
-    ///
-    /// Signedness of an operation is decided from the recorded type of its
-    /// operand expressions, and a free function's body is type-checked with
-    /// no parameters in scope, so every use of a parameter records as
-    /// `Ty::Error`. `if v < 0` inside `fn f(v: integer)` therefore compiled to
-    /// an *unsigned* comparison: `abs(n)` returned `n` for every negative `n`,
-    /// and `min`/`max` picked the wrong side — in hardware only, since the
-    /// testbench evaluates the body in C where the values are signed.
-    param_integers: std::cell::RefCell<HashSet<String>>,
-    /// A bound parameter's width, alongside its family in `param_types`. The
-    /// family alone let the body dispatch `signed`'s operators while
-    /// `self::length` inside them fell back to 1, so the sign-bit test shifted
-    /// by 0 and `abs(-5)` returned 251.
-    param_widths: std::cell::RefCell<HashMap<String, u32>>,
-    /// What a function's `let`s registered in `param_types`, `param_widths`
-    /// and `param_integers`, undone when their block ends. A local is typed
-    /// like a parameter: without it `m < 0` on a `let m: signed` compared
-    /// unsigned, in hardware only.
-    local_type_saves: std::cell::RefCell<Vec<LocalTypeSave>>,
-    /// Lexical aggregate shapes beside canonical leaf bindings. These are
-    /// source normalization context, not a second executable representation.
-    source_shapes: std::cell::RefCell<Vec<source_bindings::SourceShapeFrame>>,
-    /// Statement-call arguments own values or captured writable locations,
-    /// never caller ASTs. Pure call shape scopes isolate these bindings.
-    source_calls: Vec<source_calls::SourceCallFrame>,
-    /// Module-level integer constants (`const N: integer = 4`).
-    consts: HashMap<String, i64>,
-    /// Exact scalar values for module constants, including reals and values
-    /// wider than the signed width/parameter evaluator can represent.
-    const_values: HashMap<String, Expr>,
-    /// Constant lookup tables (`const TAB: [unsigned<8>; 4] = [..]`), whose
-    /// elements are folded individually. `const_values` holds one scalar
-    /// per name and has no room for a sequence, so an indexed read of a
-    /// const array used to find nothing and lower to `Unknown`.
-    const_arrays: HashMap<DefId, HashMap<String, ConstArray>>,
+    /// Whether the connections found now read what a test declares
+    /// (`Design::test_connections`).
+    test_wiring: bool,
+    /// Exact scalar values for constants and their members, by resolved
+    /// owner, including reals and values wider than the signed
+    /// width/parameter evaluator can represent. Their narrow integer words
+    /// are `FunctionIndex::constant_words`, which width environments read.
+    const_values: HashMap<ConstMember, Expr>,
+    /// Stored bits folded from source values, by value and width, kept while
+    /// a constant table is folded into a lookup: its elements' leaves are
+    /// slices of one value joined from all of them, which a fold of each
+    /// leaf folded anew. `None` otherwise.
+    folded_bits: std::cell::RefCell<Option<FoldedBits>>,
     /// The active entity's width environment (consts + instance params),
     /// for const-evaluating slice bounds during expression lowering.
     cur_env: HashMap<String, i64>,
@@ -494,46 +404,16 @@ struct Lowering<'a> {
     /// a signal of that branch (`tap.seen`, `syntax::generate`) exists but is
     /// never built, so it is not a forgotten assignment.
     unbuilt: std::collections::HashSet<u32>,
-    /// Top-level constant element writes to an unresolved vector, by signal:
-    /// the driver context they share and the bit ranges they cover. Each
-    /// drives only its elements (VHDL's longest static prefix), so disjoint
-    /// ones are one driver, not several conflicting ones (#775).
-    element_writes: HashMap<u32, (u32, Vec<(u32, u32)>)>,
     /// Internal component locals eligible for W-P003. Test/top locals are
     /// externally observed by the runner and deliberately excluded.
     unused_lets: Vec<SignalId>,
     /// The design being built; returned once the walk completes.
     out: Design,
-    /// Private, non-executable source writes while their representation is
-    /// being normalized. Finalization lowers these once into canonical CFGs.
-    hardware: HardwareDraft,
     /// Signal name -> id, valid while lowering a single entity.
     locals: HashMap<String, SignalId>,
-    /// Local name -> its enum type name (operator-impl operands).
-    local_enum: HashMap<String, String>,
-    /// Local name -> its struct type name (multi-signal operands/targets).
-    /// Applied views store the view name here so method dispatch uses the
-    /// view's nominal interface rather than the backing struct.
-    local_struct: HashMap<String, String>,
-    /// Local name -> its backing struct representation. This differs from
-    /// `local_struct` for an applied view (`Controller Bus`): methods dispatch
-    /// on `Controller`, while reads of the aggregate bind all fields of `Bus`.
-    local_struct_repr: HashMap<String, String>,
-    /// Locals of the symbol base type `Char`.
-    local_char: std::collections::HashSet<String>,
     /// Array-typed locals -> their ordered element indices (whole-array
     /// assignment and string literals expand per element).
     local_array: HashMap<String, Vec<i64>>,
-    /// Binary operators where the left operand's type has `Operator` impls but
-    /// none accepts the right operand. For an aggregate struct there is no
-    /// builtin arithmetic to fall back to, so the expression produced nothing
-    /// and the assignment it fed was silently dropped.
-    bad_operators: std::cell::RefCell<Vec<BadOperator>>,
-    /// Conversions `T(x)` where `T` names a real struct/enum but no `From`
-    /// impl and no derivation connects it to the argument's type. Lowering
-    /// left an `Unknown`, which surfaced at the very end as "contains an
-    /// Unknown (unlowered) expression" with no code and no span.
-    bad_conversions: std::cell::RefCell<Vec<(String, Option<String>, crate::diag::Span)>>,
     /// Locals whose element type is an entity (`let stage: [Inc; 3]`), so an
     /// out-of-range element can be named an instance the way the `types` check
     /// names it rather than being called an array element.
@@ -548,31 +428,23 @@ struct Lowering<'a> {
     /// same entity body may be lowered for several instances; diagnostics are
     /// source facts and must not repeat per instance.
     reported_generated_dead_assignments: HashSet<(crate::diag::Span, crate::diag::Span, String)>,
-    /// The assignment statement being lowered, so the drivers and next-state
-    /// updates it produces can carry it without every construction site
-    /// having to be handed one. `None` outside statement lowering — the
-    /// drivers synthesized there answer to no source line.
-    cur_span: Option<crate::diag::Span>,
     /// The active driver context (bumped per process/concurrent statement or
     /// connection).
     cur_ctx: u32,
+    /// The last driver context handed out. A context that ends restores
+    /// `cur_ctx`, but its number stays taken.
+    last_ctx: u32,
     /// Driver context -> the source site that created it (a port connection's
     /// value expression). Lets the conflicting-driver error point at each
     /// contributing connection instead of naming only the signal.
     ctx_span: HashMap<u32, crate::diag::Span>,
-    /// Signal -> declared type name (enum / unsigned / signed), for Resolve lookup.
-    sig_type: HashMap<u32, String>,
-    /// Nominal array families (`struct F([Logic])`). Unsigned and signed are
-    /// just the first two; the family set is read from declarations.
-    array_families: std::collections::HashSet<String>,
-    /// Numeric-vector locals -> the family name, for operator-impl dispatch
-    /// (kernel `integer`/`real` keep builtin operators; unsigned/signed live in std).
-    local_numeric: HashMap<String, String>,
+    /// Signal -> declared type (enum / unsigned / signed), for Resolve lookup.
+    sig_type: HashMap<u32, ImplOwner>,
+    /// Nominal array families (`struct F([Logic])`), by declaration. Unsigned
+    /// and signed are just the first two; the family set is read from
+    /// declarations, and a namesake is a different family.
+    array_families: std::collections::HashSet<DefId>,
 }
-
-/// One local's earlier entries in the parameter type tables: its name, family,
-/// width and kernel-integer flag before its `let` replaced them.
-type LocalTypeSave = (String, Option<String>, Option<u32>, bool);
 
 /// A lowered value: a scalar expression, or one expression per struct field
 /// (a struct-typed value has no single-signal representation).
@@ -594,36 +466,4 @@ pub(super) enum AccessStep<'e> {
     /// A subscript step (`xs[i]`). The source expression is kept so a
     /// runtime index can still be lowered to a mux.
     Index(&'e ast::Expr),
-}
-
-/// One candidate leaf of a runtime-indexed write. A dynamic write
-/// lowers to a gated update per candidate, each guarded by the `hit`
-/// condition that selects it.
-enum DynamicWriteTarget {
-    /// The whole signal is the leaf.
-    Whole {
-        /// Signal written when `hit` holds.
-        signal: SignalId,
-        /// Condition selecting this leaf.
-        hit: Expr,
-    },
-    /// One checked bit position inside a packed storage leaf.
-    PackedBit {
-        /// Packed signal the bit lives in.
-        signal: SignalId,
-        /// Constant or runtime physical bit position within that signal.
-        position: Expr,
-        /// Condition selecting this packed leaf through enclosing arrays.
-        hit: Expr,
-    },
-}
-
-/// One block-local binding. The declared type is retained because substituting
-/// the value expression alone would lose its operator family and width.
-#[derive(Clone, Debug)]
-struct BlockLocal {
-    /// The bound value.
-    value: Val,
-    /// Its declared type.
-    ty: ast::Type,
 }

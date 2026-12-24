@@ -234,7 +234,7 @@ fn sized_receiver_families_preserve_original_argument_ids_and_values() {
             FileId(0),
             "module model;
          enum Digit { Low, High }
-         struct Bits([Digit]); struct Other([Digit]);
+         #[vector] struct Bits([Digit]); #[vector] struct Other([Digit]);
          struct Envelope<N: integer, T> { pub value: T }
          impl Bits {
              pub fn wrap() -> Envelope<T = Bits, N = 8> { return { .value = self }; }
@@ -272,7 +272,9 @@ fn sized_receiver_families_preserve_original_argument_ids_and_values() {
         .iter()
         .map(|parameter| checker.ast_ty(parameter.ty.as_ref().unwrap()))
         .collect::<Vec<_>>();
-    let method = checker.methods[&(checker.ty_head(&owners[0]).unwrap(), "wrap".into())];
+    let method = checker
+        .method(checker.method_head(&owners[0]).unwrap(), "wrap")
+        .unwrap();
     let saved = checker.bind_arguments(Some(arguments));
     checker.current_self_ty.replace(Some(Ty::Real));
     let types = checker.type_bindings.borrow().clone();
@@ -475,7 +477,9 @@ fn method_contract_queries_restore_impl_trait_and_unknown_caller_bindings() {
         .unwrap();
     let short = checker.ast_ty(function.params[0].ty.as_ref().unwrap());
     let wide = checker.ast_ty(function.params[1].ty.as_ref().unwrap());
-    let method = checker.methods[&(checker.ty_head(&short).unwrap(), "relay".to_string())];
+    let method = checker
+        .method(checker.method_head(&short).unwrap(), "relay")
+        .unwrap();
     let Ty::Named(owner, Some(arguments)) = &wide else {
         panic!("missing applied owner");
     };
@@ -639,7 +643,7 @@ fn signature_self_queries_restore_caller_bindings_and_arity_priority() {
         .unwrap();
     let short = checker.ast_ty(owners.params[0].ty.as_ref().unwrap());
     let wide = checker.ast_ty(owners.params[1].ty.as_ref().unwrap());
-    let key = (checker.ty_head(&short).unwrap(), "pair".to_string());
+    let key = (checker.method_head(&short), "pair".to_string());
     let pair = checker.methods[&key].function.ret.as_ref().unwrap();
     let Ty::Named(_, Some(arguments)) = &wide else {
         panic!("applied owner");

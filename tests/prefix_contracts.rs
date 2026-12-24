@@ -106,7 +106,9 @@ fn radix_provider_family_and_element_identity_reach_native_execution() {
             &format!("impl Prefix<\"{symbol}\", [Char]> for PrefixAlias {{}}"),
         );
     }
-    contents.push_str("\npub struct Radix([std::logic::ULogic]);\npub type PrefixAlias = Radix;\n");
+    contents.push_str(
+        "\n#[vector] pub struct Radix([std::logic::ULogic]);\npub type PrefixAlias = Radix;\n",
+    );
     std::fs::write(bits, contents).unwrap();
     let text = r#"module prefix_contracts_api;
 use std::bits::{Radix, PrefixAlias};
@@ -170,6 +172,10 @@ impl Probe {
                 })
             })
             .unwrap();
+        let radix = (0..resolved.defs().len() as u32)
+            .map(siox::resolve::DefId)
+            .find(|id| resolved.qualified_name(*id).as_deref() == Some("std::bits::Radix"))
+            .unwrap();
         let typed = compilation.typed.as_ref().unwrap();
         let mut literals = 0;
         for module in &mut compilation.modules {
@@ -189,7 +195,7 @@ impl Probe {
                             typed.expr_type(*span),
                             Some(&Ty::Array {
                                 elem: Box::new(Ty::named(element)),
-                                family: Some("std::bits::Radix".to_string()),
+                                family: Some(radix),
                                 len: if *base == 'x' { 8 } else { 6 },
                                 low: 0,
                             })

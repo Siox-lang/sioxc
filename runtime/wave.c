@@ -1,5 +1,6 @@
 #include "wave.h"
 #include "fstapi.h"
+#include "process.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -16,14 +17,24 @@ enum {
 
 extern const uint32_t sx_wave_signal_count;
 extern const uint32_t sx_wave_signal_ids[];
+/* The number that identifies an entry in a VCD, and the entry that shows the
+ * same signal's value: itself, or an earlier one. */
+extern const uint32_t sx_wave_signal_numbers[];
+extern const uint32_t sx_wave_signal_aliases[];
 extern const uint32_t sx_wave_signal_widths[];
+/* The lowest bit of an element shown by itself; UINT32_MAX for a signal. */
+extern const uint32_t sx_wave_signal_fields[];
 extern const uint8_t sx_wave_signal_kinds[];
 extern const uint32_t sx_wave_signal_companions[];
+/* The lowest bit of an element's codes in its companion; UINT32_MAX where the
+ * companion is a signal of its own, laid out for the descriptor's width. */
+extern const uint32_t sx_wave_signal_companion_fields[];
 extern const uint32_t sx_wave_scope_count;
 extern const uint32_t sx_wave_scope_parents[];
 extern const char *const sx_wave_scope_names[];
 extern const uint32_t sx_wave_signal_scopes[];
 extern const char *const sx_wave_signal_names[];
+extern const uint32_t sx_wave_signal_symbols[];
 extern const uint32_t sx_wave_symbol_offsets[];
 extern const uint64_t sx_wave_symbol_values[];
 extern const char *const sx_wave_symbol_texts[];
@@ -111,7 +122,8 @@ static int sx_wave_prepare(void) {
         if (sx_wave_signal_companions[signal] != UINT32_MAX &&
             !sx_wave_add_words(
                 &meta_words,
-                sx_wave_words((uint64_t)sx_wave_signal_widths[signal] * 4u))) {
+                sx_wave_words((uint64_t)sx_wave_signal_widths[signal] *
+                              sx_companion_bits()))) {
             fprintf(stderr, "waveform state is too large\n");
             sx_wave_close();
             return 0;
@@ -165,10 +177,14 @@ static int sx_wave_register_scope(uint32_t scope) {
                              : (kind == SX_WAVE_ENUM
                                     ? 0
                                     : sx_wave_signal_widths[descriptor]);
-        sx_fst_handles[descriptor] = fstWriterCreateVar(
+        /* Whichever name of a signal comes first makes its handle. */
+        fstHandle *shared =
+            &sx_fst_handles[sx_wave_signal_aliases[descriptor]];
+        fstHandle created = fstWriterCreateVar(
             sx_fst, fst_kind, FST_VD_IMPLICIT, width,
-            sx_wave_signal_names[descriptor], 0);
-        if (!sx_fst_handles[descriptor]) return 0;
+            sx_wave_signal_names[descriptor], *shared);
+        if (!created) return 0;
+        if (!*shared) *shared = created;
     }
     for (uint32_t child = 0; child < sx_wave_scope_count; ++child)
         if (sx_wave_scope_parents[child] == scope &&
@@ -236,21 +252,64 @@ void sx_wave_begin_test(void) {
     memset(sx_seen, 0, sx_wave_signal_count);
 }
 
-static int sx_wave_changed(uint32_t descriptor, uint32_t signal,
+/* Word `word` of the `bits` bits of `signal` from bit `low` on, or of the
+ * whole signal where `low` is UINT32_MAX. Only words the bits reach are read. */
+static uint64_t sx_wave_word(uint32_t signal, uint32_t low, uint64_t bits,
+                             size_t word) {
+    if (low == UINT32_MAX) return sx_read_word(signal, (uint32_t)word);
+    uint64_t at = (uint64_t)low + (uint64_t)word * 64u;
+    uint64_t left = bits - (uint64_t)word * 64u;
+    uint64_t taken = left < 64u ? left : 64u;
+    uint64_t value = sx_read_word(signal, (uint32_t)(at / 64u)) >> (at % 64u);
+    if (at % 64u != 0 && at % 64u + taken > 64u)
+        value |= sx_read_word(signal, (uint32_t)(at / 64u + 1u))
+                 << (64u - at % 64u);
+    return taken < 64u ? value & ((UINT64_C(1) << taken) - 1u) : value;
+}
+
+/* The lowest bit of what a descriptor shows: 0 for a whole signal. */
+static uint32_t sx_wave_base_bit(uint32_t field) {
+    return field == UINT32_MAX ? 0 : field;
+}
+
+/* The first word of a signal, or of the one element a descriptor stands for. */
+static uint64_t sx_wave_value(uint32_t descriptor) {
+    return sx_wave_word(sx_wave_signal_ids[descriptor],
+                        sx_wave_signal_fields[descriptor],
+                        sx_wave_signal_widths[descriptor], 0);
+}
+
+/* Where the bits a descriptor shows of `signal` start, and how many they
+ * are: its value, or its codes in a companion. */
+static uint32_t sx_wave_region(uint32_t descriptor, int companion,
+                               uint64_t *bits) {
+    uint64_t width = sx_wave_signal_widths[descriptor];
+    *bits = companion ? width * sx_companion_bits() : width;
+    return companion ? sx_wave_signal_companion_fields[descriptor]
+                     : sx_wave_signal_fields[descriptor];
+}
+
+static int sx_wave_changed(uint32_t descriptor, uint32_t signal, int companion,
                            const size_t *offsets, const uint64_t *last) {
+    uint64_t bits;
+    uint32_t low = sx_wave_region(descriptor, companion, &bits);
     size_t begin = offsets[descriptor];
     size_t end = offsets[descriptor + 1];
     for (size_t word = 0; word < end - begin; ++word)
-        if (sx_read_word(signal, (uint32_t)word) != last[begin + word]) return 1;
+        if (sx_wave_word(signal, low, bits, word) != last[begin + word])
+            return 1;
     return 0;
 }
 
 static void sx_wave_remember(uint32_t descriptor, uint32_t signal,
-                             const size_t *offsets, uint64_t *last) {
+                             int companion, const size_t *offsets,
+                             uint64_t *last) {
+    uint64_t bits;
+    uint32_t low = sx_wave_region(descriptor, companion, &bits);
     size_t begin = offsets[descriptor];
     size_t end = offsets[descriptor + 1];
     for (size_t word = 0; word < end - begin; ++word)
-        last[begin + word] = sx_read_word(signal, (uint32_t)word);
+        last[begin + word] = sx_wave_word(signal, low, bits, word);
 }
 
 static unsigned sx_wave_bit(uint32_t signal, uint64_t bit) {
@@ -259,16 +318,26 @@ static unsigned sx_wave_bit(uint32_t signal, uint64_t bit) {
                       1u);
 }
 
-static uint64_t sx_wave_discriminant(uint32_t signal, uint32_t element) {
-    uint64_t bit = (uint64_t)element * 4u;
-    return (sx_read_word(signal, (uint32_t)(bit / 64u)) >>
-            (unsigned)(bit % 64u)) &
-           15u;
+/* The code of an element of a vector: its bit of the value plane, and the
+ * bits above from the companion. */
+static uint64_t sx_wave_discriminant(uint32_t descriptor, uint32_t element) {
+    uint32_t companion = sx_wave_signal_companions[descriptor];
+    uint32_t width = sx_wave_signal_widths[descriptor];
+    uint32_t base = sx_wave_base_bit(sx_wave_signal_fields[descriptor]);
+    uint32_t codes =
+        sx_wave_base_bit(sx_wave_signal_companion_fields[descriptor]);
+    uint64_t code = sx_wave_bit(sx_wave_signal_ids[descriptor], base + element);
+    for (uint32_t index = 0; index < sx_companion_bits(); ++index) {
+        uint32_t at = codes + sx_companion_bit(width, element, index);
+        code |= (uint64_t)sx_wave_bit(companion, at) << (index + 1);
+    }
+    return code;
 }
 
 static const char *sx_wave_symbol(uint32_t descriptor, uint64_t value) {
-    uint32_t begin = sx_wave_symbol_offsets[descriptor];
-    uint32_t end = sx_wave_symbol_offsets[descriptor + 1];
+    uint32_t symbols = sx_wave_signal_symbols[descriptor];
+    uint32_t begin = sx_wave_symbol_offsets[symbols];
+    uint32_t end = sx_wave_symbol_offsets[symbols + 1];
     for (uint32_t symbol = begin; symbol < end; ++symbol)
         if (sx_wave_symbol_values[symbol] == value)
             return sx_wave_symbol_texts[symbol];
@@ -286,62 +355,79 @@ static void sx_wave_timestamp(uint64_t time, int initial, int *wrote) {
     *wrote = 1;
 }
 
+/* End a VCD change with the identifier the header declares. */
+static void sx_wave_identify(uint32_t descriptor) {
+    fprintf(sx_vcd, "v%u", sx_wave_signal_numbers[descriptor]);
+    if (sx_wave_signal_fields[descriptor] != UINT32_MAX)
+        fprintf(sx_vcd, "_%u", sx_wave_signal_fields[descriptor]);
+    fputc('\n', sx_vcd);
+}
+
 static void sx_wave_render_vcd(uint32_t descriptor) {
     uint32_t signal = sx_wave_signal_ids[descriptor];
     uint32_t width = sx_wave_signal_widths[descriptor];
     uint8_t kind = sx_wave_signal_kinds[descriptor];
+    uint32_t base = sx_wave_base_bit(sx_wave_signal_fields[descriptor]);
     if (kind == SX_WAVE_REAL) {
-        uint64_t bits = sx_read_word(signal, 0);
+        uint64_t bits = sx_wave_value(descriptor);
         double value;
         memcpy(&value, &bits, sizeof value);
-        fprintf(sx_vcd, "r%.17g v%u\n", value, signal);
+        fprintf(sx_vcd, "r%.17g ", value);
     } else if (kind == SX_WAVE_ENUM) {
-        uint64_t value = sx_read_word(signal, 0);
+        uint64_t value = sx_wave_value(descriptor);
         const char *symbol = sx_wave_symbol(descriptor, value);
         if (symbol)
-            fprintf(sx_vcd, "s%s v%u\n", symbol, signal);
+            fprintf(sx_vcd, "s%s ", symbol);
         else
-            fprintf(sx_vcd, "s%llu v%u\n", (unsigned long long)value,
-                    signal);
+            fprintf(sx_vcd, "s%llu ", (unsigned long long)value);
     } else if (kind == SX_WAVE_LOGIC) {
-        const char *symbol = sx_wave_symbol(descriptor, sx_read_word(signal, 0));
-        fprintf(sx_vcd, "%cv%u\n", symbol && symbol[0] ? symbol[0] : 'x',
-                signal);
+        const char *symbol =
+            sx_wave_symbol(descriptor, sx_wave_value(descriptor));
+        fputc(symbol && symbol[0] ? symbol[0] : 'x', sx_vcd);
+    } else if (kind == SX_WAVE_LOGIC_VECTOR && width == 1) {
+        /* One bit is a scalar change, whether or not it has codes. */
+        const char *symbol =
+            sx_wave_symbol(descriptor, sx_wave_discriminant(descriptor, 0));
+        int character = symbol && symbol[0] ? symbol[0] : 'x';
+        if (character != 'x' && character != 'z')
+            character = sx_wave_bit(signal, base) ? '1' : '0';
+        fputc(character, sx_vcd);
     } else if (kind == SX_WAVE_LOGIC_VECTOR) {
-        uint32_t companion = sx_wave_signal_companions[descriptor];
         fputc('b', sx_vcd);
         for (uint32_t remaining = width; remaining != 0; --remaining) {
             uint32_t bit = remaining - 1;
             const char *symbol =
-                sx_wave_symbol(descriptor, sx_wave_discriminant(companion, bit));
+                sx_wave_symbol(descriptor, sx_wave_discriminant(descriptor, bit));
             int character = symbol && symbol[0] ? symbol[0] : 'x';
             if (character != 'x' && character != 'z')
-                character = sx_wave_bit(signal, bit) ? '1' : '0';
+                character = sx_wave_bit(signal, base + bit) ? '1' : '0';
             fputc(character, sx_vcd);
         }
-        fprintf(sx_vcd, " v%u\n", signal);
+        fputc(' ', sx_vcd);
     } else if (width <= 1) {
-        fprintf(sx_vcd, "%cv%u\n", sx_wave_bit(signal, 0) ? '1' : '0',
-                signal);
+        fputc(sx_wave_bit(signal, base) ? '1' : '0', sx_vcd);
     } else {
         fputc('b', sx_vcd);
         for (uint32_t remaining = width; remaining != 0; --remaining)
-            fputc(sx_wave_bit(signal, remaining - 1) ? '1' : '0', sx_vcd);
-        fprintf(sx_vcd, " v%u\n", signal);
+            fputc(sx_wave_bit(signal, base + remaining - 1) ? '1' : '0',
+                  sx_vcd);
+        fputc(' ', sx_vcd);
     }
+    sx_wave_identify(descriptor);
 }
 
 static void sx_wave_render_fst(uint32_t descriptor) {
     uint32_t signal = sx_wave_signal_ids[descriptor];
     uint32_t width = sx_wave_signal_widths[descriptor];
     uint8_t kind = sx_wave_signal_kinds[descriptor];
+    uint32_t base = sx_wave_base_bit(sx_wave_signal_fields[descriptor]);
     if (kind == SX_WAVE_REAL) {
-        uint64_t bits = sx_read_word(signal, 0);
+        uint64_t bits = sx_wave_value(descriptor);
         double value;
         memcpy(&value, &bits, sizeof value);
         fstWriterEmitValueChange(sx_fst, sx_fst_handles[descriptor], &value);
     } else if (kind == SX_WAVE_ENUM) {
-        uint64_t value = sx_read_word(signal, 0);
+        uint64_t value = sx_wave_value(descriptor);
         const char *symbol = sx_wave_symbol(descriptor, value);
         if (!symbol) {
             snprintf(sx_fst_value, 33, "%llu", (unsigned long long)value);
@@ -351,20 +437,20 @@ static void sx_wave_render_fst(uint32_t descriptor) {
             sx_fst, sx_fst_handles[descriptor], symbol,
             (uint32_t)strlen(symbol));
     } else if (kind == SX_WAVE_LOGIC) {
-        const char *symbol = sx_wave_symbol(descriptor, sx_read_word(signal, 0));
+        const char *symbol =
+            sx_wave_symbol(descriptor, sx_wave_value(descriptor));
         sx_fst_value[0] = symbol && symbol[0] ? symbol[0] : 'x';
         sx_fst_value[1] = 0;
         fstWriterEmitValueChange(sx_fst, sx_fst_handles[descriptor],
                                  sx_fst_value);
     } else if (kind == SX_WAVE_LOGIC_VECTOR) {
-        uint32_t companion = sx_wave_signal_companions[descriptor];
         for (uint32_t remaining = width; remaining != 0; --remaining) {
             uint32_t bit = remaining - 1;
             const char *symbol =
-                sx_wave_symbol(descriptor, sx_wave_discriminant(companion, bit));
+                sx_wave_symbol(descriptor, sx_wave_discriminant(descriptor, bit));
             int character = symbol && symbol[0] ? symbol[0] : 'x';
             if (character != 'x' && character != 'z')
-                character = sx_wave_bit(signal, bit) ? '1' : '0';
+                character = sx_wave_bit(signal, base + bit) ? '1' : '0';
             sx_fst_value[width - remaining] = (char)character;
         }
         sx_fst_value[width] = 0;
@@ -373,7 +459,7 @@ static void sx_wave_render_fst(uint32_t descriptor) {
     } else {
         for (uint32_t remaining = width; remaining != 0; --remaining)
             sx_fst_value[width - remaining] =
-                sx_wave_bit(signal, remaining - 1) ? '1' : '0';
+                sx_wave_bit(signal, base + remaining - 1) ? '1' : '0';
         sx_fst_value[width] = 0;
         fstWriterEmitValueChange(sx_fst, sx_fst_handles[descriptor],
                                  sx_fst_value);
@@ -388,21 +474,23 @@ void sx_wave_sample(uint64_t now) {
     int wrote = 0;
     for (uint32_t descriptor = 0; descriptor < sx_wave_signal_count;
          ++descriptor) {
+        if (sx_wave_signal_aliases[descriptor] != descriptor) continue;
         uint32_t signal = sx_wave_signal_ids[descriptor];
         uint32_t companion = sx_wave_signal_companions[descriptor];
         int changed = !sx_seen[descriptor] ||
-                      sx_wave_changed(descriptor, signal, sx_value_offsets,
+                      sx_wave_changed(descriptor, signal, 0, sx_value_offsets,
                                       sx_last_values);
         if (companion != UINT32_MAX)
-            changed = changed || sx_wave_changed(descriptor, companion,
+            changed = changed || sx_wave_changed(descriptor, companion, 1,
                                                  sx_meta_offsets, sx_last_meta);
         if (!changed) continue;
         sx_wave_timestamp(time, initial, &wrote);
         if (sx_vcd) sx_wave_render_vcd(descriptor);
         if (sx_fst) sx_wave_render_fst(descriptor);
-        sx_wave_remember(descriptor, signal, sx_value_offsets, sx_last_values);
+        sx_wave_remember(descriptor, signal, 0, sx_value_offsets,
+                         sx_last_values);
         if (companion != UINT32_MAX)
-            sx_wave_remember(descriptor, companion, sx_meta_offsets,
+            sx_wave_remember(descriptor, companion, 1, sx_meta_offsets,
                              sx_last_meta);
         sx_seen[descriptor] = 1;
     }

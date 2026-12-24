@@ -44,11 +44,7 @@ impl ConversionHead {
         }
     }
 
-    pub(crate) fn checked(
-        resolved: &Resolved,
-        ty: &Ty,
-        family_owner: &impl Fn(&str) -> Option<DefId>,
-    ) -> Option<Self> {
+    pub(crate) fn checked(resolved: &Resolved, ty: &Ty) -> Option<Self> {
         let owner = match ty {
             Ty::Integer => resolved.builtin("integer"),
             Ty::Natural => resolved.builtin("natural"),
@@ -58,15 +54,11 @@ impl ConversionHead {
             Ty::Array {
                 family: Some(family),
                 ..
-            } => family_owner(family),
+            } => Some(*family),
             Ty::Array {
                 elem, family: None, ..
             } => {
-                return Some(Self::Array(Box::new(Self::checked(
-                    resolved,
-                    elem,
-                    family_owner,
-                )?)));
+                return Some(Self::Array(Box::new(Self::checked(resolved, elem)?)));
             }
             _ => None,
         }?;
@@ -80,9 +72,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn checked_conversion_head(&self, ty: &Ty) -> Option<ConversionHead> {
-        ConversionHead::checked(self.resolved, ty, &|family| {
-            self.array_families.get(family).copied()
-        })
+        ConversionHead::checked(self.resolved, ty)
     }
 
     pub(super) fn has_explicit_conversion(&self, target: &Ty, source: &Ty, generic: bool) -> bool {

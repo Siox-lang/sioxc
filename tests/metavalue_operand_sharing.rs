@@ -1,5 +1,5 @@
-//! Nested metavalue operands must be hoisted into their own signals rather than
-//! deep-copied once per element.
+//! Nested metavalue operands must be shared rather than deep-copied once per
+//! element.
 //!
 //! `logical_meta` and `any_unknown` each read an operand once per element, so an
 //! inlined operand was copied `width` times at every nesting level and the IR
@@ -12,7 +12,7 @@
 //! helper does not load.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
-use siox::ir::{Design, Expr, ProcessValueKind};
+use siox::ir::{Design, ProcessValueKind};
 
 fn lower_nested(width: usize) -> Design {
     let pad = "0".repeat(width - 8);
@@ -48,15 +48,19 @@ fn nodes(design: &Design) -> usize {
 /// Asserted as a shape rather than a golden size, so it survives ordinary
 /// changes to the lowering: doubling the element count must not much more than
 /// double the IR. It was 4x (quadratic) before the operands were hoisted and is
-/// 2x (linear) after, so the 3x bound is what fails if the hoisting stops.
+/// 2x (linear) after, so the 3x bound is what fails if an operand is copied
+/// again. A companion whose bits are grouped is tested for unknowns a group at
+/// a time, not once per element, and a table over the groups reads each plane
+/// of an operand as one shared value: neither needs a signal of its own.
 #[test]
-fn nested_metavalue_operands_are_hoisted_not_duplicated() {
+fn nested_metavalue_operands_are_shared_not_duplicated() {
     let narrow = lower_nested(8);
     let wide = lower_nested(16);
 
+    let result = (narrow.signals.iter()).position(|signal| signal.path.ends_with(".y"));
     assert!(
-        !narrow.metavalue_temps.is_empty(),
-        "the nested operands were left inline, so nothing was hoisted"
+        result.is_some_and(|result| narrow.meta_of.contains_key(&(result as u32))),
+        "the result has no companion, so no metavalue operand was lowered"
     );
 
     let (n, w) = (nodes(&narrow), nodes(&wide));
@@ -67,25 +71,38 @@ fn nested_metavalue_operands_are_hoisted_not_duplicated() {
     );
 }
 
+/// Several drivers of a `Logic` fold through std's `Resolve` table, which
+/// stays a lookup that every such signal shares; a bitwise expression's
+/// tables, and a vector's `Resolve` over its groups, become gates and leave
+/// none.
 #[test]
 fn std_logic_tables_finish_as_interned_lookups() {
-    let design = lower_nested(8);
+    assert!(lower_nested(8).lookup_tables.is_empty());
+    assert!(lower_resolved(8).lookup_tables.is_empty());
+    let source = "module m;\n\
+                  entity E { a: Logic in, b: Logic in, y: Logic out, z: Logic out }\n\
+                  impl E { y = a; y = b; z = b; z = a; }\n";
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+            SourceInput::memory("/virtual/resolved_array.siox", source),
+            Emit::Ir,
+        ));
     assert!(
-        !design.lookup_tables.is_empty(),
-        "std-derived logic tables were not interned in the finished design"
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let design = compilation.design.expect("digital IR");
+    assert_eq!(
+        design.lookup_tables.len(),
+        1,
+        "two signals of one type share the table they resolve through"
     );
 
     let ir = design.to_ir_string();
     assert!(
         ir.lines().any(|line| line.starts_with("lookup#")),
         "the normalized IR did not define its shared lookup tables:\n{ir}"
-    );
-    assert!(
-        design
-            .drivers
-            .iter()
-            .all(|driver| matches!(driver.expr, Expr::Canonical { .. })),
-        "derived writes must retain canonical value IDs"
     );
     assert!(
         design
@@ -99,12 +116,12 @@ fn std_logic_tables_finish_as_interned_lookups() {
 
 /// The same bound must hold when several drivers fold through `Resolve`.
 ///
-/// Resolution folding runs its own per-element unroll, and its helpers hold
+/// Resolution folding ran its own per-element unroll, and its helpers hold
 /// only `&self`, so they could not hoist and each contribution's value and
 /// discriminant plane was deep-copied once per element. Two parallel drivers on
 /// a resolved vector therefore grew as `width^2` and exhausted a 6 GiB compiler
 /// scope at eight elements, while one driver on the same expression stayed
-/// linear.
+/// linear. It resolves every element at once now.
 fn lower_resolved(width: usize) -> Design {
     let pad = "0".repeat(width - 8);
     let source = format!(
@@ -131,15 +148,12 @@ fn lower_resolved(width: usize) -> Design {
     compilation.design.expect("digital IR")
 }
 
+/// The contributions resolve through one table over their groups, each read
+/// as a shared value, so the IR stays linear in the element count.
 #[test]
-fn resolved_multi_driver_contributions_are_hoisted_not_duplicated() {
+fn resolved_multi_driver_contributions_are_shared_not_duplicated() {
     let narrow = lower_resolved(8);
     let wide = lower_resolved(16);
-
-    assert!(
-        !narrow.metavalue_temps.is_empty(),
-        "the folded contributions were left inline, so nothing was hoisted"
-    );
 
     let (n, w) = (nodes(&narrow), nodes(&wide));
     assert!(
@@ -194,5 +208,89 @@ fn an_operand_unknown_test_is_built_once_per_driver() {
         per_term < 650,
         "each further use of the operand added {per_term} arena nodes ({few} -> {many}): \
          its element-wise unknown test is being rebuilt per operation"
+    );
+}
+
+/// A signed shift by a constant fills with the sign through std's `Shr`, a
+/// chain of `sign or (sign << k)` over the codes. Where the operand can carry
+/// a metavalue, each step's planes were bound to a temporary signal of their
+/// own: 34 for these two shifts of eight elements, 50 of 32. A table over the
+/// groups reads them where the arena holds them, and the IR is smaller too.
+#[test]
+fn a_signed_shift_by_a_constant_makes_no_temporary_signal() {
+    for width in [8, 32] {
+        let pad = "0".repeat(width - 8);
+        let source = format!(
+            "module m;\n\
+             use std::bits::signed;\n\
+             entity E {{ a: signed<{width}> in, y: signed<{width}> out, z: signed<{width}> out }}\n\
+             impl E {{ y = a >> 1; z = (a >> 3) and a; }}\n\
+             entity Top {{ y: signed<{width}> out, z: signed<{width}> out }}\n\
+             impl Top {{\n\
+             let src: signed<{width}> = \"{pad}X1000001\";\n\
+             let e: E = {{ .a = src, .y = y, .z = z }};\n\
+             }}\n"
+        );
+        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(
+                SourceInput::memory("/virtual/signed_shift.siox", &source),
+                Emit::Ir,
+            ),
+        );
+        assert!(
+            compilation.succeeded(),
+            "{}",
+            compilation.render_diagnostics()
+        );
+        let design = compilation.design.expect("digital IR");
+        assert!(
+            design.meta_of.len() > 1,
+            "nothing can carry a metavalue, so nothing tests the shift's companion"
+        );
+        assert!(
+            design.metavalue_temps.is_empty(),
+            "a signed<{width}> shift by a constant made {} temporary signals",
+            design.metavalue_temps.len()
+        );
+    }
+}
+
+/// A comparison of a computed operand (`(a or b) == "0101"`) and an element
+/// of a computed vector (`(a xor b)[1]`) test the codes propagation builds
+/// for that operand, after the comparison in the arena. They were driven
+/// into a temporary signal for the comparison to read; reconstruction takes
+/// them up before it now.
+#[test]
+fn a_comparison_of_a_computed_operand_makes_no_temporary_signal() {
+    let source = "module m;\n\
+                  use std::bits::unsigned;\n\
+                  entity E { a: unsigned<4> in, b: unsigned<4> in, eq: Bit out, ne: Bit out, \
+                  el: Logic out }\n\
+                  impl E {\n\
+                  eq = if (a or b) == \"0101\" { '1' } else { '0' };\n\
+                  ne = if (a and b) != a { '1' } else { '0' };\n\
+                  el = (a xor b)[1];\n\
+                  }\n\
+                  entity Top { eq: Bit out, ne: Bit out, el: Logic out }\n\
+                  impl Top {\n\
+                  let a: unsigned<4> = \"01X1\";\n\
+                  let b: unsigned<4> = \"0001\";\n\
+                  let e: E = { .a = a, .b = b, .eq = eq, .ne = ne, .el = el };\n\
+                  }\n";
+    let compilation =
+        Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(CompileRequest::new(
+            SourceInput::memory("/virtual/computed_compare.siox", source),
+            Emit::Ir,
+        ));
+    assert!(
+        compilation.succeeded(),
+        "{}",
+        compilation.render_diagnostics()
+    );
+    let design = compilation.design.expect("digital IR");
+    assert!(
+        design.metavalue_temps.is_empty(),
+        "comparisons of computed operands made {} temporary signals",
+        design.metavalue_temps.len()
     );
 }

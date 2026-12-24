@@ -223,7 +223,15 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
             format!("<sum types of {}>", module_name(module)),
             text.clone(),
         );
-        added.push(crate::syntax::parse_module(file, &text, sink));
+        let mut generated = crate::syntax::parse_module(file, &text, sink);
+        for item in &mut generated.items {
+            if let Item::Enum(tag) = item {
+                tag.sum_tag = declarations
+                    .iter()
+                    .any(|declaration| tag.name.text == tag_name(&declaration.name.text));
+            }
+        }
+        added.push(generated);
         let name = module_name(module);
         module.items.retain(|item| {
             !matches!(item, Item::Enum(declaration)
@@ -455,9 +463,8 @@ struct Lowering<'a> {
 /// collided. Kept in the user's file, as privacy reads a span's module.
 fn within_keyword(at: crate::diag::Span, length: u32) -> crate::diag::Span {
     crate::diag::Span {
-        file: at.file,
-        start: at.start,
         end: at.start + length,
+        ..at
     }
 }
 
@@ -662,6 +669,49 @@ impl Lowering<'_> {
                     }
                 }
                 false
+            }
+            // `Option<integer>::None`: the parser reads a name after an
+            // applied type as an attribute, and here it is a variant (#946).
+            Expr::SysAttr { base, attr, span } => {
+                let Expr::Call {
+                    callee,
+                    type_args,
+                    qualifier: None,
+                    args,
+                    bang: false,
+                    ..
+                } = base.as_ref()
+                else {
+                    return false;
+                };
+                let (Expr::Path(of), true, false) =
+                    (callee.as_ref(), args.is_empty(), type_args.is_empty())
+                else {
+                    return false;
+                };
+                let mut path = of.clone();
+                path.segments.push(attr.clone());
+                path.span = *span;
+                let unit = self.sum_of(&path).is_some_and(|(sum, _, variant)| {
+                    (sum.variant(variant)).is_some_and(|(_, fields, _)| fields.is_empty())
+                });
+                if !unit {
+                    return false;
+                }
+                let applied = Type::Generic {
+                    base: Box::new(Type::Path(of.clone())),
+                    args: type_args.clone(),
+                    span: of.span,
+                };
+                *e = Expr::Call {
+                    callee: Box::new(Expr::Path(path)),
+                    type_args: Vec::new(),
+                    qualifier: Some(Box::new(applied)),
+                    args: Vec::new(),
+                    bang: false,
+                    span: *span,
+                };
+                true
             }
             Expr::Path(path) => {
                 if let Some((sum, _, variant)) = self.sum_of(path) {

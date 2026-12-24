@@ -333,7 +333,7 @@ impl<'a> Checker<'a> {
                 let (family, element) = self.default_packed_word();
                 Ty::Array {
                     elem: Box::new(element),
-                    family: family.map(str::to_owned),
+                    family,
                     len,
                     low: 0,
                 }
@@ -438,7 +438,7 @@ impl<'a> Checker<'a> {
                         };
                         Ty::Array {
                             elem: elem.clone(),
-                            family: family.clone(),
+                            family: *family,
                             len: width,
                             low,
                         }
@@ -486,13 +486,13 @@ impl<'a> Checker<'a> {
                 match callee.as_ref() {
                     Expr::Index { base, index, .. } => {
                         let head = match base.as_ref() {
-                            Expr::Path(path) => self.path_key(path),
+                            Expr::Path(path) => self.resolved.resolved(path.span),
                             _ => None,
                         };
                         let (w, low) = self.index_shape(index);
-                        match head.filter(|key| self.is_array_family(key)) {
+                        match head.filter(|owner| self.is_array_family(*owner)) {
                             Some(head) => Ty::Array {
-                                elem: Box::new(self.array_element_ty(&head)),
+                                elem: Box::new(self.array_element_ty(head)),
                                 family: Some(head),
                                 len: w,
                                 low,
@@ -541,11 +541,16 @@ impl<'a> Checker<'a> {
                         _ => self.free_call_return_type(p, args, sym),
                     },
                     Expr::Path(path) if path.segments.len() >= 2 => {
-                        let Some(owner) = self.associated_owner_key(path) else {
-                            return Ty::Error;
-                        };
                         let name = &path.segments[path.segments.len() - 1].text;
-                        match self.methods.get(&(owner.clone(), name.clone())).copied() {
+                        let owner = self.associated_owner_key(path);
+                        let specialized = qualifier
+                            .as_deref()
+                            .map(|qualifier| self.ast_ty(qualifier))
+                            .or_else(|| self.associated_owner_ty(path))
+                            .and_then(|applied| self.specialized_static(&applied, name));
+                        match specialized
+                            .or_else(|| owner.and_then(|owner| self.method(owner, name)))
+                        {
                             // `ufixed<6, 2>::resize(x)`: the applied type is
                             // `Self`, and so is a result of the bare family.
                             Some(method) => match method.function.ret.as_ref() {
@@ -553,8 +558,7 @@ impl<'a> Checker<'a> {
                                     let applied = qualifier
                                         .as_deref()
                                         .map_or(Ty::Error, |qualifier| self.ast_ty(qualifier));
-                                    if matches!(ret, Type::Path(_))
-                                        && self.type_key(ret).as_deref() == Some(owner.as_str())
+                                    if matches!(ret, Type::Path(_)) && self.type_owner(ret) == owner
                                     {
                                         applied
                                     } else {
@@ -596,18 +600,16 @@ impl<'a> Checker<'a> {
                             .map(|method| (method, None))
                             .or_else(|| {
                                 self.receiver_method_head(base, &recv)
-                                    .and_then(|h| self.methods.get(&(h, field.text.clone())))
-                                    .copied()
+                                    .and_then(|h| self.method(h, &field.text))
                                     .map(|method| (method, None))
                             })
                             .or_else(|| {
                                 let (backing, head) = self.receiver_method_backing(base, &recv)?;
-                                let method = *self.methods.get(&(head, field.text.clone()))?;
+                                let method = self.method(head, &field.text)?;
                                 Some((method, Some(backing)))
                             })
                             .or_else(|| {
-                                let method =
-                                    *self.methods.get(&("*".to_string(), field.text.clone()))?;
+                                let method = self.blanket_method(&field.text)?;
                                 Some((method, None))
                             });
                         match method {
@@ -719,12 +721,10 @@ impl Checker<'_> {
         };
         let id = self.resolved.resolved(root.span)?;
         let names_type = match self.resolved.kind_of(id)? {
-            DefKind::Builtin => {
-                matches!(
-                    root.segments.last()?.text.as_str(),
-                    "integer" | "natural" | "real" | "Char"
-                )
-            }
+            DefKind::Builtin => matches!(
+                self.resolved.builtin_name(id),
+                Some("integer" | "natural" | "real" | "Char")
+            ),
             DefKind::Struct | DefKind::Enum | DefKind::TypeAlias => true,
             _ => false,
         };

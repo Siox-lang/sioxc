@@ -7,32 +7,25 @@ use super::*;
 /// edge node.
 fn rising_lowers_to_event_old_current() {
     let d = lower_src(COUNTER);
-    let rendered = d.to_ir_string();
-    // clk.rising() expands into the explicit Event/Old/Current form. The
-    // logic literals are resolved to their std positions ('0' -> 0,
-    // '1' -> 1), so the IR carries plain constants, no raw chars.
-    assert!(rendered.contains("Event(H.dut.clk)"));
-    assert!(rendered.contains("Old(H.dut.clk) == 0"));
-    assert!(rendered.contains("H.dut.clk == 1"));
-    // The combinational driver and the next-state updates are present.
-    assert!(rendered.contains("driver H.dut.count = H.dut.value"));
-    assert!(rendered.contains("next H.dut.value = 0"));
-}
-
-#[test]
-/// Priority conditions accumulate down a chain, so a later driver's guard
-/// includes the negation of the earlier ones.
-fn priority_conditions_accumulate() {
-    let d = lower_src(COUNTER);
-    let u = &d.event_blocks[0].updates;
-    // First update guarded by rst == '1'.
-    assert!(matches!(
-        &u[0].cond,
-        Some(Expr::Binary { op: BinOp::Eq, .. })
-    ));
-    // Second guarded by the negation AND en.
-    assert!(matches!(
-        &u[1].cond,
-        Some(Expr::Binary { op: BinOp::And, .. })
-    ));
+    let clk = SignalId(
+        d.signals
+            .iter()
+            .position(|s| s.path == "H.dut.clk")
+            .unwrap() as u32,
+    );
+    // clk.rising() reads the clock's event, its old value and its current
+    // one, as values of their own.
+    for state in [
+        ProcessSignalState::Event,
+        ProcessSignalState::Old,
+        ProcessSignalState::Current,
+    ] {
+        assert!(
+            d.process_ir.values.iter().any(|value| matches!(
+                &value.kind,
+                ProcessValueKind::Signal { signals, state: read } if signals == &[clk] && *read == state
+            )),
+            "no {state:?} read of the clock"
+        );
+    }
 }

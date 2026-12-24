@@ -106,7 +106,7 @@ impl<'a> Checker<'a> {
                 ) {
                     let base_ty = self.type_of(base, sym);
                     let shapeless = match &base_ty {
-                        Ty::Tuple(_) => Some(ty_name(&base_ty)),
+                        Ty::Tuple(_) => Some(self.ty_name(&base_ty)),
                         Ty::Named(owner, _) if !self.base_struct_fields_of(*owner).is_empty() => {
                             self.ty_head(&base_ty)
                         }
@@ -137,7 +137,7 @@ impl<'a> Checker<'a> {
                             format!(
                                 "`::{}` requires a digital value, found {}",
                                 attr.text,
-                                ty_name(&base_ty)
+                                self.ty_name(&base_ty)
                             ),
                         );
                     }
@@ -168,8 +168,18 @@ impl<'a> Checker<'a> {
                 self.check_unreachable_arms(arms);
                 for arm in arms {
                     self.check_pattern_form(&arm.pattern);
-                    if let Some(v) = arm.value_expr() {
-                        self.check_expr(v, sym);
+                    match arm.value_expr() {
+                        Some(v) => self.check_expr(v, sym),
+                        // Skipped, it had no native lowering, and in
+                        // hardware it read as zero (#977).
+                        None => self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            arm.span,
+                            "an arm of a `match` used as a value is one expression".to_string(),
+                            "compute it in a function, or assign in the arms of a `match` \
+                             statement"
+                                .to_string(),
+                        ),
                     }
                 }
                 let values: Vec<&Expr> = arms.iter().filter_map(MatchArm::value_expr).collect();
@@ -310,10 +320,9 @@ impl<'a> Checker<'a> {
                         let is_struct = self.resolved.kind_of(definition) == Some(DefKind::Struct);
                         // Impls are keyed by the qualified name: the bare
                         // one found none, so `-p` was refused (#171).
-                        let key = self.definition_key(definition).unwrap_or_default();
                         if let Some(owner) = owner.filter(|_| {
                             is_struct
-                                && !self.is_packed_array_newtype(&key)
+                                && !self.is_array_family(definition)
                                 && !self.implements_role(&Ty::named(definition), "neg")
                         }) {
                             self.error(
@@ -488,7 +497,10 @@ impl<'a> Checker<'a> {
                 // A constant zero divisor is always a mistake: hardware has no
                 // trap for it, so today it just yields 0 with no complaint. A
                 // named constant (`10 / ZERO`) is one too (#233).
-                if matches!(op, BinOp::Div | BinOp::Rem) && self.constant_value(rhs) == Some(0) {
+                if matches!(op, BinOp::Div | BinOp::Rem)
+                    && !self.packed_value(rhs)
+                    && self.constant_value(rhs) == Some(0)
+                {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(rhs),
@@ -538,6 +550,15 @@ impl<'a> Checker<'a> {
                     // operators with their own array handling — which is why
                     // only the textual half of the logic family failed on
                     // arrays.
+                    // An array literal on the right is the left's array, as
+                    // under `and`/`or`: `m xor ["1100", "0011"]`.
+                    let rhs_ty = if matches!(rhs.as_ref(), Expr::Array { .. })
+                        && self.assignable(&lhs_ty, rhs, sym)
+                    {
+                        lhs_ty.clone()
+                    } else {
+                        rhs_ty
+                    };
                     let lifted = is_liftable_array_key(symbol)
                         && self
                             .array_operand_element(&lhs_ty)
@@ -653,7 +674,7 @@ impl<'a> Checker<'a> {
                                     | BinOp::Shl
                                     | BinOp::Shr
                             ))
-                            && self.is_packed_array_newtype(&name);
+                            && self.is_packed_array_newtype(&self.type_of(lhs, sym));
                         if !intrinsic_enum_equality && !intrinsic_vector_operator {
                             let operator = if is_comparison(op) {
                                 super::operators::comparison_symbol(op)
@@ -709,10 +730,12 @@ impl<'a> Checker<'a> {
                     let receiver = self.type_of(base, sym);
                     let ids = self
                         .receiver_method_head(base, &receiver)
-                        .and_then(|head| self.method_overloads.get(&(head, field.text.clone())))
+                        .and_then(|head| {
+                            self.method_overloads.get(&(Some(head), field.text.clone()))
+                        })
                         .or_else(|| {
                             let (_, head) = self.receiver_method_backing(base, &receiver)?;
-                            self.method_overloads.get(&(head, field.text.clone()))
+                            self.method_overloads.get(&(Some(head), field.text.clone()))
                         })
                         .into_iter()
                         .flatten()
@@ -881,7 +904,7 @@ impl<'a> Checker<'a> {
                         if let Some(owner) = self.receiver_method_head(base, &receiver) {
                             let mut seen = HashSet::new();
                             let traits: Vec<_> = self
-                                .method_trait_ids(&owner, &field.text)
+                                .method_trait_ids(owner, &field.text)
                                 .filter(|id| seen.insert(*id))
                                 .collect();
                             if traits.len() > 1 {
@@ -895,8 +918,9 @@ impl<'a> Checker<'a> {
                                     codes::UNKNOWN_NAME,
                                     field.span,
                                     format!(
-                                        "`{}` is defined by more than one trait for `{owner}`",
-                                        field.text
+                                        "`{}` is defined by more than one trait for `{}`",
+                                        field.text,
+                                        self.method_owner_name(Some(owner))
                                     ),
                                     format!("name the trait: {}", names.join(" or ")),
                                 );
@@ -918,11 +942,9 @@ impl<'a> Checker<'a> {
                         // family's; an array of scalars or structs has none,
                         // and the call did not lower (#223).
                         if let Expr::Path(path) = base.as_ref() {
-                            let kernel = path.segments.len() == 1
-                                && matches!(
-                                    path.segments[0].text.as_str(),
-                                    "integer" | "natural" | "real" | "Bool" | "Char"
-                                );
+                            let kernel = self.names_kernel_scalar(path)
+                                || matches!(self.path_ty(path), Ty::Named(id, _)
+                                    if self.resolved.lang_of(id) == Some("bool"));
                             let record = self
                                 .resolved
                                 .resolved(path.span)
@@ -1000,9 +1022,7 @@ impl<'a> Checker<'a> {
                 // A kernel conversion's argument is typed too: `real(x)` and
                 // `signed<16>(x)` dispatch to `impl From<S> for T` by `x`'s type.
                 if matches!(callee.as_ref(), Expr::Index { .. })
-                    || matches!(callee.as_ref(), Expr::Path(path)
-                    if matches!(path.segments.as_slice(), [only]
-                        if matches!(only.text.as_str(), "real" | "integer" | "natural" | "Char")))
+                    || matches!(callee.as_ref(), Expr::Path(path) if self.names_kernel_scalar(path))
                 {
                     for a in args {
                         self.type_of(a, sym);

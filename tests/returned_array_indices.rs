@@ -94,20 +94,22 @@ fn nonnegative_constant_array_selectors_keep_their_literal_width() {
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    let mut checked = 0;
+    // A literal the declaration has is read without a check.
+    let mut read = 0;
     for value in &design.process_ir.values {
-        if let siox::ir::ProcessValueKind::CheckedIndex { index, .. } = value.kind {
+        assert!(
+            !matches!(value.kind, siox::ir::ProcessValueKind::CheckedIndex { .. }),
+            "{value:?}"
+        );
+        if let siox::ir::ProcessValueKind::Index { index, .. } = value.kind {
             assert_eq!(
-                design.process_ir.values[index.0 as usize].bit_width,
-                Some(2)
+                design.process_ir.values[index.0 as usize].kind,
+                siox::ir::ProcessValueKind::Number(siox::ir::ProcessNumber::Integer(vec![2]))
             );
-            checked += 1;
+            read += 1;
         }
     }
-    assert!(
-        checked > 0,
-        "preserve the checked selection's demand boundary"
-    );
+    assert!(read > 0, "the element must be read");
 }
 
 #[test]
@@ -128,17 +130,22 @@ fn nonnegative_array_selectors_keep_their_constrained_word_width() {
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    let mut checked = 0;
+    // Three bits cannot leave eight elements: read at their width, unchecked.
+    let mut read = 0;
     for value in &design.process_ir.values {
-        if let siox::ir::ProcessValueKind::CheckedIndex { index, .. } = value.kind {
+        assert!(
+            !matches!(value.kind, siox::ir::ProcessValueKind::CheckedIndex { .. }),
+            "{value:?}"
+        );
+        if let siox::ir::ProcessValueKind::Index { index, .. } = value.kind {
             assert_eq!(
                 design.process_ir.values[index.0 as usize].bit_width,
                 Some(3)
             );
-            checked += 1;
+            read += 1;
         }
     }
-    assert!(checked > 0, "dynamic array indexing must be exercised");
+    assert!(read > 0, "dynamic array indexing must be exercised");
 }
 
 #[cfg(feature = "llvm")]

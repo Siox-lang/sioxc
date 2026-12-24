@@ -376,6 +376,7 @@ fn normalize_value(
                 scrutinee,
                 arms: branches,
                 fallback: None,
+                covered: false,
             };
             *block = join;
             result
@@ -390,7 +391,19 @@ fn normalize_value(
             let first_block = process.blocks.len();
             let dependencies = crate::ir::process_value_dependencies(&node.kind);
             let mut operands = Vec::with_capacity(dependencies.len());
+            // The elements of runtime arrays that C writes through a pointer.
+            let mut written = Vec::new();
             for (index, operand) in dependencies.iter().copied().enumerate() {
+                let by_pointer = matches!(&node.kind, ProcessValueKind::ForeignCall {
+                    pointer_arguments, ..
+                } if pointer_arguments.get(index) == Some(&true));
+                if by_pointer && runtime_element_place(operand, context).is_some() {
+                    let target = normalize_value(operand, true, block, process, context, memo)?;
+                    let (copy, stored) = element_for_c(target, process, context, *block)?;
+                    written.push(stored);
+                    operands.push(copy);
+                    continue;
+                }
                 let preserve_place = place && index == 0;
                 let mut lowered =
                     normalize_value(operand, preserve_place, block, process, context, memo)?;
@@ -478,7 +491,18 @@ fn normalize_value(
                 ProcessValueKind::HostCall { .. } | ProcessValueKind::ForeignCall { .. }
             ) && !(place && runtime_element_place(result, context).is_some())
             {
-                capture_process_operand(result, context, process, *block)
+                let result = capture_process_operand(result, context, process, *block);
+                for store in written {
+                    let store = push_value(
+                        node.span,
+                        Some(crate::types::Ty::Integer),
+                        Some(64),
+                        store,
+                        context,
+                    );
+                    frame_copy(store, process, context, *block);
+                }
+                result
             } else {
                 result
             }
@@ -486,6 +510,43 @@ fn normalize_value(
     };
     memo.insert(value, result);
     Some(result)
+}
+
+/// The place `target`, in an element of a runtime array, as an argument C
+/// writes through: its place in a copy of the element, and the store of that
+/// copy into the array, to be made after the call.
+fn element_for_c(
+    target: ProcessValueId,
+    process: &mut ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    block: ProcessBlockId,
+) -> Option<(ProcessValueId, ProcessValueKind)> {
+    let (element, _) = runtime_element_place(target, context)?;
+    let ProcessValueKind::HostCall {
+        operation,
+        arguments,
+    } = &context.process_ir.values[element.0 as usize].kind
+    else {
+        return None;
+    };
+    let (operation, handle, index) = (*operation, arguments[0], arguments[1]);
+    // The element is the one selected before the call.
+    let handle = frame_copy(handle, process, context, block);
+    let index = frame_copy(index, process, context, block);
+    let node = context.process_ir.values[element.0 as usize].clone();
+    let layout = context.process_ir.value_layouts[element.0 as usize].clone();
+    let kind = ProcessValueKind::HostCall {
+        operation,
+        arguments: vec![handle, index],
+    };
+    let selected = push_value(node.span, node.ty, node.bit_width, kind, context);
+    context.process_ir.value_layouts[selected.0 as usize] = layout;
+    let copy = frame_copy(selected, process, context, block);
+    let store = ProcessValueKind::HostCall {
+        operation: ProcessHostValueOp::ArrayStore,
+        arguments: vec![handle, index, copy],
+    };
+    Some((rebase_place(target, element, copy, context), store))
 }
 
 /// A call-holding value that every arm evaluates before anything else of
@@ -618,6 +679,7 @@ fn result_local(
                     width,
                     domain: crate::ir::ScalarDomain::Bits,
                     nominal: None,
+                    owner: None,
                     value_range: None,
                 },
             })
@@ -636,6 +698,7 @@ fn result_local(
         scope: None,
         ty: node.ty.clone(),
         layout: layout.clone(),
+        known: false,
     });
     let result = push_value(
         node.span,
@@ -785,15 +848,21 @@ fn inline_call_once(
         .binary_search_by_key(&call.0, |(value, _)| value.0)
         .ok()
         .map(|index| context.selected_operator_calls[index].1);
+    let selected_static = context
+        .typed
+        .specialized_calls()
+        .get(&context.process_ir.values[callee.0 as usize].span)
+        .and_then(|id| context.functions.impl_method(*id));
     let (function, receiver) = match (
         context.process_ir.values[callee.0 as usize].kind.clone(),
         operator,
     ) {
         (ProcessValueKind::Field { base, .. }, Some(instance)) => (instance.function, Some(base)),
         (ProcessValueKind::Definition(definition), None) => {
-            match context
-                .functions
-                .get_definition(definition)
+            // The specialized impl the checker selected first: the path alone
+            // names the last one declared (#949).
+            match selected_static
+                .or_else(|| context.functions.get_definition(definition))
                 .or_else(|| context.functions.impl_method(definition))
             {
                 Some(function) => (function, None),
@@ -827,25 +896,36 @@ fn inline_call_once(
             (
                 match selected {
                     Some(id) => context.functions.impl_method(id),
-                    None => context.functions.get_associated(&owner, &field),
+                    None => context.functions.get_associated_of(owner, &field),
                 }?,
                 Some(base),
             )
         }
-        (ProcessValueKind::Intrinsic(name), None) => {
-            let (owner, method) = name.rsplit_once("::")?;
-            let owner = context.functions.canonical_type_key(owner);
-            (context.functions.get_associated(&owner, method)?, None)
-        }
+        (
+            ProcessValueKind::Associated {
+                owner,
+                trait_,
+                name,
+            },
+            None,
+        ) => (
+            match (owner, trait_) {
+                // The specialized impl the checker selected.
+                _ if selected_static.is_some() => selected_static,
+                (Some(owner), Some(trait_)) => {
+                    context.functions.get_trait_associated(owner, trait_, &name)
+                }
+                (owner, _) => context.functions.get_associated_of(owner, &name),
+            }?,
+            None,
+        ),
         _ => return None,
     };
     let format = match context.process_ir.values[callee.0 as usize].kind {
         ProcessValueKind::Definition(definition)
             if context.functions.get_definition(definition).is_none() =>
         {
-            process_value_source_layout(call, context.process_ir)
-                .filter(|layout| returns_self_format(function, layout))
-                .map(|_| call)
+            returns_self_format(function, call, context).then_some(call)
         }
         _ => None,
     };
@@ -854,7 +934,10 @@ fn inline_call_once(
     // statement-level expansion has no means to keep (#392); its result is
     // an unread integer.
     let procedure = function.ret.is_none();
-    let key = operator.map_or_else(|| InlineFunctionKey::plain(function), FunctionInstance::key);
+    let store = receiver.and_then(|receiver| process_value_type(receiver, context));
+    let key = operator
+        .map_or_else(|| InlineFunctionKey::plain(function), FunctionInstance::key)
+        .of_store(store.as_ref());
     if context.active_function(key) {
         if let Some(frame) = context
             .frames
@@ -864,6 +947,8 @@ fn inline_call_once(
             if let Some(result) =
                 recursive_frame_call(frame, call, arguments, block, process, context, memo)
             {
+                let span = context.process_ir.values[call.0 as usize].span;
+                (context.notes.borrow_mut().frame_calls).insert(span, function.name.text.clone());
                 return Some(result);
             }
         }
@@ -914,13 +999,18 @@ fn inline_call_once(
         if argument != *original {
             lowered_arguments.to_mut()[position] = argument;
         }
+        let written = function_writes_parameter(function, Some(parameter)) || owned;
+        let argument = if written {
+            argument
+        } else {
+            ranges::declared(argument, parameter.ty.as_ref(), context)
+        };
         let argument = if framed {
             frame_arguments.push(argument);
             let copy = frame_copy(argument, process, context, *block);
             frame_parameters.push(copy);
             copy
         } else {
-            let written = function_writes_parameter(function, Some(parameter)) || owned;
             capture_parameter_argument(argument, written, context, process, *block)
         };
         bindings.insert(definition, argument);
@@ -1559,7 +1649,7 @@ pub(super) fn call_generic_arguments(
             .filter(|ty| is_concrete_type(ty, context))
             .or_else(|| {
                 let layout = operand_source_layout(id, process, context)?;
-                process_type_from_layout(&layout, context.resolved)
+                process_type_from_layout(&layout, context.functions)
             })
     };
     if let Some((implementation, ty)) = implementation.zip(receiver.and_then(operand_type)) {
@@ -1692,20 +1782,24 @@ fn bind_format_pattern(
     let Some(range) = actual.index_range() else {
         return;
     };
+    let sized = matches!(written.as_ref(), ast::Type::Indexed { .. });
     let representation = match (written.as_ref(), &actual.kind) {
         (ast::Type::Indexed { .. }, LayoutKind::Array { .. } | LayoutKind::Packed { .. }) => {
             written
         }
-        (ast::Type::Generic { base, .. }, LayoutKind::Packed { family, .. }) => {
-            let Some(owner) = declarations.scalar_type_id(base) else {
-                return;
-            };
-            if context.functions.nominal_type_key(owner).as_deref() != Some(family.as_str()) {
-                return;
-            }
+        (ast::Type::Generic { base, .. }, LayoutKind::Packed { owner: family, .. }) => {
             let Some(representation) = declarations.array_representation(&written) else {
                 return;
             };
+            // A value of `struct Tag<W: integer>(unsigned<W>)` is laid out as
+            // the `unsigned` it holds, under that family's name (#973).
+            let held = match representation.as_ref() {
+                ast::Type::Indexed { base, .. } => declarations.scalar_type_id(base),
+                _ => None,
+            };
+            if family.is_none() || ![declarations.scalar_type_id(base), held].contains(family) {
+                return;
+            }
             std::borrow::Cow::Owned(representation.into_owned())
         }
         _ => return,
@@ -1716,8 +1810,9 @@ fn bind_format_pattern(
     else {
         return;
     };
-    if matches!(index.as_ref(), ast::Expr::Path(_)) {
-        // The ordinary width binder already reads a single parameter.
+    if sized && matches!(index.as_ref(), ast::Expr::Path(_)) {
+        // The ordinary width binder already reads a single parameter, but
+        // not one behind a newtype (`Tag<W>` of `unsigned<W>`).
         return;
     }
     let Some(inferred) = format_bounds::infer(index, range, parameters, context) else {

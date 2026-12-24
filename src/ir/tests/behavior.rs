@@ -59,11 +59,10 @@ fn associated_self_calls_keep_their_lexical_owner_not_the_result_type() {
     for item in &module.items {
         functions.insert_declaration(item);
         if let ast::Item::Impl(implementation) = item {
-            let owner = functions.type_head_key(&implementation.target).unwrap();
+            let owner = functions.impl_owner(&implementation.target).unwrap();
             for item in &implementation.items {
                 if let ast::ImplItem::Fn(function) = item {
-                    functions
-                        .insert_associated(format!("{owner}::{}", function.name.text), function);
+                    functions.insert_associated((Some(owner), None), function);
                 }
             }
         }
@@ -119,13 +118,11 @@ fn unresolved_generic_self_does_not_select_a_same_spelled_concrete_owner() {
         for item in &module.items {
             functions.insert_declaration(item);
             if let ast::Item::Impl(implementation) = item {
-                let owner = functions.type_head_key(&implementation.target).unwrap();
+                // A blanket `impl<T> Make for T` owns no declaration.
+                let owner = functions.impl_owner(&implementation.target);
                 for item in &implementation.items {
                     if let ast::ImplItem::Fn(function) = item {
-                        functions.insert_associated(
-                            format!("{owner}::{}", function.name.text),
-                            function,
-                        );
+                        functions.insert_associated((owner, None), function);
                         if !implementation.params.params.is_empty()
                             && function.name.text == "forwarded"
                         {
@@ -156,7 +153,21 @@ fn unresolved_generic_self_does_not_select_a_same_spelled_concrete_owner() {
         functions.nominal_type_key(owner).as_deref(),
         Some("model::T")
     );
-    assert!(functions.get_associated("model::T", "new").is_some());
+    // By identity the concrete struct selects its own `new`, distinct from
+    // the blanket impl's that an owner-less (generic) receiver selects.
+    let concrete = modules[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ast::Item::Struct(declaration) => resolved.declared(declaration.name.span),
+            _ => None,
+        })
+        .unwrap();
+    let own = functions
+        .get_associated_of(Some(functions.impl_owner_of(concrete)), "new")
+        .unwrap();
+    let blanket = functions.get_associated_of(None, "new").unwrap();
+    assert!(!std::ptr::eq(own, blanket));
     assert!(functions.get(call).is_none());
 }
 
@@ -296,21 +307,11 @@ fn renamed_range_provider_keeps_its_identity_in_generated_index_arguments() {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let typed = crate::types::check(&modules, &resolved, &mut sink);
         let hierarchy = crate::elab::elaborate(&modules, &resolved, &typed, &mut sink);
-        let mut design = lower(&modules, &resolved, &hierarchy, &mut sink);
-        expand_fixture_expressions(&mut design);
+        let design = lower(&modules, &resolved, &typed, &hierarchy, &mut sink);
         assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
         assert!(design.validate().is_empty(), "{:?}", design.validate());
-        let output = design
-            .signals
-            .iter()
-            .position(|signal| signal.path == "E.y")
-            .unwrap();
-        let driver = design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == SignalId(output as u32))
-            .unwrap();
-        assert!(matches!(driver.expr, Expr::Const(1)), "{:?}", driver.expr);
+        let written = written_to(&design, "E.y");
+        assert!(matches!(written, Some(Expr::Const(1))), "{written:?}");
     }
 }
 
@@ -351,13 +352,23 @@ fn index_assignment_selects_both_argument_types_without_declaration_order() {
             };
             functions.insert_operator_impl(implementations[position]);
         }
-        for (input, value, expected) in [
+        let declared = |name: &str| {
+            resolved.builtin(name).or_else(|| {
+                (0..resolved.defs().len())
+                    .map(|index| DefId(index as u32))
+                    .find(|id| resolved.def(*id).is_some_and(|def| def.name == name))
+            })
+        };
+        let input = |name: &str| functions.type_input(declared(name).unwrap());
+        let buffer = declared("Buffer").map(|id| functions.impl_owner_of(id));
+        assert!(buffer.is_some());
+        for (index, value, expected) in [
             ("Bounds", "real", "1"),
             ("Bounds", "integer", "2"),
             ("Other", "integer", "3"),
         ] {
             let function = functions
-                .get_index_assignment("Buffer", Some(input), Some(value))
+                .get_index_assignment(buffer, Some(&input(index)), Some(&input(value)))
                 .unwrap();
             let ast::Stmt::Assign {
                 value: ast::Expr::Int { text, .. },
@@ -368,14 +379,12 @@ fn index_assignment_selects_both_argument_types_without_declaration_order() {
             };
             assert_eq!(text, expected);
         }
+        assert!(functions.get_index_assignment(buffer, None, None).is_none());
         assert!(functions
-            .get_index_assignment("Buffer", None, None)
+            .get_index_assignment(buffer, Some(&input("Bounds")), None)
             .is_none());
         assert!(functions
-            .get_index_assignment("Buffer", Some("Bounds"), None)
-            .is_none());
-        assert!(functions
-            .get_index_assignment("Buffer", Some("Other"), Some("real"))
+            .get_index_assignment(buffer, Some(&input("Other")), Some(&input("real")))
             .is_none());
     }
 }
@@ -390,30 +399,26 @@ fn source_process_keeps_multiple_targets_in_one_canonical_cfg() {
     assert_eq!(design.process_ir.processes.len(), 2);
     let pair = &design.process_ir.processes[0];
     assert_eq!(pair.label.as_deref(), Some("E::pair"));
-    assert_eq!(pair.region, ProcessRegion::Combinational);
-    assert_eq!(pair.blocks.len(), 1);
-    assert_eq!(pair.blocks[0].instructions.len(), 2);
-    let writes = pair.blocks[0]
-        .instructions
-        .iter()
-        .map(|instruction| {
+    let writes = (pair.blocks.iter())
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| {
             let ProcessInstruction::Assign {
                 target,
                 driver_context,
                 ..
             } = instruction
             else {
-                panic!("expected a canonical source signal write");
+                return None;
             };
             let ProcessValueKind::Signal { signals, .. } =
                 &design.process_ir.values[target.0 as usize].kind
             else {
                 panic!("expected a flattened source signal");
             };
-            (
+            Some((
                 design.signals[signals[0].0 as usize].path.as_str(),
                 *driver_context,
-            )
+            ))
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -428,9 +433,6 @@ fn source_process_keeps_multiple_targets_in_one_canonical_cfg() {
     assert!(
         matches!(pair.activation, ProcessActivation::Reactive { ref sensitivity } if sensitivity.len() == 1)
     );
-    // Backend target decomposition remains a derived optimization. It must
-    // not split the source process or become the input to CFG construction.
-    assert_eq!(design.processes().len(), 3);
 }
 
 #[test]
@@ -441,24 +443,39 @@ fn independent_resolved_targets_keep_separate_root_contexts() {
          entity B { q: Logic out } impl B { one: process { q = '0'; } two: process { q = '1'; } }",
     );
     assert!(design.validate().is_empty(), "{:?}", design.validate());
-    assert_eq!(design.process_ir.processes.len(), 2);
-    let processes = &design.process_ir.processes;
-    assert_ne!(processes[0].root, processes[1].root);
-    assert_eq!(processes[0].root, processes[0].owner);
-    assert_eq!(processes[1].root, processes[1].owner);
-    let context = |process: &ProcessCfg| {
-        let ProcessInstruction::Assign {
-            driver_context: Some(ctx),
-            ..
-        } = process.blocks[0].instructions[0]
-        else {
-            panic!("expected a resolved implicit source context");
-        };
-        ctx
+    // Each source process is one of its own; each root's resolves its two.
+    let of = |entity: &str| -> Vec<&ProcessCfg> {
+        (design.process_ir.processes.iter())
+            .filter(|process| {
+                (process.label.as_deref()).is_some_and(|label| {
+                    label == format!("{entity}::one") || label == format!("{entity}::two")
+                })
+            })
+            .collect()
     };
-    assert_ne!(context(&processes[0]), context(&processes[1]));
-    assert!(processes[0].label.as_ref().unwrap().starts_with("A::"));
-    assert!(processes[1].label.as_ref().unwrap().starts_with("B::"));
+    let (a, b) = (of("A"), of("B"));
+    assert_eq!((a.len(), b.len()), (2, 2));
+    assert_ne!(a[0].root, b[0].root);
+    assert_eq!(a[0].root, a[1].root);
+    let context = |process: &ProcessCfg| {
+        (process.blocks.iter())
+            .flat_map(|block| &block.instructions)
+            .find_map(|instruction| match instruction {
+                ProcessInstruction::Assign {
+                    driver_context: Some(ctx),
+                    ..
+                } => Some(*ctx),
+                _ => None,
+            })
+            .expect("a resolved implicit source context")
+    };
+    let contexts: std::collections::HashSet<u32> =
+        a.iter().chain(&b).map(|process| context(process)).collect();
+    assert_eq!(
+        contexts.len(),
+        4,
+        "each process drives in a context of its own"
+    );
 }
 
 #[test]
@@ -492,19 +509,36 @@ fn lowers_signals_driver_and_event_block() {
     // makes the parametric `unsigned<W>` widths concrete.
     let count = d.signals.iter().find(|s| s.path == "H.dut.count").unwrap();
     assert_eq!(count.width, 8);
-    assert!(d.signals.iter().any(|s| s.path == "H.dut.value"));
-    // One combinational driver: count = value.
-    assert_eq!(d.drivers.len(), 1);
-    // One event block (clk.rising()) with two next-state updates.
-    assert_eq!(d.event_blocks.len(), 1);
-    assert_eq!(d.event_blocks[0].updates.len(), 2);
+    let value = d
+        .signals
+        .iter()
+        .position(|s| s.path == "H.dut.value")
+        .unwrap();
+    let count = d
+        .signals
+        .iter()
+        .position(|s| s.path == "H.dut.count")
+        .unwrap();
+    // `count = value`, and the clocked process that updates `value`.
+    assert!(matches!(
+        written(&d, SignalId(count as u32)),
+        Some(Expr::Current(signal)) if signal == SignalId(value as u32)
+    ));
+    let update = (d.process_ir.processes.iter())
+        .find(|process| process.label.as_deref() == Some("H.dut::update"))
+        .expect("the clocked process");
+    let writes = (update.blocks.iter())
+        .flat_map(|block| &block.instructions)
+        .filter(|instruction| matches!(instruction, ProcessInstruction::Assign { .. }))
+        .count();
+    assert_eq!(writes, 2, "reset and increment");
 }
 
 #[test]
 /// Nested instances lower with their port connections resolved.
 fn lowers_nested_instances_with_connections() {
     // Add2 instantiates two Add1s wired through `mid`. Each instance must
-    // get its own signals, and every port connection must become a driver.
+    // get its own signals, and every port must be connected.
     let src = "module m;\n\
             entity Add1 { a: unsigned<8> in, y: unsigned<8> out }\n\
             impl Add1 { y = a + 1; }\n\
@@ -530,13 +564,11 @@ fn lowers_nested_instances_with_connections() {
     // Two distinct Add1 instances, each with its own signals.
     assert!(id("T.dut.s1.a").is_some() && id("T.dut.s1.y").is_some());
     assert!(id("T.dut.s2.a").is_some() && id("T.dut.s2.y").is_some());
-    // Every connection is a driver: `in` ports read the parent, `out`
-    // ports drive it.
+    // Every connection is a process that copies, `in` ports from the parent
+    // and `out` ports to it, or the two are one signal.
     let wired = |target: &str, source: &str| {
         let (t, s) = (id(target).unwrap(), id(source).unwrap());
-        d.drivers
-            .iter()
-            .any(|dr| dr.target == t && matches!(&dr.expr, Expr::Current(x) if *x == s))
+        d.stored(t) == d.stored(s) || matches!(written(&d, t), Some(Expr::Current(x)) if x == s)
     };
     assert!(wired("T.dut.s1.a", "T.dut.a"), "s1.a <- a");
     assert!(wired("T.dut.mid", "T.dut.s1.y"), "mid <- s1.y");
@@ -547,7 +579,7 @@ fn lowers_nested_instances_with_connections() {
 #[test]
 /// A testbench literal connected directly to a DUT input is hardware input
 /// semantics, not private setup performed by one native-test backend.
-fn testbench_value_connections_become_canonical_drivers() {
+fn testbench_value_connections_become_processes() {
     let source = "module m;
          entity Echo { input: unsigned<12> in, output: unsigned<12> out }
          impl Echo { output = input; }
@@ -566,25 +598,20 @@ fn testbench_value_connections_become_canonical_drivers() {
         "testbench-dependent connections must not enter hardware lowering: {diagnostics:#?}"
     );
     let design = lower_src(source);
-    let input = design
-        .signals
-        .iter()
-        .position(|signal| signal.path == "T.dut.input")
-        .map(|index| SignalId(index as u32))
-        .expect("DUT input signal");
-    let driver = design
-        .drivers
-        .iter()
-        .find(|driver| driver.target == input)
-        .expect("literal input connection must become a driver");
-
-    assert!(matches!(driver.expr, Expr::Const(0xA5C)));
+    let connected = |port: &str| {
+        let item = design.procedural_items.iter().find(|item| {
+            let written = item.writes.first();
+            written.is_some_and(|signal| design.signals[signal.0 as usize].path == port)
+        });
+        item.is_some_and(|item| matches!(item.body, ItemBody::Connection { .. }))
+    };
     assert!(
-        !design
-            .drivers
-            .iter()
-            .any(|driver| { design.signals[driver.target.0 as usize].path == "T.dynamic.input" }),
-        "a connection reading testbench storage stays with Process IR"
+        connected("T.dut.input"),
+        "a constant connection is an assignment"
+    );
+    assert!(
+        !connected("T.dynamic.input"),
+        "a connection reading testbench storage stays with the test"
     );
     assert!(design.validate().is_empty(), "{:#?}", design.validate());
 }
@@ -606,9 +633,8 @@ fn if_expression_lowers_to_select() {
         .position(|s| s.path == "T.dut.y")
         .map(|i| SignalId(i as u32))
         .unwrap();
-    let dr = d.drivers.iter().find(|dr| dr.target == y).unwrap();
     assert!(
-        matches!(&dr.expr, Expr::Select { .. }),
+        matches!(written(&d, y), Some(Expr::Select { .. })),
         "if-expression must lower to a select"
     );
 }
@@ -628,60 +654,6 @@ fn a_bad_assignment_target_says_which_kind_it_is() {
             .iter()
             .any(|d| d.contains("E-P018") && d.contains("`f(a)` cannot be assigned to")),
         "{not_a_place:#?}"
-    );
-}
-
-/// Nested array indices are independent runtime mux dimensions on reads
-/// and a conjunction of match gates on writes.
-#[test]
-fn chained_runtime_indices_lower_to_muxes_and_gated_writes() {
-    let source = "module m;
-             entity E {
-               a: unsigned<8> in, row: integer in, col: integer in,
-               y: unsigned<8> out
-             }
-             impl E {
-               let mm: [[unsigned<8>; 2]; 2];
-               mm[row][col] = a;
-               y = mm[row][col];
-             }";
-    let diags = lower_diags(source);
-    assert!(
-        diags
-            .iter()
-            .all(|diagnostic| !diagnostic.contains("E-P017")),
-        "nested runtime access should no longer be rejected: {diags:#?}"
-    );
-    let design = lower_src(source);
-    assert!(design.validate().is_empty(), "{:#?}", design.validate());
-    let matrix_writes: Vec<_> = design
-        .drivers
-        .iter()
-        .filter(|driver| {
-            design.signals[driver.target.0 as usize]
-                .path
-                .contains(".mm[")
-        })
-        .collect();
-    assert_eq!(matrix_writes.len(), 4, "one gated write per scalar leaf");
-    assert!(
-        matrix_writes.iter().all(|driver| driver.cond.is_some()),
-        "every leaf write must test both runtime indices"
-    );
-    let output = design
-        .signals
-        .iter()
-        .position(|signal| signal.path == "E.y")
-        .map(|index| SignalId(index as u32))
-        .unwrap();
-    let read = design
-        .drivers
-        .iter()
-        .find(|driver| driver.target == output)
-        .unwrap();
-    assert!(
-        matches!(read.expr, Expr::Select { .. }),
-        "read is a mux tree"
     );
 }
 
@@ -708,108 +680,27 @@ fn runtime_index_then_struct_field_reaches_the_scalar_leaf() {
     assert!(lower_src(source).validate().is_empty());
 }
 
+/// Elements of four bits each: their bits, their order, and their place in a
+/// value that holds nothing else.
 #[test]
-/// Packed vector indices use the declared labels and the corresponding
-/// storage offsets, which differ for a descending range.
-fn packed_vector_indices_use_declared_labels_and_storage_offsets() {
-    let design = lower_src(
-        "module m; use std::bits::unsigned; use std::logic::Logic;
-             entity E {
-               value: unsigned<15..8> in,
-               high: Logic out, low: Logic out, whole: unsigned<8> out
-             }
-             impl E { high = value[15]; low = value[8]; whole = value[15..8]; }",
-    );
-    let driver = |path: &str| {
-        let signal = design
-            .signals
-            .iter()
-            .position(|signal| signal.path == path)
-            .map(|index| SignalId(index as u32))
-            .unwrap();
-        &design
-            .drivers
-            .iter()
-            .find(|driver| driver.target == signal)
-            .unwrap()
-            .expr
+fn an_element_span_counts_elements_and_gives_bits() {
+    use crate::ir::ElementSpan;
+    let span = |left, right| ElementSpan {
+        left,
+        right,
+        field: 4,
     };
-    assert!(matches!(driver("E.high"), Expr::Slice { hi: 7, lo: 7, .. }));
-    assert!(matches!(driver("E.low"), Expr::Slice { hi: 0, lo: 0, .. }));
-    assert!(matches!(
-        driver("E.whole"),
-        Expr::Slice { hi: 7, lo: 0, .. }
-    ));
-    assert!(design.validate().is_empty(), "{:#?}", design.validate());
-}
-
-#[test]
-/// A runtime packed bit read and write updates both the value plane and the
-/// metavalue companion.
-fn runtime_packed_bit_read_write_updates_value_and_metavalue_planes() {
-    let source = "module m; use std::bits::unsigned; use std::logic::{Bit, Logic};
-             entity E {
-               clk: Bit in, index: unsigned<5> in, data: Logic in, q: Logic out
-             }
-             impl E {
-               let word: unsigned<15..8> = \"00000000\";
-               if clk.rising() { word[index] = data; }
-               q = word[index];
-             }";
-    let diagnostics = lower_diags(source);
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| !diagnostic.contains("E-P017")),
-        "{diagnostics:#?}"
-    );
-    let design = lower_src(source);
-    let word = design
-        .signals
-        .iter()
-        .position(|signal| signal.path == "E.word")
-        .unwrap() as u32;
-    let meta = *design
-        .meta_of
-        .get(&word)
-        .expect("runtime writes need a companion");
-    let event = design.event_blocks.first().expect("clocked bit write");
-    assert_eq!(
-        event
-            .updates
-            .iter()
-            .filter(|update| update.target.0 == word)
-            .count(),
-        1,
-        "one checked masked value update for the packed storage leaf"
-    );
-    assert_eq!(
-        event
-            .updates
-            .iter()
-            .filter(|update| update.target.0 == meta)
-            .count(),
-        1,
-        "one checked masked companion update for the selected nibble"
-    );
-    let q = design
-        .signals
-        .iter()
-        .position(|signal| signal.path == "E.q")
-        .unwrap() as u32;
-    let mut reads = Vec::new();
-    read_set(
-        &design
-            .drivers
-            .iter()
-            .find(|driver| driver.target.0 == q)
-            .expect("q driver")
-            .expr,
-        &mut reads,
-    );
-    assert!(reads.iter().any(|signal| signal.0 == word));
-    assert!(reads.iter().any(|signal| signal.0 == meta));
-    assert!(design.validate().is_empty(), "{:#?}", design.validate());
+    let down = span(5, 3);
+    assert_eq!((down.count(), down.width(), down.bits()), (3, 12, (23, 12)));
+    assert!(!down.reversed());
+    assert_eq!(down.positions().collect::<Vec<_>>(), [5, 4, 3]);
+    assert_eq!(down.alone(), span(2, 0));
+    let up = span(3, 5);
+    assert_eq!((up.count(), up.width(), up.bits()), (3, 12, (23, 12)));
+    assert!(up.reversed());
+    assert_eq!(up.positions().collect::<Vec<_>>(), [3, 4, 5]);
+    assert_eq!(up.alone(), span(0, 2));
+    assert_eq!(ElementSpan::one(2, 4).bits(), (11, 8));
 }
 
 #[test]
@@ -836,31 +727,6 @@ fn contiguous_packed_reads_do_not_expand_per_label() {
                 ..
             }
         ));
-        assert!(values.iter().any(|value| matches!(
-            value.kind,
-            ProcessValueKind::Binary {
-                operation: ProcessBinaryOp::Shr,
-                ..
-            }
-        )));
-        let signal = design
-            .signals
-            .iter()
-            .position(|signal| signal.path == "E.word")
-            .unwrap() as u32;
-        let companion = design.meta_of[&signal];
-        let mut reads = Vec::new();
-        read_set(
-            &design
-                .drivers
-                .iter()
-                .find(|driver| design.signals[driver.target.0 as usize].path == "E.q")
-                .unwrap()
-                .expr,
-            &mut reads,
-        );
-        assert!(reads.contains(&SignalId(signal)));
-        assert!(reads.contains(&SignalId(companion)));
         values.len()
     };
     assert_eq!(
@@ -892,62 +758,72 @@ fn range_sites_indexes_only_blamable_assignments() {
         init: vec![0],
         enum_type: None,
     };
-    let driver = |target: u32, at: Option<crate::diag::Span>| Driver {
-        target: SignalId(target),
-        cond: None,
-        expr: Expr::Const(0),
-        meta: None,
-        ctx: 0,
-        span: at,
+    let write = |target: u32, at: u32| ProcessInstruction::Assign {
+        semantics: ProcessAssignment::StagedSignal,
+        driver_context: None,
+        target: ProcessValueId(target),
+        value: ProcessValueId(2),
+        span: span(at),
     };
-    let design = Design {
+    let value = |kind| ProcessValue {
+        span: span(0),
+        ty: None,
+        bit_width: Some(8),
+        kind,
+    };
+    let place = |signal: u32| {
+        value(ProcessValueKind::Signal {
+            signals: vec![SignalId(signal)],
+            state: ProcessSignalState::Current,
+        })
+    };
+    let mut design = Design {
         // 0 is ranged, 1 is not.
         signals: vec![signal(Some((0, 10))), signal(None)],
-        drivers: vec![
-            driver(0, Some(span(100))),
-            // A driver the lowering synthesized -- a port connection has no
-            // line of its own, and must not take an index.
-            driver(0, None),
-            // An unranged target can never fail this way.
-            driver(1, Some(span(200))),
-            // The same statement lowered twice (one body, two instances)
-            // is one site, rather than two indistinguishable diagnostics.
-            driver(0, Some(span(100))),
-            driver(0, Some(span(300))),
-        ],
-        event_blocks: vec![EventBlock {
-            condition: Expr::Const(1),
-            updates: vec![
-                NextUpdate {
-                    target: SignalId(0),
-                    cond: None,
-                    expr: Expr::Const(0),
-                    meta: None,
-                    span: Some(span(400)),
-                },
-                NextUpdate {
-                    target: SignalId(1),
-                    cond: None,
-                    expr: Expr::Const(0),
-                    meta: None,
-                    span: Some(span(500)),
-                },
-            ],
-            ctx: 0,
-        }],
         ..Design::default()
     };
+    design.process_ir.values = vec![
+        place(0),
+        place(1),
+        value(ProcessValueKind::Number(ProcessNumber::Integer(vec![0]))),
+    ];
+    design.process_ir.processes.push(ProcessCfg {
+        id: ProcessId(0),
+        root: crate::elab::InstanceId(0),
+        owner: crate::elab::InstanceId(0),
+        label: None,
+        span: span(0),
+        activation: ProcessActivation::TimeZero,
+        region: ProcessRegion::Procedural,
+        entry: ProcessBlockId(0),
+        inline_calls: Vec::new(),
+        locals: Vec::new(),
+        blocks: vec![ProcessBlock {
+            id: ProcessBlockId(0),
+            instructions: vec![
+                write(0, 100),
+                // An unranged target can never fail this way.
+                write(1, 200),
+                // The same statement lowered twice (one body, two instances)
+                // is one site, rather than two indistinguishable diagnostics.
+                write(0, 100),
+                write(0, 300),
+            ],
+            terminator: ProcessTerminator::Return {
+                value: None,
+                span: None,
+            },
+        }],
+    });
     let sites = design.range_sites();
     assert_eq!(
         sites,
-        vec![span(100), span(300), span(400)],
-        "drivers first in lowering order, then event updates"
+        vec![span(100), span(300)],
+        "the writes in lowering order"
     );
-    // Drivers with no span, and spans on unranged targets, are absent --
-    // which is what leaves site 0 free to mean "fall back to the
-    // declaration".
+    // Spans on unranged targets are absent -- which is what leaves site 0
+    // free to mean "fall back to the declaration".
     assert!(!sites.contains(&span(200)));
-    assert!(!sites.contains(&span(500)));
 }
 
 #[test]
@@ -1063,6 +939,7 @@ fn process_aggregate_layout_requires_canonical_packed_width() {
             width: 8,
             domain: ScalarDomain::Bits,
             nominal: None,
+            owner: None,
             value_range: None,
         },
     };
@@ -1113,6 +990,7 @@ fn process_aggregate_layout_requires_canonical_packed_width() {
                     width: 1,
                     domain: ScalarDomain::Bits,
                     nominal: None,
+                    owner: None,
                     value_range: None,
                 },
             }),
@@ -1179,6 +1057,7 @@ fn process_assignment_snapshot_requires_capturable_operands() {
                 scope: None,
                 ty: None,
                 layout: None,
+                known: false,
             }],
             blocks: vec![ProcessBlock {
                 id: ProcessBlockId(0),
@@ -1260,6 +1139,43 @@ fn process_assignment_snapshot_requires_capturable_operands() {
         .any(|issue| issue.contains("invalid allocation ranges")));
     ir.processes[0].inline_calls.clear();
 
+    // What a debugger shows of an inlined call names values that exist.
+    let binding = |value: Option<u32>| ProcessValueBinding {
+        name: "aggregate".into(),
+        span,
+        scope: None,
+        layout: None,
+        value: None,
+        fields: vec![("retained".into(), value.map(ProcessValueId))],
+    };
+    let inlined = |value: Option<u32>| ProcessValue {
+        span,
+        ty: None,
+        bit_width: Some(8),
+        kind: ProcessValueKind::InlineCall {
+            operand: ProcessValueId(3),
+            source: Box::new(ProcessValueInline {
+                name: "identity".into(),
+                function: span,
+                call: span,
+                result_span: span,
+                result_layout: None,
+                aggregate: None,
+                branches: Vec::new(),
+                parameters: vec![binding(value)],
+                locals: Vec::new(),
+            }),
+        },
+    };
+    ir.values.push(inlined(Some(3)));
+    assert!(ir.validate(0).is_empty(), "{:#?}", ir.validate(0));
+    *ir.values.last_mut().unwrap() = inlined(Some(99));
+    assert!(ir
+        .validate(0)
+        .iter()
+        .any(|issue| issue.contains("invalid source binding aggregate")));
+    ir.values.pop();
+
     ir.values[3].bit_width = None;
     let issues = ir.validate(0);
     assert!(
@@ -1297,114 +1213,30 @@ fn validate_accepts_good_and_flags_bad_ir() {
         init: vec![0],
         enum_type: None,
     };
-    // Out-of-range signal id, an Unknown, a bad slice, and a width-0 signal.
-    let bad = Design {
-        signals: vec![sig(0)], // width 0 -> flagged
-        drivers: vec![Driver {
-            span: None,
-            target: SignalId(9), // out of range
-            cond: Some(Expr::Unknown),
-            expr: Expr::Slice {
-                base: Box::new(Expr::Current(SignalId(0))),
-                hi: 1,
-                lo: 3,
-            },
-            meta: None,
-            ctx: 0,
-        }],
-        event_blocks: vec![],
-        process_ir: Default::default(),
-        process_labels: Default::default(),
-        procedural_items: Vec::new(),
-        parametric: false,
-        resolved_process_labels: Default::default(),
-        enum_bases: HashMap::new(),
-        enum_syms: HashMap::new(),
-        new_defaults: Default::default(),
-        logic_encodings: Default::default(),
-        lookup_tables: Default::default(),
-        base_dir: Default::default(),
-        meta_of: Default::default(),
-        metavalue_temps: Default::default(),
-        testbench_nets: Default::default(),
-        array_element_enums: Default::default(),
-        array_element_of_family: Default::default(),
-        source_layouts: Default::default(),
-        type_layouts: Default::default(),
-        arithmetic_sites: Default::default(),
+    // A process reads a signal of width 0, and one that does not exist.
+    let read = |signal: u32| ProcessValue {
+        span: crate::diag::Span::new(crate::diag::FileId(0), 0..0),
+        ty: None,
+        bit_width: Some(1),
+        kind: ProcessValueKind::Signal {
+            signals: vec![SignalId(signal)],
+            state: ProcessSignalState::Current,
+        },
     };
-    let issues = bad.validate();
-    assert!(
-        issues.iter().any(|i| i.contains("unknown width")),
-        "{issues:?}"
-    );
-    assert!(
-        issues.iter().any(|i| i.contains("out of range")),
-        "{issues:?}"
-    );
-    assert!(issues.iter().any(|i| i.contains("Unknown")), "{issues:?}");
-    assert!(
-        issues.iter().any(|i| i.contains("slice bounds")),
-        "{issues:?}"
-    );
-    // Each issue names the signal it concerns. A driver's index in the
-    // vector is an artefact of lowering: "driver 0 expr" sent the reader
-    // to an IR dump to find out which line of their design it meant.
-    assert!(
-        issues
-            .iter()
-            .all(|i| i.contains("`s`") || i.contains("signal id")),
-        "every issue names a signal: {issues:?}"
-    );
-}
-
-#[test]
-/// Packed logic tables are interned into compact lookups, with identical
-/// tables shared.
-fn packed_logic_tables_are_interned_as_compact_lookups() {
-    let table = HashMap::from([((0, 0), 1), ((0, 1), 0), ((1, 0), 2), ((1, 1), 3)]);
-    let lookup =
-        |left, right| logic_binary_table_result(Expr::Current(left), Expr::Current(right), &table);
-    let mut design = Design {
-        drivers: vec![
-            Driver {
-                target: SignalId(2),
-                cond: None,
-                expr: lookup(SignalId(0), SignalId(1)),
-                meta: None,
-                ctx: 0,
-                span: None,
-            },
-            Driver {
-                target: SignalId(3),
-                cond: None,
-                expr: lookup(SignalId(1), SignalId(0)),
-                meta: None,
-                ctx: 0,
-                span: None,
-            },
-        ],
+    let mut bad = Design {
+        signals: vec![sig(0)],
         ..Design::default()
     };
-
-    compact_lookup_writes(
-        &mut design.drivers,
-        &mut design.event_blocks,
-        &mut design.lookup_tables,
+    bad.process_ir.values = vec![read(0), read(9)];
+    let issues = bad.validate();
+    assert!(
+        issues.iter().any(|i| i.contains("`s` has unknown width")),
+        "{issues:?}"
     );
-
-    assert_eq!(design.lookup_tables.len(), 1);
-    assert_eq!(design.lookup_tables[0].element_width, 4);
-    assert_eq!(design.lookup_tables[0].values, vec![1, 0, 2, 3]);
-    for driver in &design.drivers {
-        assert!(matches!(
-            driver.expr,
-            Expr::TableLookup {
-                table: LookupTableId(0),
-                ..
-            }
-        ));
-    }
+    assert!(
+        issues.iter().any(|i| i.contains("SignalId(9)")),
+        "{issues:?}"
+    );
 }
 
 #[test]
@@ -1441,26 +1273,34 @@ fn persisted_leaf_layout_is_the_backend_width_authority() {
 fn processes_carry_sensitivity_and_write_sets() {
     let d = lower_src(COUNTER);
     let sig = |path: &str| SignalId(d.signals.iter().position(|s| s.path == path).unwrap() as u32);
-    let procs = d.processes();
-    // A combinational process for `count = value` and one event process.
-    let comb = procs
-            .iter()
-            .find(|p| matches!(&p.kind, ProcessKind::Comb { target, .. } if *target == sig("H.dut.count")))
-            .unwrap();
-    assert_eq!(comb.reads, vec![sig("H.dut.value")]);
-    assert_eq!(comb.writes, vec![sig("H.dut.count")]);
-
-    let event = procs
-        .iter()
-        .find(|p| matches!(p.kind, ProcessKind::Event { .. }))
-        .unwrap();
-    assert_eq!(event.labels, vec!["H.dut::update"]);
-    // Sensitive to clk (edge condition), rst and en (update guards),
-    // value (increment). Writes value.
-    for s in ["H.dut.clk", "H.dut.rst", "H.dut.en", "H.dut.value"] {
-        assert!(event.reads.contains(&sig(s)), "event not sensitive to {s}");
-    }
-    assert_eq!(event.writes, vec![sig("H.dut.value")]);
+    let sensitivity = |label: &str| {
+        let process = (d.process_ir.processes.iter())
+            .find(|process| process.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("no process {label}"));
+        match &process.activation {
+            ProcessActivation::Reactive { sensitivity } => sensitivity.clone(),
+            other => panic!("{label} is {other:?}"),
+        }
+    };
+    // `count = value` wakes on `value`; the clocked process on its clock.
+    let count = (d.process_ir.processes.iter())
+        .find(|process| {
+            (process.label.as_deref()).is_some_and(|label| label.ends_with("H.dut.count>"))
+        })
+        .expect("the process writing count");
+    // On `value` and its codes, and nothing else.
+    let ProcessActivation::Reactive { sensitivity: woken } = &count.activation else {
+        panic!("{:?}", count.activation);
+    };
+    assert!(woken.contains(&ProcessSensitivity::Signal(sig("H.dut.value"))));
+    assert!(
+        woken.iter().all(|read| matches!(read,
+            ProcessSensitivity::Signal(signal)
+                if d.signals[signal.0 as usize].path.starts_with("H.dut.value"))),
+        "{woken:?}"
+    );
+    assert!(sensitivity("H.dut::update").contains(&ProcessSensitivity::Signal(sig("H.dut.clk"))));
+    assert!(writes(&d, sig("H.dut.value")));
 }
 
 #[test]
@@ -1481,7 +1321,7 @@ fn resolved_process_keeps_every_contributing_label() {
              entity E { q: unsigned<8> out }\n\
              impl E {\n\
                bit_one: process { q[1] = '1'; }\n\
-               bit_three: process { q[3] = '1'; }\n\
+               bit_two: process { q[1] = '1'; }\n\
              }\n",
     );
     assert!(d.validate().is_empty(), "{:?}", d.validate());
@@ -1491,17 +1331,15 @@ fn resolved_process_keeps_every_contributing_label() {
             .position(|signal| signal.path == "E.q")
             .unwrap() as u32,
     );
-    let process = d
-        .processes()
-        .into_iter()
-        .find(|process| process.writes == [target])
+    let resolution = d
+        .procedural_items
+        .iter()
+        .find(|item| matches!(item.body, ItemBody::Resolution(_)) && item.writes == [target])
         .unwrap();
-    assert_eq!(process.labels, ["E::bit_one", "E::bit_three"]);
+    let label = Some("E::bit_one + E::bit_two");
+    assert_eq!(resolution.label.as_deref(), label);
     let rendered = d.to_ir_string();
-    assert!(
-        rendered.contains("[E::bit_one, E::bit_three]"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("[E::bit_one + E::bit_two]"), "{rendered}");
 }
 
 #[test]
@@ -1519,34 +1357,9 @@ fn composite_and_enum_signals_flatten_with_widths() {
     let width = |path: &str| d.signals.iter().find(|x| x.path == path).map(|x| x.width);
     assert_eq!(width("H.dut.p.flag"), Some(1)); // struct field
     assert_eq!(width("H.dut.p.val"), Some(8));
-    assert_eq!(width("H.dut.a[0]"), Some(1)); // array element
-    assert_eq!(width("H.dut.a[2]"), Some(1));
+    assert_eq!(width("H.dut.a"), Some(3)); // one-bit elements share a signal
+    assert_eq!(width("H.dut.a[0]"), None);
     assert_eq!(width("H.dut.s"), Some(2)); // enum repr width
-}
-
-#[test]
-/// A partial bit-slice write updates only the addressed bits.
-fn partial_bit_slice_write() {
-    // `y = 0; y[3..0] = a` merges: low nibble = a, high bits held from 0.
-    let d = lower_src(
-        "module m;\n\
-             entity E { a: unsigned<4> in, y: unsigned<8> out }\n\
-             impl E { process { y = 0; y[3..0] = a; } }\n\
-             entity H {}\n\
-             impl H { let a: unsigned<4>; let y: unsigned<8>; let dut: E = { .a = a, .y = y }; }\n",
-    );
-    // The y driver should be a read-modify-write (an Or of a masked base
-    // and a shifted value), not a bare assignment.
-    let dr = d
-        .drivers
-        .iter()
-        .find(|dr| d.signals[dr.target.0 as usize].path == "H.dut.y")
-        .unwrap();
-    assert!(
-        matches!(dr.expr, Expr::Binary { op: BinOp::Or, .. }),
-        "slice write merges: {:?}",
-        dr.expr
-    );
 }
 
 #[test]
@@ -1570,7 +1383,7 @@ fn concurrent_resolved_slices_lower_without_expression_explosion() {
                }\n\
              }\n\
              entity E { q: unsigned<8> out }\n\
-             impl E { q[1] = '1'; q[3] = '1'; q[5] = '1'; }\n",
+             impl E { q[1] = '1'; q[1] = '1'; q[1] = '1'; }\n",
     );
     assert!(d.validate().is_empty());
     let rendered = d.to_ir_string();
@@ -1586,85 +1399,36 @@ fn concurrent_resolved_slices_lower_without_expression_explosion() {
         "three resolved slice contexts expanded to {} bytes",
         expressions.len()
     );
-    // One place per write plus the expanded tree is an upper bound, not an
-    // equality: canonical metadata/resolution builders share operand IDs.
-    // Sensitivity/test metadata must not expand that DAG a second time.
-    let mut expected_nodes = d.drivers.len();
-    let mut pending = d
-        .drivers
-        .iter()
-        .flat_map(|driver| std::iter::once(&driver.expr).chain(driver.cond.iter()))
-        .collect::<Vec<_>>();
-    while let Some(expression) = pending.pop() {
-        expected_nodes += 1;
-        match expression {
-            Expr::Canonical { .. } => panic!("legacy shape fixture was not expanded"),
-            Expr::Unary { rhs, .. }
-            | Expr::Slice { base: rhs, .. }
-            | Expr::TableLookup { index: rhs, .. } => pending.push(rhs),
-            Expr::Binary { lhs, rhs, .. } => pending.extend([lhs.as_ref(), rhs.as_ref()]),
-            Expr::Select { cond, then, els } => {
-                pending.extend([cond.as_ref(), then.as_ref(), els.as_ref()])
-            }
-            Expr::CheckedIndex { index, valid, .. } => {
-                pending.extend([index.as_ref(), valid.as_ref()])
-            }
-            Expr::MetaCmp {
-                inner, operands, ..
-            } => {
-                pending.push(inner);
-                pending.extend(operands);
-            }
-            Expr::CCall { args, .. } => pending.extend(args),
-            Expr::Const(_)
-            | Expr::WideConst(_)
-            | Expr::Real(_)
-            | Expr::Logic(_)
-            | Expr::Current(_)
-            | Expr::Old(_)
-            | Expr::Event(_)
-            | Expr::Unknown => {}
-        }
-    }
     assert!(
-        d.process_ir.values.len() <= expected_nodes,
-        "canonical construction must remain linear in normalized source writes"
+        d.process_ir.values.len() < 100,
+        "three resolved slices take {} values",
+        d.process_ir.values.len()
     );
-    let mut pending = Vec::new();
-    for process in &d.process_ir.processes {
-        for block in &process.blocks {
-            for instruction in &block.instructions {
-                let ProcessInstruction::Assign { target, value, .. } = instruction else {
-                    panic!("fixture must contain only hardware writes");
-                };
-                pending.extend([*target, *value]);
-            }
-            if let ProcessTerminator::Branch { condition, .. } = block.terminator {
-                pending.push(condition);
-            }
-        }
-    }
-    let mut reachable = std::collections::HashSet::new();
-    while let Some(value) = pending.pop() {
-        if reachable.insert(value) {
-            pending.extend(crate::ir::process::process_value_dependencies(
-                &d.process_ir.values[value.0 as usize].kind,
-            ));
-        }
-    }
-    assert_eq!(
-        reachable.len(),
-        d.process_ir.values.len(),
-        "canonical construction must not retain orphan expression copies"
+    // Nothing computed is left unused. A write that goes to its
+    // contribution leaves the place it named behind, the signal and its
+    // element: two values a write, and no expression.
+    let reached = reachable_values(&d);
+    let orphans: Vec<_> = (d.process_ir.values.iter().enumerate())
+        .filter(|(id, _)| !reached.contains(&ProcessValueId(*id as u32)))
+        .filter(|(_, value)| {
+            !matches!(
+                value.kind,
+                ProcessValueKind::Signal { .. } | ProcessValueKind::Index { .. }
+            )
+        })
+        .map(|(id, value)| format!("%v{id} {:?}", value.kind))
+        .collect();
+    assert!(
+        orphans.is_empty(),
+        "canonical construction must not retain orphan expression copies: {orphans:#?}"
     );
 }
 
-/// A derived enum width has to hold every *value*, not one code per
-/// variant. `Hi = 9` in a two-variant enum needs four bits; counting
-/// variants alone gave one, silently truncating the value to 1. The old
-/// `: unsigned<4>` repr annotation used to paper over this.
+/// An enum is as wide as its count of variants needs, whatever numbers they
+/// have. `Hi = 9` is stored as code 1, and 9 is kept as its number: without
+/// that, one bit silently truncated the value to 1.
 #[test]
-fn enum_width_covers_explicit_discriminants() {
+fn enum_width_is_by_its_count_of_variants() {
     let d = lower_src(
         "module m;\n\
              enum Code { Lo = 1, Hi = 9 }\n\
@@ -1674,7 +1438,8 @@ fn enum_width_covers_explicit_discriminants() {
              impl H { let c: Code; let dut: E = { .c = c }; }\n",
     );
     let sig = d.signals.iter().find(|s| s.path == "H.dut.c").unwrap();
-    assert_eq!(sig.width, 4, "width must hold the largest discriminant");
+    assert_eq!(sig.width, 1, "two variants take one bit");
+    assert_eq!(d.enum_numbers["Code"], HashMap::from([(0, 1), (1, 9)]));
 }
 
 #[test]

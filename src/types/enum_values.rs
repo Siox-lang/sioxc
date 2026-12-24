@@ -96,6 +96,9 @@ impl EnumValues {
             return;
         };
         let mut seen: HashMap<i128, (&str, DefId)> = HashMap::new();
+        let mut lowest: Option<(i128, &str, DefId)> = None;
+        let mut highest = lowest;
+        let mut clashed = false;
         for variant in &declaration.variants {
             let Some(id) = resolved.enum_variant(owner, &variant.name.text) else {
                 continue;
@@ -126,14 +129,30 @@ impl EnumValues {
                 }
                 continue;
             }
-            if value < 0 {
-                if newly_known(id) {
-                    sink.emit(Diagnostic::error(format!(
-                        "`{}::{}` has the negative discriminant {value}; an enum's discriminants start at 0",
-                        declaration.name.text, variant.name.text,
-                    )).with_code(codes::TYPE_MISMATCH)
-                        .at(at));
+            // One 64-bit number per variant, signed or not: no reader could
+            // tell -1 from `u64::MAX` in an enum that has both.
+            if lowest.is_none_or(|(low, ..)| value < low) {
+                lowest = Some((value, &variant.name.text, id));
+            }
+            if highest.is_none_or(|(high, ..)| value > high) {
+                highest = Some((value, &variant.name.text, id));
+            }
+            let clash = lowest.zip(highest).filter(|((low, ..), (high, ..))| {
+                *low < i128::from(i64::MIN) || *low < 0 && *high > i128::from(i64::MAX)
+            });
+            if let Some(((low, low_name, low_id), (high, high_name, high_id))) = clash {
+                if !clashed && (newly_known(low_id) || newly_known(high_id)) {
+                    sink.emit(
+                        Diagnostic::error(format!(
+                            "`{}` has discriminants from {low} (`{low_name}`) to {high} \
+                             (`{high_name}`), which no 64-bit number holds together",
+                            declaration.name.text,
+                        ))
+                        .with_code(codes::TYPE_MISMATCH)
+                        .at(at),
+                    );
                 }
+                clashed = true;
                 continue;
             }
             if let Some((previous, previous_id)) = seen.insert(value, (&variant.name.text, id)) {
@@ -211,18 +230,29 @@ impl EnumValues {
             .1
     }
 
+    /// The 64-bit pattern of a variant's number ([`Self::word`]).
     pub(crate) fn value(&self, owner: DefId, variant: DefId) -> Option<u64> {
-        let value = self.number(owner, variant)?;
-        u64::try_from(value).ok()
+        Self::word(self.number(owner, variant)?)
     }
 
+    /// A number as the 64 bits it is kept in, a negative one as its two's
+    /// complement; `None` past them.
+    pub(crate) fn word(number: i128) -> Option<u64> {
+        let signed = || i64::try_from(number).ok().map(|number| number as u64);
+        u64::try_from(number).ok().or_else(signed)
+    }
+
+    /// The bits a variant is stored in: a field that holds a code for each
+    /// (`ir::storage`), whatever their numbers are. `None` while one of the
+    /// numbers is unknown.
     pub(crate) fn width(&self, owner: DefId) -> Option<u32> {
         let members = self.members(owner)?;
-        let largest = members.iter().try_fold(0u128, |largest, (_, value)| {
-            Some(largest.max(u128::try_from((*value)?).ok()?))
-        })?;
-        let largest = largest.max(members.len().saturating_sub(1) as u128);
-        Some((u128::BITS - largest.leading_zeros()).max(1))
+        if members.iter().any(|(_, value)| value.is_none()) {
+            return None;
+        }
+        let highest = members.len().saturating_sub(1);
+        let bits = usize::BITS - highest.leading_zeros();
+        Some(bits.max(1).next_power_of_two())
     }
 }
 

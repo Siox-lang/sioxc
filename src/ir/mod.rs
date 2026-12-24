@@ -1,18 +1,9 @@
 //! Unified execution and digital simulation IR for siox Phase 1 (spec Stage 6).
 //!
-//! [`Design::process_ir`] owns independently scheduled process CFGs, locals,
-//! suspension, activation, and test descriptors. Source hardware lowers into
-//! this same canonical product before scheduler decomposition. Explicit event
-//! dependencies, combinational drivers, and sequential next-state updates in
-//! the `Driver`/`EventBlock` view are derived compatibility optimizations.
-//! `'event` and `'old` are explicit IR operations.
-//!
-//! Current compatibility forms:
-//! ```text
-//! Driver(signal, expression, condition)              // combinational
-//! OnEvent(event_condition): next(signal) = expression // sequential
-//! ```
-//! and `Rising(clk)` lowers to
+//! [`Design::process_ir`] owns the processes: their CFGs, locals, suspension,
+//! activation, and test descriptors. The hardware of the source, the ports it
+//! connects and the signals several processes drive are all processes there.
+//! `'event` and `'old` are explicit IR operations: `Rising(clk)` lowers to
 //! `Event(clk) && Old(clk) == '0' && Current(clk) == '1'`.
 //!
 //! The IR data types are deliberately **language-neutral** — they use their own
@@ -29,27 +20,37 @@ use std::collections::{HashMap, HashSet};
 use crate::diag::DiagnosticSink;
 use crate::elab::Hierarchy;
 use crate::resolve::{DefId, Resolved};
-use crate::syntax::ast::{self, BinOp as AstBinOp};
+use crate::syntax::ast;
 use crate::syntax::Module;
 
-mod derive;
+mod companions;
 pub(crate) mod design;
 pub(crate) mod expr;
 mod functions;
+pub(crate) mod item_facts;
+mod known_locals;
 pub(crate) mod layout;
+// Without LLVM only part of it has a caller.
+#[cfg_attr(not(feature = "llvm"), allow(dead_code))]
+pub(crate) mod logic_planes;
 mod lower;
 mod lower_helpers;
 mod passes;
+mod ports;
 pub(crate) mod process;
 pub(crate) mod query;
+mod reduce;
+pub(crate) mod sensitivity;
+pub(crate) mod storage;
+#[cfg_attr(not(feature = "llvm"), allow(dead_code))]
+pub(crate) mod wiring;
 
-pub(crate) use derive::derive_scheduler_forms;
 pub use design::*;
 pub use expr::*;
-pub(crate) use functions::SelectedOperator;
+pub(crate) use functions::{ConstMember, SelectedOperator};
 pub use functions::{FunctionIndex, Intrinsic};
+pub(crate) use known_locals::mark_known_locals;
 pub use layout::*;
-pub(crate) use lower::lower_processes;
 use lower::AccessStep;
 pub use lower::{lower, lower_in};
 use lower_helpers::*;
@@ -58,34 +59,59 @@ pub use lower_helpers::{
     eval_const_stmts, loop_range, subst_expr_paths, subst_stmt_paths,
 };
 pub use passes::call_fn_key;
-use passes::*;
+pub(crate) use ports::share_connected_signals;
 pub use process::*;
-#[cfg(test)]
-use query::render;
-pub use query::{read_set, IndexSite, Process, ProcessKind};
+pub use query::IndexSite;
+pub(crate) use reduce::reduce_processes;
+pub use storage::companion_width;
 
-/// `(operator trait, implementing type)` to the `fn` declarations that
-/// implement it, its declared right-operand type (`None` reads as `Self`),
-/// and its borrowed implementation. Shared default bodies keep that identity.
+/// The resolved owner an implementation is selected by: its target's
+/// declaration and, for an applied view (`Sink@Stream`), the backing
+/// declaration the view is applied to. Namesakes from different modules are
+/// different owners however lowering spells their type keys.
+pub(crate) type ImplOwner = (DefId, Option<DefId>);
+
+/// `(operator symbol or hook trait, implementing owner)` to the `fn`
+/// declarations that implement it, its declared right-operand type (`None`
+/// reads as `Self`), and its borrowed implementation. Shared default bodies
+/// keep that identity. The symbol is the source spelling (`"+"`, `"mix"`);
+/// the owner is the resolved declaration identity.
 #[derive(Default)]
-struct OperatorImpls<'a>(HashMap<String, HashMap<String, OperatorCandidates<'a>>>);
+struct OperatorImpls<'a>(HashMap<String, HashMap<ImplOwner, OperatorCandidates<'a>>>);
 
 /// The implementations of one operator or hook trait for one owner type.
-type OperatorCandidates<'a> = Vec<(&'a ast::FnDecl, Option<String>, &'a ast::ImplDecl)>;
+type OperatorCandidates<'a> = Vec<(&'a ast::FnDecl, Option<OperatorInput>, &'a ast::ImplDecl)>;
+
+/// A right operand (or conversion source) by identity: one an implementation
+/// declares (`Add<integer, _>`, `From<[Logic]>`, its own type parameter),
+/// or one an operand has. A written `Self` is recorded as the owner's type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OperatorInput {
+    /// A declaration: a nominal type or a kernel builtin.
+    Type(DefId),
+    /// An unconstrained array of a declaration's values (`[Logic]`).
+    Array(DefId),
+    /// The implementation's own type parameter, which takes any operand.
+    Any,
+    /// A written type no declaration answers, which takes no operand.
+    Unresolved,
+}
+
+impl OperatorInput {
+    /// Whether this declared input is exactly `operand`. An unresolved type
+    /// is no operand's, not even another unresolved one's.
+    pub(crate) fn is(&self, operand: &OperatorInput) -> bool {
+        self == operand && *self != OperatorInput::Unresolved
+    }
+}
 
 impl<'a> OperatorImpls<'a> {
-    /// The implementations of `name` for `owner`. Keyed trait/operator name
-    /// first, then owner, so a lookup borrows both instead of building a
-    /// `(String, String)` key.
-    fn get(&self, name: &str, owner: &str) -> Option<&OperatorCandidates<'a>> {
-        self.0.get(name)?.get(owner)
+    /// The implementations of `name` for `owner`.
+    fn get(&self, name: &str, owner: ImplOwner) -> Option<&OperatorCandidates<'a>> {
+        self.0.get(name)?.get(&owner)
     }
 
-    fn contains(&self, name: &str, owner: &str) -> bool {
-        self.get(name, owner).is_some()
-    }
-
-    fn entry(&mut self, name: &str, owner: String) -> &mut OperatorCandidates<'a> {
+    fn entry(&mut self, name: &str, owner: ImplOwner) -> &mut OperatorCandidates<'a> {
         self.0
             .entry(name.to_owned())
             .or_default()
@@ -94,11 +120,11 @@ impl<'a> OperatorImpls<'a> {
     }
 
     /// Every `(name, owner, implementations)`.
-    fn iter(&self) -> impl Iterator<Item = (&str, &str, &OperatorCandidates<'a>)> {
+    fn iter(&self) -> impl Iterator<Item = (&str, ImplOwner, &OperatorCandidates<'a>)> {
         self.0.iter().flat_map(|(name, owners)| {
             owners
                 .iter()
-                .map(move |(owner, functions)| (name.as_str(), owner.as_str(), functions))
+                .map(move |(owner, functions)| (name.as_str(), *owner, functions))
         })
     }
 }
