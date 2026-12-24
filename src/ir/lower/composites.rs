@@ -145,49 +145,12 @@ impl Lowering<'_> {
         Some((layout.clone(), offset))
     }
 
-    /// What `source` writes to an element, or a part of one, of `layout`: a
-    /// struct its fields, anything else one value, `lowered` once.
-    pub(super) fn element_written(
-        &self,
-        source: &ast::Expr,
-        lowered: &std::cell::OnceCell<Expr>,
-        layout: &SourceLayout,
-    ) -> Val {
-        match layout.kind {
-            LayoutKind::Struct { .. } => self.lower_shaped_source(source, &HashMap::new(), layout),
-            _ => Val::Scalar(lowered.get_or_init(|| self.lower_expr(source)).clone()),
-        }
-    }
-
     /// The width of a part of an element of an array of vectors or structs
     /// in one signal (`ps[i].x`): its type's, not its field's.
     pub(super) fn composite_part_width(&self, expression: &ast::Expr) -> Option<u32> {
         self.composite_root(expression)?;
         let layout = self.source_operand_layout(expression, &HashMap::new())?;
         u32::try_from(layout.bit_width()?).ok()
-    }
-
-    /// An output port `child` driving `place` in its own context, as
-    /// `place = child;` would.
-    pub(super) fn connect_output_place(&mut self, place: &ast::Expr, child: SignalId) {
-        let span = ast::expr_span(place);
-        let name = format!("$port{}", child.0);
-        self.locals.insert(name.clone(), child);
-        let saved = self.cur_ctx;
-        self.next_ctx();
-        self.ctx_span.insert(self.cur_ctx, span);
-        let statement = ast::Stmt::Assign {
-            label: None,
-            target: place.clone(),
-            value: ast::Expr::Path(ast::Path {
-                segments: vec![ast::Ident { text: name, span }],
-                span,
-            }),
-            after: None,
-            span,
-        };
-        self.lower_stmt(&statement);
-        self.cur_ctx = saved;
     }
 
     /// Whether the packed `signal` is an array of vectors or structs whose
@@ -640,26 +603,6 @@ impl Lowering<'_> {
                 Val::Fields(out)
             }
         }
-    }
-
-    /// What a write of `source` to the element `index` names of the array of
-    /// vectors or structs `signal` stores; a slice of it stores the bits of
-    /// one as they are.
-    pub(super) fn composite_part(
-        &self,
-        source: &ast::Expr,
-        signal: SignalId,
-        index: &ast::Expr,
-    ) -> Option<Expr> {
-        let element = self.signal_composite(signal)?;
-        if matches!(
-            index,
-            ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-        ) {
-            return None;
-        }
-        let value = self.lower_val_env(source, &HashMap::new());
-        Some(self.element_stored(&value, element, ast::expr_span(source)))
     }
 
     /// The stored bits of one leaf whose value is `value`.

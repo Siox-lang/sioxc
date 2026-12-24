@@ -810,226 +810,59 @@ impl<'a> Lowering<'a> {
                     k[field.len()..].starts_with(".0.") || k[field.len()..].starts_with(".0[")
                 });
                 let inner = wrapped.then(|| self.newtype_connection(value)).flatten();
+                let written = value;
                 let value = inner.unwrap_or(value);
 
-                // A scalar port (one leaf named exactly `field`): the connection
-                // value may be any expression (`.en = ea`, `.val = 5`).
-                if leaves.len() == 1 && leaves[0].0 == *field {
-                    let (_, child_id, dir) = leaves[0];
-                    // An aliased inout is already wired to the shared net.
-                    if dir == Some(ast::Direction::Inout) && aliases.contains_key(field) {
-                        continue;
-                    }
-                    if dir == Some(ast::Direction::Out) {
-                        if let Some(target) = self.target_signal(value) {
-                            let ctx = self.next_ctx_at(ast::expr_span(value));
-                            self.hardware.drivers.push(Driver {
-                                span: self.cur_span,
-                                target,
-                                cond: None,
-                                expr: Expr::Current(child_id),
-                                ctx,
-                                part: Vec::new(),
-                            });
-                        } else if matches!(value, ast::Expr::Index { .. }) {
-                            // `.y = y[3..0]` or `.y = y[3]`: the output drives
-                            // that part of a packed vector, in its own context,
-                            // as `y[3..0] = c.y;` would. Without a signal to
-                            // name, the connection was dropped and `y` reported
-                            // as never driven.
-                            self.connect_output_place(value, child_id);
-                        }
-                    } else {
-                        let expr = self.lower_for_signal(value, child_id);
-                        let ctx = self.next_ctx_at(ast::expr_span(value));
-                        self.hardware.drivers.push(Driver {
-                            span: self.cur_span,
-                            target: child_id,
-                            cond: None,
-                            expr,
-                            ctx,
-                            part: Vec::new(),
-                        });
-                    }
-                    continue;
-                }
-
-                // A composite (struct/array) port connected to a *literal*
-                // has no parent signal to wire leaf-by-leaf, so drive each
-                // leaf from the matching field. Without this the whole
-                // connection was dropped in silence and the port kept its
-                // default — a scalar port has always accepted a value here.
-                if expr_path(value).is_none()
-                    && self.slice_connection(value, &leaves, field).is_none()
-                {
-                    // Read through the port's own layout, any nesting of
-                    // arrays and structs drives its leaves (#355).
-                    if let Some(values) = self.port_literal_leaves(value, &leaves, field) {
-                        for (k, child_id, dir) in &leaves {
-                            if *dir == Some(ast::Direction::Out) {
-                                continue;
-                            }
-                            let Some(expr) = values.get(&k[field.len()..]) else {
-                                continue;
-                            };
-                            let ctx = self.next_ctx_at(ast::expr_span(value));
-                            self.hardware.drivers.push(Driver {
-                                span: self.cur_span,
-                                target: *child_id,
-                                cond: None,
-                                expr: expr.clone(),
-                                ctx,
-                                part: Vec::new(),
-                            });
-                        }
-                        continue;
-                    }
-                    if let ast::Expr::Construct { args, .. } = value {
-                        let mut fields: HashMap<String, &ast::Expr> = HashMap::new();
-                        literal_leaves(args, "", &mut fields);
-                        for (k, child_id, dir) in &leaves {
-                            if *dir == Some(ast::Direction::Out) {
-                                continue;
-                            }
-                            let Some(field_value) = fields.get(&k[field.len()..]) else {
-                                continue;
-                            };
-                            let expr = self.lower_expr(field_value);
-                            let ctx = self.next_ctx_at(ast::expr_span(field_value));
-                            self.hardware.drivers.push(Driver {
-                                span: self.cur_span,
-                                target: *child_id,
-                                cond: None,
-                                expr,
-                                ctx,
-                                part: Vec::new(),
-                            });
-                        }
-                    }
-                    // An *array* literal on a composite port (`.v = [1, 9]`)
-                    // drives one leaf per element. Only the struct form was
-                    // handled, so this connection was dropped in silence and
-                    // the child read its default — a scalar port has always
-                    // accepted a literal here.
-                    if let ast::Expr::Array { elems, .. } = value {
-                        // Declared index order, numerically: `v[10]` must not
-                        // sort before `v[2]`.
-                        let mut elements: Vec<(i64, SignalId, Option<ast::Direction>)> = leaves
-                            .iter()
-                            .filter_map(|(k, id, dir)| {
-                                let rest = k.strip_prefix(&idx)?;
-                                let index = rest.strip_suffix(']')?.parse::<i64>().ok()?;
-                                Some((index, *id, *dir))
-                            })
-                            .collect();
-                        elements.sort_by_key(|(index, _, _)| *index);
-                        for ((_, child_id, dir), elem) in elements.iter().zip(elems) {
-                            if *dir == Some(ast::Direction::Out) {
-                                continue;
-                            }
-                            let expr = self.lower_expr(elem);
-                            let ctx = self.next_ctx_at(ast::expr_span(elem));
-                            self.hardware.drivers.push(Driver {
-                                span: self.cur_span,
-                                target: *child_id,
-                                cond: None,
-                                expr,
-                                ctx,
-                                part: Vec::new(),
-                            });
-                        }
-                    }
-                    continue;
-                }
-                // A composite (struct/array) port: wire each leaf to the matching
-                // leaf of the parent signal (`.s = link` -> `s.valid`<->`link.valid`).
-                // The parent side must be a signal path.
-                // `.inp = arr[1..2]`: a slice of an array signal, whose port
-                // position `p` is the array's `p`-th selected label. The
-                // connection was dropped in silence (#358).
-                let (base, relabel) = match expr_path(value) {
-                    Some(base) => (base, None),
-                    None => match self.slice_connection(value, &leaves, field) {
-                        Some((base, relabel)) => (base, Some(relabel)),
-                        None => continue,
-                    },
+                let is_output = |dir: &Option<_>| *dir == Some(ast::Direction::Out);
+                let output = leaves.iter().any(|(_, _, dir)| is_output(dir));
+                let parents = match self.conversions.contains_key(&ast::expr_span(written)) {
+                    // Converted on the way: no leaf is the parent's.
+                    true if inner.is_none() => None,
+                    _ => self.connected_leaves(value, field, &leaves, inner.is_some()),
                 };
-                leaves.sort_by(|a, b| a.0.cmp(&b.0));
-                for (k, child_id, dir) in leaves {
-                    let mut suffix = &k[field.len()..]; // ".valid", "[0]"
-                    if inner.is_some() {
-                        suffix = &suffix[2..];
-                    }
-                    let suffix = match &relabel {
-                        Some(relabel) => {
-                            let Some((label, rest)) = suffix
-                                .strip_prefix('[')
-                                .and_then(|inner| inner.split_once(']'))
-                            else {
-                                continue;
-                            };
-                            let Some(parent) =
-                                label.parse().ok().and_then(|l: i64| relabel.get(&l))
-                            else {
-                                continue;
-                            };
-                            format!("[{parent}]{rest}")
-                        }
-                        None => suffix.to_string(),
-                    };
-                    let Some(&parent_id) = self.locals.get(&format!("{base}{suffix}")) else {
-                        // A leaf of an element of an array of structs in one
-                        // signal has no signal of its own: the connection
-                        // reads or writes it in place, as `wires[0].sel`.
-                        let place = (relabel.is_none())
-                            .then(|| self.composite_place(value, &suffix))
-                            .flatten();
-                        match place {
-                            Some(place) if dir == Some(ast::Direction::Out) => {
-                                self.connect_output_place(&place, child_id);
-                            }
-                            Some(place) => {
-                                let expr = self.lower_for_signal(&place, child_id);
-                                let ctx = self.next_ctx_at(ast::expr_span(value));
-                                self.hardware.drivers.push(Driver {
-                                    span: self.cur_span,
-                                    target: child_id,
-                                    cond: None,
-                                    expr,
-                                    ctx,
-                                    part: Vec::new(),
-                                });
-                            }
-                            None => {}
-                        }
-                        continue;
-                    };
-                    // An `inout` leaf is already aliased to this parent net (same
-                    // signal), so its drivers fold through `Resolve` directly —
-                    // wiring it again would make a self-driver.
-                    if parent_id == child_id {
+                let span = ast::expr_span(value);
+                let Some(parents) = parents else {
+                    // An aliased inout is already wired to the shared net.
+                    let port = leaves.first().map(|(_, _, dir)| *dir);
+                    if port == Some(Some(ast::Direction::Inout)) && aliases.contains_key(field) {
                         continue;
                     }
-                    let ctx = self.next_ctx_at(ast::expr_span(value));
-                    if dir == Some(ast::Direction::Out) {
-                        self.hardware.drivers.push(Driver {
-                            span: self.cur_span,
-                            target: parent_id,
-                            cond: None,
-                            expr: Expr::Current(child_id),
-                            ctx,
-                            part: Vec::new(),
-                        });
-                    } else {
-                        self.hardware.drivers.push(Driver {
-                            span: self.cur_span,
-                            target: child_id,
-                            cond: None,
-                            expr: Expr::Current(parent_id),
-                            ctx,
-                            part: Vec::new(),
-                        });
+                    // A view's leaves go both ways: each is its own.
+                    if output && !leaves.iter().all(|(_, _, dir)| is_output(dir)) {
+                        self.connect_view(inst, field, &leaves, value);
+                        continue;
                     }
+                    // Anything else is an assignment, simulated as every
+                    // other: `x.a = b + 1` to an input, `y[3..0] = x.y` from
+                    // an output.
+                    let port = port_place(inst, field, span);
+                    match output {
+                        false => self.connect(port, written.clone(), span),
+                        true if is_place(value) => self.connect(value.clone(), port, span),
+                        true => {}
+                    }
+                    continue;
+                };
+                // Each leaf of the port is wired to the matching leaf of the
+                // parent's signal (`.s = link`: `s.valid` to `link.valid`).
+                for ((_, child, dir), parent) in leaves.into_iter().zip(parents) {
+                    // An `inout` leaf is already aliased to this parent net.
+                    if parent == child {
+                        continue;
+                    }
+                    let (target, source) = match dir {
+                        Some(ast::Direction::Out) => (parent, child),
+                        _ => (child, parent),
+                    };
+                    let ctx = self.next_ctx_at(span);
+                    self.hardware.drivers.push(Driver {
+                        span: self.cur_span,
+                        target,
+                        cond: None,
+                        expr: Expr::Current(source),
+                        ctx,
+                        part: Vec::new(),
+                    });
                 }
             }
         }
@@ -1090,6 +923,80 @@ impl<'a> Lowering<'a> {
         self.const_arrays = saved_const_arrays;
         self.cur_instance_path = saved_instance_path;
         ports
+    }
+
+    /// Connect each leaf of a port that is a view, whose fields go both ways,
+    /// to its part of `value`: a struct in one signal, or a literal, which
+    /// only has values for the inputs.
+    pub(super) fn connect_view(
+        &mut self,
+        inst: &str,
+        field: &str,
+        leaves: &[(String, SignalId, Option<ast::Direction>)],
+        value: &ast::Expr,
+    ) {
+        let mut fields = HashMap::new();
+        if let ast::Expr::Construct { args, .. } = value {
+            literal_leaves(args, "", &mut fields);
+        }
+        for (leaf, _, dir) in leaves {
+            let suffix = &leaf[field.len()..];
+            let output = *dir == Some(ast::Direction::Out);
+            let written = fields.get(suffix).filter(|_| !output);
+            let part = match written {
+                Some(written) => Some((*written).clone()),
+                None => self.composite_place(value, suffix),
+            };
+            let Some(part) = part else { continue };
+            let span = ast::expr_span(&part);
+            let port = port_place(inst, leaf, span);
+            match output {
+                true => self.connect(part, port, span),
+                false => self.connect(port, part, span),
+            }
+        }
+    }
+
+    /// The parent's signal for each of the `leaves` of the port `field`, or
+    /// `None` where `value` does not name one for every leaf: an expression,
+    /// a literal, a part of a signal. `wrapped` says `value` is what a
+    /// newtype port wraps, its field `0`.
+    fn connected_leaves(
+        &self,
+        value: &ast::Expr,
+        field: &str,
+        leaves: &[(String, SignalId, Option<ast::Direction>)],
+        wrapped: bool,
+    ) -> Option<Vec<SignalId>> {
+        if let [(leaf, _, _)] = leaves {
+            if leaf == field {
+                return self.target_signal(value).map(|signal| vec![signal]);
+            }
+        }
+        // `.inp = arr[1..2]`: a slice of an array signal, whose port position
+        // `p` is the array's `p`-th selected label (#358).
+        let (base, relabel) = match expr_path(value) {
+            Some(base) => (base, None),
+            None => {
+                let (base, relabel) = self.slice_connection(value, leaves, field)?;
+                (base, Some(relabel))
+            }
+        };
+        (leaves.iter())
+            .map(|(leaf, _, _)| {
+                let suffix = &leaf[field.len()..]; // ".valid", "[0]"
+                let suffix = if wrapped { &suffix[2..] } else { suffix };
+                let parent = match &relabel {
+                    None => format!("{base}{suffix}"),
+                    Some(relabel) => {
+                        let (label, rest) = suffix.strip_prefix('[')?.split_once(']')?;
+                        let label = relabel.get(&label.parse::<i64>().ok()?)?;
+                        format!("{base}[{label}]{rest}")
+                    }
+                };
+                self.locals.get(&parent).copied()
+            })
+            .collect()
     }
 
     /// Lower one item of an implementation, a generate's elaborated
@@ -1465,4 +1372,32 @@ fn view_leaf(mut rest: &str) -> Option<&str> {
     }
     let field = rest.strip_prefix('.')?;
     Some(&field[..field.find(['.', '[']).unwrap_or(field.len())])
+}
+
+/// The port `field` of the instance `inst`, as an expression a connection
+/// written at `span` reads or writes. It has a span of no written expression,
+/// whose type would be taken for the port's.
+pub(super) fn port_place(inst: &str, field: &str, span: crate::diag::Span) -> ast::Expr {
+    let span = crate::diag::Span::new(span.file, span.start..span.start);
+    let name = |text: &str| ast::Ident {
+        text: text.to_string(),
+        span,
+    };
+    ast::Expr::Field {
+        base: Box::new(ast::Expr::Path(ast::Path {
+            segments: vec![name(inst)],
+            span,
+        })),
+        field: name(field),
+        span,
+    }
+}
+
+/// Whether `expression` names something an output can drive.
+fn is_place(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Path(_) | ast::Expr::Field { .. } | ast::Expr::Index { .. } => true,
+        ast::Expr::Concat { parts, .. } => parts.iter().all(is_place),
+        _ => false,
+    }
 }

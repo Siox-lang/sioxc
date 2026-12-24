@@ -1526,62 +1526,65 @@ impl<'a> Procedures<'a> {
             };
             let entity = hierarchy.instance(owner).entity_id;
             let items = crate::testbench::implementation_items(modules, resolved, entity);
-            let statements = items.iter().find_map(|candidate| match candidate {
-                ImplItem::Process(process) if process.span == item.span => {
-                    Some(process.body.stmts.clone())
-                }
-                ImplItem::Stmt(statement) if ast::stmt_span(statement) == item.span => {
-                    Some(vec![statement.clone()])
-                }
-                // A statement a generate built, its loop values written in.
-                // A concurrent one reads the generate's block locals it names
-                // (`let s: T = a[k] + 1; y[k] = s;`): they open the item.
-                ImplItem::Stmt(statement) => {
-                    generate_leaf(statement, item.span).map(|(leaf, lets)| {
-                        let written = |statement: &Stmt| {
-                            let mut statement = (item.bindings.iter()).fold(
-                                statement.clone(),
-                                |statement, (name, value)| {
-                                    crate::ir::subst_stmt(&statement, name, *value)
-                                },
-                            );
-                            name_built_instances(&mut statement, &item.instances);
-                            statement
-                        };
-                        match written(leaf) {
-                            Stmt::Process(process) => process.body.stmts,
-                            statement => {
-                                let mut read = crate::syntax::pretty::print_stmts(
-                                    std::slice::from_ref(&statement),
+            let connection = item.connection.clone().map(|statement| vec![statement]);
+            let statements = connection.or_else(|| {
+                items.iter().find_map(|candidate| match candidate {
+                    ImplItem::Process(process) if process.span == item.span => {
+                        Some(process.body.stmts.clone())
+                    }
+                    ImplItem::Stmt(statement) if ast::stmt_span(statement) == item.span => {
+                        Some(vec![statement.clone()])
+                    }
+                    // A statement a generate built, its loop values written in.
+                    // A concurrent one reads the generate's block locals it names
+                    // (`let s: T = a[k] + 1; y[k] = s;`): they open the item.
+                    ImplItem::Stmt(statement) => {
+                        generate_leaf(statement, item.span).map(|(leaf, lets)| {
+                            let written = |statement: &Stmt| {
+                                let mut statement = (item.bindings.iter()).fold(
+                                    statement.clone(),
+                                    |statement, (name, value)| {
+                                        crate::ir::subst_stmt(&statement, name, *value)
+                                    },
                                 );
-                                let mut opening = Vec::new();
-                                for local in lets.into_iter().rev() {
-                                    let Stmt::Let(declaration) = local else {
-                                        continue;
-                                    };
-                                    // An instance is structure, which the
-                                    // statement reads as the entity's own.
-                                    if declaration_is_entity(declaration, resolved) {
-                                        continue;
+                                name_built_instances(&mut statement, &item.instances);
+                                statement
+                            };
+                            match written(leaf) {
+                                Stmt::Process(process) => process.body.stmts,
+                                statement => {
+                                    let mut read = crate::syntax::pretty::print_stmts(
+                                        std::slice::from_ref(&statement),
+                                    );
+                                    let mut opening = Vec::new();
+                                    for local in lets.into_iter().rev() {
+                                        let Stmt::Let(declaration) = local else {
+                                            continue;
+                                        };
+                                        // An instance is structure, which the
+                                        // statement reads as the entity's own.
+                                        if declaration_is_entity(declaration, resolved) {
+                                            continue;
+                                        }
+                                        if super::block_locals::mentions_name(
+                                            &read,
+                                            &declaration.name.text,
+                                        ) {
+                                            read.push_str(&crate::syntax::pretty::print_stmts(
+                                                std::slice::from_ref(local),
+                                            ));
+                                            opening.push(written(local));
+                                        }
                                     }
-                                    if super::block_locals::mentions_name(
-                                        &read,
-                                        &declaration.name.text,
-                                    ) {
-                                        read.push_str(&crate::syntax::pretty::print_stmts(
-                                            std::slice::from_ref(local),
-                                        ));
-                                        opening.push(written(local));
-                                    }
+                                    opening.reverse();
+                                    opening.push(statement);
+                                    opening
                                 }
-                                opening.reverse();
-                                opening.push(statement);
-                                opening
                             }
-                        }
-                    })
-                }
-                _ => None,
+                        })
+                    }
+                    _ => None,
+                })
             });
             let Some(statements) = statements else {
                 continue;
@@ -3131,6 +3134,26 @@ fn signal_group_layout(
     })?;
     let layout = context.design.source_layouts.get(declared)?;
     (layout.packed_width() == Some(width)).then(|| layout.clone())
+}
+
+/// The type the signals `target` names were declared with, by the path
+/// `source` spells, noted on the value too.
+fn declared_signal_type(
+    source: &ast::Expr,
+    target: ProcessValueId,
+    context: &mut LoweringContext<'_>,
+) -> Option<crate::types::Ty> {
+    let value = &context.process_ir.values[target.0 as usize];
+    if value.ty.is_some() || !matches!(value.kind, ProcessValueKind::Signal { .. }) {
+        return None;
+    }
+    let path = crate::syntax::pretty::expr_string(source);
+    let path = format!("{}.{path}", context.root_path);
+    let layout = context.design.source_layouts.get(&path)?.clone();
+    let ty = process_type_from_layout(&layout, context.functions)?;
+    context.process_ir.values[target.0 as usize].ty = Some(ty.clone());
+    context.process_ir.value_layouts[target.0 as usize] = Some(layout);
+    Some(ty)
 }
 
 /// `value`, an element or field of a signal's current value, as it was in
@@ -8827,6 +8850,9 @@ fn assign_process_value(
     let target = value_ref(source_target, process, context);
     let target_type = target_type
         .filter(|ty| !matches!(ty, crate::types::Ty::Error))
+        // A connected port: no expression names it, so it has the type it was
+        // declared with.
+        .or_else(|| declared_signal_type(source_target, target, context))
         .or_else(|| process_value_type(target, context));
     // A `string` parameter bound to a fixed `Char[N]` argument writes that
     // argument's storage: `s = "world"` is a `Char[5]`, not a runtime handle

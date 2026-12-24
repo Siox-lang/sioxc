@@ -397,29 +397,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    pub(super) fn coerce_to_target(&self, target: SignalId, expr: Expr) -> Expr {
-        let sig = &self.out.signals[target.0 as usize];
-        // A char literal assigned to an enum-typed signal takes that variant's
-        // position in the enum's *own* declaration (VHDL `T'pos`) — data-driven
-        // from shared enum facts, not a hardcoded Logic map, so a user char enum
-        // (`enum Color { 'r','g','b' }`) resolves correctly.
-        if let (Some(_), Expr::Logic(c)) = (&sig.enum_type, &expr) {
-            if let Some(d) = self.signal_char_disc(target, *c) {
-                return Expr::Const(d);
-            }
-        }
-        if sig.char {
-            if let Expr::Logic(c) = expr {
-                return Expr::Const(c as u32 as u64);
-            }
-        }
-        if sig.real {
-            self.coerce_real(expr, self.cur_span.unwrap_or(sig.declaration_span))
-        } else {
-            expr
-        }
-    }
-
     /// Whether a lowered expression produces f64-bit (`real`) values.
     /// The type `e` widens to as an operand of a mixed numeric operation
     /// (spec 3.17), unless it is being widened right now.

@@ -1,0 +1,235 @@
+//! A port connection that is not a whole signal is an assignment, simulated
+//! as a process like every other.
+
+use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+use std::process::Command;
+
+/// Build `source` as a test executable: its diagnostics when it fails, else
+/// what the run printed.
+fn run(name: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("siox_connections_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let binary = dir.join(name);
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join(format!("{name}.siox")), source.to_string()),
+            Emit::TestExecutable,
+        )
+        .with_output(&binary),
+    );
+    if !compilation.succeeded() {
+        return compilation.render_diagnostics();
+    }
+    let output = Command::new(&binary).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+}
+
+/// Calls with loops, literals of structs and arrays, a slice an output
+/// drives, in an entity and in a test.
+#[test]
+fn connections_compute_and_select() {
+    let out = run(
+        "wire",
+        r#"module wire;
+use std::logic::Logic;
+use std::logic::Bit;
+use std::bits::unsigned;
+struct P { pub a: unsigned<8>, pub b: Bit }
+fn twist(x: unsigned<8>) -> unsigned<8> { let r: unsigned<8> = x; for i in 0..6 { r = (r + x) xor 3; } return r; }
+entity Sub { a: unsigned<8> in, p: P in, v: [unsigned<4>; 2] in, y: unsigned<8> out, z: unsigned<4> out }
+impl Sub { y = a + p.a; z = v[0] + v[1]; }
+entity Top { x: unsigned<8> in, k: unsigned<2> in, o: unsigned<8> out, w: unsigned<8> out }
+impl Top {
+    let s: Sub = { .a = twist(x) + 1, .p = { .a = x, .b = '1' }, .v = [x[3..0], 3], .y = o, .z = w[7..4] };
+    w[3..0] = x[7..4];
+}
+#[test] entity T {}
+impl T {
+    let x: unsigned<8> = 5; let k: unsigned<2>; let o: unsigned<8>; let w: unsigned<8>;
+    let t: Top = { .x = x, .k = k, .o = o, .w = w };
+    let c: Sub = { .a = 9, .p = { .a = 1, .b = '0' }, .v = [2, 3] };
+    process { await 1ns; print!("{} {}", o, w); x = 77; await 1ns; print!("{} {}", o, w); }
+}
+"#,
+    );
+    assert!(out.contains("39 128\n175 4"), "{out}");
+}
+
+/// An array of arrays has its type from the port, which no expression names.
+#[test]
+fn nested_array_literals_connect() {
+    let out = run(
+        "nested",
+        r#"module v;
+use std::bits::unsigned;
+entity Grid { m: [[unsigned<8>; 2]; 3] in, c: unsigned<8> out }
+impl Grid { c = m[2][1]; }
+entity Top { c: unsigned<8> out, d: unsigned<8> out }
+impl Top {
+    let g: Grid = { .m = [[1, 2], [3, 4], [5, 6]], .c = c };
+    let k: [[unsigned<8>; 2]; 3];
+    k = [[1, 2], [3, 4], [5, 6]];
+    d = k[2][1];
+}
+#[test] entity T {}
+impl T { let c: unsigned<8>; let d: unsigned<8>; let t: Top = { .c = c, .d = d }; process { await 1ns; print!("{} {}", c, d); } }
+"#,
+    );
+    assert!(out.contains("6 6"), "{out}");
+}
+
+/// A struct of one array shares its signal with that field.
+#[test]
+fn a_struct_of_one_array_connects() {
+    let out = run(
+        "single",
+        r#"module t;
+use std::bits::unsigned;
+struct Bundle { pub arr: [unsigned<8>; 2] }
+entity TopBundle { b_in: Bundle in, out_val: unsigned<8> out }
+impl TopBundle { out_val = b_in.arr[1]; }
+entity Up { o: unsigned<8> out }
+impl Up { let b: Bundle; b = Bundle { .arr = [1, 2] }; o = b.arr[1]; }
+#[test] entity TestTop {}
+impl TestTop {
+    let u: Up = {};
+    let d: TopBundle = { .b_in = Bundle { .arr = [11, 22] } };
+    process { await 1ns; print!("{} {}\n", u.o, d.out_val); }
+}
+"#,
+    );
+    assert!(out.contains("2 22"), "{out}");
+}
+
+/// The fields of a view go both ways, to an element of an array of structs,
+/// a struct, or a literal.
+#[test]
+fn views_connect_field_by_field() {
+    let out = run(
+        "view",
+        r#"module vw;
+use std::bits::unsigned;
+struct Link { pub req: unsigned<8>, pub ack: unsigned<8> }
+view Up for Link { req out, ack in }
+view Down for Link { req in, ack out }
+entity Src { bus: Link Up, got: unsigned<8> out }
+impl Src { bus.req = 5; got = bus.ack; }
+entity Dst { bus: Link Down, seen: unsigned<8> out }
+impl Dst { bus.ack = bus.req + 1; seen = bus.req; }
+entity Top { a: unsigned<8> out, b: unsigned<8> out, c: unsigned<8> out, d: unsigned<8> out }
+impl Top {
+    let l: [Link; 2];
+    let one: Link;
+    let s: Src = { .bus = l[1], .got = a };
+    let t: Dst = { .bus = l[1], .seen = b };
+    let u: Src = { .bus = one, .got = c };
+    let v: Dst = { .bus = one, .seen = d };
+}
+entity In { f: unsigned<8> out }
+impl In { let w: Src = { .bus = Link { .req = 1, .ack = 8 }, .got = f }; }
+#[test] entity T {}
+impl T { let a: unsigned<8>; let b: unsigned<8>; let c: unsigned<8>; let d: unsigned<8>;
+    let e: unsigned<8>; let f: unsigned<8>;
+    let w: Src = { .bus = Link { .req = 1, .ack = 9 }, .got = e };
+    let x: In = { .f = f };
+    let t: Top = { .a = a, .b = b, .c = c, .d = d };
+    process { await 1ns; print!("{} {} {} {} {} {}", a, b, c, d, e, f); } }
+"#,
+    );
+    assert!(out.contains("6 5 6 5 9 8"), "{out}");
+}
+
+/// An output drives a field of one element of an array while statements write
+/// the others: it was lost, and the field read as zero.
+#[test]
+fn an_output_drives_part_of_an_element_beside_other_writers() {
+    let out = run(
+        "part",
+        r#"module part;
+use std::logic::{Bit, Logic};
+use std::bits::unsigned;
+struct R { pub v: unsigned<4>, pub e: Logic }
+entity Leaf { a: unsigned<4> in, y: unsigned<4> out }
+impl Leaf { y = a + 1; }
+entity Top { x: unsigned<4> in, f: unsigned<4> out, g: unsigned<4> out, h: unsigned<8> out }
+impl Top {
+    let r: [R; 3];
+    r[0].v = x;
+    r[1].e = '1';
+    let leaf: Leaf = { .a = x, .y = r[1].v };
+    f = r[1].v;
+    g = r[0].v;
+    h[3..0] = x;
+    h[7..4] = x + 1;
+}
+#[test]
+entity T {}
+impl T {
+    let x: unsigned<4> = 3;
+    let f: unsigned<4>;
+    let g: unsigned<4>;
+    let h: unsigned<8>;
+    let top: Top = { .x = x, .f = f, .g = g, .h = h };
+    process {
+        await 1ns;
+        print!("{} {} {}\n", f, g, h);
+        x = 5;
+        await 1ns;
+        print!("{} {} {}\n", f, g, h);
+    }
+}
+"#,
+    );
+    assert!(out.contains("4 3 67") && out.contains("6 5 101"), "{out}");
+}
+
+/// A literal of another length than the port's is reported, in an entity and
+/// in a test.
+#[test]
+fn literals_of_another_length_are_reported() {
+    let source = |entity: &str, test: &str| {
+        format!(
+            "module m;
+use std::bits::unsigned;
+entity Arr {{ v: [unsigned<8>; 3] in, b: unsigned<4> in }}
+impl Arr {{ }}
+entity Nest {{ m: [[unsigned<8>; 2]; 2] in }}
+impl Nest {{ }}
+entity Top {{ }}
+impl Top {{ {entity} }}
+#[test] entity T {{ }}
+impl T {{ let t: Top = {{}}; {test} process {{ await 1ns; }} }}"
+        )
+    };
+    for (at, connection, message) in [
+        (
+            "short",
+            "Arr = { .v = [1, 2], .b = 0 }",
+            "`[1, 2]` has 2 element(s)",
+        ),
+        (
+            "long",
+            "Arr = { .v = [1, 2, 3, 4], .b = 0 }",
+            "`[1, 2, 3, 4]` has 4 element(s)",
+        ),
+        (
+            "text",
+            "Arr = { .v = [1, 2, 3], .b = \"101\" }",
+            "`\"101\"` has 3 element(s)",
+        ),
+        (
+            "inner",
+            "Nest = { .m = [[1, 2], [3]] }",
+            "`[3]` has 1 element(s)",
+        ),
+    ] {
+        let instance = format!("let s: {connection};");
+        for (place, source) in [
+            ("entity", source(&instance, "")),
+            ("test", source("", &instance)),
+        ] {
+            let out = run(&format!("{at}_{place}"), &source);
+            assert!(out.contains("E-P003") && out.contains(message), "{out}");
+        }
+    }
+}

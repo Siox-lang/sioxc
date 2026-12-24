@@ -593,6 +593,7 @@ impl<'a> Lowering<'a> {
                         && children.all(|rest| rest.starts_with(".0.") || rest.starts_with(".0["));
                     let inner = wrapped.then(|| self.newtype_connection(&value)).flatten();
                     let unwrap = inner.is_some();
+                    let written = &value;
                     let value = inner.unwrap_or(&value);
                     // A testbench place binds persistent storage
                     // to the port. A value that depends only on
@@ -605,136 +606,27 @@ impl<'a> Lowering<'a> {
                     // `a` as an unknown hardware signal.
                     let tbname = expr_path(value);
                     if connection_value_is_static(value, self.resolved) {
-                        // A scalar input connected directly to a
-                        // value is a constant combinational driver,
-                        // not testbench setup. Keeping it in the
-                        // canonical driver graph gives Process IR
-                        // the same normalized semantics as hardware
-                        // lowering. Expressions that still depend
-                        // on testbench-only state lower to Unknown
-                        // here and remain with the stimulus adapter
-                        // until that state is canonical Process IR.
-                        if let Some(&(signal, direction)) = sub_ports.get(&port) {
-                            if direction != Some(ast::Direction::Out) {
-                                let expression = self.lower_for_signal(value, signal);
-                                if !matches!(expression, Expr::Unknown) {
-                                    let ctx = self.next_ctx_at(ast::expr_span(value));
-                                    self.hardware.drivers.push(Driver {
-                                        span: Some(ast::expr_span(value)),
-                                        target: signal,
-                                        cond: None,
-                                        expr: expression,
-                                        ctx,
-                                        part: Vec::new(),
-                                    });
-                                }
-                            }
-                            continue;
-                        }
-
-                        // Composite ports have no signal at the
-                        // port root. A constant aggregate still
-                        // belongs in the canonical hardware graph:
-                        // flatten it against the child's retained
-                        // leaves instead of silently dropping it.
-                        let mut leaves: Vec<_> = sub_ports
-                            .iter()
+                        let mut leaves: Vec<_> = (sub_ports.iter())
                             .filter(|(name, _)| {
-                                name.strip_prefix(&port).is_some_and(|rest| {
-                                    rest.starts_with('.') || rest.starts_with('[')
+                                (name.strip_prefix(&port)).is_some_and(|rest| {
+                                    rest.is_empty() || rest.starts_with(['.', '['])
                                 })
                             })
                             .map(|(name, &(signal, direction))| (name.clone(), signal, direction))
                             .collect();
                         leaves.sort_by(|a, b| a.0.cmp(&b.0));
-                        if let Some(values) = self.port_literal_leaves(value, &leaves, &port) {
-                            for (name, signal, direction) in &leaves {
-                                if *direction == Some(ast::Direction::Out) {
-                                    continue;
-                                }
-                                let Some(expression) = values.get(&name[port.len()..]) else {
-                                    continue;
-                                };
-                                let ctx = self.next_ctx_at(ast::expr_span(value));
-                                self.hardware.drivers.push(Driver {
-                                    span: Some(ast::expr_span(value)),
-                                    target: *signal,
-                                    cond: None,
-                                    expr: expression.clone(),
-                                    ctx,
-                                    part: Vec::new(),
-                                });
-                            }
-                            continue;
+                        // The connection is an assignment of the test's.
+                        let path = std::mem::replace(&mut self.cur_instance_path, name.into());
+                        let outer = std::mem::replace(&mut self.cur_env, env.clone());
+                        let output = |leaf: &(_, _, _)| leaf.2 == Some(ast::Direction::Out);
+                        if leaves.iter().any(output) {
+                            self.connect_view(&instance_name, &port, &leaves, value);
+                        } else if !leaves.is_empty() {
+                            let span = ast::expr_span(written);
+                            let place = body::port_place(&instance_name, &port, span);
+                            self.connect(place, written.clone(), span);
                         }
-                        if let ast::Expr::Construct {
-                            args, spread: None, ..
-                        } = &value
-                        {
-                            let mut fields = HashMap::new();
-                            literal_leaves(args, "", &mut fields);
-                            // `sub_ports` is a `HashMap`: drive the
-                            // leaves in name order, as the entity
-                            // path does, so builds are identical.
-                            let mut ports: Vec<_> = sub_ports.iter().collect();
-                            ports.sort_by(|a, b| a.0.cmp(b.0));
-                            for (name, &(signal, direction)) in ports {
-                                let Some(suffix) = name.strip_prefix(&port) else {
-                                    continue;
-                                };
-                                if direction == Some(ast::Direction::Out) {
-                                    continue;
-                                }
-                                let Some(field) = fields.get(suffix) else {
-                                    continue;
-                                };
-                                let expression = self.lower_expr(field);
-                                if matches!(expression, Expr::Unknown) {
-                                    continue;
-                                }
-                                let ctx = self.next_ctx_at(ast::expr_span(field));
-                                self.hardware.drivers.push(Driver {
-                                    span: Some(ast::expr_span(field)),
-                                    target: signal,
-                                    cond: None,
-                                    expr: expression,
-                                    ctx,
-                                    part: Vec::new(),
-                                });
-                            }
-                        } else if let ast::Expr::Array { elems, .. } = &value {
-                            let prefix = format!("{port}[");
-                            let mut leaves = sub_ports
-                                .iter()
-                                .filter_map(|(name, &(signal, direction))| {
-                                    let label = name
-                                        .strip_prefix(&prefix)?
-                                        .strip_suffix(']')?
-                                        .parse::<i64>()
-                                        .ok()?;
-                                    Some((label, signal, direction))
-                                })
-                                .collect::<Vec<_>>();
-                            leaves.sort_by_key(|(label, _, _)| *label);
-                            for ((_, signal, direction), element) in leaves.into_iter().zip(elems) {
-                                if direction == Some(ast::Direction::Out) {
-                                    continue;
-                                }
-                                let expression = self.lower_expr(element);
-                                if matches!(expression, Expr::Unknown) {
-                                    continue;
-                                }
-                                let ctx = self.next_ctx_at(ast::expr_span(element));
-                                self.hardware.drivers.push(Driver {
-                                    span: Some(ast::expr_span(element)),
-                                    target: signal,
-                                    cond: None,
-                                    expr: expression,
-                                    ctx,
-                                    part: Vec::new(),
-                                });
-                            }
-                        }
+                        (self.cur_instance_path, self.cur_env) = (path, outer);
                         continue;
                     }
                     // A testbench output into a slice has no storage

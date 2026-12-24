@@ -505,44 +505,6 @@ impl<'a> Lowering<'a> {
                 .is_some_and(|facts| facts.iter().any(|fact| fact.name == root))
     }
 
-    /// An assignment whose left side lowering cannot place. Two different
-    /// mistakes arrive here and used to share one message that carried no
-    /// span, no code and no help: an index form with no lowering contract, and
-    /// an expression that is not a place at all.
-    pub(super) fn report_bad_assign_target(&mut self, target: &ast::Expr) {
-        // An array sized by an unbound parameter has no elements to place.
-        if self.has_unbound_parameters() {
-            self.parametric_unknown.set(true);
-            return;
-        }
-        let text = crate::syntax::pretty::expr_string(target);
-        let span = ast::expr_span(target);
-        let diag = if matches!(target, ast::Expr::Index { .. }) {
-            crate::diag::Diagnostic::error(format!("cannot assign to `{text}`"))
-                .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
-                .help(
-                    "runtime indices may traverse declared arrays and packed vectors; \
-                     packed-vector slice bounds must be constant, and a custom container needs \
-                     an `IndexAssign` implementation",
-                )
-        } else if matches!(target, ast::Expr::Tuple { .. }) {
-            crate::diag::Diagnostic::error(format!("`{text}` cannot be assigned to"))
-                .with_code(crate::diag::codes::INVALID_ASSIGN_TARGET)
-                .help(
-                    "each position of a tuple target is a signal or a field of one, or `_`; \
-                     a local declared inside a block is not yet supported here",
-                )
-        } else {
-            crate::diag::Diagnostic::error(format!("`{text}` cannot be assigned to"))
-                .with_code(crate::diag::codes::INVALID_ASSIGN_TARGET)
-                .help(
-                    "an assignment target is a signal, a field, an index, a slice, \
-                     or a concatenation of those",
-                )
-        };
-        self.sink.emit(diag.at(span));
-    }
-
     /// Report field/index expressions that reached no hardware form. From the
     /// IR these are anonymous `Unknown`s, and validation could only say which
     /// signal's driver held one; here the source spelling is still available.
@@ -999,10 +961,42 @@ impl<'a> Lowering<'a> {
         {
             return;
         }
+        self.push_item(span, None, label, bindings, instances);
+    }
+
+    /// Hand the assignment of `value` to `target` that a port connection is
+    /// to Process lowering, in a driver context of its own.
+    pub(super) fn connect(&mut self, target: ast::Expr, value: ast::Expr, span: crate::diag::Span) {
+        if self.has_unbound_parameters() {
+            return;
+        }
+        let saved = self.cur_ctx;
+        self.next_ctx_at(span);
+        let assignment = ast::Stmt::Assign {
+            label: None,
+            target,
+            value,
+            after: None,
+            span,
+        };
+        self.push_item(span, Some(assignment), None, Vec::new(), Vec::new());
+        self.cur_ctx = saved;
+    }
+
+    fn push_item(
+        &mut self,
+        span: crate::diag::Span,
+        connection: Option<ast::Stmt>,
+        label: Option<String>,
+        bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
+    ) {
+        let path = self.cur_instance_path.clone();
         let aliases = self.port_aliases.get(&path).cloned().unwrap_or_default();
         self.out.procedural_items.push(crate::ir::ProceduralItem {
             path,
             span,
+            connection,
             label,
             bindings,
             instances,

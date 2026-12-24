@@ -698,29 +698,3 @@ pub(super) enum AccessStep<'e> {
     /// runtime index can still be lowered to a mux.
     Index(&'e ast::Expr),
 }
-
-/// One candidate leaf of a runtime-indexed write. A dynamic write
-/// lowers to a gated update per candidate, each guarded by the `hit`
-/// condition that selects it.
-enum DynamicWriteTarget {
-    /// The whole signal is the leaf.
-    Whole {
-        /// Signal written when `hit` holds.
-        signal: SignalId,
-        /// Condition selecting this leaf.
-        hit: Expr,
-    },
-    /// One checked element of a packed storage leaf.
-    PackedElement {
-        /// Packed signal the element lives in.
-        signal: SignalId,
-        /// Constant or runtime position of the element within that signal.
-        position: Expr,
-        /// Condition selecting this packed leaf through enclosing arrays.
-        hit: Expr,
-        /// The part of an element of an array of structs that a field names
-        /// (`ps[i].x`): its layout and its lowest bit in the element's field.
-        /// `None` for the whole element.
-        within: Option<Box<(SourceLayout, u32)>>,
-    },
-}

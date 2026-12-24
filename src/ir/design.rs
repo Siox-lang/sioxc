@@ -12,6 +12,10 @@ pub struct ProceduralItem {
     pub path: String,
     /// The item's span: the process block or the statement.
     pub span: crate::diag::Span,
+    /// The assignment a port connection is (`.a = x + 1`), which no
+    /// statement at `span` writes: from what the port is connected to to the
+    /// port, or from an output to its place.
+    pub connection: Option<crate::syntax::ast::Stmt>,
     /// Its qualified label, if it has one.
     pub label: Option<String>,
     /// The loop values of the generates that built it, outermost first:

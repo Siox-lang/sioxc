@@ -549,32 +549,6 @@ impl SourceValues {
         self.links.clear();
     }
 
-    /// A node of the chain of writes a partial write builds on. The chain of
-    /// each write is that of the write before it and one node more: built
-    /// again, `n` writes took `n * n` nodes.
-    pub(super) fn link(&mut self, kind: ProcessValueKind, span: crate::diag::Span) -> Expr {
-        let key = (
-            super::super::process::process_value_dependencies(&kind),
-            span,
-        );
-        let known =
-            (self.links.get(&key).copied()).filter(|id| self.ir.values[id.0 as usize].kind == kind);
-        let id = known.unwrap_or_else(|| {
-            let id = self.push_node(
-                ProcessValue {
-                    span,
-                    ty: None,
-                    bit_width: None,
-                    kind,
-                },
-                None,
-            );
-            self.links.insert(key, id);
-            id
-        });
-        self.reference(id)
-    }
-
     /// Inspect only the fixed lookup shape, never project or expand its index.
     fn packed_lookup(
         &self,

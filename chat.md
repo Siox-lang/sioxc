@@ -1377,3 +1377,18 @@ the processes themselves. It now runs the processes that wait for a change
 until nothing changes, by the same tables as the runtime. The emitter's paths
 for driver expressions, their value caches and the capture of foreign calls
 across helpers are gone. `Design::drivers` stays for the checks that read it.
+
+### 2026-12-24 — Claude — port connections are assignments, run as processes
+
+`feat/wiring-as-processes`, on top of `feat/settle-with-processes`. A
+connection that is not a whole signal (`.a = f(x) + 1`, a literal, a slice, a
+field of an array element) was lowered by the evaluator, the last hardware
+that was. It is an item of the process lowering now (`Lowering::connect`,
+`ProceduralItem::connection`), so it means what the assignment means; the
+evaluator's statement and write lowering are gone. A whole signal stays a copy
+that port sharing removes. A literal of another length than its port is an
+E-P003 at elaboration.
+
+`split_procedural_contributions`: processes that write separate elements of a
+resolved signal write the signal itself, each element having one driver, as in
+VHDL. Only elements that several write get contributions to resolve.
