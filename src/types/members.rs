@@ -249,6 +249,26 @@ impl<'a> Checker<'a> {
         receiver: &Ty,
         name: &str,
     ) -> Option<MethodContract<'a>> {
+        self.specialized_member(receiver, name, true)
+    }
+
+    /// A specialized impl's static member (`Tag<integer, 3>::id`), selected
+    /// by the application as a method is by its receiver: all of them share
+    /// one name of one owner, where the last declared answered every call.
+    pub(super) fn specialized_static(
+        &self,
+        applied: &Ty,
+        name: &str,
+    ) -> Option<MethodContract<'a>> {
+        self.specialized_member(applied, name, false)
+    }
+
+    fn specialized_member(
+        &self,
+        receiver: &Ty,
+        name: &str,
+        has_receiver: bool,
+    ) -> Option<MethodContract<'a>> {
         let Ty::Named(owner, Some(_)) = receiver else {
             return None;
         };
@@ -259,7 +279,7 @@ impl<'a> Checker<'a> {
             .iter()
             .copied()
             .filter(|method| {
-                method.has_receiver()
+                method.has_receiver() == has_receiver
                     && method.implementation.has_specialized_receiver()
                     && self
                         .with_impl_scope(receiver, method.implementation, || ())
@@ -651,15 +671,45 @@ impl<'a> Checker<'a> {
             self.specialized_receiver_method(&self.ast_ty(qualifier), name)
                 .is_some()
         });
+        let applied = qualifier
+            .map(|qualifier| self.ast_ty(qualifier))
+            .or_else(|| self.associated_owner_ty(path))
+            .unwrap_or(Ty::Error);
         let key = owner_id.map(|owner| (Some(owner), name.clone()));
-        let method = key.as_ref().and_then(|key| self.methods.get(key).copied());
+        let selected = self.specialized_static(&applied, name);
+        let method =
+            selected.or_else(|| key.as_ref().and_then(|key| self.methods.get(key).copied()));
         if !specialized {
-            let (Some(key), Some(_)) = (&key, method) else {
+            let (Some(key), Some(method)) = (&key, method) else {
                 return;
             };
-            if !self.check_method_visibility(key, expr_span(callee)) {
+            let visibility = self.method_visibility(key.0, method);
+            if !self.enforce_method_visibility(key, visibility, expr_span(callee)) {
                 return;
             }
+        }
+        // Only other applications have it: `Tag<integer, 5>::id` beside impls
+        // for 3 and 7 answered as the last of them.
+        let known = matches!(&applied, Ty::Named(_, Some(arguments))
+            if arguments.iter().all(|(_, argument)| !matches!(argument, TypeArgument::Value(None))));
+        if known
+            && selected.is_none()
+            && method.is_some_and(|method| {
+                !method.has_receiver() && method.implementation.has_specialized_receiver()
+            })
+        {
+            self.error_with_help(
+                codes::UNKNOWN_NAME,
+                expr_span(callee),
+                format!("`{}` has no function `{name}`", self.ty_display(&applied)),
+                format!("`{owner}` declares `{name}` only for other arguments"),
+            );
+            return;
+        }
+        if let Some(id) =
+            selected.and_then(|method| self.resolved.declared(method.function.name.span))
+        {
+            self.specialized_calls.insert(expr_span(callee), id);
         }
         if specialized || method.is_some_and(|method| method.has_receiver()) {
             self.error_with_help(
@@ -676,11 +726,15 @@ impl<'a> Checker<'a> {
         let Some(owner_id) = owner_id else {
             return;
         };
-        let applied = qualifier
-            .map(|qualifier| self.ast_ty(qualifier))
-            .or_else(|| self.associated_owner_ty(path))
-            .unwrap_or(Ty::Error);
-        self.check_collected_method_args(owner_id, &applied, name, expr_span(callee), args, sym);
+        self.check_member_args(
+            owner_id,
+            &applied,
+            name,
+            method,
+            expr_span(callee),
+            args,
+            sym,
+        );
     }
 
     fn collected_method_visibility(&self, key: &MethodKey) -> Option<MemberVisibility> {
@@ -808,8 +862,24 @@ impl<'a> Checker<'a> {
         args: &[Expr],
         sym: &HashMap<String, Ty>,
     ) {
+        let method = self.method(owner_id, name);
+        self.check_member_args(owner_id, owner_ty, name, method, span, args, sym);
+    }
+
+    /// `check_collected_method_args` of the member already selected.
+    #[allow(clippy::too_many_arguments)]
+    fn check_member_args(
+        &mut self,
+        owner_id: MethodOwner,
+        owner_ty: &Ty,
+        name: &str,
+        method: Option<MethodContract<'a>>,
+        span: Span,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) {
         let key = (Some(owner_id), name.to_string());
-        let Some(method) = self.methods.get(&key).copied() else {
+        let Some(method) = method else {
             return;
         };
         let owner = self.method_owner_name(Some(owner_id));

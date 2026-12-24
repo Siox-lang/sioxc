@@ -152,8 +152,11 @@ fn parse(fmt: &str) -> (Vec<FormatPart>, Vec<String>) {
             '{' => {
                 let mut inside = String::new();
                 let mut closed = false;
-                for c in chars.by_ref() {
-                    if c == '}' {
+                while let Some(c) = chars.next() {
+                    // `{:}<5}` fills with `}`, as Rust reads it: a fill is
+                    // whatever stands before the alignment (#955).
+                    let fill = inside == ":" && matches!(chars.peek(), Some('<' | '^' | '>'));
+                    if c == '}' && !fill {
                         closed = true;
                         break;
                     }
@@ -179,6 +182,10 @@ fn parse(fmt: &str) -> (Vec<FormatPart>, Vec<String>) {
                     FormatSpec::default()
                 };
                 parts.push(FormatPart::Placeholder(spec));
+            }
+            '}' => {
+                errors.push("unmatched `}` in a format string; write `}}` for a brace".into());
+                text.push('}');
             }
             _ => text.push(c),
         }

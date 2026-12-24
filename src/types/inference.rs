@@ -543,7 +543,14 @@ impl<'a> Checker<'a> {
                     Expr::Path(path) if path.segments.len() >= 2 => {
                         let name = &path.segments[path.segments.len() - 1].text;
                         let owner = self.associated_owner_key(path);
-                        match owner.and_then(|owner| self.method(owner, name)) {
+                        let specialized = qualifier
+                            .as_deref()
+                            .map(|qualifier| self.ast_ty(qualifier))
+                            .or_else(|| self.associated_owner_ty(path))
+                            .and_then(|applied| self.specialized_static(&applied, name));
+                        match specialized
+                            .or_else(|| owner.and_then(|owner| self.method(owner, name)))
+                        {
                             // `ufixed<6, 2>::resize(x)`: the applied type is
                             // `Self`, and so is a result of the bare family.
                             Some(method) => match method.function.ret.as_ref() {
