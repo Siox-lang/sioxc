@@ -339,10 +339,9 @@ pub struct Parser<'a> {
     /// tuple `let (q: A, r: B) = e;`, waiting for the loop collecting items
     /// or statements to take them.
     grouped_lets: Vec<Stmt>,
-    /// This file's vector families, `#[vector] struct Word([Logic]);`: their width goes
-    /// in angle brackets (`Word<8>`) as `unsigned`'s does.
-    /// ponytail: by name and per file; a family declared in another file (or
-    /// used in a macro body) needs this after name resolution instead.
+    /// This file's vector families, `#[vector] struct Word([Logic]);`: their
+    /// width goes in angle brackets (`Word<8>`). A family of another file is
+    /// an ordinary applied type here, which `resolve::families` sizes.
     families: std::collections::HashSet<String>,
     /// The set conditional-compilation options (`--cfg`, host facts).
     /// Shared, and kept small: nested macro expansions each hold a parser
@@ -433,8 +432,7 @@ impl<'a> Parser<'a> {
     }
 
     fn is_family(&self, path: &Path) -> bool {
-        is_vector_family(path)
-            || path.segments.len() == 1 && self.families.contains(&path.segments[0].text)
+        path.segments.len() == 1 && self.families.contains(&path.segments[0].text)
     }
 
     /// A parser over a macro expansion's tokens. `sequential` says whether
@@ -2909,16 +2907,9 @@ impl<'a> Parser<'a> {
         let start = label.as_ref().map_or(self.span(), |label| label.span);
         let brace = self.span();
         let then = self.parse_block();
-        let segment = |text: &str| Ident {
-            text: text.to_string(),
-            span: brace,
-        };
         Stmt::If(IfStmt {
             label,
-            cond: Expr::Path(Path {
-                segments: vec![segment("Bool"), segment("true")],
-                span: brace,
-            }),
+            cond: Expr::Path(Path::boolean_literal("true".to_string(), brace)),
             then,
             else_: None,
             span: self.cover_span(start, self.prev_span()),
@@ -4003,15 +3994,25 @@ impl<'a> Parser<'a> {
                 {
                     e = self.applied_type_call(e, start);
                 }
-                // `unsigned<8>(x)`, `unsigned<7..0>::left`, `([unsigned<8>; 2])(..)`:
-                // after a vector family `<` opens its bounds, never a
-                // comparison. It reads as the indexed form later stages know.
+                // `Word<8>(x)`, `Word<7..0>::left` of a family this file
+                // declares: `<` opens its bounds, never a comparison. It
+                // reads as the indexed form later stages know. So does
+                // `[Word<8>; 2](..)` of any, where `;` follows.
                 TokenKind::Lt
                     if matches!(&e, Expr::Path(path) if self.is_family(path))
                         && !self.matched_angle_end(self.pos).is_some_and(|end| {
                             self.kind_at(end) == &TokenKind::ColonColon
                                 && self.kind_at(end + 2) == &TokenKind::LParen
-                        }) =>
+                        })
+                        || matches!(&e, Expr::Path(path)
+                        if self.matched_angle_end(self.pos).is_some_and(|end| {
+                            match self.kind_at(end) {
+                                TokenKind::Semi => true,
+                                // The retired `unsigned<8>[2]`.
+                                TokenKind::LBracket => spelled_vector(path),
+                                _ => false,
+                            }
+                        })) =>
                 {
                     e = self.vector_bound_expr(e, start);
                 }
@@ -4103,18 +4104,18 @@ impl<'a> Parser<'a> {
         let Expr::Path(mut path) = e else {
             unreachable!()
         };
-        let args = self.parse_generic_args();
-        let qualifier = vector_bounds(Type::Generic {
+        let args = self.parse_applied_args(spelled_vector(&path));
+        let qualifier = Type::Generic {
             base: Box::new(Type::Path(path.clone())),
             args,
             span: self.cover_span(start, self.prev_span()),
-        });
+        };
         while self.eat(TokenKind::ColonColon) {
             path.segments.push(self.parse_ident());
         }
         path.span = self.cover_span(start, self.prev_span());
         let type_args = if self.at(TokenKind::Lt) {
-            self.parse_call_generic_args()
+            self.parse_call_generic_args(false)
         } else {
             Vec::new()
         };
@@ -4134,7 +4135,8 @@ impl<'a> Parser<'a> {
 
     /// `e<..>(..)`, after `e`.
     fn generic_call(&mut self, e: Expr, start: Span) -> Expr {
-        let type_args = self.parse_call_generic_args();
+        let bounds = matches!(&e, Expr::Path(path) if spelled_vector(path));
+        let type_args = self.parse_call_generic_args(bounds);
         let args = self.parse_call_args();
         Expr::Call {
             callee: Box::new(e),
@@ -4148,8 +4150,8 @@ impl<'a> Parser<'a> {
 
     /// The `<..>` of a call. A name-shaped argument (`string`, `unsigned<8>`)
     /// is a type here; a value (`32`) stays an expression.
-    fn parse_call_generic_args(&mut self) -> Vec<GenericArg> {
-        self.parse_generic_args()
+    fn parse_call_generic_args(&mut self, bounds: bool) -> Vec<GenericArg> {
+        self.parse_applied_args(bounds)
             .into_iter()
             .map(|arg| match arg {
                 GenericArg::Positional(_) => match arg.as_type() {
@@ -4706,7 +4708,9 @@ impl<'a> Parser<'a> {
                 None
             };
             self.expect(TokenKind::RBracket, "to close an array type");
-            if index.is_some() && matches!(&element, Type::Path(path) if self.is_family(path)) {
+            if index.is_some()
+                && matches!(&element, Type::Path(path) if self.is_family(path) || spelled_vector(path))
+            {
                 self.error_here("an array of vectors needs their width: `[unsigned<8>; N]`");
             }
             return Type::Indexed {
@@ -4727,17 +4731,19 @@ impl<'a> Parser<'a> {
                 span: self.cover_span(start, self.prev_span()),
             };
         }
-        if matches!(ty, Type::Path(_)) && self.at(TokenKind::Lt) {
-            let args = self.parse_generic_args();
-            ty = vector_bounds(Type::Generic {
+        if let (Type::Path(path), TokenKind::Lt) = (&ty, self.kind()) {
+            let args = self.parse_applied_args(spelled_vector(path));
+            ty = Type::Generic {
                 base: Box::new(ty),
                 args,
                 span: self.cover_span(start, self.prev_span()),
-            });
+            };
         }
         let base_end = self.prev_span();
         let mut retired_vector = None;
-        if matches!(&ty, Type::Path(path) if self.is_family(path)) && self.at(TokenKind::LBracket) {
+        if matches!(&ty, Type::Path(path) if self.is_family(path) || spelled_vector(path))
+            && self.at(TokenKind::LBracket)
+        {
             let (vector, fixed) = self.retired_vector_brackets(ty, start);
             retired_vector = Some(fixed);
             ty = vector;
@@ -4790,6 +4796,12 @@ impl<'a> Parser<'a> {
     /// unambiguously type-shaped or must stay an expression until a later stage
     /// knows the parameter's kind.
     fn parse_generic_args(&mut self) -> Vec<GenericArg> {
+        self.parse_applied_args(false)
+    }
+
+    /// The arguments of an applied type. `bounds`: its name is one whose
+    /// width may be a bare sum (see [`spelled_vector`]).
+    fn parse_applied_args(&mut self, bounds: bool) -> Vec<GenericArg> {
         self.expect(TokenKind::Lt, "to open a generic argument list");
         let mut args = Vec::new();
         while !self.at_generic_end() && !self.at(TokenKind::Eof) {
@@ -4805,6 +4817,8 @@ impl<'a> Parser<'a> {
                 }
             } else if self.generic_arg_starts_nested_type() {
                 args.push(GenericArg::PositionalType(self.parse_type()));
+            } else if bounds {
+                args.push(GenericArg::Positional(self.parse_bound_value()));
             } else {
                 args.push(GenericArg::Positional(self.parse_generic_value()));
             }
@@ -5273,7 +5287,8 @@ impl<'a> Parser<'a> {
     /// Out of line, so the recursive postfix parser's frame stays small.
     #[inline(never)]
     fn applied_type_value(&mut self, callee: Expr, start: Span) -> Expr {
-        let type_args = self.parse_generic_args();
+        let bounds = matches!(&callee, Expr::Path(path) if spelled_vector(path));
+        let type_args = self.parse_applied_args(bounds);
         Expr::Call {
             callee: Box::new(callee),
             type_args,
@@ -5351,7 +5366,7 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn array_type_expr(&mut self, element: Expr, start: Span) -> Expr {
         self.bump(); // `;`
-        if matches!(&element, Expr::Path(path) if self.is_family(path)) {
+        if matches!(&element, Expr::Path(path) if self.is_family(path) || spelled_vector(path)) {
             self.error_here("an array of vectors needs their width: `[unsigned<8>; N]`");
         }
         let index = self.parse_expr(false);
@@ -5469,7 +5484,7 @@ impl<'a> Parser<'a> {
         let Expr::Path(path) = e else {
             return;
         };
-        if !is_vector_family(path) {
+        if !spelled_vector(path) {
             return;
         }
         let family = path
@@ -5504,23 +5519,26 @@ impl<'a> Parser<'a> {
     /// A vector family's bounds, `<8>` or `<7..0>`, as the index
     /// expression later stages read: arithmetic binds inside, `>` closes.
     fn parse_vector_bound(&mut self) -> Expr {
-        let start = self.span();
         self.bump(); // `<`
-                     // Above shifts: `unsigned<8>>` closes two lists, and a bound never
-                     // shifts (write `(W >> 1)` for one that does).
-        let lo = self.parse_bin(80, true);
-        let bound = if self.eat(TokenKind::DotDot) {
-            let hi = self.parse_bin(80, true);
-            Expr::Range {
-                lo: Box::new(lo),
-                hi: Box::new(hi),
-                span: self.cover_span(start, self.prev_span()),
-            }
-        } else {
-            lo
-        };
+        let bound = self.parse_bound_value();
         self.close_generic("to close a vector's bounds");
         bound
+    }
+
+    /// A width or range. Above shifts: `unsigned<8>>` closes two lists, and
+    /// a bound never shifts (write `(W >> 1)` for one that does).
+    fn parse_bound_value(&mut self) -> Expr {
+        let start = self.span();
+        let lo = self.parse_bin(80, true);
+        if !self.eat(TokenKind::DotDot) {
+            return lo;
+        }
+        let hi = self.parse_bin(80, true);
+        Expr::Range {
+            lo: Box::new(lo),
+            hi: Box::new(hi),
+            span: self.cover_span(start, self.prev_span()),
+        }
     }
 
     fn close_generic(&mut self, ctx: &str) -> bool {
@@ -5731,43 +5749,14 @@ fn apply_view(ty: Type, view: Path, span: Span) -> Type {
     }
 }
 
-/// `unsigned` or `signed`, std's vector families, whose bounds go in angle
-/// brackets: `unsigned<8>` (a width), `unsigned<7..0>` (a range).
-fn is_vector_family(path: &Path) -> bool {
+/// A path spelled `unsigned` or `signed`: grammar and wording only. Its width
+/// may be a bare sum (`unsigned<N + 6>`), and a retired `unsigned[8]` names
+/// the new form. What the name is, a vector family or a type of the program's
+/// own, the declaration it resolves to says.
+fn spelled_vector(path: &Path) -> bool {
     path.segments
         .last()
         .is_some_and(|last| last.text == "unsigned" || last.text == "signed")
-}
-
-/// The one bound of `unsigned<..>`, as the index expression `[..]` held.
-fn vector_bound(args: &[GenericArg]) -> Option<Expr> {
-    match args {
-        [GenericArg::Positional(value)] => Some(value.clone()),
-        [GenericArg::PositionalType(Type::Path(path))] => Some(Expr::Path(path.clone())),
-        _ => None,
-    }
-}
-
-/// `unsigned<8>` as the indexed type later stages read, `unsigned<8>`.
-fn vector_bounds(ty: Type) -> Type {
-    let Type::Generic { base, args, span } = &ty else {
-        return ty;
-    };
-    let Type::Path(path) = base.as_ref() else {
-        return ty;
-    };
-    if !is_vector_family(path) {
-        return ty;
-    }
-    match vector_bound(args) {
-        Some(index) => Type::Indexed {
-            base: base.clone(),
-            index: Some(Box::new(index)),
-            vector: true,
-            span: *span,
-        },
-        None => ty,
-    }
 }
 
 #[cfg(test)]

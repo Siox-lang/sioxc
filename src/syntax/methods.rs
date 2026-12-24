@@ -2476,15 +2476,12 @@ impl Callers<'_, '_> {
         // a shared one read the `await` callee as `Bool::true`.
         let span = self.spans.at("await true");
         let callee = self.spans.at("await");
-        let truth = self.spans.at("Bool::true");
+        let truth = self.spans.at("true");
         let segment = |text: &str, span: Span| Ident {
             text: text.to_string(),
             span,
         };
-        let truth = Expr::Path(Path {
-            segments: vec![segment("Bool", truth), segment("true", truth)],
-            span: truth,
-        });
+        let truth = Expr::Path(Path::boolean_literal("true".to_string(), truth));
         self.settles.insert(span);
         pre.push(Stmt::Expr(Expr::Call {
             callee: Box::new(Expr::Path(Path {

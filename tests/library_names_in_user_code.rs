@@ -543,3 +543,59 @@ impl T { let clk: Bit; let a: integer = 1; let o: integer; let p: integer; let q
         ["10 8 5", "10", "2 3 3", "2 4", "4",]
     );
 }
+
+/// Generic structs named `unsigned` and `signed` take the arguments they
+/// declare, not a vector's bounds.
+#[test]
+fn generics_named_after_the_vector_families() {
+    assert_eq!(
+        printed(
+            "generics_named_after_the_vector_families",
+            &[],
+            r##"module input;
+pub struct unsigned<K: integer> { pub n: integer }
+impl<K: integer> unsigned<K> { pub fn get() -> integer { return self.n * K; } pub static fn make(n: integer) -> unsigned<K> { return { .n = n }; } }
+pub struct signed<T, U> { pub a: T, pub b: U }
+fn wrap(x: unsigned<3>) -> integer { return x.get(); }
+#[test]
+entity T {}
+impl T { process { await 1ns;
+  let a: unsigned<3> = { .n = 5 }; let b: signed<integer, Bool> = { .a = 4, .b = true };
+  print!("{} {} {}", a.get(), wrap(a), b.a);
+  let d: unsigned<3> = unsigned<3> { .n = 2 }; print!("{}", d.get());
+} }
+"##,
+        ),
+        ["15 15 4", "6",]
+    );
+}
+
+/// `derive` writes core's traits and `Bool` beside the module's own.
+#[test]
+fn derive_beside_a_user_eq_and_bool() {
+    assert_eq!(
+        printed(
+            "derive_beside_a_user_eq_and_bool",
+            &[],
+            r##"module input;
+pub trait Eq { fn eq(n: integer) -> integer; }
+pub enum Bool { No, Yes }
+#[derive(Eq)]
+#[derive(Ord)]
+pub struct P { pub a: integer, pub b: integer }
+impl Eq for P { fn eq(n: integer) -> integer { return n + self.a; } }
+#[derive(Eq)]
+pub struct G<T> { pub t: T }
+#[test]
+entity T {}
+impl T { process { await 1ns;
+  let a: P = { .a = 1, .b = 2 }; let b: P = { .a = 1, .b = 3 };
+  if a == b { print!("same"); } else { print!("other"); }
+  if a < b { print!("less"); }
+  let g: G<integer> = { .t = 4 }; let h: G<integer> = { .t = 4 }; if g == h { print!("equal {}", Bool::Yes); }
+} }
+"##,
+        ),
+        ["other", "less", "equal Yes",]
+    );
+}

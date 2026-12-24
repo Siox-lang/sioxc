@@ -1523,11 +1523,13 @@ pub fn derive(
             _ => None,
         }),
         enums: HashSet::new(),
+        ordered: HashSet::new(),
         consts: HashMap::new(),
         aliases: HashMap::new(),
     };
     for module in modules.iter() {
-        let key = |name: &Ident| (path_text(&module.path), name.text.clone());
+        let at = path_text(&module.path);
+        let key = |name: &Ident| (at.clone(), name.text.clone());
         for item in &module.items {
             match item {
                 Item::Enum(declaration) => {
@@ -1543,6 +1545,15 @@ pub fn derive(
                     ..
                 }) => {
                     names.aliases.insert(key(name), ty.clone());
+                }
+                Item::Impl(implementation) => {
+                    let trait_ = implementation.trait_.as_ref();
+                    if let (true, Type::Path(target)) = (
+                        trait_.is_some_and(|path| names.types.is(&at, path, "ord")),
+                        &implementation.target,
+                    ) {
+                        names.ordered.extend(names.types.declaration(&at, target));
+                    }
                 }
                 _ => {}
             }
@@ -1587,6 +1598,8 @@ struct Names {
     values: crate::syntax::item_names::ItemNames,
     /// Each by its module and name.
     enums: HashSet<(String, String)>,
+    /// The types with an ordering of their own.
+    ordered: HashSet<(String, String)>,
     consts: HashMap<(String, String), crate::syntax::ast::Expr>,
     aliases: HashMap<(String, String), crate::syntax::ast::Type>,
 }
@@ -1663,7 +1676,16 @@ fn derive_text(
     sink: &mut DiagnosticSink,
 ) -> Option<String> {
     let name = &declaration.name.text;
-    if !matches!(derive.text.as_str(), "Eq" | "Ord") {
+    // `derive(Eq)` names core's trait, also beside a trait `Eq` of the
+    // module's own: a derive is not a name in scope, as in Rust.
+    let written = Path {
+        segments: vec![derive.clone()],
+        span: derive.span,
+    };
+    let derives =
+        |spelled: &str, role: &str| derive.text == spelled || names.types.is(at, &written, role);
+    let ordering = derives("Ord", "ord");
+    if !ordering && !derives("Eq", "eq") {
         sink.emit(
             Diagnostic::error(format!(
                 "cannot derive `{}`: only `Eq` and `Ord` derive",
@@ -1675,10 +1697,10 @@ fn derive_text(
         );
         return None;
     }
-    // `Bit`, `Logic`, `ULogic` and `Bool` have no ordering: a derived `Ord`
+    // A library enum such as `Bit` or `Bool` has no ordering: a derived `Ord`
     // over one compared it with an operator it does not have, reported
     // inside the generated impl (#405). It is reported here, at the derive.
-    if derive.text == "Ord" {
+    if ordering {
         let unordered = |at: &str, ty: &crate::syntax::ast::Type| -> Option<String> {
             let (mut at, mut current) = names.resolve(at, ty);
             while let crate::syntax::ast::Type::Indexed { base, .. } = current {
@@ -1687,10 +1709,11 @@ fn derive_text(
             let crate::syntax::ast::Type::Path(path) = current else {
                 return None;
             };
-            let (module, name) = names.types.declaration(&at, path)?;
-            (crate::resolve::is_library_module(&module)
-                && matches!(name.as_str(), "Bit" | "Logic" | "ULogic" | "Bool"))
-            .then_some(name)
+            let item = names.types.declaration(&at, path)?;
+            (crate::resolve::is_library_module(&item.0)
+                && names.enums.contains(&item)
+                && !names.ordered.contains(&item))
+            .then_some(item.1)
         };
         // A tuple or a plain array (`[integer; 2]`) has no `<` of its own: a
         // field of one, or a position of one in a newtype's tuple, wrote a
@@ -1738,15 +1761,31 @@ fn derive_text(
     // trait: `impl<A: Eq, B: Eq> Eq<Pair<A, B>> for Pair<A, B>`, as Rust's
     // derive bounds each type parameter (#403). A bounded parameter (a value
     // `<W: integer>`, or a type with its own trait) keeps its bound.
+    let path = |role: &str, spelled: &str| {
+        (names.types.path(at, role)).unwrap_or_else(|| vec![spelled.to_string()])
+    };
+    let derived = if ordering {
+        path("ord", "Ord")
+    } else {
+        path("eq", "Eq")
+    };
     let mut bounded = declaration.params.clone();
     for parameter in &mut bounded.params {
         if parameter.bound.is_none() {
-            parameter.bound = Some(crate::syntax::ast::Type::Path(crate::syntax::ast::Path {
-                segments: vec![derive.clone()],
+            parameter.bound = Some(crate::syntax::ast::Type::Path(Path {
+                segments: derived
+                    .iter()
+                    .map(|segment| Ident {
+                        text: segment.clone(),
+                        span: derive.span,
+                    })
+                    .collect(),
                 span: derive.span,
             }));
         }
     }
+    let derived = derived.join("::");
+    let truth = path("bool", "Bool").join("::");
     let binder = crate::syntax::pretty::params(&bounded);
     let arguments: Vec<&str> = declaration
         .params
@@ -1786,7 +1825,12 @@ fn derive_text(
             let base = match base {
                 crate::syntax::ast::Type::Indexed {
                     base, vector: true, ..
-                } if !declaration.params.params.is_empty() => base,
+                }
+                | crate::syntax::ast::Type::Generic { base, .. }
+                    if !declaration.params.params.is_empty() =>
+                {
+                    base
+                }
                 base => base,
             };
             let base = crate::syntax::pretty::type_str(base);
@@ -1803,8 +1847,8 @@ fn derive_text(
             })
             .collect(),
     };
-    Some(match derive.text.as_str() {
-        "Eq" => {
+    Some(match operands.len() {
+        _ if !ordering => {
             let body = if operands.is_empty() {
                 "true".to_string()
             } else {
@@ -1814,12 +1858,12 @@ fn derive_text(
                     .collect::<Vec<_>>()
                     .join(" and ")
             };
-            format!("impl{binder} Eq<{applied}> for {applied} {{ fn eq(rhs: {applied}) -> Bool {{ return {body}; }} }}")
+            format!("impl{binder} {derived}<{applied}> for {applied} {{ fn eq(rhs: {applied}) -> {truth} {{ return {body}; }} }}")
         }
         // A long comparison is flat statements, the first difference
         // returning: as one expression each element nests two levels, and
         // 64 of them passed the parser's limit (#635).
-        _ if operands.len() > 32 => {
+        33.. => {
             let order = |tie: &str| {
                 operands
                     .iter()
@@ -1833,17 +1877,17 @@ fn derive_text(
                     + &format!("return {tie};")
             };
             format!(
-                "impl{binder} Ord<{applied}> for {applied} {{ \
-                 fn lt(rhs: {applied}) -> Bool {{ {} }} \
-                 fn le(rhs: {applied}) -> Bool {{ {} }} }}",
+                "impl{binder} {derived}<{applied}> for {applied} {{ \
+                 fn lt(rhs: {applied}) -> {truth} {{ {} }} \
+                 fn le(rhs: {applied}) -> {truth} {{ {} }} }}",
                 order("false"),
                 order("true"),
             )
         }
         _ => format!(
-            "impl{binder} Ord<{applied}> for {applied} {{ \
-             fn lt(rhs: {applied}) -> Bool {{ return {}; }} \
-             fn le(rhs: {applied}) -> Bool {{ return {}; }} }}",
+            "impl{binder} {derived}<{applied}> for {applied} {{ \
+             fn lt(rhs: {applied}) -> {truth} {{ return {}; }} \
+             fn le(rhs: {applied}) -> {truth} {{ return {}; }} }}",
             lexicographic(&operands, "<"),
             lexicographic(&operands, "<="),
         ),

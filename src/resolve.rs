@@ -559,7 +559,15 @@ fn rewrite_attribute_accesses(modules: &mut [Module], resolved: &Resolved) {
     for module in modules {
         for item in &mut module.items {
             crate::syntax::walk::walk_item(item, &mut |expression| {
-                if let Expr::Path(path) = expression {
+                if let Expr::Call { type_args, .. } = expression {
+                    for argument in type_args {
+                        if let GenericArg::PositionalType(Type::Path(path)) = argument {
+                            if resolved.attribute_accesses.contains(&path.span) {
+                                *argument = GenericArg::Positional(Expr::Path(path.clone()));
+                            }
+                        }
+                    }
+                } else if let Expr::Path(path) = expression {
                     if resolved.attribute_accesses.contains(&path.span) {
                         let span = path.span;
                         let mut prefix = path.clone();
@@ -1021,6 +1029,9 @@ struct Resolver<'a> {
     /// Compiler-provided names remain available even when std declares the
     /// source-level trait/type with the same spelling.
     builtins: HashMap<String, DefId>,
+    /// The library's own names of the compiler's hook traits, in scope
+    /// everywhere as the fallbacks in `builtins` are.
+    hooks: HashMap<String, DefId>,
     /// Exact `(module path, leaf)` ownership for imports and qualified paths.
     module_defs: HashMap<(String, String), DefId>,
     /// Exact `(module path, leaf)` ownership for attribute declarations,
@@ -1197,6 +1208,7 @@ impl<'a> Resolver<'a> {
             current_body: None,
             globals: HashMap::new(),
             builtins: HashMap::new(),
+            hooks: HashMap::new(),
             module_defs: HashMap::new(),
             module_attrs: HashMap::new(),
             module_imports: HashMap::new(),
@@ -1345,6 +1357,12 @@ impl<'a> Resolver<'a> {
                             .label(first, "first bound here"),
                     );
                     continue;
+                }
+                if COMPILER_TRAITS
+                    .iter()
+                    .any(|name| trait_role(name) == Some(&role))
+                {
+                    self.hooks.insert(object.text.clone(), id);
                 }
                 self.out.lang.insert(role.clone(), id);
                 self.out.lang_of.insert(id, role);
@@ -3244,6 +3262,9 @@ impl<'a> Resolver<'a> {
                 }
                 for arg in type_args {
                     match arg {
+                        // `Word<x::length>(v)`: a width read from a value.
+                        GenericArg::PositionalType(Type::Path(path))
+                            if self.resolve_attribute_path(path) => {}
                         GenericArg::Positional(e) | GenericArg::Named { value: e, .. } => {
                             self.resolve_expr(e)
                         }
@@ -4142,7 +4163,10 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        self.builtins.get(name).copied()
+        self.builtins
+            .get(name)
+            .or_else(|| self.hooks.get(name))
+            .copied()
     }
 
     /// Find an attribute by name, checking the current module before imports.

@@ -859,7 +859,7 @@ mod tests {
         let count = modules.len();
         for source in [
             include_str!("../../core/primitive.siox"),
-            "module fixtures; pub enum Bit { '0', '1' } pub struct unsigned(integer);",
+            "module fixtures; pub enum Bit { '0', '1' } #[vector] pub struct unsigned([Bit]);",
             "module std::prelude; pub use core::primitive::Bool; pub use fixtures::{Bit, unsigned};",
         ] {
             modules.push(crate::syntax::parse_module(FileId(modules.len() as u32), source, &mut sink));
