@@ -3,53 +3,6 @@
 use super::*;
 use crate::diag::codes;
 
-#[test]
-fn logic_classification_does_not_inherit_encoding_from_a_namesake() {
-    let mut sink = DiagnosticSink::new();
-    let mut modules = [
-        "module encoded; pub enum Mark { A, B } fn read(value: Mark) -> Mark { return value; }",
-        "module plain; pub enum Mark { A, B, C } fn read(value: Mark) -> Mark { return value; }",
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, source)| {
-        crate::syntax::parse_module(crate::diag::FileId(index as u32), source, &mut sink)
-    })
-    .collect::<Vec<_>>();
-    let resolved = crate::resolve::resolve(&mut modules, &mut sink);
-    assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-    let mut lowering = Lowering::new(&mut sink, &resolved);
-    let _ = lowering.collect(&modules);
-    for (module, encoded) in modules.iter().zip([true, false]) {
-        let ast::Item::Enum(enumeration) = &module.items[0] else {
-            panic!("enum")
-        };
-        let owner = resolved.declared(enumeration.name.span).unwrap();
-        let ast::Item::Fn(function) = &module.items[1] else {
-            panic!("function")
-        };
-        let ast::Stmt::Return {
-            value: Some(expression),
-            ..
-        } = &function.body.as_ref().unwrap().stmts[0]
-        else {
-            panic!("return")
-        };
-        if encoded {
-            let key = lowering.free_fns.enum_id_key(owner).unwrap();
-            lowering
-                .out
-                .logic_encodings
-                .insert(key, LogicEncoding::default());
-            lowering.encoded_enum_owners.insert(owner);
-        }
-        lowering
-            .expr_types
-            .insert(ast::expr_span(expression), crate::types::Ty::named(owner));
-        assert_eq!(lowering.is_logic_scalar(expression), encoded);
-    }
-}
-
 fn fixtures(
     reversed: bool,
 ) -> (

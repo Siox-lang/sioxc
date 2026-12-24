@@ -401,45 +401,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// A struct constant's folded fields, keyed off the dotted entries
-    /// `fold_const` left in the constant table. `None` when `name` names no
-    /// struct constant.
-    pub(super) fn const_struct_value(
-        &self,
-        (owner, member): &ConstMember,
-    ) -> Option<Vec<(String, Expr)>> {
-        // `K.a` is field `a`; `[T; 0].x` is leaf `[0].x` of `T`.
-        let mut fields: Vec<(String, Expr)> = self
-            .const_values
-            .iter()
-            .filter(|((key, _), _)| key == owner)
-            .filter_map(|((_, key), value)| {
-                let rest = key.strip_prefix(member.as_str())?;
-                let leaf = match rest.strip_prefix('.') {
-                    Some(field) => field,
-                    None if rest.starts_with('[') => rest,
-                    None => return None,
-                };
-                Some((leaf.to_string(), value.clone()))
-            })
-            .collect();
-        if fields.is_empty() {
-            return None;
-        }
-        // An array kept whole (`arr`) has its elements (`arr[0].a`) in it.
-        let known: std::collections::HashSet<String> =
-            fields.iter().map(|(leaf, _)| leaf.clone()).collect();
-        fields.retain(|(leaf, _)| {
-            !leaf
-                .match_indices(['.', '['])
-                .any(|(at, _)| known.contains(&leaf[..at]))
-        });
-        // Leaves are matched by name downstream; a stable order only keeps the
-        // emitted IR reproducible.
-        fields.sort_by(|a, b| a.0.cmp(&b.0));
-        Some(fields)
-    }
-
     /// Report a `let` initializer that is not constant (E-P021). An initializer
     /// is a power-on value folded at elaboration, so one reading another signal
     /// cannot be honoured.

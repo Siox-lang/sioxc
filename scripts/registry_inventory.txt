@@ -17,25 +17,13 @@ src/ir/functions.rs:FunctionIndex.namesakes | output | tells apart serialized la
 src/ir/lower.rs:Lowering.built_children | state | concrete instance paths and child names already allocated by elaboration
 src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current generated instance and loop
 src/ir/lower.rs:Lowering.cur_type_env | state | concrete argument bindings within the selected entity specialization
-src/ir/lower.rs:Lowering.instance_array_facts | state | concrete elaborated instance paths and their allocated array storage facts
 src/ir/lower.rs:Lowering.instance_arrays | state | flattened runtime instance-array paths in the current hierarchy
 src/ir/lower.rs:Lowering.local_array | state | current instance's flattened array value paths and concrete indices
-src/ir/lower.rs:Lowering.local_char | state | allocated character signal paths in the current instance
-src/ir/lower.rs:Lowering.local_enum | state | allocated local value paths, not global declaration lookup keys
-src/ir/lower.rs:Lowering.local_numeric | state | current value/argument paths retain their execution representation
-src/ir/lower.rs:Lowering.local_struct | state | concrete local value paths and applied layout/view metadata
-src/ir/lower.rs:Lowering.local_struct_repr | state | per-value representation metadata for allocated local paths
 src/ir/lower.rs:Lowering.locals | state | concrete flattened signal paths mapped to allocated SignalIds
-src/ir/lower.rs:Lowering.param_integers | state | current source call's argument labels and integer representation facts
-src/ir/lower.rs:Lowering.param_types | state | concrete formal argument bindings inside selected source expansions
-src/ir/lower.rs:Lowering.param_widths | state | current call's concrete argument representation widths
 src/ir/lower.rs:Lowering.port_aliases | state | concrete instance paths and their inout ports sharing a parent net, as SignalIds
 src/ir/lower.rs:Lowering.reported_generated_dead_assignments | state | diagnostic deduplication by source spans and generated signal paths
 src/ir/lower.rs:Lowering.reported_oob | state | diagnostic deduplication by local storage path and index bounds
-src/ir/lower.rs:Lowering.suffix_impls | symbol | literal affix symbols select source-borrowed suffix implementation contracts
 src/ir/lower/body.rs:GeneratePlace.env | state | bound numeric values of the generate iteration being unrolled
-src/ir/lower/source_bindings.rs:SourceCallInspection.parameters | state | parameter labels within one already-selected source call
-src/ir/lower/source_bindings.rs:SourceShapeFrame.values | state | lexical source value labels within one expansion frame
 src/ir/lower/source_processes.rs:DeclaredTypes.parameters | state | borrowed selected-instance parameter state shared with LoweringContext, not declaration facts
 src/ir/lower/source_processes.rs:LoweringContext.parameters | state | selected instance parameters only; source constants use borrowed DefId contracts
 src/ir/lower/source_processes.rs:LoweringContext.shared_functions | state | generated-function memo by concrete call signature, not declaration search

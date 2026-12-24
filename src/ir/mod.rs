@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diag::DiagnosticSink;
 use crate::elab::Hierarchy;
 use crate::resolve::{DefId, Resolved};
-use crate::syntax::ast::{self, BinOp as AstBinOp};
+use crate::syntax::ast;
 use crate::syntax::Module;
 
 mod companions;
@@ -30,6 +30,8 @@ mod functions;
 pub(crate) mod item_facts;
 mod known_locals;
 pub(crate) mod layout;
+// Without LLVM only part of it has a caller.
+#[cfg_attr(not(feature = "llvm"), allow(dead_code))]
 pub(crate) mod logic_planes;
 mod lower;
 mod lower_helpers;
@@ -54,7 +56,6 @@ pub use lower_helpers::{
     eval_const_stmts, loop_range, subst_expr_paths, subst_stmt_paths,
 };
 pub use passes::call_fn_key;
-use passes::*;
 pub(crate) use ports::share_connected_signals;
 pub use process::*;
 pub use query::IndexSite;

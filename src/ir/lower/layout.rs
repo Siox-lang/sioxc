@@ -57,11 +57,7 @@ impl<'a> Lowering<'a> {
             .source_layouts
             .insert(format!("{entity}.{name}"), layout.clone());
         match &layout.kind {
-            LayoutKind::Struct { owner, fields, .. } => {
-                if let Some(owner) = owner {
-                    self.local_struct.insert(name.to_string(), *owner);
-                }
-                self.local_struct_repr.insert(name.to_string());
+            LayoutKind::Struct { fields, .. } => {
                 for field in fields {
                     self.add_layout_signal(
                         entity,
@@ -101,9 +97,6 @@ impl<'a> Lowering<'a> {
                     (self.composite_elements).insert(id.0, ((**element).clone(), *field));
                     self.out.signals[id.0 as usize].init = self.composite_default(layout);
                 }
-                if let Some(owner) = owner {
-                    self.local_numeric.insert(name.to_string(), (*owner, None));
-                }
                 if let Some(&id) = self.locals.get(name) {
                     if let Some(owner) = owner {
                         self.sig_type.insert(id.0, (*owner, None));
@@ -139,7 +132,6 @@ impl<'a> Lowering<'a> {
                 };
                 if let Some(nominal) = nominal {
                     if let Some(owner) = owner {
-                        self.local_numeric.insert(name.to_string(), (*owner, None));
                         self.sig_type.insert(id.0, (*owner, None));
                     }
                     if let Some(&default) = self.out.new_defaults.get(nominal) {
@@ -155,11 +147,9 @@ impl<'a> Lowering<'a> {
                     ScalarDomain::Real => signal.real = true,
                     ScalarDomain::Character => {
                         signal.char = true;
-                        self.local_char.insert(name.to_string());
                     }
                     ScalarDomain::Enum(enum_name) => {
                         if let Some(owner) = owner {
-                            self.local_enum.insert(name.to_string(), (*owner, None));
                             self.sig_type.insert(id.0, (*owner, None));
                         }
                         signal.enum_type = Some(enum_name.clone());
@@ -221,31 +211,6 @@ impl<'a> Lowering<'a> {
     /// recover them again.
     pub(super) fn source_layout(&self, ty: &ast::Type, env: &HashMap<String, i64>) -> SourceLayout {
         self.source_layout_at(ty, env, &mut HashSet::new())
-    }
-
-    /// Already-resolved nominal identity, without manufacturing a source type use.
-    pub(super) fn named_source_layout(
-        &self,
-        ty: ImplOwner,
-        span: crate::diag::Span,
-    ) -> Option<SourceLayout> {
-        if self.structure_of(ty).is_some() {
-            return self.out.type_layouts.get(&ty.0).cloned();
-        }
-        let (owner, None) = ty else {
-            return None;
-        };
-        let name = self.free_fns.enum_id_key(owner)?;
-        Some(SourceLayout {
-            span,
-            kind: LayoutKind::Scalar {
-                width: self.free_fns.enum_width(owner)?,
-                domain: ScalarDomain::Enum(name.clone()),
-                nominal: Some(name),
-                owner: Some(owner),
-                value_range: None,
-            },
-        })
     }
 
     /// The element layout of std's `Vec<T>` (lang `vec`) or `String` (lang
@@ -607,46 +572,10 @@ impl<'a> Lowering<'a> {
             .filter(|owner| self.array_families.contains(owner))
     }
 
-    /// The array family a path names, by its declaration.
-    pub(super) fn family_of_path(&self, path: &ast::Path) -> Option<DefId> {
-        self.family_of_type(&ast::Type::Path(path.clone()))
-    }
-
-    /// The array family a callee path names (`unsigned(x)`), if any.
-    pub(super) fn family_of_expr(&self, e: &ast::Expr) -> Option<DefId> {
-        match e {
-            ast::Expr::Path(path) => self.family_of_path(path),
-            _ => None,
-        }
-    }
-
     /// The element enum of an array family, so companions can render variants.
     pub(super) fn family_element_enum(&self, family: DefId) -> Option<String> {
         self.free_fns
             .enum_id_key(self.free_fns.family_element_enum(family)?)
-    }
-
-    /// A family's packed layout at `len` elements labelled down to `low`.
-    pub(super) fn family_packed_kind(
-        &self,
-        family: DefId,
-        len: u32,
-        low: i64,
-    ) -> Option<LayoutKind> {
-        Some(LayoutKind::Packed {
-            width: len,
-            field: 1,
-            family: self.free_fns.nominal_type_key(family)?,
-            owner: Some(family),
-            signed: self.family_signed(family),
-            range: Some(LayoutRange {
-                left: low + i64::from(len) - 1,
-                right: low,
-            }),
-            element_enum: self.family_element_enum(family),
-            element: None,
-            element_owner: self.free_fns.family_element_enum(family),
-        })
     }
 
     /// Whether a family is two's complement, by its lang role.
@@ -679,42 +608,12 @@ impl<'a> Lowering<'a> {
         ty.is_some() && ty == self.kernel(name)
     }
 
-    /// Whether an operand type is one of the kernel builtins.
-    pub(super) fn is_any_kernel(&self, ty: Option<ImplOwner>) -> bool {
-        ty.is_some_and(|(id, _)| {
-            self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Builtin)
-        })
-    }
-
     /// The struct declaration an operand type names (not through a view).
     pub(super) fn structure_of(&self, ty: ImplOwner) -> Option<&'a ast::StructDecl> {
         match ty {
             (id, None) => self.free_fns.declarations().structure(id),
             _ => None,
         }
-    }
-
-    /// The operand type a checked type is: its declaration, or a kernel
-    /// builtin. An anonymous array has none.
-    pub(super) fn checked_type(&self, ty: &crate::types::Ty) -> Option<ImplOwner> {
-        use crate::types::Ty;
-        match ty {
-            Ty::Integer => self.kernel("integer"),
-            Ty::Natural => self.kernel("natural"),
-            Ty::Real => self.kernel("real"),
-            Ty::Char => self.kernel("Char"),
-            Ty::Named(definition, ..) => Some(self.free_fns.impl_owner_of(*definition)),
-            Ty::Array {
-                family: Some(family),
-                ..
-            } => Some((*family, None)),
-            _ => None,
-        }
-    }
-
-    /// Whether an operand type is an enum with known members.
-    pub(super) fn is_enum(&self, ty: ImplOwner) -> bool {
-        ty.1.is_none() && self.free_fns.enum_members(ty.0).is_some()
     }
 
     /// An operand type's lowering key: output only (layout and waveform
@@ -922,44 +821,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The base-first field list of a struct named directly (no generics/mode).
-    /// Every leaf of a struct as a dotted path (`a.x`, `a.y`, `z`), descending
-    /// through fields that are themselves structs. Composition makes a struct
-    /// value a tree while the signal table holds only its leaves, so anything
-    /// copying a whole struct value has to work in these terms.
-    pub(super) fn struct_leaf_names(&self, owner: DefId) -> Vec<String> {
-        self.struct_leaf_names_at(owner, &mut HashSet::new())
-    }
-
-    /// The flattened leaf names of a struct, guarding against a recursive type.
-    pub(super) fn struct_leaf_names_at(
-        &self,
-        owner: DefId,
-        seen: &mut HashSet<DefId>,
-    ) -> Vec<String> {
-        if !seen.insert(owner) {
-            return Vec::new();
-        }
-        let Some(fields) = self.raw_struct_fields_of(owner) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for (f, ty) in fields {
-            let nested = self
-                .free_fns
-                .struct_type_id(&ty)
-                .map(|nested| self.struct_leaf_names_at(nested, seen))
-                .unwrap_or_default();
-            if nested.is_empty() {
-                out.push(f);
-            } else {
-                out.extend(nested.into_iter().map(|n| format!("{f}.{n}")));
-            }
-        }
-        seen.remove(&owner);
-        out
-    }
-
     /// The struct's own declared fields, before derivation bases are merged in.
     /// The base-first field list of a struct declaration.
     pub(super) fn raw_struct_fields_of(&self, owner: DefId) -> Option<Vec<(String, ast::Type)>> {
@@ -1074,8 +935,6 @@ mod tests {
                     "{name}: {kernel}"
                 );
             }
-            assert_eq!(lowering.struct_field_names(id("left::Derived")), ["count"]);
-            assert_eq!(lowering.struct_field_names(id("right::Derived")), ["count"]);
         }
     }
 
@@ -1164,7 +1023,7 @@ mod tests {
             lowering.collect(&modules);
             assert!(lowering.free_fns.enum_key_id("Cell").is_none());
             assert!(lowering.free_fns.enum_key_id("unrelated::Cell").is_none());
-            for (owner, declaration) in declarations.enumerations() {
+            for (owner, _) in declarations.enumerations() {
                 let key = lowering.free_fns.enum_id_key(owner).unwrap();
                 assert_eq!(lowering.free_fns.enum_key_id(&key), Some(owner));
                 let expected = match key.as_str() {
@@ -1173,18 +1032,7 @@ mod tests {
                     _ => panic!("unexpected enum {key}"),
                 };
                 assert_eq!(lowering.free_fns.enum_width(owner), Some(expected));
-                assert_eq!(
-                    lowering
-                        .named_source_layout((owner, None), declaration.span)
-                        .unwrap()
-                        .packed_width(),
-                    Some(expected)
-                );
             }
-            let id = |key: &str| lowering.free_fns.enum_key_id(key).unwrap();
-            assert!(lowering.enum_ancestor(id("left::Cell"), id("Derived")));
-            assert!(!lowering.enum_ancestor(id("right::Cell"), id("Derived")));
-            assert!(!lowering.enum_ancestor(id("left::Cell"), id("left::Cell")));
             let function = modules
                 .iter()
                 .flat_map(|module| &module.items)
@@ -1266,9 +1114,6 @@ mod tests {
                 let owner = lowering.free_fns.enum_key_id(name).unwrap();
                 assert_eq!(lowering.free_fns.enum_width(owner), None, "{name}");
             }
-            assert!(
-                !lowering.enum_ancestor(healthy, lowering.free_fns.enum_key_id("Left").unwrap())
-            );
             assert!(lowering
                 .free_fns
                 .enum_width(lowering.free_fns.enum_key_id("Left").unwrap())

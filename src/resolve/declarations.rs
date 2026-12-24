@@ -798,40 +798,6 @@ impl<'a> DeclarationIndex<'a> {
         Some(Cow::Owned(normalized))
     }
 
-    /// Specialize a hardware inline directly from its original binder IDs.
-    pub(crate) fn instantiate_function(
-        &self,
-        function: &FnDecl,
-        types: HashMap<DefId, Type>,
-        values: &HashMap<DefId, crate::syntax::ast::Expr>,
-    ) -> Option<FnDecl> {
-        if types.is_empty() && values.is_empty() {
-            return None;
-        }
-        let bindings = types
-            .into_iter()
-            .map(|(id, ty)| (id, substitute::Argument::Type(ty)))
-            .chain(
-                values
-                    .iter()
-                    .map(|(id, value)| (*id, substitute::Argument::Value(value))),
-            )
-            .collect();
-        let mut instantiated = function.clone();
-        for parameter in &mut instantiated.params {
-            if let Some(ty) = &mut parameter.ty {
-                substitute::ty(ty, &bindings, self.resolved)?;
-            }
-        }
-        if let Some(ty) = &mut instantiated.ret {
-            substitute::ty(ty, &bindings, self.resolved)?;
-        }
-        if let Some(body) = &mut instantiated.body {
-            substitute::block(body, &bindings, self.resolved)?;
-        }
-        Some(instantiated)
-    }
-
     fn normalize_type_inner<'t>(&self, ty: &'t Type, seen: &mut Expansion) -> Option<Cow<'t, Type>>
     where
         'a: 't,

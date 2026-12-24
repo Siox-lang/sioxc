@@ -1061,28 +1061,6 @@ impl<'a> FunctionIndex<'a> {
             .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Const))
     }
 
-    /// A constant and the member a read projects (`N`, `a::N`, `K.field`,
-    /// `SA[0].a`, #229). Indexing by a computed label is the constant-array
-    /// table's, whose base uses this same helper.
-    pub(crate) fn constant_member(&self, expression: &ast::Expr) -> Option<ConstMember> {
-        match expression {
-            ast::Expr::Path(path) => Some((self.constant_owner(path)?, String::new())),
-            ast::Expr::Field { base, field, .. } => {
-                let (owner, member) = self.constant_member(base)?;
-                Some((owner, format!("{member}.{}", field.text)))
-            }
-            ast::Expr::Index { base, index, .. } => match index.as_ref() {
-                ast::Expr::Int { text, .. } => {
-                    let (owner, member) = self.constant_member(base)?;
-                    let label = text.replace('_', "").parse::<i64>().ok()?;
-                    Some((owner, format!("{member}[{label}]")))
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     /// A folded constant's word, for the width environments the shared
     /// interpreter cannot type it in (`signed<8>`, a call-built word).
     pub(crate) fn constant_word(&self, owner: DefId, member: &str) -> Option<i64> {
@@ -1091,36 +1069,12 @@ impl<'a> FunctionIndex<'a> {
             .copied()
     }
 
-    /// Stable table key for a module type-alias declaration.
-    pub fn type_alias_decl_key(&self, name: &ast::Ident) -> String {
-        self.resolved
-            .declared(name.span)
-            .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::TypeAlias))
-            .and_then(|id| self.resolved.qualified_name(id))
-            .unwrap_or_else(|| name.text.clone())
-    }
-
-    /// Stable table key for an enum declaration.
-    pub fn enum_decl_key(&self, name: &ast::Ident) -> String {
-        self.resolved
-            .declared(name.span)
-            .filter(|id| self.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Enum))
-            .and_then(|id| self.enum_id_key(id))
-            .unwrap_or_else(|| name.text.clone())
-    }
-
     /// Resolver-selected identity of a path that names an enum.
     pub fn enum_path_key(&self, path: &ast::Path) -> Option<String> {
         let id = self.resolved.resolved(path.span)?;
         (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::Enum))
             .then(|| self.enum_id_key(id))
             .flatten()
-    }
-
-    /// Enum named directly by a type/call path, or by the owner portion of
-    /// `Enum::new`.
-    pub fn enum_owner_key(&self, path: &ast::Path) -> Option<String> {
-        self.enum_owner_id(path).and_then(|id| self.enum_id_key(id))
     }
 
     pub(crate) fn enum_owner_id(&self, path: &ast::Path) -> Option<DefId> {
@@ -1201,15 +1155,6 @@ impl<'a> FunctionIndex<'a> {
         (self.resolved.kind_of(id) == Some(crate::resolve::DefKind::View))
             .then(|| self.view_id_key(id))
             .flatten()
-    }
-
-    /// Stable table key for a trait declaration. Compiler hook traits retain
-    /// their canonical leaf key; ordinary traits use their qualified identity.
-    pub fn trait_decl_key(&self, name: &ast::Ident) -> String {
-        let Some(id) = self.resolved.declared(name.span) else {
-            return name.text.clone();
-        };
-        self.trait_key(id).unwrap_or_else(|| name.text.clone())
     }
 
     /// Resolver-selected identity of a path that names a trait.
@@ -1426,17 +1371,6 @@ impl<'a> FunctionIndex<'a> {
             .or_else(|| self.entity_path_key(path))
             .or_else(|| self.type_alias_path_key(path))
             .or_else(|| path.segments.last().map(|name| name.text.clone()))
-    }
-
-    /// A trait argument's key: an unconstrained array keeps its `[]`, so
-    /// `From<Logic[]>` (a vector) is not `From<Logic>` (one element).
-    pub fn trait_arg_key(&self, ty: &ast::Type) -> Option<String> {
-        match ty {
-            ast::Type::Indexed {
-                base, index: None, ..
-            } => Some(format!("{}[]", self.type_head_key(base)?)),
-            other => self.type_head_key(other),
-        }
     }
 
     /// The declaration a type expression's head names, by its resolution.

@@ -5,13 +5,10 @@
 //! them out: a vector its value plane and then its companion, a scalar its
 //! bits. Reading a leaf gives the vector a signal of its own would give, its
 //! codes being the bits from its value plane on. Writing one puts the codes of
-//! the written value there; those are known once metavalues are propagated,
-//! so a write first holds the value plane and [`Lowering::store_leaf_codes`]
-//! puts the codes in later.
+//! the written value there.
 
-use super::source_values::{ExplicitMeta, LeafCodes};
 use super::*;
-use crate::ir::storage::{codes_held, companion_spans, stored_leaves, StoredLeaf};
+use crate::ir::storage::{codes_held, stored_leaves, StoredLeaf};
 
 impl Lowering<'_> {
     /// The leaves of an element of an array of vectors or structs.
@@ -26,30 +23,6 @@ impl Lowering<'_> {
         self.composite_elements
             .get(&signal.0)
             .map(|(element, _)| element)
-    }
-
-    /// Whether `base[index]` is an element of an array of vectors or structs,
-    /// or a part of a vector that is one.
-    pub(super) fn composite_index(&self, base: &ast::Expr, index: &ast::Expr) -> bool {
-        let range = matches!(
-            index,
-            ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-        );
-        if self.composite_operand(base).is_some() {
-            return !range;
-        }
-        match base {
-            ast::Expr::Index {
-                base: inner,
-                index: selected,
-                ..
-            } => {
-                self.composite_index(inner, selected)
-                    && (self.source_operand_layout(base, &HashMap::new()))
-                        .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. }))
-            }
-            _ => false,
-        }
     }
 
     /// `place` followed by `suffix` (`.sel`, `[1].x`), if that is in an
@@ -118,233 +91,6 @@ impl Lowering<'_> {
         None
     }
 
-    /// The part of an element of `element` that the field `steps` name
-    /// (`.x`, `.inner.y`): its layout, and its lowest bit in the element's
-    /// field, as `storage::stored_leaves` lays them out.
-    pub(super) fn element_part(
-        &self,
-        element: &SourceLayout,
-        steps: &[AccessStep<'_>],
-    ) -> Option<(SourceLayout, u32)> {
-        let mut layout = element;
-        let mut offset = 0;
-        for step in steps {
-            let AccessStep::Field(name) = step else {
-                return None;
-            };
-            let LayoutKind::Struct { fields, .. } = &layout.kind else {
-                return None;
-            };
-            let at = fields.iter().position(|field| field.name == *name)?;
-            for before in &fields[..at] {
-                let leaves = self.element_leaves(&before.layout);
-                offset += leaves.iter().map(StoredLeaf::bits).sum::<u32>();
-            }
-            layout = &fields[at].layout;
-        }
-        Some((layout.clone(), offset))
-    }
-
-    /// The width of a part of an element of an array of vectors or structs
-    /// in one signal (`ps[i].x`): its type's, not its field's.
-    pub(super) fn composite_part_width(&self, expression: &ast::Expr) -> Option<u32> {
-        self.composite_root(expression)?;
-        let layout = self.source_operand_layout(expression, &HashMap::new())?;
-        u32::try_from(layout.bit_width()?).ok()
-    }
-
-    /// Whether the packed `signal` is an array of vectors or structs whose
-    /// vectors can hold metavalues, an array's in one of its fields too.
-    pub(super) fn composite_holds_codes(&self, signal: SignalId) -> bool {
-        let holds = codes_held(&self.out.logic_encodings);
-        (self.signal_composite(signal))
-            .is_some_and(|element| !companion_spans(element, &holds).is_empty())
-    }
-
-    /// The layout of `expression`, if it is an array of vectors or structs.
-    pub(super) fn composite_operand(&self, expression: &ast::Expr) -> Option<SourceLayout> {
-        let layout = self.source_operand_layout(expression, &HashMap::new())?;
-        layout.composite_element().is_some().then_some(layout)
-    }
-
-    /// What an element holds, read from its stored bits `field`: a vector's
-    /// value, with its codes as its companion, or a struct's fields.
-    pub(super) fn element_value(
-        &self,
-        field: &Expr,
-        element: &SourceLayout,
-        span: crate::diag::Span,
-    ) -> Val {
-        let leaves = self.element_leaves(element);
-        if let [leaf] = leaves.as_slice() {
-            if leaf.path.is_empty() {
-                return Val::Scalar(self.leaf_value(field, leaf, span));
-            }
-        }
-        Val::Fields(
-            leaves
-                .iter()
-                .map(|leaf| {
-                    let name = leaf.path.trim_start_matches('.').to_owned();
-                    (name, self.leaf_value(field, leaf, span))
-                })
-                .collect(),
-        )
-    }
-
-    /// The stored bits of the element of the packed `value` of `layout` that
-    /// `index` selects: a run-time index shifts it down, so that it touches
-    /// that field alone.
-    pub(super) fn composite_field_at(
-        &self,
-        value: &Expr,
-        layout: &SourceLayout,
-        index: &ast::Expr,
-        env: &HashMap<String, Val>,
-    ) -> Option<Expr> {
-        let span = ast::expr_span(index);
-        if let Some(part) = self.constant_packed_index(layout, index, env) {
-            return Some(self.packed_elements(value, part, span));
-        }
-        let field = layout.field();
-        let position = self.composite_position(layout, index, env)?;
-        let shifted = self.source_binary(BinOp::Shr, value, &position, span);
-        Some(self.source_slice(&shifted, field - 1, 0, span))
-    }
-
-    /// The lowest bit of the field a run-time `index` selects in a value of
-    /// the array of vectors or structs `layout`.
-    fn composite_position(
-        &self,
-        layout: &SourceLayout,
-        index: &ast::Expr,
-        env: &HashMap<String, Val>,
-    ) -> Option<Expr> {
-        let span = ast::expr_span(index);
-        let range = layout.index_range()?;
-        let labels = loop_range(range.left, range.right);
-        let lowered = self.bind_source_expression(self.lower_scalar_env(index, env), span);
-        let checked =
-            self.checked_lowered_index(lowered, span, &labels, range.left, range.right)?;
-        // Counted from the right label, the lowest field (#853).
-        let right = self.source_index_label(range.right, span);
-        let position = if range.left <= range.right {
-            self.source_binary(BinOp::Sub, &right, &checked, span)
-        } else {
-            self.source_binary(BinOp::Sub, &checked, &right, span)
-        };
-        Some(self.field_position(position, layout.field(), span))
-    }
-
-    /// `old`, a value of the array of vectors or structs `layout`, with the
-    /// element `index` names holding the bits `stored`.
-    pub(super) fn composite_replace_stored(
-        &self,
-        old: &Expr,
-        layout: &SourceLayout,
-        index: &ast::Expr,
-        stored: Expr,
-        env: &HashMap<String, Val>,
-        span: crate::diag::Span,
-    ) -> Option<Expr> {
-        let width = layout.packed_width()?;
-        if let Some(part) = self.constant_packed_index(layout, index, env) {
-            return Some(self.merge_elements(old.clone(), part, stored, width, span));
-        }
-        let position = self.composite_position(layout, index, env)?;
-        let field = layout.field();
-        Some(self.merge_dynamic_slice(old.clone(), position, field, stored, width, span))
-    }
-
-    /// `old`, a value of the array of structs `layout`, with the part
-    /// `fields` names of its element at `index` replaced by what `value`
-    /// stores there: `pts[i].x = v`, or the element where `fields` is empty.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn composite_replace_part(
-        &self,
-        old: &Expr,
-        layout: &SourceLayout,
-        index: &ast::Expr,
-        fields: &[AccessStep<'_>],
-        value: &ast::Expr,
-        env: &HashMap<String, Val>,
-        span: crate::diag::Span,
-    ) -> Option<Expr> {
-        let element = layout.composite_element()?;
-        if fields.is_empty() {
-            let whole = self.lower_shaped_source(value, env, element);
-            let stored = self.element_stored(&whole, element, span);
-            return self.composite_replace_stored(old, layout, index, stored, env, span);
-        }
-        let (written, offset) = self.element_part(element, fields)?;
-        let whole = self.lower_shaped_source(value, env, &written);
-        let bits: u32 = (self.element_leaves(&written).iter())
-            .map(StoredLeaf::bits)
-            .sum();
-        let stored = self.element_stored(&whole, &written, span);
-        let field = self.composite_field_at(old, layout, index, env)?;
-        let (hi, lo) = (offset + bits - 1, offset);
-        let stored = self.merge_slice(field, hi, lo, stored, layout.field(), span);
-        self.composite_replace_stored(old, layout, index, stored, env, span)
-    }
-
-    /// One leaf read from the stored bits of its element. A vector's codes
-    /// are the bits from its value plane on, once something can write a
-    /// metavalue there ([`Self::find_composite_codes`]).
-    pub(super) fn leaf_value(
-        &self,
-        field: &Expr,
-        leaf: &StoredLeaf,
-        span: crate::diag::Span,
-    ) -> Expr {
-        let mut arena = self.source_values.borrow_mut();
-        let bits = arena.slice(field, leaf.offset + leaf.value - 1, leaf.offset, span);
-        // A node of its own, so that what reads its elements finds its codes.
-        let value = arena.at_width(&bits, leaf.value, span);
-        if !leaf.codes {
-            if let Expr::Canonical { value: id, .. } = &value {
-                arena.set_leaf_plain(*id);
-            }
-        }
-        if leaf.codes {
-            let top = leaf.offset + leaf.bits() - 1;
-            let plane = arena.raw_slice(field, leaf.offset + leaf.value - 1, leaf.offset, span);
-            let meta = arena.raw_slice(field, top, leaf.offset + leaf.value, span);
-            let codes = arena.paired(plane, meta, leaf.value, span);
-            if let Expr::Canonical { value: id, .. } = &value {
-                let meta = ExplicitMeta {
-                    elements: leaf.value,
-                    meta: codes,
-                };
-                arena.leaf_reads.insert(*id, meta);
-            }
-        }
-        value
-    }
-
-    /// Put the codes of each vector written into a value of an array of
-    /// vectors, a local's rather than a signal's, where a leaf read of it
-    /// reads them: in its order, so a read of one written from another reads
-    /// that one's codes as they are.
-    pub(super) fn store_read_codes(&self) {
-        let mut given = std::mem::take(&mut self.source_values.borrow_mut().leaf_given);
-        given.sort_unstable_by_key(|id| id.0);
-        let mut temps = MetaTemps::inline_only();
-        for read in given {
-            let explicit = self
-                .source_values
-                .borrow()
-                .explicit_meta
-                .get(&read)
-                .cloned();
-            let Some(mut explicit) = explicit else {
-                continue;
-            };
-            self.store_leaf_codes(&mut explicit.meta, &mut temps);
-            (self.source_values.borrow_mut()).set_explicit_meta(read, explicit);
-        }
-    }
-
     /// The stored bits of an element whose value is `value`. A vector leaf
     /// holds its value plane until [`Self::store_leaf_codes`] puts its codes
     /// there.
@@ -376,155 +122,10 @@ impl Lowering<'_> {
             };
             stored = match stored {
                 Expr::Const(0) => placed,
-                lower => {
-                    let joined = arena.binary(BinOp::Or, &lower, &placed, span);
-                    if let Expr::Canonical { value, .. } = &joined {
-                        arena.disjoint_joins.insert(*value);
-                    }
-                    joined
-                }
+                lower => arena.binary(BinOp::Or, &lower, &placed, span),
             };
         }
         stored
-    }
-
-    /// An array of vectors or structs of `layout` whose elements are
-    /// `values`, the first one leftmost, each in its field as it is stored.
-    pub(super) fn composite_value(
-        &self,
-        values: &[Val],
-        layout: &SourceLayout,
-        span: crate::diag::Span,
-    ) -> Option<Expr> {
-        let element = layout.composite_element()?;
-        let count = layout.index_range()?.len()?;
-        if values.len() as u64 != count {
-            return None;
-        }
-        let stored = (values.iter())
-            .map(|value| self.element_stored(value, element, span))
-            .collect();
-        Some(self.join_stored(stored, layout.field(), span))
-    }
-
-    /// The array of vectors or structs of `layout` whose elements `value`
-    /// holds apart, each named by its label (`[2]`, `[2].x`).
-    pub(super) fn fields_composite(
-        &self,
-        value: Val,
-        layout: &SourceLayout,
-        span: crate::diag::Span,
-    ) -> Option<Expr> {
-        let Val::Fields(fields) = value else {
-            return None;
-        };
-        let range = layout.index_range()?;
-        let mut values = Vec::new();
-        for label in loop_range(range.left, range.right) {
-            let prefix = format!("[{label}]");
-            let mut element = Vec::new();
-            for (name, expression) in &fields {
-                let Some(rest) = name.strip_prefix(&prefix) else {
-                    continue;
-                };
-                match rest {
-                    "" => element.push((String::new(), expression.clone())),
-                    rest => {
-                        let rest = rest.strip_prefix('.').unwrap_or(rest);
-                        element.push((rest.to_string(), expression.clone()));
-                    }
-                }
-            }
-            values.push(match element.as_slice() {
-                [(name, expression)] if name.is_empty() => Val::Scalar(expression.clone()),
-                [] => return None,
-                _ => Val::Fields(element),
-            });
-        }
-        self.composite_value(&values, layout, span)
-    }
-
-    /// The packed `value` of an array of vectors or structs of `layout`, each
-    /// element apart and named by its label (`[2]`, `[2].x`).
-    pub(super) fn composite_apart(
-        &self,
-        value: &Expr,
-        layout: &SourceLayout,
-        span: crate::diag::Span,
-    ) -> Option<Val> {
-        let element = layout.composite_element()?;
-        let range = layout.index_range()?;
-        let labels = loop_range(range.left, range.right);
-        let field = layout.field();
-        let mut fields = Vec::new();
-        for (label, position) in labels.iter().zip((0..labels.len() as u32).rev()) {
-            let stored = self.packed_elements(value, ElementSpan::one(position, field), span);
-            Self::prefix_block_value(
-                &format!("[{label}]"),
-                self.element_value(&stored, element, span),
-                &mut fields,
-            );
-        }
-        Some(Val::Fields(fields))
-    }
-
-    /// `value`, of `layout`, with each array of vectors or structs in it as
-    /// its elements apart (`.v` as `.v[0]`, `.v[1]`): leaves a path names.
-    pub(super) fn spread_composites(
-        &self,
-        value: Val,
-        layout: &SourceLayout,
-        span: crate::diag::Span,
-    ) -> Val {
-        fn leaves<'l>(
-            layout: &'l SourceLayout,
-            prefix: String,
-            out: &mut HashMap<String, &'l SourceLayout>,
-        ) {
-            match &layout.kind {
-                LayoutKind::Struct { fields, .. } => {
-                    for field in fields {
-                        let path = match prefix.is_empty() {
-                            true => field.name.clone(),
-                            false => format!("{prefix}.{}", field.name),
-                        };
-                        leaves(&field.layout, path, out);
-                    }
-                }
-                LayoutKind::Array {
-                    range: Some(range),
-                    element,
-                } => {
-                    for index in loop_range(range.left, range.right) {
-                        leaves(element, format!("{prefix}[{index}]"), out);
-                    }
-                }
-                _ => {
-                    out.insert(prefix, layout);
-                }
-            }
-        }
-        let mut layouts = HashMap::new();
-        leaves(layout, String::new(), &mut layouts);
-        let apart = |name: &str, expression: Expr| -> Val {
-            (layouts.get(name))
-                .filter(|layout| layout.composite_element().is_some())
-                .and_then(|layout| self.composite_apart(&expression, layout, span))
-                .unwrap_or(Val::Scalar(expression))
-        };
-        match value {
-            Val::Scalar(expression) => apart("", expression),
-            Val::Fields(fields) => {
-                let mut out = Vec::new();
-                for (name, expression) in fields {
-                    match apart(&name, expression) {
-                        Val::Scalar(expression) => out.push((name, expression)),
-                        apart => Self::prefix_block_value(&name, apart, &mut out),
-                    }
-                }
-                Val::Fields(out)
-            }
-        }
     }
 
     /// The stored bits of one leaf whose value is `value`.
@@ -566,47 +167,7 @@ impl Lowering<'_> {
                 .map(|explicit| explicit.meta.clone()),
             _ => None,
         };
-        if let Some(codes) = known {
-            let stored = arena.at_width(&codes, leaf.bits(), span);
-            if let Expr::Canonical { value: id, .. } = &stored {
-                arena.leaf_known.insert(*id);
-            }
-            return stored;
-        }
-        let stored = arena.at_width(&plane, leaf.bits(), span);
-        if let Expr::Canonical { value: id, .. } = &stored {
-            let element = match &leaf.layout.kind {
-                LayoutKind::Packed { element_enum, .. } => element_enum.clone(),
-                _ => None,
-            };
-            (arena.leaf_codes).insert(*id, (value.clone(), leaf.value, element));
-        }
-        stored
-    }
-
-    /// Put the codes of each vector written into a leaf of `expression`, a
-    /// value of an array of vectors or structs, where its value plane is.
-    pub(super) fn store_leaf_codes(&self, expression: &mut Expr, temps: &mut MetaTemps) {
-        let pending: Vec<(ProcessValueId, LeafCodes)> = {
-            let arena = self.source_values.borrow();
-            let reachable = arena.reachable(expression);
-            (reachable.into_iter())
-                .filter_map(|id| Some((id, arena.leaf_codes.get(&id)?.clone())))
-                .collect()
-        };
-        let mut replacements = HashMap::new();
-        let outer = temps.element.clone();
-        for (id, (value, elements, element)) in pending {
-            temps.element = element;
-            if let Some(codes) = self.lower_meta_ir(&value, elements, temps) {
-                replacements.insert(id, codes);
-            }
-        }
-        temps.element = outer;
-        if !replacements.is_empty() {
-            let mut arena = self.source_values.borrow_mut();
-            *expression = arena.substitute(expression, &replacements);
-        }
+        arena.at_width(&known.unwrap_or(plane), leaf.bits(), span)
     }
 
     /// The stored bits of `leaf` whose constant is `value`, as a table's
@@ -629,7 +190,7 @@ impl Lowering<'_> {
     pub(super) fn leaf_codes_of(&self, mut id: ProcessValueId, elements: u32) -> Option<Expr> {
         let arena = self.source_values.borrow();
         loop {
-            let codes = (arena.explicit_meta.get(&id)).or_else(|| arena.leaf_reads.get(&id));
+            let codes = arena.explicit_meta.get(&id);
             if let Some(codes) = codes.filter(|codes| codes.elements == elements) {
                 return Some(codes.meta.clone());
             }
@@ -684,19 +245,18 @@ impl Lowering<'_> {
     }
 
     /// The stored bits of the array of vectors or structs that `member` of the
-    /// constant `owner` is, of `layout`, from its folded leaves; and its
-    /// elements, where each is one value. `None` when a leaf is not folded.
+    /// constant `owner` is, of `layout`, from its folded leaves.
+    /// `None` when a leaf is not folded.
     pub(super) fn stored_const_array(
         &self,
         owner: DefId,
         member: &str,
         layout: &SourceLayout,
-    ) -> Option<(Option<Vec<Expr>>, Vec<u64>)> {
+    ) -> Option<Vec<u64>> {
         let leaves = self.element_leaves(layout.composite_element()?);
         let range = layout.index_range()?;
         let labels = loop_range(range.left, range.right);
         let mut words = vec![0; layout.packed_width()?.div_ceil(64).max(1) as usize];
-        let mut values = Vec::new();
         for (label, position) in labels.iter().zip((0..labels.len() as u32).rev()) {
             for leaf in &leaves {
                 let key = (owner, format!("{member}[{label}]{}", leaf.path));
@@ -704,11 +264,9 @@ impl Lowering<'_> {
                 let (bits, width) = self.folded_leaf(value, leaf)?;
                 let at = position * layout.field() + leaf.offset;
                 place_bits(&mut words, at, &bits, width);
-                values.push(value.clone());
             }
         }
-        let whole = matches!(leaves.as_slice(), [leaf] if leaf.path.is_empty());
-        Some((whole.then_some(values), words))
+        Some(words)
     }
 
     /// Seed the array of vectors `id` with `words`, its stored bits.
@@ -731,24 +289,6 @@ impl Lowering<'_> {
         for (position, stored) in elements {
             place_bits(&mut signal.init, position * field, stored, field);
         }
-    }
-
-    /// Whether `words`, elements of `element` side by side in fields of
-    /// `field` bits (one element where that is 0), hold a code beyond a value
-    /// plane: in a leaf, or in an element of an array in one.
-    pub(super) fn stored_codes(&self, element: &SourceLayout, words: &[u64], field: u32) -> bool {
-        let bit = |at: u32| (words.get(at as usize / 64)).is_some_and(|w| w >> (at % 64) & 1 == 1);
-        let spans = companion_spans(element, &codes_held(&self.out.logic_encodings));
-        let count = match field {
-            0 => 1,
-            field => (words.len() as u32 * 64).div_ceil(field),
-        };
-        (0..count).any(|position| {
-            (spans.iter()).any(|&(offset, width)| {
-                let start = position * field + offset;
-                (start..start + width).any(bit)
-            })
-        })
     }
 
     /// The default value of an array of vectors or structs: each element's

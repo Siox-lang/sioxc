@@ -589,21 +589,6 @@ pub(crate) fn evaluate_impl_function(
     .invoke_selected(selected, arguments, depth, function.name.span)
 }
 
-/// Evaluate an existing call's borrowed parts without erasing argument types.
-pub(crate) fn evaluate_call(
-    callee: &Expr,
-    arguments: &[Expr],
-    environment: &dyn Environment,
-    depth: u32,
-) -> Result<Value, NotConstant> {
-    Interpreter {
-        environment,
-        locals: Vec::new(),
-        operators: Vec::new(),
-    }
-    .call(callee, &[], arguments, depth, expr_span(callee))
-}
-
 struct LocalBinding<'a> {
     key: LocalKey<'a>,
     value: Option<Value>,

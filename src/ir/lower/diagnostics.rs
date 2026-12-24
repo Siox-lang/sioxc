@@ -346,24 +346,6 @@ impl<'a> Lowering<'a> {
             })
     }
 
-    /// A generic entity analysed without a concrete parameter set may not yet
-    /// know either its instance-array bounds or which generate branches build
-    /// its slots. Do not turn that uncertainty into E-P017; concrete
-    /// instantiations carry a hierarchy fact and are handled above.
-    pub(super) fn is_unresolved_instance_array_reference(&self, e: &ast::Expr) -> bool {
-        let Some(path) = self.folded_elem_path(e).or_else(|| expr_path(e)) else {
-            return false;
-        };
-        let Some((root, _)) = path.split_once('[') else {
-            return false;
-        };
-        self.instance_arrays.contains(root)
-            && !self
-                .instance_array_facts
-                .get(&self.cur_instance_path)
-                .is_some_and(|facts| facts.iter().any(|fact| fact.name == root))
-    }
-
     /// Report field/index expressions that reached no hardware form. From the
     /// IR these are anonymous `Unknown`s, and validation could only say which
     /// signal's driver held one; here the source spelling is still available.
@@ -706,88 +688,6 @@ impl<'a> Lowering<'a> {
             }
             Some(ast::ElseBranch::If(inner)) => self.collect_if_bad_indices(inner, out),
             None => {}
-        }
-    }
-
-    /// Report a binary operator with no impl for its right operand's type.
-    pub(super) fn report_bad_operators(&mut self) {
-        let mut items = std::mem::take(&mut *self.bad_operators.borrow_mut());
-        items.sort_by_key(|(o, l, r, sp)| (sp.start, o.clone(), l.clone(), r.clone()));
-        items.dedup();
-        for (op, lhs, rhs, span) in items {
-            let with = match &rhs {
-                Some(r) => format!("a right operand of type `{r}`"),
-                None => "this right operand".to_string(),
-            };
-            self.sink.emit(
-                crate::diag::Diagnostic::error(format!(
-                    "no `{op}` operator for `{lhs}` with {with}"
-                ))
-                .with_code(crate::diag::codes::TYPE_MISMATCH)
-                .at(span)
-                .help(
-                    "an operator impl names its right operand type (`impl Add<Rhs, Out> \
-                     for T`), and the \
-                     right operand has to match `Rhs` — a bare integer literal only \
-                     matches an `Rhs` of the same type as the left operand, so convert \
-                     it explicitly (`x * unsigned<8>(3)`)",
-                ),
-            );
-        }
-    }
-
-    /// Report a conversion with no route from its argument's type.
-    ///
-    /// `T(x)` on a named type dispatches to `impl From<S> for T` or to a total
-    /// derivation (spec 3.17/3.28). With neither, lowering left an `Unknown`
-    /// and the failure surfaced after every stage had reported success:
-    /// "the driver for `T.e.y`: contains an Unknown (unlowered) expression",
-    /// naming a signal rather than the expression, with no code and no span.
-    /// `Bit(l)` on a `Logic` is the shape that finds this — narrowing away
-    /// `'X'`/`'Z'` is exactly what std declines to provide a `From` for, and
-    /// it is what anyone writes when shifting a bit out of a vector.
-    pub(super) fn report_bad_conversions(&mut self) {
-        let mut items = std::mem::take(&mut *self.bad_conversions.borrow_mut());
-        items.sort_by_key(|(t, s, span)| (span.start, t.clone(), s.clone()));
-        items.dedup();
-        for (target, src, span) in items {
-            let from = match &src {
-                Some(s) => format!("`{s}`"),
-                None => "this argument's type".to_string(),
-            };
-            self.sink.emit(
-                crate::diag::Diagnostic::error(format!("no conversion from {from} to `{target}`"))
-                    .with_code(crate::diag::codes::TYPE_MISMATCH)
-                    .at(span)
-                    .help(
-                        "`T(x)` needs an `impl From<S> for T`, or a derivation \
-                     chain between the two types; conversions are never implicit",
-                    ),
-            );
-        }
-    }
-
-    /// Report any function whose inlining hit the depth guard. Recursion in
-    /// hardware has to terminate at elaboration — either the arguments
-    /// const-fold, or the recursion is unbounded and there is no finite circuit
-    /// for it. Without this the bail-out silently leaves `Unknown` mid-driver.
-    pub(super) fn report_depth_exceeded(&mut self) {
-        let mut calls = std::mem::take(&mut *self.depth_exceeded.borrow_mut());
-        calls.sort_by_key(|(name, span)| (span.file.0, span.start, name.clone()));
-        calls.dedup();
-        for (name, span) in calls {
-            self.sink.emit(
-                crate::diag::Diagnostic::error(format!(
-                    "`{name}` recursed deeper than the inline limit, so it has no \
-                     finite hardware form"
-                ))
-                .with_code(crate::diag::codes::UNBOUNDED_RECURSION)
-                .at(span)
-                .help(
-                    "recursion must terminate at compile time — give it a \
-                     constant-foldable argument, or rewrite it as a loop",
-                ),
-            );
         }
     }
 

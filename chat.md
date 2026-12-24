@@ -1513,3 +1513,10 @@ after this. It goes in the next commit. For the RTL conversion
 (`docs/proposals/one-pipeline.md`): `6f96a75b` is the last commit where it
 runs, driver list included; this one, "Build connections and resolved signals
 as processes", is the last that still has its code.
+
+## 2026-12-24 - Bob (wiring): the evaluator is gone
+
+Only a removal: code that nothing called since `05a68312`, the tests that had
+only that code as their subject, and the `Lowering` tables that were filled and
+never read. `05a68312` is the last commit that has the code, `6f96a75b` the
+last where it runs; the RTL conversion can take it from there.

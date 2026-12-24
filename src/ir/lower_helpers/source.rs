@@ -43,41 +43,6 @@ pub(in crate::ir) fn source_index_argument(
     })
 }
 
-/// `p'old.valid` -> `p.valid'old`, `xs'old[0]` -> `xs[0]'old`. Only the two
-/// value primitives move: `'length` and the range bounds describe the whole
-/// aggregate, so pushing them at a leaf would change what is asked.
-pub(in crate::ir) fn sunk_sysattr(e: &ast::Expr) -> Option<ast::Expr> {
-    let (base, rebuild): (&ast::Expr, &dyn Fn(Box<ast::Expr>) -> ast::Expr) = match e {
-        ast::Expr::Field { base, field, span } => (base, &|inner| ast::Expr::Field {
-            base: inner,
-            field: field.clone(),
-            span: *span,
-        }),
-        ast::Expr::Index { base, index, span } => (base, &|inner| ast::Expr::Index {
-            base: inner,
-            index: index.clone(),
-            span: *span,
-        }),
-        _ => return None,
-    };
-    let ast::Expr::SysAttr {
-        base: inner,
-        attr,
-        span,
-    } = base
-    else {
-        return None;
-    };
-    if attr.text != "old" && attr.text != "event" {
-        return None;
-    }
-    Some(ast::Expr::SysAttr {
-        base: Box::new(rebuild(inner.clone())),
-        attr: attr.clone(),
-        span: *span,
-    })
-}
-
 /// The dotted signal path of a name, struct-field, or constant-index access:
 /// `s` -> `"s"`, `s.data` -> `"s.data"`, `a[2]` -> `"a[2]"`. A dynamic index or
 /// anything else (calls, slices) yields `None`.
