@@ -1335,6 +1335,14 @@ resolves by the vectors in it. A context that wrote a field of it did not count
 as a writer, so the element was undriven, without a word. Still E-P014, where
 main resolves: such an element with a scalar or an array among its fields.
 
-Known, as on main: slices of one vector of an array (`r[1][3..1]`) that several
-processes write release by the vector, not by the bit, since `item_facts` knows
-a write there by its vector (`Place::stored`).
+Slices of one vector of an array (`r[1][3..1]`) that several processes write do
+too: `item_facts` knows a write there by its bits and their codes
+(`Place::vector`), where it knew the vector alone.
+
+Three more on writes of bits of a vector in an array (`t[1][0]`, `r[1].b[0]`),
+which compile from feat/evaluator-removal on. Each wrote its whole vector back
+as it was before the activation, so the last of several won: signals now stage
+the bits and their codes alone (`stage_vector_part`). The bits of such a vector
+that nothing writes read 0 beside other drivers or an enum field; they are `Z`,
+as on main (`release_vectors`). And elements of a `[Logic; N]` that nothing
+writes read `Z` where one process wrote others; they keep `U`, as on main.

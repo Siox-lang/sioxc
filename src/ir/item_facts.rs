@@ -263,6 +263,9 @@ struct Place<'a> {
     /// Whether it is in an element of an array of vectors or structs, which
     /// keeps its leaves as `storage::stored_leaves` lays them out.
     stored: bool,
+    /// The lowest bit and the elements of the vector it is part of, where
+    /// that keeps its codes above its value plane.
+    vector: Option<(u32, u32)>,
     /// How many leaves each element takes, where the place is some element
     /// of an array of separate signals: the same part of every one.
     each: usize,
@@ -1120,7 +1123,15 @@ impl<'a> Walk<'a> {
     fn parts(&self, place: &Place<'_>) -> Vec<Part> {
         match (place.within, place.leaves.as_slice()) {
             (Some((offset, width)), [signal]) if width > 0 => {
-                vec![(signal.0, offset + width - 1, offset)]
+                let mut parts = vec![(signal.0, offset + width - 1, offset)];
+                if let Some((from, elements)) = place.vector {
+                    let codes = storage::companion_parts(elements, offset - from, width);
+                    parts.extend(codes.map(|part| {
+                        let low = from + elements + part.whole;
+                        (signal.0, low + part.width - 1, low)
+                    }));
+                }
+                parts
             }
             (_, leaves) => (leaves.iter())
                 .map(|signal| (signal.0, self.high(signal.0), 0))
@@ -1226,6 +1237,7 @@ impl<'a> Walk<'a> {
                 within: None,
                 exact: true,
                 stored: false,
+                vector: None,
                 each: 0,
             }),
             ProcessValueKind::Index { base, index } => {
@@ -1248,11 +1260,7 @@ impl<'a> Walk<'a> {
                         ..
                     } if found.leaves.len() == 1 => {
                         let composite = base.composite_element().is_some();
-                        // A bit of a vector in such an element is not at
-                        // its position there: its vector.
-                        if found.stored && !composite {
-                            return Some(found);
-                        }
+                        let vector = self.vector_of(&found);
                         let Some(position) = index.and_then(|index| range.bit_position(index))
                         else {
                             return any(found);
@@ -1267,6 +1275,7 @@ impl<'a> Walk<'a> {
                         found.within = Some((offset, width.min(end.saturating_sub(offset))));
                         found.layout = layout.or(base.composite_element());
                         found.stored |= composite;
+                        found.vector = vector;
                         Some(found)
                     }
                     LayoutKind::Array {
@@ -1315,7 +1324,11 @@ impl<'a> Walk<'a> {
             }
             ProcessValueKind::PackedSlice { base, left, right } => {
                 let mut found = self.place(*base, state)?;
-                if found.stored {
+                let vector = self.vector_of(&found);
+                let elements = found.layout.is_some_and(|layout| {
+                    matches!(layout.kind, LayoutKind::Packed { element: None, .. })
+                });
+                if found.stored && !elements {
                     return Some(found);
                 }
                 let Some(LayoutKind::Packed {
@@ -1342,6 +1355,7 @@ impl<'a> Walk<'a> {
                 let low = first.min(last) * field;
                 let width = (first.abs_diff(last) + 1) * field;
                 found.within = Some((offset + low, width));
+                found.vector = vector;
                 // Elements written against the declared direction are the
                 // same bits; what a further index of them names is not
                 // worked out.
@@ -1350,7 +1364,11 @@ impl<'a> Walk<'a> {
             }
             ProcessValueKind::BitSlice { base, high, low } => {
                 let mut found = self.place(*base, state)?;
-                if found.stored {
+                let vector = self.vector_of(&found);
+                let elements = found.layout.is_some_and(|layout| {
+                    matches!(layout.kind, LayoutKind::Packed { element: None, .. })
+                });
+                if found.stored && !elements {
                     return Some(found);
                 }
                 let [signal] = found.leaves.as_slice() else {
@@ -1358,6 +1376,7 @@ impl<'a> Walk<'a> {
                 };
                 let (offset, _) = (found.within).unwrap_or((0, self.high(signal.0) + 1));
                 found.within = Some((offset + low, high.checked_sub(*low)? + 1));
+                found.vector = vector;
                 found.layout = None;
                 Some(found)
             }
@@ -1367,6 +1386,27 @@ impl<'a> Walk<'a> {
             }
             _ => None,
         }
+    }
+
+    /// What a part of `found` is in: a vector that keeps its codes in the
+    /// element it is in, by its lowest bit and its elements.
+    fn vector_of(&self, found: &Place<'_>) -> Option<(u32, u32)> {
+        let LayoutKind::Packed {
+            width,
+            family,
+            element_enum: Some(element),
+            element: None,
+            ..
+        } = &found.layout?.kind
+        else {
+            return found.vector;
+        };
+        let holds = storage::codes_held(&self.design.logic_encodings);
+        let codes = found.stored && !family.is_empty() && holds(element);
+        found.vector.or_else(|| {
+            let (offset, _) = found.within.filter(|_| codes)?;
+            Some((offset, *width))
+        })
     }
 
     /// Field `field` of the struct at `found`.

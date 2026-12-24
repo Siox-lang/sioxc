@@ -366,6 +366,118 @@ fn written_elements<'ctx>(
     }
 }
 
+/// Stage the elements of the vector at `place` that `target` writes, and
+/// their codes, each where that vector keeps them. What it does not write is
+/// left as staged: the vector's present value lacks the writes before this one.
+#[allow(clippy::too_many_arguments)]
+fn stage_vector_part<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    (target, assigned): (ProcessValueId, ProcessValueId),
+    (layout, vector): (&SourceLayout, DynamicPlace),
+    span: siox::diag::Span,
+    index_sites: &HashMap<IndexSite, u32>,
+    range_sites: &HashMap<siox::diag::Span, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let (elements, _) = packed_logic_layout(design, layout)?;
+    let (value, codes) = written_elements(
+        context,
+        module,
+        builder,
+        design,
+        (target, assigned),
+        layout,
+        index_sites,
+        cache,
+    )?;
+    let (at, width, position) = match design.process_ir.values.get(target.0 as usize)?.kind {
+        ProcessValueKind::Index { index, .. } => match process_constant_i64(design, index) {
+            Some(label) => (packed_span(layout, label, label)?.bits().1, 1, None),
+            None => {
+                let position = dynamic_index_position(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    index,
+                    layout.index_range()?,
+                    false,
+                    None,
+                    index_sites,
+                    cache,
+                )?;
+                (0, 1, Some(fit(builder, position, vector.root_width)?))
+            }
+        },
+        ProcessValueKind::PackedSlice { left, right, .. } => {
+            let part = packed_span(layout, left, right)?;
+            (part.bits().1, part.width(), None)
+        }
+        _ => return None,
+    };
+    let constant = vector.indices.is_empty() && position.is_none();
+    let mut start = dynamic_place_offset(
+        context,
+        module,
+        builder,
+        design,
+        &vector,
+        index_sites,
+        cache,
+    )?;
+    if let Some(position) = position {
+        start = (builder.build_int_add(start, position, "process.element.bit")).ok()?;
+    }
+    let write = |value: IntValue<'ctx>, at: u32| -> Option<()> {
+        if constant {
+            let place = StaticPlace {
+                root: vector.root,
+                root_width: vector.root_width,
+                offset: vector.constant_offset.checked_add(at)?,
+                width,
+                reverse: None,
+            };
+            return write_static_place(
+                context,
+                module,
+                builder,
+                design,
+                place,
+                value,
+                None,
+                span,
+                range_sites,
+            );
+        }
+        let mut place = vector.clone();
+        place.constant_offset = place.constant_offset.checked_add(at)?;
+        place.width = width;
+        let offset = (start.get_type()).const_int(u64::from(at), false);
+        let offset = (builder.build_int_add(start, offset, "process.element.part")).ok()?;
+        write_dynamic_place(
+            context,
+            module,
+            builder,
+            design,
+            &place,
+            value,
+            None,
+            offset,
+            span,
+            range_sites,
+        )
+    };
+    write(value, at)?;
+    for part in companion_parts(elements, at, width) {
+        let codes = extract_region(builder, codes, part.alone, width)?;
+        write(codes, elements + part.whole)?;
+    }
+    Some(())
+}
+
 /// A write of `assigned` to elements of a vector that is an element of an
 /// array of vectors, or a field of an element of an array of structs (`a[i][k]
 /// = x`, `a[i][3..0] = y`, `ps[i].v[3] = x`): that vector is read, the
@@ -386,6 +498,33 @@ pub(super) fn composite_part_assignment<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<Option<()>> {
     let (inner, layout) = composite_part_target(design, target)?;
+    let constant = static_place(design, inner)
+        .filter(|place| place.reverse.is_none())
+        .map(|place| DynamicPlace {
+            root: place.root,
+            root_width: place.root_width,
+            constant_offset: place.offset,
+            width: place.width,
+            indices: Vec::new(),
+        });
+    if let Some(place) = constant
+        .or_else(|| dynamic_place(design, inner))
+        .filter(|place| matches!(place.root, StaticPlaceRoot::Signal(_)))
+        .filter(|place| root_has_semantics(place.root, owner, semantics))
+    {
+        return Some(stage_vector_part(
+            context,
+            module,
+            builder,
+            design,
+            (target, assigned),
+            (layout, place),
+            span,
+            index_sites,
+            range_sites,
+            cache,
+        ));
+    }
     let written = (|| {
         let (elements, _) = packed_logic_layout(design, layout)?;
         let (plane, meta, bits) =

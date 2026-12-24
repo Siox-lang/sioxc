@@ -1568,12 +1568,10 @@ impl T {
     );
 }
 
-/// Slices of one vector of an array that two processes write resolve bit by
-/// bit, but the vector is released as one: a write in it is known by its
-/// vector, so bits 3 and 0, which have one driver each, do not hold as those
-/// of a vector that is a signal of its own do.
+/// The same of slices of one vector of an array: bits 2 and 1 have two
+/// drivers, and bits 3 and 0 one, which holds.
 #[test]
-fn shared_slices_of_an_element_resolve_and_release_by_vector() {
+fn shared_bits_of_an_element_resolve_by_bit() {
     let printed = run(
         "shared_bits",
         r#"module t;
@@ -1600,6 +1598,79 @@ impl T {
     );
     assert_eq!(
         printed,
-        ["0 ZZZZ 6", "1 101Z 6", "2 ZZZZ 6", "3 Z011 6", "4 ZZZZ 6", "5 1011 6"]
+        ["0 0ZZ0 6", "1 1010 6", "2 1ZZ0 6", "3 1011 6", "4 1ZZ1 6", "5 1011 6"]
+    );
+}
+
+/// Writes of some bits of a vector in an array leave the others as the
+/// writes before them did, whether they name them by constants or at run
+/// time: each wrote the whole vector back as it was before the first.
+#[test]
+fn writes_of_bits_of_an_element_add_up() {
+    let printed = run(
+        "element_bits",
+        r#"module t;
+use std::logic::Logic;
+use std::logic::Bit;
+use std::bits::unsigned;
+enum K { A, B }
+struct N { pub p: unsigned<3>, pub b: unsigned<6>, pub k: K }
+entity D { clk: Bit in, i: integer<0..1> in, j: integer<0..5> in, r: [N; 2] out, t: [unsigned<6>; 2] out, w: [unsigned<70>; 2] out }
+impl D {
+    process { if clk.rising() { r[i].b[j] = '1'; r[i].b[5] = 'X'; r[1].p = 5; t[1][0] = '1'; t[1][3] = '0'; t[1][5..4] = "1Z"; t[i][j] = 'X'; w[i][69..66] = "10X1"; w[i][j] = '1'; w[i][65] = 'Z'; } }
+}
+#[test] entity T {}
+impl T {
+    let clk: Bit = '0'; let i: integer<0..1> = 1; let j: integer<0..5> = 1;
+    let r: [N; 2]; let t: [unsigned<6>; 2]; let w: [unsigned<70>; 2];
+    let u: D = { .clk = clk, .i = i, .j = j, .r = r, .t = t, .w = w };
+    process {
+        for n in 0..1 {
+            await 1ns; clk = '1'; await 1ns; clk = '0'; await 1ns;
+            print!("| {}{}{}{}{}{} {} | {}{}{}{}{}{} | {}{}{}{}{} {}{}{}", r[1].b[5], r[1].b[4], r[1].b[3], r[1].b[2], r[1].b[1], r[1].b[0], r[1].p, t[1][5], t[1][4], t[1][3], t[1][2], t[1][1], t[1][0], w[1][69], w[1][68], w[1][67], w[1][66], w[1][65], w[1][2], w[1][1], w[1][0]);
+            j = 2;
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        [
+            "X00010 5 | 1Z00X1 | 10X1Z 010",
+            "X00110 5 | 1Z0XX1 | 10X1Z 110",
+        ]
+    );
+}
+
+/// The bits nothing writes of a vector in an array are high impedance when
+/// others of it are written, by one process or several statements and beside
+/// any field. A vector or an element of codes nothing writes keeps its value.
+#[test]
+fn bits_of_an_element_that_nothing_writes_are_released() {
+    let printed = run(
+        "unwritten_bits",
+        r#"module t;
+use std::logic::Logic;
+use std::bits::unsigned;
+enum K { A, B }
+struct M { pub k: K, pub b: unsigned<4> }
+entity C { r: [M; 2] out, t: [unsigned<4>; 2] out, l: [Logic; 3] out }
+impl C { r[1].k = K::B; r[1].b[0] = '1'; r[1].b[3] = '1'; t[1][0] = '1'; t[1][3] = '1'; l[1] = '1'; }
+entity P { r: [M; 2] out, t: [unsigned<4>; 2] out, l: [Logic; 3] out }
+impl P { process { r[1].k = K::B; r[1].b[0] = '1'; r[1].b[3] = '1'; t[1][0] = '1'; t[1][3] = '1'; l[1] = '1'; } }
+#[test] entity T {}
+impl T {
+    let a: [M; 2]; let b: [unsigned<4>; 2]; let c: [Logic; 3]; let x: C = { .r = a, .t = b, .l = c };
+    let d: [M; 2]; let e: [unsigned<4>; 2]; let f: [Logic; 3]; let y: P = { .r = d, .t = e, .l = f };
+    await 1ns;
+    print!("| {:?} {}{}{}{} {} | {}{}{}{} {} | {}{}{}", a[1].k, a[1].b[3], a[1].b[2], a[1].b[1], a[1].b[0], a[0].b, b[1][3], b[1][2], b[1][1], b[1][0], b[0], c[0], c[1], c[2]);
+    print!("| {:?} {}{}{}{} {} | {}{}{}{} {} | {}{}{}", d[1].k, d[1].b[3], d[1].b[2], d[1].b[1], d[1].b[0], d[0].b, e[1][3], e[1][2], e[1][1], e[1][0], e[0], f[0], f[1], f[2]);
+}
+"#,
+    );
+    assert_eq!(
+        printed,
+        ["B 1ZZ1 0 | 1ZZ1 0 | U1U", "B 1ZZ1 0 | 1ZZ1 0 | U1U",]
     );
 }

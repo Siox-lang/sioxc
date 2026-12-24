@@ -562,6 +562,7 @@ impl<'a> Lowering<'a> {
             }
         }
         for (signal, items) in writers {
+            self.release_vectors(SignalId(signal), &items);
             if !self.resolves(signal) && self.composite_resolve(signal).is_none() {
                 continue;
             }
@@ -599,7 +600,13 @@ impl<'a> Lowering<'a> {
                 };
                 let parts = &self.out.procedural_items[index].parts;
                 let part = parts.iter().find(|(signal, _)| *signal == written);
-                if let Some((_, bits)) = part {
+                // Those of an array of vectors are released above, and an
+                // element of an array of codes is a value of its own, which
+                // starts as any other that nothing drives.
+                let apart = shared
+                    || self.signal_composite(written).is_none()
+                        && !self.code_elements.contains_key(&signal);
+                if let (Some((_, bits)), true) = (part, apart) {
                     self.release_unwritten(written, driven, &bits.clone(), code);
                 }
                 if let Some(part) = overlap {
@@ -610,6 +617,76 @@ impl<'a> Lowering<'a> {
                     });
                 }
             }
+        }
+    }
+
+    /// Start the elements that nothing writes of each vector in `signal`, an
+    /// array of vectors or structs that `items` and its drivers write, all
+    /// high impedance, as those of a vector of its own are. A vector nothing
+    /// writes any of keeps its value.
+    fn release_vectors(&mut self, signal: SignalId, items: &[usize]) {
+        let Some(element) = self.signal_composite(signal) else {
+            return;
+        };
+        let (width, field) = (
+            self.out.signals[signal.0 as usize].width,
+            self.signal_field(signal),
+        );
+        let mut written = Vec::new();
+        let mut write = |part: &[(u32, u32)]| match part {
+            [] => add_bits(&mut written, (width.saturating_sub(1), 0)),
+            part => part.iter().for_each(|&bits| add_bits(&mut written, bits)),
+        };
+        for &index in items {
+            let mut parts = self.out.procedural_items[index].parts.iter();
+            write(
+                parts
+                    .find(|(at, _)| *at == signal)
+                    .map_or(&[], |(_, bits)| bits),
+            );
+        }
+        (self.hardware.drivers.iter())
+            .filter(|driver| driver.target == signal)
+            .for_each(|driver| write(&driver.part));
+        let written = |bit: u32| (written.iter()).any(|&(high, low)| (low..=high).contains(&bit));
+        let mut released = Vec::new();
+        for leaf in self
+            .element_leaves(element)
+            .iter()
+            .filter(|leaf| leaf.codes)
+        {
+            let neutral = (self.element_owner(&leaf.layout))
+                .map(|element| self.free_fns.impl_owner_of(element))
+                .filter(|element| self.operator_impls("Resolve", *element).is_some())
+                .and_then(|element| self.logic_encoding(&self.type_key(element)))
+                .and_then(|encoding| {
+                    let code = encoding.high_impedance_value()?;
+                    Some(encoding.packed(&vec![code; leaf.value as usize]))
+                });
+            let Some((plane, codes)) = neutral else {
+                continue;
+            };
+            for from in (0..width / field).map(|position| position * field + leaf.offset) {
+                let free: Vec<u32> = (0..leaf.value).filter(|bit| !written(from + bit)).collect();
+                if free.len() == leaf.value as usize {
+                    continue;
+                }
+                for bit in free {
+                    released.push((plane.clone(), bit, from + bit));
+                    for part in crate::ir::storage::companion_parts(leaf.value, bit, 1) {
+                        let at = from + leaf.value + part.whole;
+                        released.push((codes.clone(), part.whole, at));
+                    }
+                }
+            }
+        }
+        if released.is_empty() {
+            return;
+        }
+        let init = &mut self.out.signals[signal.0 as usize].init;
+        init.resize(init.len().max(width.div_ceil(64) as usize), 0);
+        for (value, from, at) in released {
+            copy_bits(&value, from, init, at, 1);
         }
     }
 

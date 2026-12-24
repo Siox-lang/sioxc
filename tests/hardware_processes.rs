@@ -333,7 +333,7 @@ impl T {
 }
 
 /// Every element an index may select has the process for its driver, which
-/// holds the ones written before; an element it writes nowhere stays `Z`.
+/// holds the ones written before; a row it writes nowhere keeps its value.
 #[test]
 fn an_element_written_before_holds_while_another_is_written() {
     runs(
@@ -369,7 +369,7 @@ impl T {
     print!(\"third {} {} {} {} {} {}\", any[0], any[1], any[2], arms, rows[0], rows[1]);
 }
 ",
-        &["first '1' 5 7 'Z'", "second '1' '1' 7", "third '1' '1' '0' 7 7 3"],
+        &["first '1' 5 7 '0'", "second '1' '1' 7", "third '1' '1' '0' 7 7 3"],
     );
 }
 
