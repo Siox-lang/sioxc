@@ -947,7 +947,11 @@ impl Compiler {
         crate::types::expand_partial_ranges(&mut result.modules, &typed);
         crate::types::fold_value_lengths(&mut result.modules, &resolved, &typed);
         crate::types::fold_type_attributes(&mut result.modules, &resolved, &mut result.diagnostics);
-        crate::types::flatten_slice_chains(&mut result.modules, &typed, &mut result.diagnostics);
+        crate::types::flatten_slice_chains(
+            &mut result.modules,
+            &mut typed,
+            &mut result.diagnostics,
+        );
         // Tuples become the generic structs they are; see `types::tuples`.
         crate::types::lower_tuples(
             &mut result.modules,

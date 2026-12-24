@@ -104,6 +104,7 @@ fn lower_hardware(
     l.conversions = hier.conversions.clone();
     l.array_from_calls = Some(&hier.array_from_calls);
     l.specialized_calls = Some(&hier.specialized_calls);
+    l.free_fns.set_specialized_calls(&hier.specialized_calls);
     l.base_dir = base_dir.to_path_buf();
     l.out.base_dir = base_dir.to_path_buf();
     // Enum phase facts already exist before `collect` folds variant constants.

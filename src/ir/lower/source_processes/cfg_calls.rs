@@ -788,15 +788,21 @@ fn inline_call_once(
         .binary_search_by_key(&call.0, |(value, _)| value.0)
         .ok()
         .map(|index| context.selected_operator_calls[index].1);
+    let selected_static = context
+        .typed
+        .specialized_calls()
+        .get(&context.process_ir.values[callee.0 as usize].span)
+        .and_then(|id| context.functions.impl_method(*id));
     let (function, receiver) = match (
         context.process_ir.values[callee.0 as usize].kind.clone(),
         operator,
     ) {
         (ProcessValueKind::Field { base, .. }, Some(instance)) => (instance.function, Some(base)),
         (ProcessValueKind::Definition(definition), None) => {
-            match context
-                .functions
-                .get_definition(definition)
+            // The specialized impl the checker selected first: the path alone
+            // names the last one declared (#949).
+            match selected_static
+                .or_else(|| context.functions.get_definition(definition))
                 .or_else(|| context.functions.impl_method(definition))
             {
                 Some(function) => (function, None),
@@ -844,6 +850,8 @@ fn inline_call_once(
             None,
         ) => (
             match (owner, trait_) {
+                // The specialized impl the checker selected.
+                _ if selected_static.is_some() => selected_static,
                 (Some(owner), Some(trait_)) => {
                     context.functions.get_trait_associated(owner, trait_, &name)
                 }
