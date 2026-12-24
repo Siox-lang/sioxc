@@ -139,3 +139,30 @@ fn a_type_does_not_depend_on_a_signal() {
         );
     }
 }
+
+/// A named constant is the number it stands for in a check of a range or an
+/// index, as a literal is.
+#[test]
+fn a_range_error_does_not_depend_on_how_the_number_is_written() {
+    for body in [
+        "let x: integer<0..HI> = VAL;",
+        "let x: integer<0..HI>; x = VAL;",
+        "let a: [Bit; HI]; let b: Bit; b = a[VAL];",
+        "let a: [Bit; 0..HI]; a[VAL] = '1';",
+    ] {
+        for (hi, value) in [("3", "9"), ("(W)", "9"), ("3", "NINE"), ("(W)", "NINE")] {
+            let body = body.replace("HI", hi).replace("VAL", value);
+            let source = format!(
+                "{DECLARATIONS}const NINE: integer = 9; entity Top {{}} impl Top {{ {body} }}"
+            );
+            let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+                CompileRequest::new(SourceInput::memory("m.siox", source), Emit::Ir),
+            );
+            let rendered = compilation.render_diagnostics();
+            assert!(
+                rendered.contains("E-P003") && rendered.contains("9 is outside"),
+                "{body}: {rendered}"
+            );
+        }
+    }
+}

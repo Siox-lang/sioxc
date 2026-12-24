@@ -128,7 +128,8 @@ impl<'a> Checker<'a> {
     pub(super) fn check_folds(&mut self, value: &Expr, place: Use) {
         let environment = self.native_environment();
         let problem = match consteval::evaluate_value(value, &environment, None, 0) {
-            Err(NotConstant { reason, .. }) => match reason {
+            Err(NotConstant { reason, span }) => match reason {
+                _ if self.stands_elsewhere(value, span) => None,
                 Reason::Overflow | Reason::InvalidShift => Some(reason.problem()),
                 // A running program may call as deep as its stack.
                 Reason::RecursionLimit if !matches!(place, Use::Pattern | Use::Slice) => {
@@ -235,8 +236,9 @@ impl<'a> Checker<'a> {
         match evaluated {
             Ok(Value::Real(_)) if whole => Some("is not an `integer`"),
             Ok(_) => None,
-            Err(NotConstant { reason, .. }) => match reason {
+            Err(NotConstant { reason, span }) => match reason {
                 Reason::Overflow | Reason::InvalidShift if place == Place::Limit => None,
+                _ if self.stands_elsewhere(value, span) => None,
                 // Reported at the divisor.
                 Reason::DivisionByZero => None,
                 Reason::Overflow | Reason::InvalidShift | Reason::RecursionLimit => {
@@ -250,6 +252,28 @@ impl<'a> Checker<'a> {
                 }
             },
         }
+    }
+
+    /// Whether another rule answers for `value` having no value at `span`: a
+    /// number written there is typed by its place, not computed, and a
+    /// constant that has none is reported where it is declared.
+    fn stands_elsewhere(&self, value: &Expr, span: Span) -> bool {
+        let mut found = false;
+        crate::syntax::visit::read::expr(value, &mut |_| {}, &mut |part| match part {
+            Expr::Int { span: at, .. } => found |= *at == span,
+            Expr::Path(path) => {
+                found |= self
+                    .resolved
+                    .resolved(path.span)
+                    .and_then(|id| self.declarations.constant(id))
+                    .is_some_and(|constant| {
+                        consteval::evaluate_constant(constant, &self.native_environment(), 0)
+                            .is_err_and(|error| error.reason != Reason::UnknownConstant)
+                    });
+            }
+            _ => {}
+        });
+        found
     }
 
     /// Whether the value of `value` is the same in every instance: it reads

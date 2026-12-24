@@ -375,10 +375,7 @@ impl<'a> Checker<'a> {
                     } if is_range => {
                         // A bound is a literal or a named constant: `x[0..HI]`
                         // typed as width 0, assignable to any width (#661).
-                        let lit = |e: &Expr| {
-                            signed_lit(e)
-                                .or_else(|| self.const_int(e).and_then(|v| i64::try_from(v).ok()))
-                        };
+                        let lit = |e: &Expr| self.constant_value(e);
                         // An open end of an element array's slice (`s[2..]` of
                         // a `[Char; 5]`) is the array's own: the slice is sized
                         // too, rather than read as a runtime `[T]`.
@@ -406,18 +403,19 @@ impl<'a> Checker<'a> {
                         let width = if runtime {
                             0
                         } else {
-                            explicit_range_len(index)
-                                .or_else(|| match index.as_ref() {
-                                    Expr::Range { lo, hi, .. } => lit(lo)
-                                        .zip(lit(hi))
-                                        .and_then(|(a, b)| u32::try_from(a.abs_diff(b) + 1).ok()),
-                                    _ => None,
-                                })
-                                .or_else(|| {
-                                    let (left, right) = open()?;
-                                    u32::try_from(left.abs_diff(right).checked_add(1)?).ok()
-                                })
-                                .unwrap_or(0)
+                            match index.as_ref() {
+                                Expr::Range { lo, hi, .. } => {
+                                    lit(lo).zip(lit(hi)).and_then(|(left, right)| {
+                                        u32::try_from(left.abs_diff(right)).ok()?.checked_add(1)
+                                    })
+                                }
+                                _ => None,
+                            }
+                            .or_else(|| {
+                                let (left, right) = open()?;
+                                u32::try_from(left.abs_diff(right).checked_add(1)?).ok()
+                            })
+                            .unwrap_or(0)
                         };
                         // A range is a slice at any width: `v[0..0]` is a
                         // one-element vector, as `v(0 downto 0)` is in VHDL and
@@ -446,7 +444,8 @@ impl<'a> Checker<'a> {
                     Ty::Array { elem, .. } if !is_range => {
                         // An unconstrained array (`len` 0: a runtime string or
                         // `[T]`) checks its bounds when the test runs.
-                        if signed_lit(index)
+                        if self
+                            .constant_value(index)
                             .zip(self.known_index_bounds(base, &base_ty))
                             .is_some_and(|(index, (low, high))| index < low || index > high)
                         {

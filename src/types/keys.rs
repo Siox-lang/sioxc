@@ -605,7 +605,7 @@ impl<'a> Checker<'a> {
         let [GenericArg::Positional(Expr::Range { lo, hi, .. })] = args.as_slice() else {
             return None;
         };
-        Some((signed_lit(lo)?, signed_lit(hi)?))
+        Some((self.constant_value(lo)?, self.constant_value(hi)?))
     }
 }
 

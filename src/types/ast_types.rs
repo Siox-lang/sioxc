@@ -94,7 +94,7 @@ impl<'a> Checker<'a> {
     pub(super) fn index_shape(&self, index: &Expr) -> (u32, i64) {
         if let Expr::Range { lo, hi, .. } = index {
             let Some((lo, hi)) = self.const_int(lo).zip(self.const_int(hi)) else {
-                return (width_of(index), 0);
+                return (0, 0);
             };
             let (Ok(left), Ok(right)) = (i64::try_from(lo), i64::try_from(hi)) else {
                 return (0, 0);
@@ -109,7 +109,7 @@ impl<'a> Checker<'a> {
         (
             self.const_int(index)
                 .and_then(|width| u32::try_from(width).ok())
-                .unwrap_or_else(|| width_of(index)),
+                .unwrap_or(0),
             0,
         )
     }

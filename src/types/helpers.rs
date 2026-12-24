@@ -187,30 +187,6 @@ pub(super) fn is_liftable_array_key(key: &str) -> bool {
     )
 }
 
-/// Width of a bracketed type index when it is a literal (`unsigned<8>` -> 8);
-/// otherwise `0`, meaning "parametric / not yet known".
-pub(super) fn width_of(index: &Expr) -> u32 {
-    // A declared range states a length too: `[Bit; 3..0]` is four elements, in
-    // either direction. Without this it measured 0, so a range-declared array
-    // rejected an array-literal initializer as `[Bit; 0]` — while the same type
-    // took a *string* literal, which is sized from the literal instead.
-    if let Expr::Range { lo, hi, .. } = index {
-        if let (Some(lo), Some(hi)) = (signed_lit(lo), signed_lit(hi)) {
-            // A range wide enough to overflow is unrepresentable anyway; 0
-            // keeps it "not yet known", which is what rejects it later.
-            return hi
-                .checked_sub(lo)
-                .and_then(i64::checked_abs)
-                .and_then(|len| len.checked_add(1))
-                .and_then(|len| u32::try_from(len).ok())
-                .unwrap_or(0);
-        }
-    }
-    signed_lit(index)
-        .and_then(|width| u32::try_from(width).ok())
-        .unwrap_or(0)
-}
-
 /// Whether an operator is one of the six comparisons, which yield `Bool`
 /// rather than their operands' family.
 pub(super) fn is_comparison(op: &BinOp) -> bool {
@@ -411,22 +387,6 @@ pub(super) fn declared_labels_of(
     bounds.borrow().get(&seg.text).copied()
 }
 
-/// A signed integer literal's value, including a negative one.
-pub(super) fn signed_lit(e: &Expr) -> Option<i64> {
-    match e {
-        Expr::Int { text, .. } => i64::try_from(unsigned_lit_text(text)?).ok(),
-        Expr::Unary {
-            op: UnOp::Neg, rhs, ..
-        } => match rhs.as_ref() {
-            // Permit the full signed domain, including `-0x8000_0000_0000_0000`,
-            // whose unsigned magnitude cannot first pass through i64.
-            Expr::Int { text, .. } => i64::try_from(-i128::from(unsigned_lit_text(text)?)).ok(),
-            _ => signed_lit(rhs)?.checked_neg(),
-        },
-        _ => None,
-    }
-}
-
 /// An unsigned integer literal's value, honouring radix prefixes and `_`
 /// separators.
 pub(super) fn unsigned_lit_text(text: &str) -> Option<u64> {
@@ -443,19 +403,6 @@ pub(super) fn unsigned_lit_magnitude(text: &str) -> Option<u128> {
     } else {
         text.parse().ok()
     }
-}
-
-/// The element count an explicit range covers, when both bounds are
-/// constant.
-pub(super) fn explicit_range_len(e: &Expr) -> Option<u32> {
-    let Expr::Range { lo, hi, .. } = e else {
-        return None;
-    };
-    let lo = signed_lit(lo)?;
-    let hi = signed_lit(hi)?;
-    u32::try_from((i128::from(lo) - i128::from(hi)).unsigned_abs())
-        .ok()?
-        .checked_add(1)
 }
 
 #[cfg(test)]
