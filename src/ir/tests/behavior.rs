@@ -1157,7 +1157,8 @@ fn process_assignment_snapshot_requires_capturable_operands() {
         kind: ProcessValueKind::InlineCall {
             operand: ProcessValueId(3),
             given: Vec::new(),
-            source: Box::new(ProcessValueInline {
+            written: Vec::new(),
+            source: Some(Box::new(ProcessValueInline {
                 name: "identity".into(),
                 function: span,
                 call: span,
@@ -1167,7 +1168,7 @@ fn process_assignment_snapshot_requires_capturable_operands() {
                 branches: Vec::new(),
                 parameters: vec![binding(value)],
                 locals: Vec::new(),
-            }),
+            })),
         },
     };
     ir.values.push(inlined(Some(3)));

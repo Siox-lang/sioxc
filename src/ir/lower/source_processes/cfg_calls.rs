@@ -389,7 +389,10 @@ fn normalize_value(
         }
         _ => {
             let call = match &node.kind {
-                ProcessValueKind::InlineCall { source, .. } => Some((source.function, source.call)),
+                ProcessValueKind::InlineCall {
+                    source: Some(source),
+                    ..
+                } => Some((source.function, source.call)),
                 _ => None,
             };
             let caller_block = *block;
@@ -398,7 +401,7 @@ fn normalize_value(
             let dependencies = crate::ir::process_value_dependencies(&node.kind);
             // The operand a place is of: a call's arguments come before it.
             let root = match &node.kind {
-                ProcessValueKind::InlineCall { given, .. } => given.len(),
+                ProcessValueKind::InlineCall { given, written, .. } => given.len() + written.len(),
                 _ => 0,
             };
             let mut operands = Vec::with_capacity(dependencies.len());
@@ -418,10 +421,14 @@ fn normalize_value(
                 let preserve_place = place && index == root;
                 let mut lowered =
                     normalize_value(operand, preserve_place, block, process, context, memo)?;
+                // What is evaluated beside the result only is captured to fail
+                // before the calls in it.
+                let beside = index < root;
                 if !preserve_place
                     && dependencies[index + 1..]
                         .iter()
                         .any(|value| has_call(*value, context))
+                    && (!beside || argument_holds(lowered, context) & FAILS != 0)
                 {
                     let later = &dependencies[index + 1..];
                     lowered = capture_before(lowered, later, context, process, *block);
@@ -431,7 +438,7 @@ fn normalize_value(
                 // replacements for the underlying place. Shared parameter IDs
                 // must remain aliases in a later call, and reads after that
                 // call must observe its immediate writes.
-                if has_call(operand, context) {
+                if !beside && has_call(operand, context) {
                     memo.insert(operand, lowered);
                 }
             }

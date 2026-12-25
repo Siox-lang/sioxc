@@ -228,9 +228,9 @@ fn elementwise(
     };
     let whole = width == 1 && process_scalar_logic_encoding(design, id).is_some()
         || aggregate_metadata_projection(design, id);
-    // A call's arguments are evaluated where its value is built.
-    let gives =
-        matches!(&value.kind, ProcessValueKind::InlineCall { given, .. } if !given.is_empty());
+    // What a call evaluates beside its result, it does where that is built.
+    let gives = matches!(&value.kind, ProcessValueKind::InlineCall { given, written, .. }
+        if !given.is_empty() || !written.is_empty());
     let found = match &value.kind {
         _ if whole => None,
         ProcessValueKind::Number(ProcessNumber::Integer(words)) => {

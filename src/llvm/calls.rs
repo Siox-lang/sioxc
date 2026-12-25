@@ -412,7 +412,14 @@ fn read(ir: &ProcessIr, made: &[bool], shown: bool) -> Read {
             .filter(|call| made[*call]);
         let kind = &ir.values[value.0 as usize].kind;
         let Some(call) = call else {
-            if let (ProcessValueKind::InlineCall { source, .. }, true) = (kind, shown) {
+            if let (
+                ProcessValueKind::InlineCall {
+                    source: Some(source),
+                    ..
+                },
+                true,
+            ) = (kind, shown)
+            {
                 pending.extend(source.branches.iter().map(|(selection, _)| *selection));
                 for binding in source.parameters.iter().chain(&source.locals) {
                     pending.extend(binding.value);

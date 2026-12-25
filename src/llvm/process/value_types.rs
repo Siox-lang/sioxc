@@ -674,7 +674,7 @@ fn process_value_at_built<'ctx>(
             design,
             id,
             *operand,
-            source,
+            source.as_deref(),
             width,
             signed,
             None,
@@ -1440,9 +1440,12 @@ pub(super) fn process_bool_discriminant(design: &Design, value: bool) -> Option<
 
 pub(super) fn process_constant_i64(design: &Design, id: ProcessValueId) -> Option<i64> {
     match &design.process_ir.values.get(id.0 as usize)?.kind {
-        ProcessValueKind::InlineCall { operand, given, .. } if given.is_empty() => {
-            process_constant_i64(design, *operand)
-        }
+        ProcessValueKind::InlineCall {
+            operand,
+            given,
+            written,
+            ..
+        } if given.is_empty() && written.is_empty() => process_constant_i64(design, *operand),
         ProcessValueKind::Number(ProcessNumber::Integer(words)) => {
             let [word] = words.as_slice() else {
                 return None;

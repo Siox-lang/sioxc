@@ -275,7 +275,7 @@ fn process_value_in_layout_built<'ctx>(
                 design,
                 id,
                 *operand,
-                source,
+                source.as_deref(),
                 width,
                 false,
                 Some(layout),
@@ -937,8 +937,10 @@ fn inline_operand_in_layout<'ctx>(
     fit(builder, plane, width)
 }
 
-/// Evaluate the arguments of the call `id` that may fail and that its body
-/// need not read, before the body: each fails where the call is reached.
+/// Evaluate what the call `id` does beside its result, before that: the
+/// arguments that may fail and its body need not read, and the `let`s of the
+/// body, each failing where the call is reached. A debugger is shown those
+/// within the call ([`evaluate_written`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_given<'ctx>(
     context: &'ctx Context,
@@ -955,7 +957,74 @@ pub(super) fn evaluate_given<'ctx>(
     else {
         return Some(());
     };
-    let mut pending: Vec<_> = given.iter().rev().copied().collect();
+    evaluate_first(
+        context,
+        module,
+        builder,
+        design,
+        given,
+        active,
+        index_sites,
+        cache,
+    )?;
+    if cache.debug.is_none() {
+        evaluate_written(
+            context,
+            module,
+            builder,
+            design,
+            id,
+            active,
+            index_sites,
+            cache,
+        )?;
+    }
+    Some(())
+}
+
+/// Evaluate the `let`s of the body of `id` that may fail and that its result
+/// need not read.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_written<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let Some(ProcessValueKind::InlineCall { written, .. }) =
+        (design.process_ir.values.get(id.0 as usize)).map(|value| &value.kind)
+    else {
+        return Some(());
+    };
+    evaluate_first(
+        context,
+        module,
+        builder,
+        design,
+        written,
+        active,
+        index_sites,
+        cache,
+    )
+}
+
+/// Evaluate `values` in order, for what may fail in them.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_first<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    values: &[ProcessValueId],
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let mut pending: Vec<_> = values.iter().rev().copied().collect();
     while let Some(argument) = pending.pop() {
         if !cache.activity_sensitive.get(argument.0 as usize).copied()? {
             continue;
@@ -987,6 +1056,23 @@ pub(super) fn evaluate_given<'ctx>(
                 design,
                 argument,
                 layout,
+                active,
+                index_sites,
+                cache,
+            )?,
+            // As a number is read: a debugger's call is made once for both.
+            None if cache.debug.is_some() => process_value_at(
+                context,
+                module,
+                builder,
+                design,
+                argument,
+                design
+                    .process_ir
+                    .values
+                    .get(argument.0 as usize)?
+                    .bit_width?,
+                process_value_is_signed(design, argument),
                 active,
                 index_sites,
                 cache,
@@ -2131,7 +2217,7 @@ fn process_value_built<'ctx>(
                 design,
                 id,
                 *operand,
-                source,
+                source.as_deref(),
                 width,
                 false,
                 None,

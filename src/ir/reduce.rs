@@ -304,9 +304,14 @@ impl<'a> Reducer<'a> {
                     Known::Range(..) => return None,
                 }
             }
-            Kind::InlineCall { operand, given, .. } => {
-                for argument in given {
-                    eval(*argument)?;
+            Kind::InlineCall {
+                operand,
+                given,
+                written,
+                ..
+            } => {
+                for value in given.iter().chain(written) {
+                    eval(*value)?;
                 }
                 eval(*operand)?
             }

@@ -307,7 +307,9 @@ fn shared_function<'ctx>(
     let result = if let (
         Some(debug),
         ProcessValueKind::InlineCall {
-            operand, source, ..
+            operand,
+            source: Some(source),
+            ..
         },
     ) = (
         cache.debug,
@@ -360,7 +362,9 @@ fn shared_function<'ctx>(
     }
     let returned = if body.debug.is_some() {
         if let ProcessValueKind::InlineCall {
-            operand, source, ..
+            operand,
+            source: Some(source),
+            ..
         } = &design.process_ir.values[shared.result.0 as usize].kind
         {
             debug::inline_body(
@@ -372,6 +376,16 @@ fn shared_function<'ctx>(
                 source,
                 &mut body,
                 |builder, cache, active| {
+                    evaluate_written(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        shared.result,
+                        active,
+                        index_sites,
+                        cache,
+                    )?;
                     shared_result_value(
                         context,
                         module,
