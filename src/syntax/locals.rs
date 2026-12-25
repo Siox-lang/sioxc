@@ -1,15 +1,20 @@
-//! The `unused_variable` lint (W-P023), rustc's `unused_variables`: a `let` of
-//! a function or process, a value parameter, a name a pattern binds or a loop
-//! variable that nothing reads.
+//! The names of a body: which declaration each one means, and which of them
+//! nothing reads.
 //!
-//! It walks the expanded modules before any pass rewrites them, so a pattern's
-//! names are still written in the pattern and nothing the compiler generates
-//! is among them. Names are lexical, so a scope stack is all it needs.
+//! **Scopes.** A `let` is in scope after it, as in Rust: in `let x: T = x + 1;`
+//! and above it, `x` is an outer one. Later passes know a block's names from
+//! its start, so a `let` with such a mention gets a name of its own here
+//! (`x#s1`, which no source can spell, as a macro's `x#1`). A `static let` is
+//! known in its whole block, as Rust's `static`.
+//!
+//! **The `unused_variable` lint** (W-P023), rustc's `unused_variables`: a `let`
+//! of a function or process, a value parameter, a name a pattern binds or a
+//! loop variable that nothing reads. The walk sees the expanded modules before
+//! any pass rewrites them, so a pattern's names are still written in the
+//! pattern and nothing the compiler generates is among them.
 //!
 //! - Any mention is a read, except being assigned as a whole (`x = 1;`), which
 //!   gets rustc's other message: "assigned to, but never used".
-//! - A read counts wherever it stands: a process repeats, so a register read
-//!   only above its assignment is read.
 //! - An assigned parameter is used, as it writes through to the argument.
 //! - `_x` is meant to be unused. So is what another module's macro declares.
 //! - Entity-level `let`s and generate loops are not variables: they are
@@ -21,9 +26,9 @@ use crate::syntax::sum;
 use crate::syntax::walk::{self, Visit};
 use std::collections::HashMap;
 
-/// Hold a warning for every unused variable in `modules`; see
-/// [`DiagnosticSink::hold`].
-pub(crate) fn lint(modules: &mut [Module], sink: &mut DiagnosticSink) {
+/// Give each `let` that hides a name read above it a name of its own, and hold
+/// a warning for every unused variable; see [`DiagnosticSink::hold`].
+pub(crate) fn resolve(modules: &mut [Module], sink: &mut DiagnosticSink) {
     for module in modules {
         if sink.is_silenced(module.span.file) {
             continue;
@@ -51,6 +56,9 @@ struct Variable {
     is_read: bool,
     /// The names where it is assigned as a whole.
     assigned: Vec<Span>,
+    /// Its name in later passes, where an outer one of its name is mentioned
+    /// in its block above it.
+    renamed: Option<String>,
 }
 
 /// A name of a scope, and whether its declaration was passed.
@@ -64,6 +72,7 @@ struct Names {
     variables: Vec<Variable>,
     /// Innermost last.
     scopes: Vec<Vec<Binding>>,
+    renames: usize,
 }
 
 impl Names {
@@ -160,7 +169,7 @@ impl Names {
             if let Stmt::Let(declaration) = statement {
                 scope.push(Binding {
                     variable: self.declare(&declaration.name),
-                    is_declared: false,
+                    is_declared: declaration.is_static,
                 });
             }
         }
@@ -168,8 +177,12 @@ impl Names {
         let mut next = 0;
         for statement in &mut block.stmts {
             self.statement(statement);
-            if matches!(statement, Stmt::Let(_)) {
-                self.scopes.last_mut().expect("the block's own")[next].is_declared = true;
+            if let Stmt::Let(declaration) = statement {
+                let binding = &mut self.scopes.last_mut().expect("the block's own")[next];
+                binding.is_declared = true;
+                if let Some(name) = &self.variables[binding.variable].renamed {
+                    declaration.name.text.clone_from(name);
+                }
                 next += 1;
             }
         }
@@ -316,30 +329,44 @@ impl Names {
             is_parameter: false,
             is_read: false,
             assigned: Vec::new(),
+            renamed: None,
         });
         self.variables.len() - 1
     }
 
-    /// What `name` may mean: the nearest declaration above, and each one
-    /// below in the scopes up to it, as a block's names are its own from its
-    /// start.
-    fn lookup(&mut self, name: &str, mut found: impl FnMut(&mut Variable)) {
-        for scope in self.scopes.iter().rev() {
-            for binding in scope.iter().rev() {
-                let variable = &mut self.variables[binding.variable];
-                if variable.name == name {
-                    found(variable);
-                    if binding.is_declared {
-                        return;
-                    }
+    /// The declaration `name` means: the nearest one above it. A `let` below
+    /// it in a block on the way gets another name.
+    fn lookup(&mut self, name: &mut Ident) -> Option<&mut Variable> {
+        for binding in self
+            .scopes
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.iter().rev())
+        {
+            let variable = &mut self.variables[binding.variable];
+            if variable.name != name.text {
+                continue;
+            }
+            if binding.is_declared {
+                if let Some(renamed) = &variable.renamed {
+                    name.text.clone_from(renamed);
                 }
+                return Some(&mut self.variables[binding.variable]);
+            }
+            if variable.renamed.is_none() {
+                self.renames += 1;
+                variable.renamed = Some(format!("{}#s{}", name.text, self.renames));
             }
         }
+        None
     }
 
-    fn path(&mut self, path: &Path) {
-        if let Some(name) = path.segments.first() {
-            self.lookup(&name.text, |variable| variable.is_read = true);
+    fn path(&mut self, path: &mut Path) {
+        let Some(name) = path.segments.first_mut() else {
+            return;
+        };
+        if let Some(variable) = self.lookup(name) {
+            variable.is_read = true;
         }
     }
 
@@ -348,13 +375,13 @@ impl Names {
         match target {
             Expr::Path(path) if path.segments.len() == 1 => {
                 let span = path.span;
-                self.lookup(&path.segments[0].text, |variable| {
-                    // `let (a, b) = v;` is its declarations and an assignment
-                    // at their names.
+                // `let (a, b) = v;` is its declarations and an assignment at
+                // their names.
+                if let Some(variable) = self.lookup(&mut path.segments[0]) {
                     if variable.span != span {
                         variable.assigned.push(span);
                     }
-                });
+                }
             }
             Expr::Tuple { elems: parts, .. } | Expr::Concat { parts, .. } => {
                 for part in parts {
@@ -404,14 +431,46 @@ impl Visit for Names {
                 self.arms(arms);
                 return false;
             }
+            // A call names a function, whatever local has its name:
+            // `let max: integer = max(a, b);`.
+            Expr::Call {
+                callee,
+                type_args,
+                qualifier,
+                args,
+                ..
+            } if matches!(callee.as_ref(), Expr::Path(_)) => {
+                for argument in type_args {
+                    walk::visit_generic_arg(argument, self);
+                }
+                if let Some(qualifier) = qualifier {
+                    walk::visit_type(qualifier, self);
+                }
+                for argument in args {
+                    walk::visit_expr(argument, self);
+                }
+                return false;
+            }
             _ => {}
         }
         true
     }
 
+    /// An argument of a type may read a value (`Word<x::length>`, `Word<N>`).
+    /// A name alone may be a type's as well, whatever local has it.
     fn ty(&mut self, ty: &mut Type) {
-        if let Type::Path(path) = ty {
-            self.path(path);
+        let Type::Path(path) = ty else {
+            return;
+        };
+        match path.segments.as_slice() {
+            [name] => {
+                let nearest = (self.scopes.iter().rev().flatten())
+                    .find(|binding| self.variables[binding.variable].name == name.text);
+                if let Some(binding) = nearest {
+                    self.variables[binding.variable].is_read = true;
+                }
+            }
+            _ => self.path(path),
         }
     }
 }

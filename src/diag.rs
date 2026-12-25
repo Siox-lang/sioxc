@@ -447,6 +447,36 @@ impl Diagnostic {
         )
     }
 
+    /// The text with names as they were written: a macro's own local and a
+    /// `let` that hides a name read above it have a mark (`x#1`, `x#s1`).
+    fn with_written_names(mut self) -> Self {
+        let labels = self.labels.iter_mut().map(|label| &mut label.message);
+        let texts = std::iter::once(&mut self.message)
+            .chain(labels)
+            .chain(&mut self.help)
+            .chain(&mut self.notes);
+        for text in texts.filter(|text| text.contains('#')) {
+            let mut parts = text.split('#');
+            let mut written = parts.next().unwrap_or_default().to_string();
+            for part in parts {
+                let digits = part.strip_prefix('s').unwrap_or(part);
+                let rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+                let is_name = |c: char| c.is_alphanumeric() || c == '_';
+                let is_mark = rest.len() < digits.len()
+                    && !rest.starts_with(is_name)
+                    && written.ends_with(is_name);
+                if is_mark {
+                    written.push_str(rest);
+                } else {
+                    written.push('#');
+                    written.push_str(part);
+                }
+            }
+            *text = written;
+        }
+        self
+    }
+
     /// Suggest an atomic multipart fix, such as moving metadata inside an impl.
     pub fn suggest_edits(
         mut self,
@@ -530,7 +560,7 @@ impl DiagnosticSink {
             },
             None => diag,
         };
-        self.diagnostics.push(diag);
+        self.diagnostics.push(diag.with_written_names());
     }
 
     /// Add `note` to every diagnostic emitted from now on whose primary span

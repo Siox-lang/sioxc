@@ -187,7 +187,7 @@ pub fn expand_logged(
         });
     }
     crate::syntax::imports::name_patterns(modules, sink);
-    crate::syntax::unused::lint(modules, sink);
+    crate::syntax::locals::resolve(modules, sink);
     warnings
 }
 
