@@ -196,15 +196,24 @@ fn a_checked_value_is_built_once_under_every_selection() {
 /// and a checked product made such a loop eleven times slower.
 #[test]
 fn an_element_is_stored_alone() {
-    let code = process_ir(
-        "element",
+    let file = std::env::temp_dir().join(format!("siox_element_{}.siox", std::process::id()));
+    std::fs::write(
+        &file,
         "module element;\n\
          #[test] entity T {}\n\
          impl T { process { let a: [integer; 256]; let t: integer = 1;\n\
          for r in 1..40 { for i in 0..255 { a[i] = t * i; } t = (t + a[r]) % 1000003; }\n\
          print!(\"{}\", t); } }\n",
     )
-    .concat();
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+        .args(["--test", "--emit", "llvm-ir"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    std::fs::remove_file(file).unwrap();
+    let code = String::from_utf8_lossy(&output.stdout);
     assert!(code.contains("smul.with.overflow"), "{code}");
     assert!(!code.contains("load i16384"), "{code}");
 }
