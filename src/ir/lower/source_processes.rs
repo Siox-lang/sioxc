@@ -1523,6 +1523,16 @@ impl<'a> Procedures<'a> {
         self.notes.borrow().frame_calls.get(&call).cloned()
     }
 
+    /// [`at_caller`] of the design's modules.
+    pub(crate) fn at_caller(
+        &self,
+        diagnostic: crate::diag::Diagnostic,
+        span: crate::diag::Span,
+        tracked: &crate::ir::TrackedSpans,
+    ) -> crate::diag::Diagnostic {
+        at_caller(diagnostic, span, tracked, self.modules)
+    }
+
     /// Where the range of the loop at `span` writes its first bound, or its
     /// second: the loop itself where it is over no written range.
     pub(crate) fn loop_bound(&self, span: crate::diag::Span, first: bool) -> crate::diag::Span {
@@ -7406,7 +7416,6 @@ pub(in crate::ir) fn index_outside(
     value: i128,
     (left, right): (i64, i64),
     bit: bool,
-    span: crate::diag::Span,
 ) -> crate::diag::Diagnostic {
     let (low, high) = (left.min(right), left.max(right));
     let length = i128::from(high) - i128::from(low) + 1;
@@ -7417,11 +7426,61 @@ pub(in crate::ir) fn index_outside(
         }
     })
     .with_code(crate::diag::codes::TYPE_MISMATCH)
-    .at(span)
     .help(
         "the index is constant after elaboration — check the generate range or the \
          parameter it came from against the declared size",
     )
+}
+
+/// `diagnostic`, of what `span` does, where a failure of it is reported when it
+/// runs: in a `#[track_caller]` function at the call, with a note of both.
+pub(in crate::ir) fn at_caller(
+    diagnostic: crate::diag::Diagnostic,
+    span: crate::diag::Span,
+    tracked: &crate::ir::TrackedSpans,
+    modules: &[Module],
+) -> crate::diag::Diagnostic {
+    let written = tracked.written(span);
+    let Some(Caller::At(call)) = tracked.caller(span) else {
+        return diagnostic.at(written);
+    };
+    let holds = |function: &&ast::FnDecl| {
+        function.span.file == written.file
+            && (function.span.start..function.span.end).contains(&written.start)
+    };
+    let function = (modules.iter().flat_map(|module| &module.items))
+        .flat_map(|item| match item {
+            ast::Item::Fn(function) => vec![function],
+            ast::Item::Impl(implementation) => (implementation.items.iter())
+                .filter_map(|item| match item {
+                    ast::ImplItem::Fn(function) => Some(function),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+        .find(holds);
+    let name = function.map_or("this function", |function| function.name.text.as_str());
+    (diagnostic.at(call))
+        .label(written, format!("in `{name}`"))
+        .note(format!(
+            "`{name}` is `#[track_caller]`: what fails in it is reported where it is called"
+        ))
+}
+
+/// Reject what `span`, of the source being lowered, does.
+fn reject_failure(
+    diagnostic: crate::diag::Diagnostic,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) {
+    let tracked = &mut context.process_ir.tracked;
+    let span = match context.caller {
+        Some(caller) => tracked.track(span, caller),
+        None => span,
+    };
+    let diagnostic = at_caller(diagnostic, span, tracked, context.modules);
+    context.rejected.borrow_mut().push(diagnostic);
 }
 
 /// `bit`: whether `range` labels the bits of a vector, not an array's
@@ -7439,12 +7498,8 @@ fn checked_process_index(
     if let Some(value) = arena_constant_integer(index, &context.process_ir.values) {
         let (low, high) = (range.left.min(range.right), range.left.max(range.right));
         if value < i128::from(low) || value > i128::from(high) {
-            (context.rejected.borrow_mut()).push(index_outside(
-                value,
-                (range.left, range.right),
-                bit,
-                span,
-            ));
+            let outside = index_outside(value, (range.left, range.right), bit);
+            reject_failure(outside, span, context);
         }
     }
     if arena_constant_integer(index, &context.process_ir.values).is_some()
@@ -9274,18 +9329,16 @@ fn assign_process_value(
                 && fixed_string(&written)
                 && len != place
             {
-                context.rejected.borrow_mut().push(
-                    crate::diag::Diagnostic::error(format!(
-                        "`{}` holds {place} characters here, but this writes {len}",
-                        crate::syntax::pretty::expr_string(source_target)
-                    ))
-                    .with_code(crate::diag::codes::TYPE_MISMATCH)
-                    .at(span)
-                    .help(
-                        "a `[Char]` parameter is its argument, with its length; write text \
-                         of that length, or return a new value instead",
-                    ),
+                let other = crate::diag::Diagnostic::error(format!(
+                    "`{}` holds {place} characters here, but this writes {len}",
+                    crate::syntax::pretty::expr_string(source_target)
+                ))
+                .with_code(crate::diag::codes::TYPE_MISMATCH)
+                .help(
+                    "a `[Char]` parameter is its argument, with its length; write text \
+                     of that length, or return a new value instead",
                 );
+                reject_failure(other, span, context);
                 return None;
             }
         }
@@ -21092,14 +21145,11 @@ fn value_ref_with_type_inner(
                     {
                         let (low, high) =
                             (range.left.min(range.right), range.left.max(range.right));
+                        let labels = (range.left, range.right);
                         for bound in [left, right] {
                             if bound < low || bound > high {
-                                (context.rejected.borrow_mut()).push(index_outside(
-                                    i128::from(bound),
-                                    (range.left, range.right),
-                                    true,
-                                    span,
-                                ));
+                                let outside = index_outside(i128::from(bound), labels, true);
+                                reject_failure(outside, span, context);
                             }
                         }
                     }
