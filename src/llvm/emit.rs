@@ -26,6 +26,8 @@ pub(crate) const LLVM_MAX_INT_BITS: u32 = 1 << 23;
 /// The signals with a pending write, and how many there are.
 const STAGED: &str = "sx.process.staged";
 const STAGED_COUNT: &str = "sx.process.staged.count";
+/// Puts a signal among them.
+const MARK: &str = "sx.process.mark";
 
 /// Whether `sx_settle` has not run since the last reset.
 const SETTLE_FRESH: &str = "sx.settle.fresh";
@@ -1280,7 +1282,22 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
 
     /// Note that `signal` has a pending write, and list it if it had none.
     fn mark_staged(&self, signal: IntValue<'ctx>) {
+        let mark = self.module.get_function(MARK).expect("declared helper");
+        self.builder.build_call(mark, &[signal.into()], "").unwrap();
+    }
+
+    /// Emit what [`Self::mark_staged`] calls: once, for the helpers of every
+    /// width. LLVM inlines it.
+    fn emit_mark(&self) {
         let (byte, word) = (self.ctx.i8_type(), self.ctx.i32_type());
+        let ty = self.ctx.void_type().fn_type(&[word.into()], false);
+        let function = (self.module).add_function(MARK, ty, Some(Linkage::Internal));
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(function, "entry"));
+        let signal = function
+            .get_nth_param(0)
+            .expect("a signal")
+            .into_int_value();
         let flag = self.valid_ptr(signal);
         let noted = (self.builder.build_load(byte, flag, "staged.noted"))
             .unwrap()
@@ -1299,6 +1316,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let one = (self.builder.build_int_z_extend(first, word, "staged.one")).unwrap();
         let count = (self.builder.build_int_add(count, one, "staged.count")).unwrap();
         self.builder.build_store(count_pointer, count).unwrap();
+        self.builder.build_return(None).unwrap();
     }
 
     /// Start the internal helper `name`, whose first parameter is a signal,
@@ -1337,6 +1355,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// it; LLVM owns the representation-dependent operation itself.
     fn process_staging(&self) {
         let byte = self.ctx.i8_type();
+        self.emit_mark();
 
         // One of each width: the signal is an argument, and where it lies is
         // looked up in the tables of the signals. A process names it as a
