@@ -1909,3 +1909,10 @@ step that loads libraries.
   where the signal is a constant.
 - `resolve::file_modules` is the one map from a file to its module, with the
   files `#[derive]` writes.
+
+## 2026-12-25 - Bob: operator results remembered (Jeb's `perf/remember-operator-results`)
+
+`EnumConstants` keeps what an operator gives for two enum values while the logic
+truth tables are computed (`Environment::operator_results`). Next from me: strict
+overflow and conversions, in `types/consteval`, `ir/lower` and the arithmetic of
+`llvm/process`.
