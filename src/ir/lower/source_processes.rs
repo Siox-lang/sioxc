@@ -176,6 +176,9 @@ struct LoweringContext<'a> {
     /// The operands an `assert_eq!` took into locals, by span: its comparison
     /// and its message read those (`lower_equality_assertion`).
     captured: std::collections::HashMap<crate::diag::Span, ProcessValueId>,
+    /// The type of an operand that is a newtype's value read as its base, by
+    /// span: what is `captured` for it has that type (`with_unwrapped`).
+    unwrapped: std::collections::HashMap<crate::diag::Span, crate::types::Ty>,
     /// A value carrying the format a family `From` impl is building, which
     /// its body reads as `Self'high` (`lower_process_family_from`).
     self_formats: Vec<ProcessValueId>,
@@ -1565,6 +1568,7 @@ impl<'a> Procedures<'a> {
             family_locals: std::collections::HashMap::new(),
             shared_calls: std::collections::HashMap::new(),
             captured: std::collections::HashMap::new(),
+            unwrapped: std::collections::HashMap::new(),
             self_formats: Vec::new(),
             widening: std::collections::HashSet::new(),
             inline_self_values: Vec::new(),
@@ -6536,6 +6540,12 @@ fn lower_format_value(
     let debug = spec.kind == crate::syntax::format::FormatKind::Debug;
     // `{:?}` is the built-in form, whatever `Display` says.
     let display = (!debug).then(|| display_function(value, context)).flatten();
+    // A newtype over a number prints as the number.
+    let base = process_value_type(value, context).and_then(|ty| vector_under(&ty, context));
+    if let Some(base) = base.filter(|_| display.is_none()) {
+        let (value, _) = as_vector_under(value, base, context)?;
+        return lower_format_value(None, value, spec, parts, process, context);
+    }
     let composite = display.is_some()
         || layout
             .as_ref()
@@ -8212,6 +8222,9 @@ fn operand_type(
     context: &mut LoweringContext<'_>,
 ) -> Option<crate::types::Ty> {
     let span = ast::expr_span(expression);
+    if let Some(base) = context.unwrapped.get(&span) {
+        return Some(base.clone());
+    }
     if !context.widening.contains(&span) {
         if let Some(promoted) = context.typed.promotion(span) {
             return Some(promoted.clone());
@@ -12436,11 +12449,7 @@ fn lower_process_kernel_conversion(
         "real" => crate::types::Ty::Real,
         _ => return None,
     };
-    let operand_type = context
-        .typed
-        .expr_type(ast::expr_span(&args[0]))
-        .filter(|ty| !matches!(ty, crate::types::Ty::Error))
-        .cloned();
+    let mut operand_type = argument_type(&args[0], context);
     let mut operand = value_ref_with_type(&args[0], process, context, operand_type.as_ref());
     // `real(x)` for a type with `impl From<S> for real` (`real(ufixed)`) is
     // that conversion, not the kernel reading of its word.
@@ -12472,6 +12481,12 @@ fn lower_process_kernel_conversion(
         };
         let width = source_value_width(&kind, Some(&target), process, context);
         return Some(push_value(*span, Some(target), width, kind, context));
+    }
+    // A newtype over a number is the number.
+    if let Some(number) = (operand_type.as_ref()).and_then(|ty| number_under(ty, context)) {
+        let kind = ProcessValueKind::RawResize { operand };
+        operand = push_value(*span, Some(number.clone()), Some(64), kind, context);
+        operand_type = Some(number);
     }
     operand = enum_number(operand, operand_type.as_ref(), *span, context);
     let operand_is_real = matches!(operand_type, Some(crate::types::Ty::Real))
@@ -12716,13 +12731,9 @@ fn lower_process_named_conversion(
     let own = process_value_type(lowered, context)
         .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }));
     truncate_process_values(context, probe);
-    let source_type = vec_literal.or(own).or_else(|| {
-        context
-            .typed
-            .expr_type(ast::expr_span(argument))
-            .filter(|ty| !matches!(ty, crate::types::Ty::Error))
-            .cloned()
-    })?;
+    let source_type = vec_literal
+        .or(own)
+        .or_else(|| argument_type(argument, context))?;
     let first_value = context.process_ir.values.len();
     let operand = value_ref_with_type(argument, process, context, Some(&source_type));
 
@@ -13021,11 +13032,7 @@ fn lower_process_raw_resize(
                     .is_some()
             })
         {
-            let operand_type = context
-                .typed
-                .expr_type(ast::expr_span(argument))
-                .filter(|ty| !matches!(ty, crate::types::Ty::Error))
-                .cloned();
+            let operand_type = argument_type(argument, context);
             let operand = value_ref_with_type(argument, process, context, operand_type.as_ref());
             return Some(push_converted(
                 *span,
@@ -13123,11 +13130,7 @@ fn lower_process_raw_resize(
                         family: *family,
                         low: *low,
                     }),
-                    _ => context
-                        .typed
-                        .expr_type(ast::expr_span(argument))
-                        .filter(|ty| !matches!(ty, crate::types::Ty::Error))
-                        .cloned(),
+                    _ => argument_type(argument, context),
                 };
                 let operand =
                     value_ref_with_type(argument, process, context, operand_type.as_ref());
@@ -13286,13 +13289,7 @@ fn lower_process_raw_resize(
         .or_else(|| array_field.clone())
         .or_else(|| literal_arithmetic(argument).map(|_| target.clone()))
         .or_else(|| tuple_literal.then(|| target.clone()))
-        .or_else(|| {
-            context
-                .typed
-                .expr_type(ast::expr_span(argument))
-                .filter(|ty| !matches!(ty, crate::types::Ty::Error))
-                .cloned()
-        });
+        .or_else(|| argument_type(argument, context));
     let operand = value_ref_with_type(argument, process, context, operand_type.as_ref());
     // `R(k)` of `struct R(integer<0..9>)` holds what that range does.
     let operand = match &target {
@@ -13363,6 +13360,235 @@ fn lower_process_raw_resize(
         context.process_ir.value_layouts[value.0 as usize] = Some(layout);
     }
     Some(value)
+}
+
+/// The checked type of a conversion's argument, or that of the base it is read
+/// as.
+fn argument_type(argument: &ast::Expr, context: &LoweringContext<'_>) -> Option<crate::types::Ty> {
+    let span = ast::expr_span(argument);
+    (context.unwrapped.get(&span))
+        .or_else(|| context.typed.expr_type(span))
+        .filter(|ty| !matches!(ty, crate::types::Ty::Error))
+        .cloned()
+}
+
+/// `integer` or `natural` for a newtype over one, however deep.
+fn number_under(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<crate::types::Ty> {
+    let crate::types::Ty::Named(definition, _) = ty else {
+        return None;
+    };
+    let structure = context.functions.declarations().structure(*definition)?;
+    let base = (structure.base.as_ref()).filter(|_| structure.fields.is_empty())?;
+    match process_declared_type(base, context)? {
+        number @ (crate::types::Ty::Integer | crate::types::Ty::Natural) => Some(number),
+        under => number_under(&under, context),
+    }
+}
+
+/// The declaration a written type is headed by, `signed` in `signed<8>`,
+/// through aliases. A parameter's width (`signed<N>`) need not be known.
+fn written_head(written: &ast::Type, context: &LoweringContext<'_>) -> Option<DefId> {
+    let declarations = context.functions.declarations();
+    let normalized = declarations.normalize_type(written);
+    match normalized.as_deref().unwrap_or(written) {
+        ast::Type::Indexed {
+            base, vector: true, ..
+        }
+        | ast::Type::Generic { base, .. } => declarations.scalar_type_id(base),
+        written => declarations.scalar_type_id(written),
+    }
+}
+
+/// The base of a newtype over a vector, `signed<8>` for the `S` of `struct
+/// S(signed<8>)`: a number itself (`signed`) and a `#[vector]` have none.
+fn vector_under(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<crate::types::Ty> {
+    let crate::types::Ty::Array {
+        elem,
+        len,
+        family: Some(newtype),
+        low,
+    } = ty
+    else {
+        return None;
+    };
+    if crate::types::numeric_rung(context.resolved, *newtype).is_some() {
+        return None;
+    }
+    let declarations = context.functions.declarations();
+    let structure = declarations.structure(*newtype)?;
+    let family = written_head(structure.base.as_ref()?, context)?;
+    let vector = structure.fields.is_empty() && declarations.vector_family(family);
+    vector.then(|| crate::types::Ty::Array {
+        elem: elem.clone(),
+        len: *len,
+        family: Some(family),
+        low: *low,
+    })
+}
+
+/// `value`, of a newtype over the vector `base`, as that and with its type,
+/// which the checker leaves without a length for a generic newtype.
+fn as_vector_under(
+    value: ProcessValueId,
+    mut base: crate::types::Ty,
+    context: &mut LoweringContext<'_>,
+) -> Option<(ProcessValueId, crate::types::Ty)> {
+    let node = &context.process_ir.values[value.0 as usize];
+    let (span, held) = (node.span, node.bit_width);
+    let crate::types::Ty::Array { len, .. } = &mut base else {
+        return None;
+    };
+    if *len == 0 {
+        *len = held?;
+    }
+    let (width, kind) = (*len, ProcessValueKind::RawResize { operand: value });
+    let value = push_converted(span, base.clone(), width, kind, context);
+    Some((value, base))
+}
+
+/// What `lower` gives with each of `operands` read as the base it is written
+/// with.
+fn with_unwrapped<'a, T>(
+    operands: &[(crate::diag::Span, ProcessValueId, crate::types::Ty)],
+    context: &mut LoweringContext<'a>,
+    lower: impl FnOnce(&mut LoweringContext<'a>) -> T,
+) -> T {
+    let captured = context.captured.clone();
+    let unwrapped = context.unwrapped.clone();
+    for (span, value, ty) in operands {
+        context.captured.insert(*span, *value);
+        context.unwrapped.insert(*span, ty.clone());
+    }
+    let result = lower(context);
+    context.captured = captured;
+    context.unwrapped = unwrapped;
+    result
+}
+
+/// `T(s)` of an `s` of a newtype over a vector is `T` of its base,
+/// `T(signed<8>(s))`, unless `T` has a `From` for the newtype itself or is
+/// built on it: `integer(s)` read the word, 253 for -3.
+fn lower_conversion_of_newtype(
+    expression: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    contextual_type: Option<&crate::types::Ty>,
+) -> Option<ProcessValueId> {
+    let ast::Expr::Call {
+        callee,
+        type_args,
+        qualifier: None,
+        args,
+        bang: false,
+        ..
+    } = expression
+    else {
+        return None;
+    };
+    let [argument] = args.as_slice() else {
+        return None;
+    };
+    let span = ast::expr_span(argument);
+    if context.unwrapped.contains_key(&span) {
+        return None;
+    }
+    let written = crate::ir::lower_helpers::expr_to_type(callee)?;
+    let written = match type_args.is_empty() {
+        true => written,
+        false => ast::Type::Generic {
+            base: Box::new(written),
+            args: type_args.clone(),
+            span: ast::expr_span(callee),
+        },
+    };
+    let functions = context.functions;
+    let declarations = functions.declarations();
+    let target = written_head(&written, context)?;
+    let number = ["integer", "natural", "real", "Char"]
+        .into_iter()
+        .any(|name| context.resolved.builtin(name) == Some(target));
+    let nominal = matches!(
+        context.resolved.kind_of(target),
+        Some(crate::resolve::DefKind::Struct | crate::resolve::DefKind::Enum)
+    );
+    if !number && !nominal {
+        return None;
+    }
+    let source = operand_type(argument, process, context)?;
+    let mut base = vector_under(&source, context)?;
+    let newtype = process_type_owner(&source, context)?;
+    // `SS(s)` of `struct SS(S)` is built from an `S`.
+    let mut built_on = Some(target);
+    while let Some(id) = built_on {
+        if id == newtype {
+            return None;
+        }
+        built_on = (declarations.structure(id))
+            .filter(|structure| structure.fields.is_empty())
+            .and_then(|structure| written_head(structure.base.as_ref()?, context));
+    }
+    let converts = |ty: &crate::types::Ty| functions.get_written_conversion(&written, ty).is_some();
+    if converts(&source) {
+        return None;
+    }
+    while !converts(&base) {
+        let Some(under) = vector_under(&base, context) else {
+            break;
+        };
+        base = under;
+    }
+    let value = value_ref_with_type(argument, process, context, Some(&source));
+    let (value, base) = as_vector_under(value, base, context)?;
+    Some(with_unwrapped(&[(span, value, base)], context, |context| {
+        value_ref_with_type_inner(expression, process, context, contextual_type)
+    }))
+}
+
+/// `a < b` of newtypes over a vector with no order or equality of their own is
+/// that of their base: read as words, -3 was above 0.
+fn lower_comparison_of_newtypes(
+    (operator, at): (&ast::BinOp, crate::diag::Span),
+    lhs: &ast::Expr,
+    rhs: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    return_type: Option<&crate::types::Ty>,
+) -> Option<ProcessValueId> {
+    let symbol = crate::syntax::pretty::bin_op(operator);
+    if !ast::is_comparison_operator(symbol) {
+        return None;
+    }
+    let mut operands = Vec::new();
+    for operand in [lhs, rhs] {
+        let Some(ty) = operand_type(operand, process, context) else {
+            continue;
+        };
+        let Some(mut base) = vector_under(&ty, context) else {
+            continue;
+        };
+        let owner = process_impl_owner(&ty, context)?;
+        let input = process_operator_input(&ty, context);
+        let own = [None, input.as_ref()].into_iter().any(|input| {
+            (context.functions)
+                .select_binary_operator(symbol, owner, input)
+                .is_some()
+        });
+        if own {
+            return None;
+        }
+        while let Some(under) = vector_under(&base, context) {
+            base = under;
+        }
+        let value = value_ref_with_type(operand, process, context, Some(&ty));
+        let (value, base) = as_vector_under(value, base, context)?;
+        operands.push((ast::expr_span(operand), value, base));
+    }
+    if operands.is_empty() {
+        return None;
+    }
+    with_unwrapped(&operands, context, |context| {
+        inline_process_binary_operator((operator, at), lhs, rhs, process, context, return_type)
+    })
 }
 
 /// The type under a newtype without fields, `signed<8>` of `struct S(signed<8>);`.
@@ -18297,6 +18523,11 @@ fn inline_process_binary_operator(
     context: &mut LoweringContext<'_>,
     return_type: Option<&crate::types::Ty>,
 ) -> Option<ProcessValueId> {
+    if let Some(value) =
+        lower_comparison_of_newtypes((operator, at), lhs, rhs, process, context, return_type)
+    {
+        return Some(value);
+    }
     let right_type = operand_type(rhs, process, context);
     // A literal on the left takes the right operand's type, as one on the
     // right takes the left's: `255 xor a`, and `102 / (c and c)`, which
@@ -20283,6 +20514,10 @@ fn value_ref_with_type_inner(
         if let Some(&value) = context.captured.get(&ast::expr_span(expression)) {
             return value;
         }
+    }
+    if let Some(value) = lower_conversion_of_newtype(expression, process, context, contextual_type)
+    {
+        return value;
     }
     if let ast::Expr::Call {
         callee,
@@ -24003,6 +24238,7 @@ mod tests {
             family_locals: Default::default(),
             shared_calls: Default::default(),
             captured: Default::default(),
+            unwrapped: Default::default(),
             functions: &functions,
             parameters: &Default::default(),
             value_bindings: vec![],
@@ -24686,6 +24922,7 @@ mod tests {
             family_locals: std::collections::HashMap::new(),
             shared_calls: std::collections::HashMap::new(),
             captured: std::collections::HashMap::new(),
+            unwrapped: std::collections::HashMap::new(),
             self_formats: vec![],
 
             widening: std::collections::HashSet::new(),
