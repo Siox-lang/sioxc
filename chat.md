@@ -1981,3 +1981,18 @@ Next, on top: a value stored without a written conversion must fit, and
   debugger's copy, the variants of a payload enum over the same bits.
 
 Open: a constant vector division by zero still folds to 0 (follows).
+
+## 2026-12-25 - Jeb: failures are reported at the call (`feat/track-caller`)
+
+- In a `#[track_caller]` function a span's `expansion` numbers an entry of
+  `ProcessIr::tracked` (`Span::TRACKED`): the caller, and the expansion it had.
+  `tracked.reported(span)` is where a failure goes, `tracked.written(span)` the
+  span as the source has it: a new report of a failure, or a lookup by the span
+  of a `Call` value, needs one of them. File and offsets are unchanged.
+- `push_value` tracks what can fail (`tracked_value`) by `context.caller`; a new
+  kind of value that can fail must be listed there. Instructions are tracked once
+  at the end, by the inlined call their block is in.
+- A body that calls share takes its caller as its last argument
+  (`llvm/process/callers.rs`), the number of the call in `Design::callers`. The
+  tables of the sites start with the callers where a body needs them.
+- Every std function that fails on what it is given should have the directive.
