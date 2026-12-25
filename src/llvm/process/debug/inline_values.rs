@@ -320,7 +320,11 @@ pub(super) fn aggregate_returns(
                 needs_order.get(id.0 as usize).copied().unwrap_or(false)
             }),
         );
-        if let ProcessValueKind::InlineCall { source, .. } = &value.kind {
+        if let ProcessValueKind::InlineCall {
+            source: Some(source),
+            ..
+        } = &value.kind
+        {
             if let Some((expansion, _)) = &source.aggregate {
                 groups
                     .entry((*expansion, source.function, source.call))
@@ -333,8 +337,10 @@ pub(super) fn aggregate_returns(
     let mut members = HashMap::new();
     for group in groups.into_values().filter(|group| group.len() > 1) {
         let leader = group[0];
-        let ProcessValueKind::InlineCall { source, .. } =
-            &design.process_ir.values[leader.0 as usize].kind
+        let ProcessValueKind::InlineCall {
+            source: Some(source),
+            ..
+        } = &design.process_ir.values[leader.0 as usize].kind
         else {
             continue;
         };
@@ -347,8 +353,11 @@ pub(super) fn aggregate_returns(
         let pieces = group
             .iter()
             .map(|id| {
-                let ProcessValueKind::InlineCall { operand, source } =
-                    &design.process_ir.values[id.0 as usize].kind
+                let ProcessValueKind::InlineCall {
+                    operand,
+                    source: Some(source),
+                    ..
+                } = &design.process_ir.values[id.0 as usize].kind
                 else {
                     return None;
                 };
@@ -420,8 +429,10 @@ pub(super) fn aggregate_returns(
             let mut offset = 0;
             let mut retained_fields = Vec::new();
             for index in indices {
-                let ProcessValueKind::InlineCall { source, .. } =
-                    &design.process_ir.values[group[index].0 as usize].kind
+                let ProcessValueKind::InlineCall {
+                    source: Some(source),
+                    ..
+                } = &design.process_ir.values[group[index].0 as usize].kind
                 else {
                     unreachable!();
                 };
@@ -1389,13 +1400,21 @@ impl ValueArguments<'_> {
         debug: &DebugInfo<'_, '_>,
         design: &Design,
         sensitive: &[bool],
+        call: ProcessValueId,
         operand: ProcessValueId,
         source: &ProcessValueInline,
     ) -> Self {
+        // Evaluated already, before the call.
+        let node = design.process_ir.values.get(call.0 as usize);
+        let evaluated = match node.map(|value| &value.kind) {
+            Some(ProcessValueKind::InlineCall { given, .. }) => given.as_slice(),
+            _ => &[],
+        };
         let recurses = |id: ProcessValueId| debug.value_recursion.get(id.0 as usize) == Some(&true);
-        let (mut selected, given): (Vec<_>, Vec<_>) = argument_ids(design, source)
-            .into_iter()
-            .partition(|id| recurses(*id) && !always_computes(design, operand, *id));
+        let (mut selected, given): (Vec<_>, Vec<_>) =
+            argument_ids(design, source).into_iter().partition(|id| {
+                recurses(*id) && !evaluated.contains(id) && !always_computes(design, operand, *id)
+            });
         let mut ids: HashSet<_> = given.into_iter().collect();
         let mut seen = HashSet::new();
         while let Some(id) = selected.pop() {
@@ -1405,7 +1424,11 @@ impl ValueArguments<'_> {
                 let kind = &design.process_ir.values[id.0 as usize].kind;
                 crate::ir::for_each_process_value_dependency(kind, |id| selected.push(id));
                 // What a call within it is given in turn.
-                if let ProcessValueKind::InlineCall { source, .. } = kind {
+                if let ProcessValueKind::InlineCall {
+                    source: Some(source),
+                    ..
+                } = kind
+                {
                     selected.extend(argument_ids(design, source));
                 }
             }
@@ -1734,7 +1757,7 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
     design: &Design,
     id: ProcessValueId,
     operand: ProcessValueId,
-    source: &ProcessValueInline,
+    source: Option<&ProcessValueInline>,
     width: u32,
     signed: bool,
     layout: Option<&SourceLayout>,
@@ -1748,7 +1771,20 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         ProcessValueId,
     ) -> Option<IntValue<'ctx>>,
 ) -> Option<IntValue<'ctx>> {
-    let Some(debug) = cache.debug else {
+    let (Some(debug), Some(source)) = (cache.debug, source) else {
+        // The rest of a body after its `let`s is no call of its own.
+        if let Some(debug) = cache.debug {
+            evaluate_written(
+                debug.context,
+                module,
+                builder,
+                design,
+                id,
+                active,
+                index_sites,
+                cache,
+            )?;
+        }
         return emit(builder, cache, active, operand);
     };
     if let Some(literal) = literal_argument(design, cache, id) {
@@ -1768,7 +1804,7 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
                     design,
                     id,
                     operand,
-                    source,
+                    Some(source),
                     width,
                     signed,
                     layout,
@@ -1780,6 +1816,16 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
             },
         );
     }
+    evaluate_given(
+        debug.context,
+        module,
+        builder,
+        design,
+        id,
+        None,
+        index_sites,
+        cache,
+    )?;
     if source.aggregate.is_some() && debug.aggregate_members.contains_key(&id) {
         return aggregate_value(
             module,
@@ -1811,7 +1857,19 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
                 operand,
                 source,
                 cache,
-                |builder, cache, active| emit(builder, cache, active, operand),
+                |builder, cache, active| {
+                    evaluate_written(
+                        debug.context,
+                        module,
+                        builder,
+                        design,
+                        id,
+                        active,
+                        index_sites,
+                        cache,
+                    )?;
+                    emit(builder, cache, active, operand)
+                },
             )
         });
     }
@@ -1846,6 +1904,7 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
             debug,
             design,
             cache.activity_sensitive,
+            id,
             operand,
             source,
         ));
@@ -1857,7 +1916,19 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
             operand,
             source,
             &mut body_cache,
-            |builder, cache, active| emit(builder, cache, active, operand),
+            |builder, cache, active| {
+                evaluate_written(
+                    debug.context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    active,
+                    index_sites,
+                    cache,
+                )?;
+                emit(builder, cache, active, operand)
+            },
         )?;
         ty.emit_return(Some(debug), &body_builder, returned)?;
         let arguments = body_cache.debug_arguments.take()?;
@@ -1918,7 +1989,16 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
     // by the body, through exactly the same paths as an ordinary inline call.
     call_value(debug.context, builder, key, cache, |builder, cache| {
         for literal in literals {
-            literal_value(module, builder, design, literal, index_sites, cache)?;
+            literal_value(
+                debug.context,
+                module,
+                builder,
+                design,
+                literal,
+                None,
+                index_sites,
+                cache,
+            )?;
         }
         let mut arguments = Vec::with_capacity(formats.len());
         let mut failures = Vec::new();
@@ -2012,15 +2092,37 @@ fn failing_argument<'ctx>(
 /// Nonempty results use the ordinary value emitter. Empty results have no
 /// packed payload: their source boundary is a void specialization of the same
 /// inline body, not a fabricated integer or runtime string handle.
+///
+/// An ordinary build evaluates only the arguments that may fail of the calls
+/// the text comes from.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::llvm::process) fn literal_value<'ctx>(
+    context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
     id: ProcessValueId,
+    active: Option<IntValue<'ctx>>,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<()> {
     let Some(debug) = cache.debug else {
+        let mut call = id;
+        while let ProcessValueKind::InlineCall { operand, .. } =
+            &design.process_ir.values.get(call.0 as usize)?.kind
+        {
+            evaluate_given(
+                context,
+                module,
+                builder,
+                design,
+                call,
+                active,
+                index_sites,
+                cache,
+            )?;
+            call = *operand;
+        }
         return Some(());
     };
     if literal_argument(design, cache, id).is_some() {
@@ -2029,8 +2131,11 @@ pub(in crate::llvm::process) fn literal_value<'ctx>(
     let _location =
         ValueLocationGuard::new(builder, cache, design.process_ir.values[id.0 as usize].span);
     let text = process_string(design, id)?;
-    let ProcessValueKind::InlineCall { operand, source } =
-        &design.process_ir.values[id.0 as usize].kind
+    let ProcessValueKind::InlineCall {
+        operand,
+        source: Some(source),
+        ..
+    } = &design.process_ir.values[id.0 as usize].kind
     else {
         return Some(());
     };
@@ -2047,6 +2152,16 @@ pub(in crate::llvm::process) fn literal_value<'ctx>(
         )?;
         return Some(());
     }
+    evaluate_given(
+        debug.context,
+        module,
+        builder,
+        design,
+        id,
+        None,
+        index_sites,
+        cache,
+    )?;
     let key = (id, 0, false, None);
     let existing = debug.value_functions.borrow().get(&key).cloned();
     let (function, _, literals) = if let Some(existing) = existing {
@@ -2066,6 +2181,7 @@ pub(in crate::llvm::process) fn literal_value<'ctx>(
             debug,
             design,
             cache.activity_sensitive,
+            id,
             *operand,
             source,
         ));
@@ -2079,8 +2195,27 @@ pub(in crate::llvm::process) fn literal_value<'ctx>(
             source,
             &mut body_cache,
             |builder, cache, _| {
-                emitted =
-                    literal_value(module, builder, design, *operand, index_sites, cache).is_some();
+                evaluate_written(
+                    debug.context,
+                    module,
+                    builder,
+                    design,
+                    id,
+                    None,
+                    index_sites,
+                    cache,
+                )?;
+                emitted = literal_value(
+                    debug.context,
+                    module,
+                    builder,
+                    design,
+                    *operand,
+                    None,
+                    index_sites,
+                    cache,
+                )
+                .is_some();
                 None
             },
         );
@@ -2106,7 +2241,16 @@ pub(in crate::llvm::process) fn literal_value<'ctx>(
         cache,
         |builder, cache| {
             for literal in literals {
-                literal_value(module, builder, design, literal, index_sites, cache)?;
+                literal_value(
+                    debug.context,
+                    module,
+                    builder,
+                    design,
+                    literal,
+                    None,
+                    index_sites,
+                    cache,
+                )?;
             }
             builder.build_call(function, &[], "").ok()?;
             // This is only the shared emitter's execution/readiness marker. The
@@ -2131,8 +2275,11 @@ fn aggregate_value<'ctx>(
     let debug = cache.debug?;
     let &(leader, offset, field_width) = debug.aggregate_members.get(&id)?;
     let aggregate = debug.aggregate_returns.get(&leader)?;
-    let ProcessValueKind::InlineCall { operand, source } =
-        &design.process_ir.values[leader.0 as usize].kind
+    let ProcessValueKind::InlineCall {
+        operand,
+        source: Some(source),
+        ..
+    } = &design.process_ir.values[leader.0 as usize].kind
     else {
         return None;
     };
@@ -2164,6 +2311,16 @@ fn aggregate_value<'ctx>(
                     &source,
                     cache,
                     |builder, cache, _| {
+                        evaluate_written(
+                            debug.context,
+                            module,
+                            builder,
+                            design,
+                            leader,
+                            None,
+                            index_sites,
+                            cache,
+                        )?;
                         let returned = aggregate_result(
                             module,
                             builder,
@@ -2195,7 +2352,7 @@ fn aggregate_value<'ctx>(
             design,
             leader,
             *operand,
-            &source,
+            Some(&source),
             root_width,
             false,
             Some(&aggregate.layout),
@@ -3857,7 +4014,9 @@ mod demand_tests {
                 .values
                 .push(node(ProcessValueKind::InlineCall {
                     operand: ProcessValueId(operand),
-                    source: Box::new(ProcessValueInline {
+                    given: Vec::new(),
+                    written: Vec::new(),
+                    source: Some(Box::new(ProcessValueInline {
                         name: "partial".into(),
                         function: span,
                         call: span,
@@ -3867,7 +4026,7 @@ mod demand_tests {
                         branches: Vec::new(),
                         parameters: Vec::new(),
                         locals: Vec::new(),
-                    }),
+                    })),
                 }));
         }
         design
@@ -3900,7 +4059,11 @@ mod demand_tests {
             }));
         assert!(aggregate_returns(&design).0.is_empty());
         design.process_ir.values.pop();
-        if let ProcessValueKind::InlineCall { source, .. } = &mut design.process_ir.values[3].kind {
+        if let ProcessValueKind::InlineCall {
+            source: Some(source),
+            ..
+        } = &mut design.process_ir.values[3].kind
+        {
             source.aggregate.as_mut().unwrap().1 = "left".into();
         }
         // Duplicate/overlapping projections are not a retained carrier.

@@ -27,6 +27,8 @@ pub(super) enum Use {
     Pattern,
     Slice,
     Initial,
+    /// The initial value of a signal that wraps.
+    InitialWord,
 }
 
 impl Use {
@@ -36,8 +38,15 @@ impl Use {
             Self::Condition => "a generate condition",
             Self::Pattern => "a pattern's bound",
             Self::Slice => "a slice's bound",
-            Self::Initial => "a signal's initial value",
+            Self::Initial | Self::InitialWord => "a signal's initial value",
         }
+    }
+}
+
+fn is_zero(value: &Value) -> bool {
+    match value {
+        Value::Real(value) => *value == 0.0,
+        value => value.exact().is_some_and(|value| value.is_zero()),
     }
 }
 
@@ -130,6 +139,10 @@ impl<'a> Checker<'a> {
         let problem = match consteval::evaluate_value(value, &environment, None, 0) {
             Err(NotConstant { reason, span }) => match reason {
                 _ if self.stands_elsewhere(value, span) => None,
+                _ if reason.failure().is_some() => {
+                    (!self.divides_by_known_zero(value, span)).then(|| reason.problem())
+                }
+                _ if matches!(place, Use::InitialWord) => None,
                 Reason::Overflow | Reason::InvalidShift => Some(reason.problem()),
                 // A running program may call as deep as its stack.
                 Reason::RecursionLimit if !matches!(place, Use::Pattern | Use::Slice) => {
@@ -220,7 +233,7 @@ impl<'a> Checker<'a> {
         declared: Option<&Type>,
         place: Place,
         runtime: &HashSet<DefId>,
-    ) -> Option<&'static str> {
+    ) -> Option<std::borrow::Cow<'static, str>> {
         let environment = self.native_environment();
         let whole = declared.is_none_or(|ty| self.ast_ty(ty) == Ty::Integer);
         let evaluated = match declared {
@@ -234,13 +247,14 @@ impl<'a> Checker<'a> {
         }
         .or_else(|_| consteval::evaluate_value(value, &environment, None, 0));
         match evaluated {
-            Ok(Value::Real(_)) if whole => Some("is not an `integer`"),
+            Ok(Value::Real(_)) if whole => Some("is not an `integer`".into()),
             Ok(_) => None,
             Err(NotConstant { reason, span }) => match reason {
                 Reason::Overflow | Reason::InvalidShift if place == Place::Limit => None,
                 _ if self.stands_elsewhere(value, span) => None,
-                // Reported at the divisor.
-                Reason::DivisionByZero => None,
+                _ if reason.failure().is_some() => {
+                    (!self.divides_by_known_zero(value, span)).then(|| reason.problem())
+                }
                 Reason::Overflow | Reason::InvalidShift | Reason::RecursionLimit => {
                     Some(reason.problem())
                 }
@@ -252,6 +266,79 @@ impl<'a> Checker<'a> {
                 }
             },
         }
+    }
+
+    /// Whether the failure at `span` is of a division written in `value`
+    /// itself, which is reported at its divisor.
+    fn divides_by_known_zero(&self, value: &Expr, span: Span) -> bool {
+        let whole = expr_span(value);
+        whole.file == span.file && whole.start <= span.start && span.end <= whole.end
+    }
+
+    /// Whether `divisor` is a constant zero.
+    pub(super) fn is_constant_zero(&self, divisor: &Expr) -> bool {
+        if !self.packed_value(divisor) {
+            return self.constant_value(divisor) == Some(0);
+        }
+        let value = consteval::evaluate_word(divisor, &self.native_environment());
+        value.is_ok_and(|value| is_zero(&value)) || self.is_fixed_zero(divisor, 0)
+    }
+
+    /// Whether `value` is a fixed-point number written as zero, itself or in
+    /// the constant it names: the evaluator has no fixed-point values.
+    fn is_fixed_zero(&self, value: &Expr, depth: u32) -> bool {
+        let fixed = |ty: Option<&Ty>| {
+            matches!(ty, Some(Ty::Array { family: Some(family), .. })
+                if super::numeric_rung(self.resolved, *family).is_some_and(|(rung, _)| rung == 2))
+        };
+        if depth > 64 || !fixed(self.expr_types.borrow().get(&expr_span(value))) {
+            return false;
+        }
+        match value {
+            Expr::Path(path) => (self.resolved.resolved(path.span))
+                .and_then(|id| self.declarations.constant(id))
+                .is_some_and(|constant| self.is_fixed_zero(&constant.value, depth + 1)),
+            Expr::Call { args, .. } => {
+                let [argument] = args.as_slice() else {
+                    return false;
+                };
+                consteval::evaluate_value(argument, &self.native_environment(), None, 0)
+                    .is_ok_and(|value| is_zero(&value))
+            }
+            _ => false,
+        }
+    }
+
+    /// Check what `check` does as code that never runs where `condition` is
+    /// known to be `skips`: `4 / Z` in `if Z == 0 { 0 } else { 4 / Z }` is
+    /// never divided.
+    pub(super) fn check_branch(
+        &mut self,
+        condition: &Expr,
+        skips: bool,
+        check: impl FnOnce(&mut Self),
+    ) {
+        let known =
+            consteval::evaluate_condition(condition, &self.native_environment(), 0) == Ok(skips);
+        self.check_unselected(known, check);
+    }
+
+    /// Check a constant's `value`, whose branches that are not selected do
+    /// not divide.
+    pub(super) fn check_constant_value(
+        &mut self,
+        constant: &ConstDecl,
+        sym: &std::collections::HashMap<String, Ty>,
+    ) {
+        let known = consteval::evaluate_constant(constant, &self.native_environment(), 0).is_ok();
+        self.check_unselected(known, |checker| checker.check_expr(&constant.value, sym));
+    }
+
+    fn check_unselected(&mut self, unselected: bool, check: impl FnOnce(&mut Self)) {
+        let saved = self.unselected.get();
+        self.unselected.set(saved || unselected);
+        check(self);
+        self.unselected.set(saved);
     }
 
     /// Whether another rule answers for `value` having no value at `span`: a

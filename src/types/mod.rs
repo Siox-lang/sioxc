@@ -539,6 +539,7 @@ pub(crate) fn check_unit<'a>(
     }
     checker.check_hardware_fn_calls();
     checker.report_oversized_literals();
+    checker.sink.release_held();
     checker.finish()
 }
 
@@ -700,6 +701,8 @@ struct Checker<'a> {
     /// at the root of another entity's body, or inside a generate `for`/`if` —
     /// a `match` is neither, and elaboration never gathered instances from one.
     in_match_arm: std::cell::Cell<bool>,
+    /// What is checked is a branch a constant condition does not select.
+    unselected: std::cell::Cell<bool>,
     /// The `if` or `match` that initializes a `String` or `Vec` local: its
     /// arms are checked against that type, not against each other (#900).
     growable_arms: std::cell::Cell<Option<Span>>,
@@ -753,6 +756,9 @@ struct Checker<'a> {
     /// Functions of an `extern "runtime"` block (`std::sim`'s `now`): the
     /// simulator answers them, so only a testbench calls them.
     runtime_fns: HashSet<DefId>,
+    /// How far a time literal goes that is not limited as a `time` is: the
+    /// delay of an `await` or `after`, and the literal after a minus.
+    time_limits: HashMap<Span, i128>,
     /// The function whose body is being checked, if any.
     current_fn: std::cell::Cell<Option<DefId>>,
     /// Functions whose bodies call an operation only a testbench can run

@@ -451,7 +451,16 @@ pub(super) fn host_path<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<PointerValue<'ctx>> {
     if let Some(text) = process_string(design, path) {
-        debug::literal_value(module, builder, design, path, index_sites, cache)?;
+        debug::literal_value(
+            context,
+            module,
+            builder,
+            design,
+            path,
+            None,
+            index_sites,
+            cache,
+        )?;
         return Some(private_string(context, module, name, text));
     }
     let pointer = context.ptr_type(AddressSpace::default());

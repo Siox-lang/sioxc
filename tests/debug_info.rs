@@ -2281,7 +2281,11 @@ for context, actual in seen.items():
                 let mut seen = std::collections::HashSet::new();
                 let mut shared_formats = std::collections::HashSet::new();
                 for (index, value) in ir.values.iter().enumerate() {
-                    let ProcessValueKind::InlineCall { source, .. } = &value.kind else {
+                    let ProcessValueKind::InlineCall {
+                        source: Some(source),
+                        ..
+                    } = &value.kind
+                    else {
                         continue;
                     };
                     if !matches!(
@@ -4076,6 +4080,7 @@ fn make_masked_pair(value: integer) -> Pair {
     let base: integer = value + 1;
     return Pair { .left = base, .right = base + 1 }; // masked pair return
 }
+// The `let` runs whether a field is read or not (for 0, none is).
 fn sum_masked_pair(value: integer) -> integer {
     let pair: Pair = make_masked_pair(value); // masked pair assignment
     return (if value == 5 or value == 6 { pair.left } else { 0 })
@@ -4626,7 +4631,7 @@ assert events == {{6, -6}}, events
 assert typed_seen, 'typed return stop never checked'
 assert bundle_seen, 'aggregate return stop never checked'
 assert all(pair_calls.count(value) == 1 for value in [5, 6, -6]), pair_calls
-assert sorted(masked_calls) == [-6, 5, 6], masked_calls
+assert sorted(masked_calls) == [-6, 0, 5, 6], masked_calls
 assert sorted(chosen_calls) == [-6, 0, 5, 6], chosen_calls
 assert sorted(independent_calls) == [-6, 0, 5, 6], independent_calls
 assert sorted(alias_calls) == [-6, 0, 5, 6], alias_calls

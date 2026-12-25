@@ -984,19 +984,19 @@ impl Lowering<'_> {
                         let Some(read) = reads.get(index) else {
                             continue;
                         };
-                        positions[index] = match pattern {
-                            Pattern::Path(path) if path.segments.len() == 1 => {
-                                bindings.insert(path.segments[0].text.clone(), read.clone());
+                        positions[index] = match (bound_name(pattern), pattern) {
+                            (Some(name), _) => {
+                                bindings.insert(name.text.clone(), read.clone());
                                 Pattern::Wildcard
                             }
                             // `Some((a, b))`: names in a tuple bind its
                             // fields; as an inner pattern they were none
                             // (#912).
-                            tuple @ Pattern::Tuple { .. } if destructures(tuple) => {
-                                bind_tuple(tuple, read, &mut bindings);
+                            (None, Pattern::Tuple { .. }) if destructures(pattern) => {
+                                bind_tuple(pattern, read, &mut bindings);
                                 Pattern::Wildcard
                             }
-                            other => other.clone(),
+                            (None, other) => other.clone(),
                         };
                     }
                 }
@@ -1214,8 +1214,7 @@ fn nests(pattern: &Pattern) -> bool {
                 }
             };
             inner.into_iter().any(|pattern| {
-                !matches!(pattern, Pattern::Wildcard)
-                    && !matches!(pattern, Pattern::Path(path) if path.segments.len() == 1)
+                !matches!(pattern, Pattern::Wildcard) && bound_name(pattern).is_none()
             })
         }
         _ => false,
@@ -1239,13 +1238,24 @@ fn push_expanded_arm(arm: MatchArm, out: &mut Vec<MatchArm>) {
     }
 }
 
+/// The name a variant's field binds with `pattern`. A variant that is written
+/// bare is none: `Some(None)` takes only an empty option.
+pub(crate) fn bound_name(pattern: &Pattern) -> Option<&Ident> {
+    match pattern {
+        Pattern::Path(path) => match path.segments.as_slice() {
+            [name] if !BARE.iter().any(|(bare, _)| *bare == name.text) => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// A tuple of names and `_` only, nested or not: it binds, never tests.
-fn destructures(pattern: &Pattern) -> bool {
+pub(crate) fn destructures(pattern: &Pattern) -> bool {
     match pattern {
         Pattern::Wildcard => true,
-        Pattern::Path(path) => path.segments.len() == 1,
         Pattern::Tuple { elems, .. } => elems.iter().all(destructures),
-        _ => false,
+        _ => bound_name(pattern).is_some(),
     }
 }
 

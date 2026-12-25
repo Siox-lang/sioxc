@@ -234,7 +234,7 @@ impl<'a> Checker<'a> {
                 ImplItem::Type { .. } => {}
                 ImplItem::Const(c) => {
                     self.check_const_not_entity(c);
-                    self.check_expr(&c.value, &sym);
+                    self.check_constant_value(c, &sym);
                     self.check_init(Some(&c.ty), &c.value, &sym);
                 }
                 ImplItem::Let(l) => {

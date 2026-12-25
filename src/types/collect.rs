@@ -25,6 +25,7 @@ impl<'a> Checker<'a> {
             ("library", &["entity"][..]),
             ("name", &["entity"][..]),
             ("precedence", &["impl"][..]),
+            ("short_circuit", &["impl"][..]),
         ] {
             let Some(id) = resolved.builtin_attribute(name) else {
                 continue;
@@ -49,6 +50,7 @@ impl<'a> Checker<'a> {
             ("library", AttrValueTy::Str),
             ("name", AttrValueTy::Str),
             ("precedence", AttrValueTy::Integer),
+            ("short_circuit", AttrValueTy::Bool),
         ] {
             if let Some(id) = resolved.builtin_attribute(name) {
                 attr_value_kinds.insert(id, ty);
@@ -74,6 +76,7 @@ impl<'a> Checker<'a> {
             in_fn_body: std::cell::Cell::new(false),
             body_span: std::cell::Cell::new(None),
             in_match_arm: std::cell::Cell::new(false),
+            unselected: std::cell::Cell::new(false),
             growable_arms: std::cell::Cell::new(None),
             in_process: std::cell::Cell::new(false),
             in_generic_scope: std::cell::Cell::new(false),
@@ -94,6 +97,7 @@ impl<'a> Checker<'a> {
             void_extern_fns: HashSet::new(),
             aggregate_extern_fns: HashSet::new(),
             runtime_fns: HashSet::new(),
+            time_limits: HashMap::new(),
             current_fn: std::cell::Cell::new(None),
             testbench_only_fns: base.testbench_only_fns.into(),
             fn_callees: base.fn_callees.into(),

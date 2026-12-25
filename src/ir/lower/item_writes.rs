@@ -64,13 +64,17 @@ impl<'a> Lowering<'a> {
                     );
                 }
             }
+            // A `#[track_caller]` function may use one more than once, each of
+            // which is reported at its call.
+            let mut said = std::collections::HashSet::new();
             for outside in &facts.outside {
-                self.sink.emit(source_processes::index_outside(
-                    i128::from(outside.value),
-                    outside.labels,
-                    outside.bit,
-                    outside.span,
-                ));
+                let value = i128::from(outside.value);
+                let diagnostic =
+                    source_processes::index_outside(value, outside.labels, outside.bit);
+                let diagnostic = procedures.at_caller(diagnostic, outside.span, &ir.tracked);
+                if said.insert((diagnostic.message.clone(), diagnostic.primary)) {
+                    self.sink.emit(diagnostic);
+                }
             }
             let Some((span, first)) = facts.unbounded else {
                 continue;

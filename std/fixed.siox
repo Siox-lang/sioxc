@@ -458,7 +458,7 @@ fn isqrt<T>(r: integer, format: T) -> integer {
     let rest: integer = r;
     let root: integer = 0;
     let one: integer = 1 << (2 * ((format::length - format::low + 1) / 2));
-    for k in 0..(format::length - format::low + 1) / 2 {
+    for _ in 0..(format::length - format::low + 1) / 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;
@@ -475,7 +475,7 @@ fn wide_isqrt<T>(r: unsigned<128>, format: T) -> integer {
     let rest: unsigned<128> = r;
     let root: unsigned<128> = 0;
     let one: unsigned<128> = unsigned<128>(1) << (2 * ((format::length - format::low + 1) / 2));
-    for k in 0..(format::length - format::low + 1) / 2 {
+    for _ in 0..(format::length - format::low + 1) / 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;

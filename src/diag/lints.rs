@@ -102,6 +102,7 @@ pub const LINTS: &[(&str, &str)] = &[
     ("renamed_default", codes::RENAMED_DEFAULT),
     ("unwired_instance", codes::UNWIRED_INSTANCE),
     ("deprecated_syntax", codes::DEPRECATED_SYNTAX),
+    ("unused_variable", codes::UNUSED_VARIABLE),
 ];
 
 /// The lint a warning code belongs to.

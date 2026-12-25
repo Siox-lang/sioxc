@@ -338,7 +338,7 @@ fn root_with_sticky<T>(r: integer, format: T) -> integer {
     let rest: integer = r;
     let root: integer = 0;
     let one: integer = 1 << (2 * (0 - format::low) + 4);
-    for k in 0..(0 - format::low) + 2 {
+    for _ in 0..(0 - format::low) + 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;
@@ -355,7 +355,7 @@ fn wide_root_with_sticky<T>(r: unsigned<128>, format: T) -> integer {
     let rest: unsigned<128> = r;
     let root: unsigned<128> = 0;
     let one: unsigned<128> = unsigned<128>(1) << (2 * (0 - format::low) + 4);
-    for k in 0..(0 - format::low) + 2 {
+    for _ in 0..(0 - format::low) + 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;
@@ -1189,7 +1189,7 @@ fn wroot_with_sticky<T>(r: unsigned<256>, format: T) -> unsigned<256> {
     let rest: unsigned<256> = r;
     let root: unsigned<256> = 0;
     let one: unsigned<256> = unsigned<256>(1) << (2 * (0 - format::low) + 4);
-    for k in 0..(0 - format::low) + 2 {
+    for _ in 0..(0 - format::low) + 2 {
         if rest >= root + one {
             rest = rest - (root + one);
             root = (root >> 1) + one;

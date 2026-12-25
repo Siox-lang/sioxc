@@ -12,6 +12,11 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Unused variables are reported** (`unused_variable`, W-P023), as rustc does: a
+  `let` of a function or process, a parameter, a name a pattern binds or a loop
+  variable that nothing reads, with the edit that silences it (`_x`, or
+  `field: _`). A variable that is only assigned is reported once, in place of its
+  dead assignments.
 - **`#[track_caller]`**, as in Rust: a failure in the function is reported at the
   line that calls it, however the call is run and also from a compiled library.
   A tracked function called by a tracked one reports that one's caller. std has
@@ -218,6 +223,17 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A call evaluates every argument once, in source order, before its body**,
+  however it is compiled, and a `let` runs where it is written, used or not, as in
+  Rust: `pick(z, 7 / z)` with `z` 0 always stops. `and`, `or`, `nand` and `nor` of
+  `Bool` and `Bit` still skip a right operand the left one decides, and an arm
+  that is not chosen does not run.
+- **A constant that divides by zero is an error for vectors and fixed point**, as
+  for `integer`: `const Q: unsigned<8> = d(4, 0);` was 0.
+- **A `time` literal longer than a `time` holds is an error** (9223372036854775807fs,
+  about 9223 s); `let u: time = 10000s;` was a negative number. A literal that is
+  the whole delay of `await` or `after` may still use all 64 bits.
+- An impl of an operator trait without its method is an error.
 - **A division by zero stops the test on every whole and fixed-point type.** `/`
   and `%` on `unsigned` and `signed`, and `/` on `ufixed` and `sfixed`, gave 0.
   The check is in std (`error!`), as Rust's panic. A divider whose divisor
@@ -337,6 +353,21 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A newtype's constructor is as wide as the newtype and converts as its base
+  does.** `W(1)` of `struct W(unsigned<8>)` was one bit wide, so a selection
+  between it and another `W` was cut; `S(x)` over `signed<8>` took the bits of a
+  negative `signed<4>` (-3 became 13), and `FX(1.5)` over `sfixed<8, 4>` was 0.
+  A conversion of a newtype's value to another type goes through its base too:
+  `integer(s)` of an `S` holding -3 was 253.
+- Functions, methods and operators may call each other in a cycle, over vectors
+  too. An operator on arrays runs each element's own body.
+- `Some(None)` in a `match` takes only an empty option; it took every `Some`.
+- An index known to be out of range and used twice, as in `a.swap(0, 7)`, stops
+  the test at its line; it had "no native lowering".
+- `now()` after a wait past what a `time` holds stops the test; it was negative.
+- An index known to be out of range in a `#[track_caller]` function, as in
+  `a.swap(0, 7)` in hardware, is reported at the call; it was reported inside
+  core. `-9223372036854775808fs` is accepted as the least `time`.
 - A `time` literal past its 64 bits (`99999s`) is an error at the literal; it had
   "no native lowering".
 - **An operator runs its own body, whatever is in it.** One that checks, prints,
