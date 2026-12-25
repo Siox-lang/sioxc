@@ -117,10 +117,11 @@ fn files(path: &Path, into: &mut Vec<PathBuf>) {
     }
 }
 
-/// Name this compiler by its own sources and features: a compiled library is read
-/// only by the build that wrote it (`src/library`). The version and the commit do
-/// not say what an uncommitted change does to the trees, and a time or a path would
-/// make each build another compiler.
+/// Name this compiler by its own sources: a compiled library is read only by the
+/// build that wrote it (`src/library`). The version and the commit do not say what
+/// an uncommitted change does to the trees, and a time or a path would make each
+/// build another compiler. The features change machine code, which a library does
+/// not have, so the language server, built without LLVM, reads what `sioxc` wrote.
 fn name_compiler() {
     let mut sources = vec![PathBuf::from("build.rs"), PathBuf::from("Cargo.toml")];
     for directory in ["src", "core"] {
@@ -137,12 +138,6 @@ fn name_compiler() {
         );
         hashes.extend(hash::xxh64(&text).to_le_bytes());
     }
-    let mut features: Vec<_> = std::env::vars()
-        .map(|(name, _)| name)
-        .filter(|name| name.starts_with("CARGO_FEATURE_"))
-        .collect();
-    features.sort();
-    hashes.extend(features.concat().bytes());
     println!("cargo:rustc-env=SIOX_BUILD={:016x}", hash::xxh64(&hashes));
 }
 

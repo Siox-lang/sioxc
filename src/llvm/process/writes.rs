@@ -657,10 +657,10 @@ pub(super) fn dynamic_place_offset<'ctx>(
     Some(offset)
 }
 
-/// Store `value` at the bytes of the state `name` it takes, where a place of
-/// several words is whole bytes. `None` where it is not, and nothing is
+/// Store `value` where it lies in the state `name` of several words: at its bytes, or in
+/// the one or two words that hold it. `None` where it is neither, and nothing is
 /// written: the caller writes the root whole.
-fn store_place_bytes<'ctx>(
+fn store_place_alone<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
@@ -669,17 +669,20 @@ fn store_place_bytes<'ctx>(
     value: IntValue<'ctx>,
     offset: IntValue<'ctx>,
 ) -> Option<()> {
+    let word = super::super::ABI_WORD_BITS;
     // The lowest bit of all of them: what every element's address divides by.
-    let steps = place
-        .indices
-        .iter()
-        .fold(place.width | place.constant_offset, |all, index| {
-            all | index.stride
-        });
-    if place.root_width <= super::super::ABI_WORD_BITS || !steps.is_multiple_of(8) {
+    let starts = (place.indices.iter()).fold(place.constant_offset, |all, i| all | i.stride);
+    let steps = starts | place.width;
+    let bytes = steps.is_multiple_of(8);
+    if place.root_width <= word || (!bytes && place.width > word) {
         return None;
     }
     let pointer = state_slot(module, builder, name)?.0;
+    if !bytes {
+        let straddle = words::can_straddle(place.width, starts.trailing_zeros());
+        let (total, width) = (place.root_width, place.width);
+        return words::store_window(builder, pointer, total, value, offset, width, straddle);
+    }
     let byte = builder
         .build_right_shift(
             offset,
@@ -725,7 +728,7 @@ pub(super) fn write_dynamic_place<'ctx>(
     match place.root {
         StaticPlaceRoot::Local(process, local) => {
             let name = local_state_name(process, local);
-            if store_place_bytes(context, module, builder, &name, place, value, offset).is_none() {
+            if store_place_alone(context, module, builder, &name, place, value, offset).is_none() {
                 let current = state_value(context, module, builder, &name, place.root_width)?;
                 let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
                 store_state(module, builder, &name, place.root_width, value)?;
@@ -754,7 +757,7 @@ pub(super) fn write_dynamic_place<'ctx>(
                         )
                     });
             if alone
-                && store_place_bytes(context, module, builder, &name, place, value, offset)
+                && store_place_alone(context, module, builder, &name, place, value, offset)
                     .is_some()
             {
                 return Some(());
@@ -1011,7 +1014,7 @@ pub(super) fn emit_place_assignment<'ctx>(
                 design,
                 root,
                 checked,
-                range_sites.get(&span).copied().unwrap_or(0),
+                range_site(context, builder, design, span, range_sites),
             )?;
         }
         // `write_static_place` stages the narrowed storage image. Replace its
@@ -1279,7 +1282,7 @@ pub(super) fn latch_place_range_failure<'ctx>(
     design: &Design,
     root: StaticPlaceRoot,
     value: IntValue<'ctx>,
-    site: u32,
+    site: IntValue<'ctx>,
 ) -> Option<()> {
     let ranged = super::metadata::ranged_places(design);
     let Some(position) = ranged.iter().position(|(id, _, _)| *id == root) else {
@@ -1337,7 +1340,7 @@ pub(super) fn latch_place_range_failure<'ctx>(
     for (name, ty, fired) in [
         ("range_error", i32, range_operand(builder, root, id)),
         ("range_value", i64, value),
-        ("range_site", i32, i32.const_int(u64::from(site), false)),
+        ("range_site", i32, site),
     ] {
         let pointer = module.get_global(name)?.as_pointer_value();
         let old = builder

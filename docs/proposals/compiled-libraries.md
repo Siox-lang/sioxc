@@ -1,8 +1,9 @@
 # Compiled libraries
 
 Status: **in progress** (owner, 2026-12-24). Steps 1 to 4 are implemented: `sioxc`
-writes a compiled library and builds with it. Next are stored constants (step 5) and
-Wafer (step 6), which does not use compiled libraries yet.
+writes a compiled library and builds with it, and Wafer (step 6) compiles each
+dependency once. The logic tables of `std` are stored too (step 5). The language
+server reads both. Machine code (step 7) and protected libraries are left.
 
 A library is compiled once. A build that uses it reads the result, and does not
 read, expand, resolve or check the library's source again. Rust does this with
@@ -173,9 +174,11 @@ included, and the entity states which inputs its outputs follow without a clock.
 
 As rustc's, where the meaning is the same:
 
-- `--crate-name NAME` and a disambiguator (`-C metadata=`) name the unit.
-- `--emit metadata` writes the compiled library; today it writes a stamp that
-  only says that the check passed.
+- `--crate-name NAME` and a disambiguator (`-C metadata=`) name the unit. The root
+  module has the crate name too, whatever its file declares: a program with two
+  versions of a library has two modules.
+- `--emit metadata` writes the compiled library, and `--emit object,metadata` writes it
+  beside the object.
 - `--extern NAME=PATH` gives a compiled library. The name is how this build calls
   it; its declarations keep their own identity.
 - `-L dependency=DIR` is where libraries of libraries are, found by identity and
@@ -228,9 +231,24 @@ Each is its own pull request, with the corpus green in both configurations.
    `sioxc` chooses itself (rule 5); `SIOX_CACHE_DIR` sets it, and empty is off. A
    program that embeds the compiler has none unless it names one.
 5. **Stored constants and logic tables.** *Accepted when* results are equal and
-   the one-line test is measurably faster.
+   the one-line test is measurably faster. **Done** for logic tables: what was computed
+   between checking and the IR took 4.0 ms, of which the tables of `std`'s logic types
+   3.3 and all other constants less than 0.1. They are kept in a file beside the stored
+   `std` (`src/ir/logic_tables.rs`), and used if every operator of the type is in `std`.
+   A one-line test builds in 38 ms where it took 42, and a check takes 13 where it took
+   16. Other constants are not stored: there is little to gain.
 6. **Wafer and the language server.** *Accepted when* a change to one library
-   rebuilds exactly what depends on it.
+   rebuilds exactly what depends on it. **Wafer is done**, on its branch
+   `feat/compiled-libraries`: a library unit writes its `.smeta` file, and an object only
+   when the library itself is asked for; its users get `--extern` and `-L dependency=`.
+   Cargo's fingerprints decide what is out of date. Two packages with one library name
+   get crate names with their versions. A library whose tests use a package that depends
+   on the library itself cannot be built, as before. **The language server** knew no
+   dependencies at all. Its branch `feat/compiled-libraries` reads compiled
+   libraries and the stored `std`, so an edit takes 9 ms where it took 22. What each
+   package uses it finds in `target/siox-packages.json`, which Wafer writes in every
+   build, or in the client's options. It is built without LLVM, so a compiler's build number has only its
+   sources, and a library names its target as rustc does.
 7. **Machine code.** Symbols that name crate and specialization; the code of an
    entity apart from the storage of each instance; registration of an instance's
    processes, signals and waves with the runtime. *Accepted when* two instances of

@@ -62,6 +62,7 @@ impl<T> Vec<T> {
 
     // Inserts an element at `index`, shifting the ones after it up; an
     // index past the end stops the test.
+    #[track_caller]
     pub fn insert(index: integer, value: T) {
         let count: integer = self::length;
         if index == count {
@@ -81,6 +82,7 @@ impl<T> Vec<T> {
 
     // Removes the element at `index` and returns it, shifting the ones
     // after it down; out of range stops the test.
+    #[track_caller]
     pub fn remove(index: integer) -> T {
         let removed: T = self[index];
         let count: integer = self::length;
@@ -101,6 +103,7 @@ impl<T> Vec<T> {
 
     // Removes the element at `index` and returns it, moving the last one
     // into its place: no shifting, so the order is not kept.
+    #[track_caller]
     pub fn swap_remove(index: integer) -> T {
         let removed: T = self[index];
         let last: T = self.pop().unwrap();
@@ -165,6 +168,7 @@ impl<T> Vec<T> {
     }
 
     // The elements at `a` and `b` trade places.
+    #[track_caller]
     pub fn swap(a: integer, b: integer) {
         let kept: T = self[a];
         self[a] = self[b];

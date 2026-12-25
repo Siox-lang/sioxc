@@ -29,19 +29,24 @@ impl Suffix<"fs", integer> for time {
     static fn suffix(v: integer) -> time { return time(v); }
 }
 impl Suffix<"ps", integer> for time {
+    #[track_caller]
     static fn suffix(v: integer) -> time { return time(v * 1000); }
 }
 impl Suffix<"ns", integer> for time {
+    #[track_caller]
     static fn suffix(v: integer) -> time { return time(v * 1000000); }
 }
 impl Suffix<"us", integer> for time {
+    #[track_caller]
     static fn suffix(v: integer) -> time { return time(v * 1000000000); }
 }
 impl Suffix<"ms", integer> for time {
+    #[track_caller]
     static fn suffix(v: integer) -> time { return time(v * 1000000000000); }
 }
 // Seconds: `1s` is 10^15 fs, so a `time` holds up to about 9223 s.
 impl Suffix<"s", integer> for time {
+    #[track_caller]
     static fn suffix(v: integer) -> time { return time(v * 1000000000000000); }
 }
 
@@ -49,35 +54,45 @@ impl Suffix<"s", integer> for time {
 // subtract, a time scales by an integer, and a ratio of times is an integer
 // (#537).
 impl Add<time, time> for time {
+    #[track_caller]
     fn add(rhs: time) -> time { return time(integer(self) + integer(rhs)); }
 }
 impl Sub<time, time> for time {
+    #[track_caller]
     fn sub(rhs: time) -> time { return time(integer(self) - integer(rhs)); }
 }
 impl Mul<integer, time> for time {
+    #[track_caller]
     fn mul(rhs: integer) -> time { return time(integer(self) * rhs); }
 }
 impl Mul<time, time> for integer {
+    #[track_caller]
     fn mul(rhs: time) -> time { return time(self * integer(rhs)); }
 }
 impl Div<integer, time> for time {
+    #[track_caller]
     fn div(rhs: integer) -> time { return time(integer(self) / rhs); }
 }
 // A real scales a time to whole femtoseconds, truncating toward zero as
 // `integer(r)` does (#632).
 impl Mul<real, time> for time {
+    #[track_caller]
     fn mul(rhs: real) -> time { return time(integer(real(integer(self)) * rhs)); }
 }
 impl Mul<time, time> for real {
+    #[track_caller]
     fn mul(rhs: time) -> time { return time(integer(self * real(integer(rhs)))); }
 }
 impl Div<real, time> for time {
+    #[track_caller]
     fn div(rhs: real) -> time { return time(integer(real(integer(self)) / rhs)); }
 }
 impl Div<time, integer> for time {
+    #[track_caller]
     fn div(rhs: time) -> integer { return integer(self) / integer(rhs); }
 }
 impl Neg<time> for time {
+    #[track_caller]
     fn neg() -> time { return time(0 - integer(self)); }
 }
 

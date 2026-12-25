@@ -41,6 +41,67 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Give an operand that is chosen among literals the type of the other one:
+    /// `a == if c { '1' } else { '0' }` compares two of `a`'s type. It is recorded, since
+    /// lowering reads such an operand by the type it has here; a literal alone it types
+    /// itself.
+    pub(super) fn type_chosen_operands(&self, lhs: &Expr, rhs: &Expr, sym: &HashMap<String, Ty>) {
+        for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
+            if !Self::chooses_text(operand) {
+                continue;
+            }
+            let (own, ty) = (self.type_of(operand, sym), self.type_of(other, sym));
+            if own != ty && self.assignable(&ty, operand, sym) {
+                self.record_chosen(&ty, operand, sym);
+            }
+        }
+    }
+
+    /// Record `ty` for a value that [`Self::chooses_text`], and for the parts of it that
+    /// do. A `String` takes text as it is, and an array without a length has it from the
+    /// value.
+    pub(super) fn record_chosen(&self, ty: &Ty, value: &Expr, sym: &HashMap<String, Ty>) {
+        let open = self.is_string(ty) || matches!(ty, Ty::Array { len: 0, .. });
+        if open || ty.contains_error() || !Self::chooses_text(value) {
+            return;
+        }
+        self.record_type(value, ty.clone(), sym);
+        match (ty, value) {
+            (Ty::Tuple(types), Expr::Tuple { elems, .. }) => {
+                for (ty, part) in types.iter().zip(elems) {
+                    self.record_chosen(ty, part, sym);
+                }
+            }
+            (Ty::Array { elem, .. }, Expr::Array { elems, .. }) => {
+                for part in elems {
+                    self.record_chosen(elem, part, sym);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the value has a character or text literal as an outcome of an `if` or a
+    /// `match`, itself or in one of its parts.
+    fn chooses_text(value: &Expr) -> bool {
+        fn text(value: &Expr) -> bool {
+            match value {
+                Expr::CharLit { .. } | Expr::StrLit { .. } => true,
+                Expr::Array { elems, .. } | Expr::Tuple { elems, .. } => elems.iter().any(text),
+                Expr::IfExpr { then, els, .. } => text(then) || text(els),
+                Expr::Match { arms, .. } => arms.iter().filter_map(MatchArm::value_expr).any(text),
+                _ => false,
+            }
+        }
+        match value {
+            Expr::IfExpr { .. } | Expr::Match { .. } => text(value),
+            Expr::Array { elems, .. } | Expr::Tuple { elems, .. } => {
+                elems.iter().any(Self::chooses_text)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether two expressions can inhabit one value domain without an
     /// explicit conversion. This is symmetric because contextual literals may
     /// take the other side's type, and integer/real choose the real domain.
@@ -791,6 +852,7 @@ impl<'a> Checker<'a> {
     ) -> bool {
         let accepted = self.site_accepts(lhs, value, sym);
         if accepted {
+            self.record_chosen(lhs, value, sym);
             self.note_stored_numbers(lhs, value, sym);
         }
         accepted

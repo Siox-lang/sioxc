@@ -73,10 +73,16 @@ pub struct Span {
     /// expansion log at `n - 1`). Two expansions of one macro reuse the
     /// body's byte ranges, so this keeps their nodes apart wherever later
     /// stages key facts by span, and lets a diagnostic name the invocation.
+    /// In the Process IR, [`Span::TRACKED`] marks a number of its own.
     pub expansion: u32,
 }
 
 impl Span {
+    /// The bit of [`Self::expansion`] that says the rest numbers an entry of
+    /// [`TrackedSpans`](crate::ir::process::TrackedSpans): code of a
+    /// `#[track_caller]` function, whose failures are its caller's.
+    pub const TRACKED: u32 = 1 << 31;
+
     /// A span covering `range` within `file`.
     pub fn new(file: FileId, range: Range<u32>) -> Self {
         Span {

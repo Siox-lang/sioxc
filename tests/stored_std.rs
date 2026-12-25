@@ -76,7 +76,7 @@ impl Project {
         let entries = std::fs::read_dir(self.0.join("cache")).unwrap();
         let mut names: Vec<_> = entries
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| !name.ends_with(".imports"))
+            .filter(|name| !name.ends_with(".imports") && !name.ends_with(".tables"))
             .collect();
         names.sort();
         names
@@ -206,12 +206,13 @@ fn what_is_written_does_not_depend_on_it() {
 #[test]
 fn the_program_does_not_depend_on_who_stored_it() {
     let project = Project::new("order");
-    // It divides, which can fail at a place in `std`.
+    // Its rotation and conversion can fail at a place in `std`.
     let app = |imports: &str| {
         format!(
             "module app; {imports} #[test] entity Tb {{}} impl Tb {{ process {{
-                let x: unsigned<8> = 9; let y: sfixed<8, 4> = sfixed<8, 4>(3.0);
-                print!(\"{{}} {{}}\", x / 2, y / y); }} }}"
+                let x: unsigned<8> = 9; let r: real = 2.5;
+                let y: sfixed<8, 4> = sfixed<8, 4>(r);
+                print!(\"{{}} {{}}\", x.rotate_left(1), y); }} }}"
         )
     };
     let one = app("use std::bits::unsigned; use std::fixed::sfixed;");
@@ -246,13 +247,14 @@ fn old_files_are_removed() {
     file.set_modified(long_ago).unwrap();
     make("other", long_ago);
     let later = long_ago + std::time::Duration::from_secs(60);
-    (0..40).for_each(|n| make(&format!("std-{n}.smeta"), later));
+    (0..80).for_each(|n| make(&format!("std-{n}.smeta"), later));
     project.app("cache");
     let small = ["small.siox", "--test", "--emit", "llvm-ir"];
     project.sioxc("cache", &std_root(), &small);
     let stored = project.stored();
     assert!(stored.contains(&used[0]), "{stored:?}");
     assert!(stored.contains(&"other".to_string()));
-    // 32 with the table of imports, and `other`.
-    assert_eq!(stored.len(), 32);
+    // With the table of imports, logic tables, and `other`.
+    let every = std::fs::read_dir(project.0.join("cache")).unwrap().count();
+    assert_eq!(every, 64 + 1);
 }
