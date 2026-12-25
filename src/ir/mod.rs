@@ -33,6 +33,7 @@ pub(crate) mod layout;
 // Without LLVM only part of it has a caller.
 #[cfg_attr(not(feature = "llvm"), allow(dead_code))]
 pub(crate) mod logic_planes;
+pub(crate) mod logic_tables;
 mod lower;
 mod lower_helpers;
 // Asked by code generation, which only the `llvm` feature has.
@@ -54,6 +55,7 @@ pub(crate) use functions::{ConstMember, SelectedOperator};
 pub use functions::{FunctionIndex, Intrinsic};
 pub(crate) use known_locals::mark_known_locals;
 pub use layout::*;
+pub(crate) use lower::lower_with;
 use lower::AccessStep;
 pub use lower::{lower, lower_in};
 use lower_helpers::*;

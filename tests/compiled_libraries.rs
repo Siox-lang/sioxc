@@ -313,10 +313,10 @@ fn what_does_not_belong_together_is_refused() {
         "b=deps/other.smeta",
     ];
     project.refused(&build(&two), "both hold module `base`");
-    // A module of the program that has the library's name.
+    // A module of the program that a library it uses has as well.
     let own = ["base.siox", "--emit", "metadata", "-o", "x.smeta"];
     project.refused(
-        &[&own[..], &["--extern", "base=deps/other.smeta"]].concat(),
+        &[&own[..], &["--extern", "b=deps/other.smeta"]].concat(),
         "module `base` is given as source, and is in library",
     );
     // Not a library at all.
@@ -448,5 +448,125 @@ impl Tb { process { print!(\"{} {}\", one_f(), f()); } }
     project.refused(
         &[&start[..], &one, &two].concat(),
         "both hold module `part`",
+    );
+}
+
+/// Two versions of a library are in one program under names of their own, and a renamed
+/// library is still the one its files declare.
+#[test]
+fn two_versions_of_a_library_have_two_names() {
+    let project = project("versions");
+    let next = COUNT.replace("count + 1", "count + 2");
+    let library = |name: &'static str, file: &'static str| {
+        let options = ["fifo.siox", "--emit", "metadata", "-o", file];
+        [&options[..], &["--crate-name", name], &COMPILED[..2]].concat()
+    };
+    project.library("base", &[]);
+    project.compiles(&library("fifo_1", "deps/one.smeta"));
+    project.write("fifo/count.siox", &next);
+    project.compiles(&library("fifo_2", "deps/two.smeta"));
+    // One is used by a library, under the name that both declare.
+    project.write(
+        "old.siox",
+        "module old; use fifo::count::Counter; use std::bits::unsigned;
+        pub entity Old { clk: Logic in, q: unsigned<8> out }
+        impl Old { let c: Counter = { .clk = clk, .q = q }; }",
+    );
+    let old = ["old.siox", "--emit", "metadata", "-o", "deps/old.smeta"];
+    project.compiles(
+        &[
+            &old[..],
+            &["--extern", "fifo=deps/one.smeta"],
+            &["-L", "dependency=deps"],
+        ]
+        .concat(),
+    );
+    for file in ["fifo.siox", "fifo/count.siox", "old.siox"] {
+        std::fs::remove_file(project.0.join(file)).unwrap();
+    }
+    project.write(
+        "app.siox",
+        "module app; use fifo::count::Counter; use fifo::best; use old::Old; use std::bits::unsigned;
+        #[test] entity Tb {}
+        impl Tb {
+            let clk: Logic = '0'; let a: unsigned<8>; let b: unsigned<8>;
+            let new: Counter = { .clk = clk, .q = a };
+            let old: Old = { .clk = clk, .q = b };
+            clk = not clk after 5ns;
+            process { await 52ns; print!(\"{} {} {}\\n\", a, b, best(4, 9)); }
+        }",
+    );
+    let fifo = [
+        "--extern",
+        "fifo=deps/two.smeta",
+        "--extern",
+        "old=deps/old.smeta",
+    ];
+    let (printed, _) = project.runs(&[&fifo[..], &["-L", "dependency=deps"]].concat());
+    assert!(printed.contains("10 5 9\n"), "{printed}");
+    project.write("base.siox", BASE);
+    project.refused(
+        &[
+            "base.siox",
+            "--emit",
+            "metadata",
+            "-o",
+            "x.smeta",
+            "--crate-name",
+            "std",
+        ],
+        "`std` cannot name a library",
+    );
+}
+
+/// As in a package whose program and library have one name.
+#[test]
+fn a_program_with_the_name_of_a_library_is_itself() {
+    let project = project("own");
+    project.library("base", &[]);
+    let build = ["base.siox", "--test", "-o", "app.bin"];
+    let build = [&build[..], &["--extern", "base=deps/base.smeta"]].concat();
+    project.write("base.siox", "module base; #[test] entity Tb {} impl Tb {}");
+    project.compiles(&build);
+    project.write(
+        "base.siox",
+        "module base; use base::split; #[test] entity Tb {}",
+    );
+    project.refused(
+        &build,
+        "library `base` is not used: a module of the program has",
+    );
+}
+
+/// One run writes the object and the library, which is the one written alone.
+#[test]
+fn an_object_and_its_library_are_written_together() {
+    let project = project("both");
+    let both = [
+        "base.siox",
+        "--emit",
+        "object,metadata",
+        "--crate-type",
+        "lib",
+    ];
+    let names =
+        project.sioxc(&[&both[..], &["--print", "file-names", "-o", "deps/b-1.o"]].concat());
+    assert_eq!(String::from_utf8_lossy(&names.stdout), "b-1.o\nb-1.smeta\n");
+    project.compiles(&[&both[..], &["-o", "deps/b-1.o"]].concat());
+    assert!(project.0.join("deps/b-1.o").exists());
+    let library = std::fs::read(project.0.join("deps/b-1.smeta")).unwrap();
+    project.library("base", &[]);
+    assert_eq!(
+        library,
+        std::fs::read(project.0.join("deps/base.smeta")).unwrap()
+    );
+    project.write("base.siox", BASE);
+    project.refused(
+        &[&both[..], &["--test"]].concat(),
+        "--emit takes one artifact",
+    );
+    project.refused(
+        &["base.siox", "--emit", "ir,metadata"],
+        "--emit takes one artifact",
     );
 }

@@ -22,12 +22,25 @@ assertions, and VCD export — predates this changelog. See
 - **Compiled libraries.** `sioxc lib.siox --emit metadata -o lib.smeta` writes a
   checked library, and `--extern lib=lib.smeta` builds with it: its source is not
   read, and may be gone. `-L dependency=DIR` says where the libraries of a library
-  are; `--crate-name` and `-C metadata=TEXT` name one.
+  are; `--crate-name` and `-C metadata=TEXT` name one. The crate name is also that of
+  the library's root module, so two versions of a library can be in one program.
+  `--emit object,metadata` writes the library beside the object in one run. A program
+  with a module of its own that has the name of a library uses its own.
+- **Fixed: a literal chosen by `if` or `match` beside an operator.** In
+  `a == if c { '1' } else { '0' }` with `a: Logic` the literals were characters, and the
+  comparison was always false; `and` and other operators refused them, and `unsigned`
+  beside `if c { "10" } else { "00" }` counted wrong. They take the other operand's type,
+  as a literal alone does, also in tuples, arrays and generic arguments.
+- **Faster writes to arrays of small elements.** `a[i] = '1'` in an array of `Logic`,
+  `Bool` or an enum stores the word the element is in, where it copied the whole
+  array: a loop that fills 256 of them takes 7 ms where it took 26.
 - **`core` and `std` are checked once.** The first build stores them as checked in
   the user's cache directory (`~/.cache/siox`; `SIOX_CACHE_DIR` sets another, empty is
   off), and later builds read them: a one-line test builds about 20% faster, and
-  checking it takes about half as long. Embedders ask for it with
-  `Compiler::with_std_cache`.
+  checking it takes about half as long. The truth tables of `Logic` are kept beside
+  them: 20% off a check and 9% off a one-line test build. Embedders ask for it with
+  `Compiler::with_std_cache`, and `compiler::cache_directory` is where `sioxc` has it.
+  A compiler built without LLVM reads what one with it wrote.
 - **`for e in v` in hardware**, over any array of fixed length: in a process, and
   as a generate over a constant array, one copy per element.
 - **Parallel code generation** for native test executables, as rustc's
