@@ -18277,15 +18277,8 @@ fn inline_process_binary_operator(
     let own_type = process_type_owner(&left_type, context)
         .is_some_and(|owner| context.functions.returns_owner(function, owner));
     let return_type = return_type.or(own_type.then_some(&left_type));
-    let result = selected_operator_value(
-        selected,
-        at,
-        left,
-        &[right],
-        process,
-        context,
-        return_type,
-    );
+    let result =
+        selected_operator_value(selected, at, left, &[right], process, context, return_type);
     if result.is_none() {
         truncate_process_values(context, first_value);
     }
@@ -19050,15 +19043,7 @@ fn inline_process_unary_operator(
 
     let first_value = context.process_ir.values.len();
     let operand = value_ref_with_type(rhs, process, context, Some(&operand_type));
-    let result = selected_operator_value(
-        selected,
-        at,
-        operand,
-        &[],
-        process,
-        context,
-        return_type,
-    );
+    let result = selected_operator_value(selected, at, operand, &[], process, context, return_type);
     if result.is_none() {
         truncate_process_values(context, first_value);
     }
