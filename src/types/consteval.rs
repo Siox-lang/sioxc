@@ -229,10 +229,34 @@ pub(crate) fn literal_number(text: &str) -> Option<i128> {
     i128::try_from(unsigned_lit_magnitude(text)?).ok()
 }
 
+/// What operators on two enum values gave, for an environment that evaluates
+/// many expressions over the same few values (`Environment::operator_results`):
+/// by operator and operands.
+pub(crate) type OperatorResults =
+    std::cell::RefCell<crate::diag::FastMap<(std::mem::Discriminant<BinOp>, [EnumKey; 2]), Value>>;
+
+/// An enum value by its owner, and its variant or its number.
+type EnumKey = (DefId, Result<DefId, u64>);
+
+fn enum_key(value: &Value) -> Option<EnumKey> {
+    match value {
+        Value::Enum {
+            owner,
+            discriminant,
+        } => Some((*owner, Err(*discriminant))),
+        Value::Variant { owner, variant } => Some((*owner, Ok(*variant))),
+        _ => None,
+    }
+}
+
 /// A stage supplies declaration identities and bound values without upward
 /// dependencies. Unsupported operations remain unknown, never fabricated.
 pub(crate) trait Environment {
     fn source(&self) -> Option<Source<'_, '_>> {
+        None
+    }
+
+    fn operator_results(&self) -> Option<&OperatorResults> {
         None
     }
 
@@ -1422,6 +1446,37 @@ impl<'a> Interpreter<'a> {
     }
 
     fn semantic_binary(
+        &mut self,
+        expression: &Expr,
+        left: Value,
+        right: Value,
+        depth: u32,
+    ) -> Result<Value, NotConstant> {
+        // Inside an operator's own body the operator is the kernel's, so only
+        // a result found outside of every operator is the general one.
+        let known = match (self.environment.operator_results(), expression) {
+            (Some(results), Expr::Binary { op, .. })
+                if self.operators.is_empty() && !matches!(op, BinOp::Custom { .. }) =>
+            {
+                enum_key(&left)
+                    .zip(enum_key(&right))
+                    .map(|(left, right)| (results, (std::mem::discriminant(op), [left, right])))
+            }
+            _ => None,
+        };
+        if let Some((results, key)) = &known {
+            if let Some(value) = results.borrow().get(key) {
+                return Ok(value.clone());
+            }
+        }
+        let value = self.applied_binary(expression, left, right, depth)?;
+        if let Some((results, key)) = known {
+            results.borrow_mut().insert(key, value.clone());
+        }
+        Ok(value)
+    }
+
+    fn applied_binary(
         &mut self,
         expression: &Expr,
         left: Value,
