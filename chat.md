@@ -1981,3 +1981,12 @@ Next, on top: a value stored without a written conversion must fit, and
   debugger's copy, the variants of a payload enum over the same bits.
 
 Open: a constant vector division by zero still folds to 0 (follows).
+
+## 2026-12-25 - Bob: `core` and `std` are stored as checked (`feat/compiled-std`)
+
+- `compiler/standard.rs`: the first build writes them to the cache directory, later
+  ones read them. The name of a file has the compiler build in it, so a change to
+  `src`, `core` or `std` never meets an old one. `SIOX_CACHE_DIR=` turns it off, for
+  instance to debug the checking of `std` itself.
+- `SIOX_LIBRARY_CORPUS=DIR cargo test --test checked_units -- --ignored` now compares
+  that form as well.

@@ -16,6 +16,11 @@ assertions, and VCD export — predates this changelog. See
   checked library, and `--extern lib=lib.smeta` builds with it: its source is not
   read, and may be gone. `-L dependency=DIR` says where the libraries of a library
   are; `--crate-name` and `-C metadata=TEXT` name one.
+- **`core` and `std` are checked once.** The first build stores them as checked in
+  the user's cache directory (`~/.cache/siox`; `SIOX_CACHE_DIR` sets another, empty is
+  off), and later builds read them: a one-line test builds about 20% faster, and
+  checking it takes about half as long. Embedders ask for it with
+  `Compiler::with_std_cache`.
 - **`for e in v` in hardware**, over any array of fixed length: in a process, and
   as a generate over a constant array, one copy per element.
 - **Parallel code generation** for native test executables, as rustc's

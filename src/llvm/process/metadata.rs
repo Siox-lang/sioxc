@@ -587,12 +587,13 @@ pub(super) fn emit_source_locations<'ctx>(
             }
         }
     }
-    let files = locations.keys().map(|(file, _)| *file).collect::<Vec<_>>();
-    let offsets = locations
-        .keys()
-        .map(|(_, offset)| *offset)
-        .collect::<Vec<_>>();
-    let texts = locations.into_values().collect::<Vec<_>>();
+    // By their text: files are numbered in the order they were loaded, which is another
+    // one with compiled libraries.
+    let mut locations: Vec<_> = locations.into_iter().collect();
+    locations.sort_by(|(_, a), (_, b)| a.cmp(b));
+    let files: Vec<_> = locations.iter().map(|((file, _), _)| *file).collect();
+    let offsets: Vec<_> = locations.iter().map(|((_, offset), _)| *offset).collect();
+    let texts: Vec<_> = locations.into_iter().map(|(_, text)| text).collect();
     u32_global(
         context,
         module,
