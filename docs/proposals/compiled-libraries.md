@@ -1,8 +1,8 @@
 # Compiled libraries
 
 Status: **in progress** (owner, 2026-12-24). Steps 1 to 4 are implemented: `sioxc`
-writes a compiled library and builds with it. Next are stored constants (step 5) and
-Wafer (step 6), which does not use compiled libraries yet.
+writes a compiled library and builds with it, and Wafer (step 6) compiles each
+dependency once. Next are stored constants (step 5) and the language server.
 
 A library is compiled once. A build that uses it reads the result, and does not
 read, expand, resolve or check the library's source again. Rust does this with
@@ -173,9 +173,11 @@ included, and the entity states which inputs its outputs follow without a clock.
 
 As rustc's, where the meaning is the same:
 
-- `--crate-name NAME` and a disambiguator (`-C metadata=`) name the unit.
-- `--emit metadata` writes the compiled library; today it writes a stamp that
-  only says that the check passed.
+- `--crate-name NAME` and a disambiguator (`-C metadata=`) name the unit. The root
+  module has the crate name too, whatever its file declares: a program with two
+  versions of a library has two modules.
+- `--emit metadata` writes the compiled library, and `--emit object,metadata` writes it
+  beside the object.
 - `--extern NAME=PATH` gives a compiled library. The name is how this build calls
   it; its declarations keep their own identity.
 - `-L dependency=DIR` is where libraries of libraries are, found by identity and
@@ -230,7 +232,13 @@ Each is its own pull request, with the corpus green in both configurations.
 5. **Stored constants and logic tables.** *Accepted when* results are equal and
    the one-line test is measurably faster.
 6. **Wafer and the language server.** *Accepted when* a change to one library
-   rebuilds exactly what depends on it.
+   rebuilds exactly what depends on it. **Wafer is done**, on its branch
+   `feat/compiled-libraries`: a library unit writes its `.smeta` file, and an object only
+   when the library itself is asked for; its users get `--extern` and `-L dependency=`.
+   Cargo's fingerprints decide what is out of date. Two packages with one library name
+   get crate names with their versions. A library whose tests use a package that depends
+   on the library itself cannot be built, as before. The language server still reads
+   dependencies as source.
 7. **Machine code.** Symbols that name crate and specialization; the code of an
    entity apart from the storage of each instance; registration of an instance's
    processes, signals and waves with the runtime. *Accepted when* two instances of

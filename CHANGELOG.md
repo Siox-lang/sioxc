@@ -22,7 +22,10 @@ assertions, and VCD export — predates this changelog. See
 - **Compiled libraries.** `sioxc lib.siox --emit metadata -o lib.smeta` writes a
   checked library, and `--extern lib=lib.smeta` builds with it: its source is not
   read, and may be gone. `-L dependency=DIR` says where the libraries of a library
-  are; `--crate-name` and `-C metadata=TEXT` name one.
+  are; `--crate-name` and `-C metadata=TEXT` name one. The crate name is also that of
+  the library's root module, so two versions of a library can be in one program.
+  `--emit object,metadata` writes the library beside the object in one run. A program
+  with a module of its own that has the name of a library uses its own.
 - **`core` and `std` are checked once.** The first build stores them as checked in
   the user's cache directory (`~/.cache/siox`; `SIOX_CACHE_DIR` sets another, empty is
   off), and later builds read them: a one-line test builds about 20% faster, and

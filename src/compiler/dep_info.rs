@@ -80,6 +80,13 @@ pub(super) fn prepare(request: &CompileRequest, path: &Path) -> Result<Output, C
             "dependency output conflicts with the compiled artifact",
         ));
     }
+    if let Some(library) = &request.library_output {
+        if same_path(&path, &output_path(library)?) {
+            return Err(failure(
+                "dependency output conflicts with the compiled library",
+            ));
+        }
+    }
     let target = std::path::absolute(&target)
         .map_err(|error| failure(format!("cannot resolve dependency target: {error}")))?;
     escape_path(&target, true)?;

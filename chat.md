@@ -2005,3 +2005,10 @@ Open: a constant vector division by zero still folds to 0 (follows).
   (`llvm/process/callers.rs`), the number of the call in `Design::callers`. The
   tables of the sites start with the callers where a body needs them.
 - Every std function that fails on what it is given should have the directive.
+
+## 2026-12-25 - Bob: `--crate-name` names the root module; `--emit object,metadata`
+
+- For Wafer, which compiles each dependency once (`feat/library-names`).
+- `compiler.rs`: `Names` is how a file with other names in this build is read, for the
+  scans (`scanned`) and for the parse (`parsed`). The entry uses it as dependencies do.
+- `CompileRequest::root_name` renames the entry's root; the crate identity alone does not.
