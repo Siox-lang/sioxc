@@ -47,19 +47,7 @@ impl<'a> Checker<'a> {
                 attr_value_kinds.insert(id, ty);
             }
         }
-        let file_modules: HashMap<crate::diag::FileId, String> = modules
-            .iter()
-            .map(|module| {
-                let name = module
-                    .path
-                    .segments
-                    .iter()
-                    .map(|segment| segment.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("::");
-                (module.span.file, name)
-            })
-            .collect();
+        let file_modules = crate::resolve::file_modules(modules);
         let declarations = DeclarationIndex::collect(resolved, modules);
         let enum_values = enum_values::EnumValues::collect(&declarations);
         Checker {
