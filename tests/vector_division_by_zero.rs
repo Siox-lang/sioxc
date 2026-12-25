@@ -248,6 +248,30 @@ impl T {
     assert_eq!(checked, 2 * 16 * 15);
 }
 
+/// Past 64 bits, with each sign of each operand.
+#[test]
+fn wide_quotients_and_remainders_are_exact() {
+    let text = passes(
+        "wide",
+        &processes(&["
+        let a: signed<100> = 1; a = (a << 80) + 7; let b: signed<100> = 12345;
+        print!(\"{} {}\", a / b, a % b); print!(\"{} {}\", -a / b, -a % b);
+        print!(\"{} {}\", a / -b, a % -b); print!(\"{} {}\", -a / -b, -a % -b);
+        let u: unsigned<200> = 1; u = (u << 150) + 7; let v: unsigned<200> = 12345;
+        print!(\"{} {}\", u / v, u % v);"]),
+    );
+    let (a, b) = ((1i128 << 80) + 7, 12345);
+    let mut expected: Vec<String> = [(a, b), (-a, b), (a, -b), (-a, -b)]
+        .map(|(a, b)| format!("{} {}", a / b, a % b))
+        .to_vec();
+    // 2^150 + 7, by Python.
+    expected.push("115613421847384356505328956618023097317354 11501".into());
+    let printed: Vec<&str> = (text.lines())
+        .filter(|l| l.starts_with(|c: char| c == '-' || c.is_ascii_digit()))
+        .collect();
+    assert_eq!(printed, expected, "{text}");
+}
+
 /// A divisor with an `'X'` is not zero, whatever its value bits are.
 #[test]
 fn a_metavalue_divisor_is_not_zero() {
