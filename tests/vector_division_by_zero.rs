@@ -71,7 +71,9 @@ fn stops(name: &str, source: &str) {
         tests,
         "{name}: {diagnostics}{text}"
     );
-    assert!(!text.contains("after"), "{name}: {text}");
+    // A report quotes the line that divides, which may print it.
+    let after = text.lines().any(|line| line.starts_with("after"));
+    assert!(!after, "{name}: {text}");
 }
 
 /// One test entity per statement list.

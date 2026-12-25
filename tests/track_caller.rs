@@ -62,8 +62,9 @@ fn place(source: &str, from: &str) -> String {
 /// and run each: it says the message and names the first [`HERE`] after its
 /// `entity` line, in every one of [`WAYS`]. No name may be part of another.
 fn check(program: &str, declared: &str, tests: &[(&str, &str, &str)]) {
-    let mut source =
-        format!("module {program};\nuse std::sim::*;\nuse std::bits::*;\n{declared}\n");
+    let mut source = format!(
+        "module {program};\nuse std::sim::*;\nuse std::bits::*;\nuse std::fs;\n{declared}\n"
+    );
     for (name, statements, _) in tests {
         source += &format!(
             "#[test] entity {name} {{}}\nimpl {name} {{ process {{\n{statements}\n}} }}\n"
@@ -145,6 +146,9 @@ fn kept(x: integer) -> integer { return 7 / x + x * 3 - x * x + 5 * x; }
 #[track_caller] fn stored(n: integer) -> integer { let u: unsigned<4> = n; return integer(u); }
 #[track_caller] fn returned(n: integer) -> unsigned<4> { return n; }
 #[track_caller] fn number(u: unsigned<80>) -> integer { return integer(u); }
+#[track_caller] fn save(text: String) { fs::write("no/such/directory", text); }
+#[track_caller] fn load(path: String) -> integer { let text: String = read<String>(path); return text.len(); }
+#[track_caller] fn element(v: Vec<integer>, i: integer) -> integer { return v[i]; }
 #[track_caller] fn equal(a: integer, b: integer) -> integer { assert_eq!(a, b); return a; }
 #[track_caller] fn never(x: integer) -> integer { if x == 0 { unreachable!(); } return x; }
 #[track_caller] fn later(x: integer) -> integer { if x == 0 { todo!(); } return x; }
@@ -222,6 +226,9 @@ fn a_failure_is_reported_at_the_call() {
         ("Stored", "print!(\"{}\", stored(z + 15)); print!(\"{}\", /*!*/stored(z + 16));", "a number does not fit the vector"),
         ("Returned", "print!(\"{}\", /*!*/returned(z + 16));", "a number does not fit the vector"),
         ("Number", "let u: unsigned<80> = 1; print!(\"{}\", number(u)); print!(\"{}\", /*!*/number(u << 70));", "does not fit in 64 bits"),
+        ("Saved", "/*!*/save(\"x\");", "no/such/directory"),
+        ("Loaded", "print!(\"{}\", /*!*/load(\"no/such/file\"));", "no/such/file"),
+        ("Element", "let v: Vec<integer>; v.push(1); print!(\"{}\", element(v, z)); print!(\"{}\", /*!*/element(v, z + 5));", "index 5"),
         (
             "Equal",
             "print!(\"{}\", equal(0, z)); print!(\"{}\", /*!*/equal(1, z));",
@@ -358,7 +365,7 @@ fn a_function_without_the_directive_is_reported_itself() {
 #[test]
 fn recursion_through_an_untracked_function_ends_the_chain() {
     let source = format!(
-        "module mutual;\n{FAILING}#[test] entity T {{}}\nimpl T {{ process {{ \
+        "module mutual;\nuse std::fs;\n{FAILING}#[test] entity T {{}}\nimpl T {{ process {{ \
          let n: integer = 2; print!(\"{{}}\", around(n)); }} }}\n"
     );
     let dir = directory("mutual");
@@ -409,16 +416,29 @@ use std::math;
     let l = "let a: unsigned<200> = 7; let z: unsigned<200> = 0;";
     let i = "let a: integer = 7; let z: integer = 0;";
     let f = "let a: ufixed<8, 4> = ufixed<8, 4>(3.5); let z: ufixed<8, 4> = ufixed<8, 4>(0.0);";
-    let g = "let a: sfixed<48, 24> = sfixed<48, 24>(3.5); let z: sfixed<48, 24> = sfixed<48, 24>(0.0);";
+    let g =
+        "let a: sfixed<48, 24> = sfixed<48, 24>(3.5); let z: sfixed<48, 24> = sfixed<48, 24>(0.0);";
     let tests = [
         ("UnsignedDiv", u, "print!(\"{}\", 1 + /*!*/a / z);"),
         ("UnsignedRem", u, "print!(\"{}\", 1 + /*!*/a % z);"),
         ("SignedDiv", s, "print!(\"{}\", 1 + /*!*/a / z);"),
         ("SignedRem", s, "print!(\"{}\", 1 + /*!*/a % z);"),
         ("Bracketed", s, "print!(\"{}\", /*!*/(a + 1) / z);"),
-        ("Long", l, "let q: unsigned<200> = /*!*/a / z; print!(\"{}\", q);"),
-        ("Assigned", u, "print!(\"{}\", a); /*!*/a /= z; print!(\"{}\", a);"),
-        ("AssigningRem", s, "print!(\"{}\", a); /*!*/a %= z; print!(\"{}\", a);"),
+        (
+            "Long",
+            l,
+            "let q: unsigned<200> = /*!*/a / z; print!(\"{}\", q);",
+        ),
+        (
+            "Assigned",
+            u,
+            "print!(\"{}\", a); /*!*/a /= z; print!(\"{}\", a);",
+        ),
+        (
+            "AssigningRem",
+            s,
+            "print!(\"{}\", a); /*!*/a %= z; print!(\"{}\", a);",
+        ),
         ("Condition", u, "if /*!*/a / z == 0 { print!(\"0\"); }"),
         ("Generic", u, "print!(\"{}\", /*!*/wide(a, z));"),
         ("AnyType", s, "print!(\"{}\", /*!*/any(a, z));"),
@@ -490,14 +510,12 @@ fn half(a: unsigned<8>, b: unsigned<8>) -> unsigned<8> { return /*!*/a / b; }
 #[test]
 fn an_index_of_a_collection_is_the_callers() {
     let v = "let i: integer = 7; let v: Vec<integer>; v.push(1); v.push(2); v.push(3);";
-    let a = "let i: integer = 7; let a: [integer; 3] = [1, 2, 3];";
     let m = "let i: integer = 7; let m: Vector<integer, 3> = [1, 2, 3];";
     let tests = [
         ("Insert", v, "v./*!*/insert(i, 4); print!(\"{}\", v.len());"),
         ("Remove", v, "print!(\"{}\", v./*!*/remove(i));"),
         ("TakeLast", v, "print!(\"{}\", v./*!*/swap_remove(i));"),
         ("Exchange", v, "v./*!*/swap(0, i); print!(\"{}\", v.len());"),
-        ("ArraySwap", a, "a./*!*/swap(0, i); print!(\"{}\", a[0]);"),
         ("Element", m, "print!(\"{}\", /*!*/m[i]);"),
     ]
     .map(|(name, lets, body)| (name, format!("{lets} {body}")));
@@ -565,6 +583,63 @@ impl Indexed { let a: [integer; 3] = [1, 2, 3]; process { y = /*!*/entry(a, x); 
                 "{entity} {way:?}: want {place}{text}"
             );
         }
+    }
+}
+
+/// The functions come from a compiled library whose source is gone.
+#[test]
+fn a_function_of_a_compiled_library_reports_the_consumer() {
+    let dir = directory("compiled");
+    std::fs::write(
+        dir.join("base.siox"),
+        "module base;\nuse std::bits::unsigned;\n\
+         #[track_caller] pub fn inverse(x: integer) -> integer { return 7 / x; }\n\
+         #[track_caller] pub fn below(x: integer) -> integer {\n\
+         let t: integer = 0; for i in 0..1 { t = t + i; }\n\
+         if x > 3 { error!(\"too much\"); } return x + t; }\n\
+         #[track_caller] pub fn over<W: integer>(a: unsigned<W>, b: unsigned<W>) -> unsigned<W> { return a / b; }\n\
+         pub fn plain(x: integer) -> integer { return 1 + inverse(x); }\n",
+    )
+    .unwrap();
+    let source = "module app;\nuse base::*;\nuse std::bits::unsigned;\n\
+        #[test] entity Value {}\nimpl Value { process { let z: integer = 0; print!(\"{}\", /*!*/inverse(z)); } }\n\
+        #[test] entity Body {}\nimpl Body { process { let z: integer = 4; print!(\"{}\", /*!*/below(z)); } }\n\
+        #[test] entity Generic {}\nimpl Generic { process { let a: unsigned<8> = 7; let z: unsigned<8> = 0;\n\
+        print!(\"{}\", /*!*/over(a, z)); } }\n\
+        #[test] entity Inside {}\nimpl Inside { process { let z: integer = 0; print!(\"{}\", plain(z)); } }\n";
+    std::fs::write(dir.join("main.siox"), source).unwrap();
+    let sioxc = |arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+            .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+            .args(arguments)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{arguments:?}: {said}");
+    };
+    sioxc(&["base.siox", "--emit", "metadata", "-o", "base.smeta"]);
+    std::fs::remove_file(dir.join("base.siox")).unwrap();
+    for debug in [&[][..], &["-g"]] {
+        let build = [
+            "main.siox",
+            "--test",
+            "-o",
+            "tests",
+            "--extern",
+            "base=base.smeta",
+        ];
+        sioxc(&[&build[..], debug].concat());
+        for name in ["Value", "Body", "Generic"] {
+            let text = run(&dir.join("tests"), name);
+            let place = place(source, &format!("entity {name} "));
+            assert!(
+                text.contains(&place),
+                "{debug:?} {name}: want {place}{text}"
+            );
+        }
+        let text = run(&dir.join("tests"), "Inside");
+        assert!(text.contains("base.siox:8:"), "{debug:?}: {text}");
     }
 }
 

@@ -2982,6 +2982,7 @@ fn host_call_value<'ctx>(
                 emit_host_read_check(context, module, builder, design, value.span)?;
                 return Some((element, true));
             }
+            let [file, offset] = source_place(context, builder, design, value.span)?;
             (
                 "sx_runtime_string_index_at",
                 i64.fn_type(
@@ -2996,14 +2997,8 @@ fn host_call_value<'ctx>(
                 vec![
                     scalar_argument(*handle, cache)?,
                     scalar_argument(*index, cache)?,
-                    context
-                        .i32_type()
-                        .const_int(u64::from(value.span.file.0), false)
-                        .into(),
-                    context
-                        .i32_type()
-                        .const_int(u64::from(value.span.start), false)
-                        .into(),
+                    file.into(),
+                    offset.into(),
                 ],
             )
         }
@@ -3234,8 +3229,8 @@ fn foreign_call_value<'ctx>(
         // Where a runtime function that fails says it was called.
         if *runtime && *void_result {
             let span = design.process_ir.values.get(id.0 as usize)?.span;
-            for place in [span.file.0, span.start] {
-                let place = context.i64_type().const_int(u64::from(place), false);
+            for place in source_place(context, builder, design, span)? {
+                let place = fit(builder, place, 64)?;
                 parameter_types.push(context.i64_type().into());
                 argument_values.push(place.into());
             }
