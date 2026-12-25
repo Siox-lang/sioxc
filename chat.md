@@ -2092,3 +2092,21 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
   they were. A process that suspends keeps every read.
 - `sx_design_fault` (`llvm/emit.rs`): one generated test for the scheduler after each
   process, in place of three calls; `sx_design_failure` in `runtime/process.c` names it.
+
+## 2026-12-25 - Jeb: pattern names, let scope, lints in written code
+
+- `imports::name_patterns` (`syntax/imports.rs`) resolves a pattern's names
+  through the module's import plan at the end of macro expansion: a variant or
+  constant in scope is matched, anything else binds. `Pattern::constant` is the
+  one value a constant pattern matches.
+- `syntax/locals.rs` (was `unused.rs`) walks locals once: the `unused_variable`
+  lint, and a `let` whose name is mentioned above it in its block gets an internal
+  name (`x#s1`), so `let x: T = x + 1;` reads the outer `x`. Messages print the
+  written name; the debugger still shows `x#s1`.
+- `generated_files` (`compiler.rs`): every file the compiler wrote (its name
+  starts with `<`) and every unit checked earlier is on the list of files that
+  get no lints.
+
+Open: `match Some(7) { .. }` on a constructor call, an untyped constructor nested
+in a tuple in a constructor, and a `static let` read above its declaration have
+no native lowering.
