@@ -206,6 +206,10 @@ fn known_values(design: &Design, known: &[Vec<bool>]) -> Vec<bool> {
             {
                 true
             }
+            ProcessValueKind::Unary {
+                operation: ProcessUnaryOp::WordToNumber { .. } | ProcessUnaryOp::Fits { .. },
+                ..
+            } => true,
             ProcessValueKind::Unary { operand, .. }
             | ProcessValueKind::RawResize { operand }
             | ProcessValueKind::InlineCall { operand, .. }

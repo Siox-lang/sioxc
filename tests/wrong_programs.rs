@@ -55,7 +55,7 @@ fn array_literal_elements_must_fit() {
     };
     let (ok, text, _) = compile("unfit", &program("1, 20"), false);
     assert!(
-        !ok && text.contains("`20` does not fit in a 4-bit vector"),
+        !ok && text.contains("`20` does not fit in unsigned<4>"),
         "{text}"
     );
     let (ok, text, _) = compile("fit", &program("1, 15"), false);

@@ -41,6 +41,29 @@ pub(crate) fn quotient_can_overflow(ir: &ProcessIr, value: &ProcessValue) -> boo
     by.0 <= -1 && by.1 >= -1 && range(ir, *left, 0).0 == WORD.0
 }
 
+/// The numbers an `unsigned` or `signed` of `width` bits has.
+pub(crate) fn vector_range(width: u32, signed: bool) -> (i128, i128) {
+    match (signed, width) {
+        (_, 0) => (0, 0),
+        (true, width) => {
+            let half = 1i128 << (width - 1).min(100);
+            (-half, half - 1)
+        }
+        (false, width) => (0, (1i128 << width.min(100)) - 1),
+    }
+}
+
+/// Whether `value`, a number, is known to be one a vector has.
+pub(crate) fn number_fits(ir: &ProcessIr, value: ProcessValueId, width: u32, signed: bool) -> bool {
+    let of_vector = vector_range(width, signed);
+    let number = if matches!(ir.values[value.0 as usize].ty, Some(Ty::Natural)) {
+        arena_constant_integer(value, &ir.values).map_or((0, u64::MAX.into()), |n| (n, n))
+    } else {
+        range(ir, value, 0)
+    };
+    of_vector.0 <= number.0 && number.1 <= of_vector.1
+}
+
 /// Note the numbers each loop counter of `design` can be, for the arithmetic
 /// on it ([`ProcessLocal::range`]).
 pub(crate) fn mark_counter_ranges(design: &mut Design) {
@@ -227,6 +250,18 @@ fn known_range(
             let width = operand.bit_width.filter(|width| (1..63).contains(width))?;
             matches!(operand.ty, Some(Ty::Array { .. }))
                 .then(|| (-(1i128 << (width - 1)), (1i128 << width) - 1))
+        }
+        ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::WordToNumber { width, signed },
+            ..
+        } => Some(vector_range(*width, *signed)),
+        ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::Fits { width, signed },
+            operand,
+        } => {
+            let (low, high) = vector_range(*width, *signed);
+            let number = of(*operand);
+            Some((number.0.max(low), number.1.min(high)))
         }
         ProcessValueKind::Select {
             then_value,

@@ -1726,6 +1726,164 @@ fn process_value_built<'ctx>(
                 )?;
                 fit(builder, word, width)?
             }
+            ProcessUnaryOp::WordToNumber {
+                width: bits,
+                signed: sign,
+            } => {
+                let bits = *bits;
+                let word = process_value_at(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *operand,
+                    bits,
+                    false,
+                    active,
+                    index_sites,
+                    cache,
+                )?;
+                let natural = matches!(
+                    design.process_ir.values.get(id.0 as usize)?.ty,
+                    Some(crate::types::Ty::Natural)
+                );
+                let ty = context.i64_type();
+                let number = if bits <= 64 {
+                    match sign {
+                        true => fit_signed(builder, word, 64)?,
+                        false => fit(builder, word, 64)?,
+                    }
+                } else {
+                    builder.build_int_truncate(word, ty, "pv.number").ok()?
+                };
+                let failed = if bits > 64 {
+                    // Its 64 low bits, extended as the result is, are not it.
+                    let same = match natural {
+                        true => fit(builder, number, bits)?,
+                        false => fit_signed(builder, number, bits)?,
+                    };
+                    let changed = builder
+                        .build_int_compare(IntPredicate::NE, same, word, "pv.number.changed")
+                        .ok()?;
+                    // All ones above a negative low word is no such number of
+                    // an `unsigned`.
+                    Some(match natural || *sign {
+                        true => changed,
+                        false => {
+                            let negative = builder
+                                .build_int_compare(
+                                    IntPredicate::SLT,
+                                    number,
+                                    ty.const_zero(),
+                                    "pv.number.negative",
+                                )
+                                .ok()?;
+                            builder
+                                .build_or(changed, negative, "pv.number.outside")
+                                .ok()?
+                        }
+                    })
+                } else if (natural && *sign) || (!natural && !*sign && bits == 64) {
+                    Some(
+                        builder
+                            .build_int_compare(
+                                IntPredicate::SLT,
+                                number,
+                                ty.const_zero(),
+                                "pv.number.outside",
+                            )
+                            .ok()?,
+                    )
+                } else {
+                    None
+                };
+                if let Some(failed) = failed {
+                    let kind = match natural {
+                        true => ArithmeticFailure::NaturalRange,
+                        false => ArithmeticFailure::Overflow,
+                    };
+                    let span = design.process_ir.values.get(id.0 as usize)?.span;
+                    cache.check(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        id,
+                        Check::Arithmetic { failed, kind, span },
+                        active,
+                    )?;
+                }
+                if natural {
+                    fit(builder, number, width)?
+                } else {
+                    fit_signed(builder, number, width)?
+                }
+            }
+            // A number stored in a vector: outside when dropping the bits past
+            // the vector's changes it.
+            ProcessUnaryOp::Fits {
+                width: bits,
+                signed: sign,
+            } => {
+                let word = process_value_at(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *operand,
+                    64,
+                    true,
+                    active,
+                    index_sites,
+                    cache,
+                )?;
+                let natural = matches!(
+                    design.process_ir.values.get(operand.0 as usize)?.ty,
+                    Some(crate::types::Ty::Natural)
+                );
+                let ty = context.i64_type();
+                let failed = if *bits >= 64 {
+                    // Only where one of the two reads the top bit as a sign.
+                    let differs = match natural {
+                        true => *sign && *bits == 64,
+                        false => !*sign,
+                    };
+                    differs.then(|| {
+                        builder.build_int_compare(
+                            IntPredicate::SLT,
+                            word,
+                            ty.const_zero(),
+                            "pv.fits.outside",
+                        )
+                    })
+                } else {
+                    let low = context
+                        .custom_width_int_type(std::num::NonZeroU32::new(*bits)?)
+                        .ok()?;
+                    let low = builder.build_int_truncate(word, low, "pv.fits.low").ok()?;
+                    let same = match sign {
+                        true => builder.build_int_s_extend(low, ty, "pv.fits.same"),
+                        false => builder.build_int_z_extend(low, ty, "pv.fits.same"),
+                    }
+                    .ok()?;
+                    Some(builder.build_int_compare(IntPredicate::NE, same, word, "pv.fits.outside"))
+                };
+                if let Some(failed) = failed {
+                    let failed = failed.ok()?;
+                    let span = design.process_ir.values.get(id.0 as usize)?.span;
+                    let kind = ArithmeticFailure::VectorRange;
+                    cache.check(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        id,
+                        Check::Arithmetic { failed, kind, span },
+                        active,
+                    )?;
+                }
+                fit_signed(builder, word, width)?
+            }
             ProcessUnaryOp::RealToNatural => {
                 let operand = process_value_at(
                     context,
