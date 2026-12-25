@@ -12,14 +12,15 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
-- **Parallel code generation** for native test executables, as rustc's
-  `-C codegen-units`: after the design module is optimized whole, its
-  functions are divided into partitions that LLVM compiles to objects on
-  separate threads. `--codegen-units N` sets the count (default: the host's
-  threads, at most 4; `1` is serial); small modules, `-g` builds and single
-  objects stay one unit. Output is unchanged. Designs of 50 to 400 distinct
-  entities compile 17 to 26% faster; the corpus's programs are too small to
-  divide and take the same time.
+- **Parallel optimization and code generation** for native test executables, as
+  rustc's `-C codegen-units`: the design is divided into units that LLVM
+  optimizes and compiles on separate threads. `--codegen-units N` sets the
+  count (default: the host's threads, at most 4; `1` is serial); small modules,
+  `-g` builds and single objects stay one unit. Output is unchanged. Designs of
+  50 to 400 distinct entities compile in about half the time of one thread; the
+  corpus's programs are too small to divide and take the same time.
+- **Signals known at compile time are read in place**, which takes about 15%
+  off the instructions a long simulation runs.
 - **Connected ports share their signal.** A port connected to a whole signal
   of its type is that signal, as in VHDL, instead of a copy one delta cycle
   later, so a clock reaches every level of the hierarchy in the same delta.
@@ -260,6 +261,7 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- `#[derive(Eq)]` and `#[derive(Ord)]` work on a struct with private fields.
 - **A failed check has no effect outside the process.** A division by zero, an
   index or value out of range or a conversion that does not fit stops the
   process before the statement prints, reports or calls C; `print!("{}", 7 / z)`
