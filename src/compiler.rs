@@ -34,6 +34,7 @@ mod module_inputs;
 mod standard;
 pub use libraries::Extern;
 pub use module_inputs::ModuleSource;
+pub use standard::cache_directory;
 
 #[cfg(feature = "llvm")]
 #[path = "driver/build.rs"]

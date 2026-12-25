@@ -24,7 +24,8 @@ assertions, and VCD export — predates this changelog. See
   off), and later builds read them: a one-line test builds about 20% faster, and
   checking it takes about half as long. The truth tables of `Logic` are kept beside
   them: 20% off a check and 9% off a one-line test build. Embedders ask for it with
-  `Compiler::with_std_cache`.
+  `Compiler::with_std_cache`, and `compiler::cache_directory` is where `sioxc` has it.
+  A compiler built without LLVM reads what one with it wrote.
 - **`for e in v` in hardware**, over any array of fixed length: in a process, and
   as a generate over a constant array, one copy per element.
 - **Parallel code generation** for native test executables, as rustc's

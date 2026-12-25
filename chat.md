@@ -2005,3 +2005,11 @@ Open: a constant vector division by zero still folds to 0 (follows).
   An operator that is added to `LOGIC_OPERATORS` is covered; anything else a table comes
   to depend on must be added to `kept_logic_table`.
 - `lower_with` is `lower_in` with those tables.
+
+## 2026-12-25 - Bob: compiled libraries for the language server (`feat/library-readers`)
+
+- A compiler's build number (`build.rs`) is a hash of its sources without the features,
+  and a library's target is `ToolchainInfo::host`, not LLVM's triple: siox-lsp is built
+  without LLVM and reads what `sioxc` wrote. When libraries get machine code, that needs
+  a key of its own.
+- `cache_directory` moved from the driver to `siox::compiler`.
