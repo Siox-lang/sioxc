@@ -162,7 +162,7 @@ fn list(directories: &[PathBuf]) -> Vec<Found> {
 }
 
 /// The target every library of a build is for.
-fn target() -> String {
+pub(super) fn target() -> String {
     let info = super::toolchain::ToolchainInfo::current();
     info.native_target.unwrap_or_else(|| info.host.to_string())
 }
@@ -174,9 +174,26 @@ pub(super) fn load(
     done: &mut CheckedUnits,
     operators: &mut FileOperators,
 ) -> Result<(), CompileFailure> {
-    let target = target();
     let mut known: Vec<Dependency> = Vec::new();
     for found in libraries {
+        add(&found.bytes, &known, result, done, operators)
+            .map_err(|error| failure(&found.path, error))?;
+        known.push(found.dependency());
+        result.libraries.push(found.path.clone());
+    }
+    Ok(())
+}
+
+/// Add the library in `bytes` to the units that are checked; `known` are those that a
+/// library may have been compiled with.
+pub(super) fn add(
+    bytes: &[u8],
+    known: &[Dependency],
+    result: &mut Compilation,
+    done: &mut CheckedUnits,
+    operators: &mut FileOperators,
+) -> Result<(), LibraryError> {
+    {
         let base = Offsets {
             files: result.sources.iter().len() as u32,
             definitions: done.resolved.defs().len() as u32,
@@ -191,13 +208,12 @@ pub(super) fn load(
             written: &[],
         });
         let expected = Expected {
-            target: &target,
+            target: &target(),
             cfg: None,
             identity: None,
-            dependencies: &known,
+            dependencies: known,
         };
-        let mut library = library::decode(&found.bytes, &expected, base, &outside)
-            .map_err(|error| failure(&found.path, error))?;
+        let mut library = library::decode(bytes, &expected, base, &outside)?;
         for written in std::mem::take(&mut library.written) {
             let words = written.operators.into_iter();
             operators.insert(
@@ -206,14 +222,12 @@ pub(super) fn load(
             );
             done.written.push(written.module);
         }
-        let expansions = library
-            .append_to(
-                &mut result.sources,
-                &mut done.modules,
-                &mut done.resolved,
-                &mut done.typed,
-            )
-            .map_err(|error| failure(&found.path, error))?;
+        let expansions = library.append_to(
+            &mut result.sources,
+            &mut done.modules,
+            &mut done.resolved,
+            &mut done.typed,
+        )?;
         for Expansion { name, call } in expansions {
             let word = name.rsplit("::").next().unwrap_or(&name).to_string();
             result.diagnostics.record_expansion(call, word);
@@ -226,8 +240,6 @@ pub(super) fn load(
                 text: String::new(),
             });
         }
-        known.push(found.dependency());
-        result.libraries.push(found.path.clone());
     }
     Ok(())
 }

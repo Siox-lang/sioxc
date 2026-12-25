@@ -1,6 +1,7 @@
 //! Building in units gives what checking a whole program at once gives: messages,
-//! hierarchy, IR and LLVM text. Either `core` and `std` are checked first, or a
-//! program is compiled as a library, and its tests are run from another program.
+//! hierarchy, IR and LLVM text. `core` and `std` are checked first, or read as an
+//! earlier build stored them, or a program is compiled as a library, and its tests
+//! are run from another program.
 //!
 //! `SIOX_LIBRARY_CORPUS=DIR` compares every program below a directory, on request.
 #![cfg(feature = "llvm")]
@@ -156,6 +157,22 @@ fn every_program_after_core_and_std() {
     every_program(|path| {
         Some([false, true].map(|separate| compile(SourceInput::path(path), separate)))
     });
+}
+
+#[test]
+#[ignore = "needs SIOX_LIBRARY_CORPUS, a directory of programs"]
+fn every_program_with_a_stored_std() {
+    let cache = std::env::temp_dir().join(format!("siox_corpus_std_{}", std::process::id()));
+    let storing = compiler().with_std_cache(&cache);
+    every_program(|path| {
+        let request =
+            || CompileRequest::new(SourceInput::path(path), Emit::LlvmIr).with_tests(true);
+        // The first one stores it, unless another program did.
+        storing.compile(request());
+        Some([compiler().compile(request()), storing.compile(request())])
+    });
+    println!("{} files", std::fs::read_dir(&cache).unwrap().count());
+    std::fs::remove_dir_all(cache).unwrap();
 }
 
 #[test]

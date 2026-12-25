@@ -23,12 +23,14 @@ use crate::syntax::token::{Token, TokenKind};
 use crate::syntax::{lexer::Lexer, parser, pretty};
 use crate::testbench::TestPlan;
 use crate::types::Typed;
+use standard::Standard;
 
 mod toolchain;
 pub use toolchain::ToolchainInfo;
 mod dep_info;
 mod libraries;
 mod module_inputs;
+mod standard;
 pub use libraries::Extern;
 pub use module_inputs::ModuleSource;
 
@@ -569,6 +571,8 @@ pub const COMPILER_STACK: usize = 1 << 30;
 pub struct Compiler {
     /// Directory `std::` imports resolve against.
     std_root: PathBuf,
+    /// Where `core` and `std` are kept as they were checked.
+    std_cache: Option<PathBuf>,
 }
 
 impl Compiler {
@@ -576,7 +580,15 @@ impl Compiler {
     pub fn new(std_root: impl Into<PathBuf>) -> Self {
         Self {
             std_root: std_root.into(),
+            std_cache: None,
         }
+    }
+
+    /// Check `core` and `std` once, and keep the result in this directory, which is
+    /// made when it is needed. Any number of compilers can share it.
+    pub fn with_std_cache(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.std_cache = Some(directory.into());
+        self
     }
 
     /// The standard-library root this compiler resolves `std::` against.
@@ -736,7 +748,11 @@ impl Compiler {
             Some((text, tokens, renamed)) => (text, tokens, renamed.clone()),
             None => (&source, &result.entry_tokens, HashMap::new()),
         };
-        let (entry_operators, dependencies) = match discover_dependencies(
+        let Discovered {
+            entry_operators,
+            dependencies,
+            standard,
+        } = match discover_dependencies(
             scanned,
             scanned_tokens,
             &path,
@@ -745,6 +761,7 @@ impl Compiler {
             &module_sources,
             &libraries,
             &aliases,
+            self.std_cache.as_deref(),
             &mut result.diagnostics,
         ) {
             Ok(dependencies) => dependencies,
@@ -875,6 +892,9 @@ impl Compiler {
         }
         result.stats.entry_items = result.entry().map_or(0, |module| module.items.len());
         result.stats.modules = result.modules.len();
+        if let Standard::Stored(stored) = &standard {
+            result.stats.modules += stored.header.interface.modules.len();
+        }
 
         if result.diagnostics.has_errors() {
             return result;
@@ -935,7 +955,24 @@ impl Compiler {
         };
         let mut done = CheckedUnits::default();
         let separate = request.separate_units && !is_library_name(&entry_module);
-        if separate || !libraries.is_empty() {
+        if let Standard::Stored(stored) = &standard {
+            if stored.load(&mut result, &mut done, &mut operators).is_err() {
+                // It is damaged: do without, and write it again.
+                let _ = std::fs::remove_file(&stored.path);
+                return self.compile_inner(request.clone());
+            }
+            if !result.written.is_empty() {
+                result
+                    .written
+                    .extend(done.written.iter().map(|module| crate::library::Written {
+                        module: module.clone(),
+                        operators: listed_operators(&operators[&module.span.file]),
+                    }));
+            }
+        } else if separate
+            || !libraries.is_empty()
+            || matches!(standard, Standard::Checked(Some(_)))
+        {
             let (library, own) = std::mem::take(&mut result.modules)
                 .into_iter()
                 .partition(|module| is_library_name(&module_name(module)));
@@ -949,6 +986,11 @@ impl Compiler {
             if result.diagnostics.has_errors() {
                 return result;
             }
+            if let Standard::Checked(Some(path)) = &standard {
+                standard::write(path, &result, &done, &operators);
+            }
+        }
+        if !libraries.is_empty() {
             if let Err(failure) =
                 libraries::load(&libraries, &mut result, &mut done, &mut operators)
             {
@@ -1765,6 +1807,16 @@ struct DependencySource {
     rename: Option<(Vec<String>, String)>,
 }
 
+/// What a program is made of.
+struct Discovered {
+    /// The operators the entry sees.
+    entry_operators: parser::VisibleOperators,
+    /// The files to parse, in the order they were found.
+    dependencies: Vec<DependencySource>,
+    /// How to come by `core` and `std`.
+    standard: Standard,
+}
+
 /// Read the exact transitive import graph before the full parse and collect
 /// every custom-operator declaration it contains: the entry's visible
 /// operators, and each dependency with its own. Expression grouping needs
@@ -1782,8 +1834,9 @@ fn discover_dependencies(
     module_sources: &HashMap<Vec<String>, &SourceInput>,
     libraries: &[libraries::Found],
     aliases: &[(String, String)],
+    mut std_cache: Option<&Path>,
     sink: &mut DiagnosticSink,
-) -> Result<(parser::VisibleOperators, Vec<DependencySource>), CompileFailure> {
+) -> Result<Discovered, CompileFailure> {
     let load_key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Files are numbered in load order, the entry first.
     let mut loaded = HashMap::from([(load_key(entry_path), 0)]);
@@ -1813,6 +1866,10 @@ fn discover_dependencies(
                 _ => break,
             }
         }
+    }
+    // Building a part of `core` or `std` itself takes no stored one.
+    if is_library_name(&entry_root.join("::")) {
+        std_cache = None;
     }
     if !entry_root.is_empty() {
         roots.push((entry_root, entry_path.to_path_buf()));
@@ -1856,12 +1913,45 @@ fn discover_dependencies(
     let mut dependencies: Vec<DependencySource> = Vec::new();
     // Which of the files above each of them is.
     let mut places = Vec::new();
-    while let Some(module) = queue.pop_front() {
+    // The modules of `core` and `std` that are imported from elsewhere, until it is
+    // known whether they are stored.
+    let mut library_modules = Vec::new();
+    let mut standard = Standard::Checked(None);
+    loop {
+        let Some(module) = queue.pop_front() else {
+            let Some(directory) = std_cache.take() else {
+                break;
+            };
+            let imported: Vec<_> = (library_modules.iter())
+                .map(|module: &Vec<String>| module.join("::"))
+                .collect();
+            let place = standard::place(directory, std_root, imported);
+            if let Some(stored) = place.as_deref().and_then(standard::read) {
+                for head in &stored.header.interface.modules {
+                    let module = head.name.split("::").map(str::to_string).collect();
+                    files.insert(module, Some(declared.len()));
+                    declared.push(operator_table(&head.operators));
+                    imports.push(Vec::new());
+                }
+                standard = Standard::Stored(Box::new(stored));
+                break;
+            }
+            standard = Standard::Checked(place);
+            for module in library_modules.drain(..) {
+                files.remove(&module);
+                queue.push_back(module);
+            }
+            continue;
+        };
         if files.contains_key(&module) {
             continue;
         }
         files.insert(module.clone(), None);
         let name = module.join("::");
+        if std_cache.is_some() && is_library_name(&name) {
+            library_modules.push(module);
+            continue;
+        }
         if let Some(found) = libraries.iter().find(|found| found.holds(&name)) {
             if found.names.is_empty() {
                 sink.emit(
@@ -1880,12 +1970,7 @@ fn discover_dependencies(
             let modules = &found.header.interface.modules;
             if let Some(head) = modules.iter().find(|head| head.name == name) {
                 files.insert(module, Some(declared.len()));
-                let words = head.operators.iter();
-                declared.push(
-                    words
-                        .map(|word| (word.symbol.clone(), word.precedence))
-                        .collect(),
-                );
+                declared.push(operator_table(&head.operators));
                 imports.push(Vec::new());
             }
             continue;
@@ -1989,7 +2074,19 @@ fn discover_dependencies(
     for (dependency, place) in dependencies.iter_mut().zip(places) {
         dependency.operators = Rc::clone(&visible[place]);
     }
-    Ok((Rc::clone(&visible[0]), dependencies))
+    Ok(Discovered {
+        entry_operators: Rc::clone(&visible[0]),
+        dependencies,
+        standard,
+    })
+}
+
+/// [`listed_operators`], back as a table.
+fn operator_table(operators: &[crate::library::Operator]) -> HashMap<String, u8> {
+    let words = operators.iter();
+    words
+        .map(|word| (word.symbol.clone(), word.precedence))
+        .collect()
 }
 
 /// A table of operators as a compiled library holds it.
