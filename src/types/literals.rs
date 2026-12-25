@@ -1,8 +1,177 @@
-//! Struct literals and declared value ranges.
+//! Integer and struct literals, and declared value ranges.
 
 use super::*;
 
 impl<'a> Checker<'a> {
+    /// Give the integer literals `value` is built from the type `ty` decided
+    /// by `site`: through arithmetic, branches and aggregate literals, never
+    /// into a comparison, an index or a call, which type their own operands.
+    /// A `real` reads a literal stored into it; arithmetic on one is on the
+    /// `integer` that widens to it.
+    pub(super) fn type_literals(
+        &mut self,
+        ty: &Ty,
+        value: &Expr,
+        site: LiteralSite,
+        sym: &HashMap<String, Ty>,
+    ) {
+        match value {
+            Expr::Int { text, span } => self.type_literal(ty, text, false, *span, site),
+            Expr::Unary {
+                op: UnOp::Neg, rhs, ..
+            } => match rhs.as_ref() {
+                // The minus belongs to the literal: `-9223372036854775808`.
+                Expr::Int { text, span } => {
+                    self.type_literal(widened(ty), text, true, *span, site);
+                }
+                rhs => self.type_literals(widened(ty), rhs, site, sym),
+            },
+            Expr::Unary { rhs, .. } => self.type_literals(ty, rhs, site, sym),
+            Expr::Binary { op, lhs, rhs, .. } if !is_comparison(op) => {
+                let ty = widened(ty);
+                for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
+                    // An operand that is no `integer` types the one beside
+                    // it, whatever `integer` the operator then gives.
+                    if *ty != Ty::Integer || self.type_of(other, sym) == Ty::Integer {
+                        self.type_literals(ty, operand, site, sym);
+                    }
+                }
+            }
+            Expr::IfExpr { then, els, .. } => {
+                self.type_literals(ty, then, site, sym);
+                self.type_literals(ty, els, site, sym);
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms.iter().filter_map(MatchArm::value_expr) {
+                    self.type_literals(ty, arm, site, sym);
+                }
+            }
+            Expr::Range { lo, hi, .. } => {
+                self.type_literals(ty, lo, site, sym);
+                self.type_literals(ty, hi, site, sym);
+            }
+            Expr::Array { elems, .. } => {
+                let element = match runtime_view(ty, self.resolved.lang("vec")) {
+                    Ty::Array { elem, .. } => *elem,
+                    _ => Ty::Error,
+                };
+                for elem in elems {
+                    self.type_literals(&element, elem, site, sym);
+                }
+            }
+            Expr::Tuple { elems, .. } => {
+                for (position, elem) in elems.iter().enumerate() {
+                    let element = match ty {
+                        Ty::Tuple(types) => types.get(position).cloned(),
+                        _ => None,
+                    };
+                    self.type_literals(&element.unwrap_or(Ty::Error), elem, site, sym);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `if c { w } else { 0xFFFF_FFFF_FFFF_FFFF }`: a branch or arm that is a
+    /// packed vector or a `natural` types the literals of the others.
+    pub(super) fn type_branch_literals(&mut self, value: &Expr, sym: &HashMap<String, Ty>) {
+        // Not recorded: lowering reads a branch through its own target.
+        let ty = self.infer_type_of(value, sym);
+        if matches!(
+            ty,
+            Ty::Natural
+                | Ty::Array {
+                    family: Some(_),
+                    ..
+                }
+        ) {
+            self.type_literals(&ty, value, LiteralSite::Typed, sym);
+        }
+    }
+
+    /// Keep what the strongest site makes of one integer literal. A radix
+    /// literal is a bit pattern its type reads, so 64 bits are an `integer`:
+    /// `0xFFFF_FFFF_FFFF_FFFF` is -1. A packed vector is checked against its
+    /// width where it is stored.
+    fn type_literal(&mut self, ty: &Ty, text: &str, negative: bool, span: Span, site: LiteralSite) {
+        // No digits: where the parser reported a missing operand.
+        if text.contains('.') || matches!(text, "" | "0x" | "0X" | "0b" | "0B") {
+            return;
+        }
+        let magnitude = consteval::Wide::parse_literal(text);
+        let sign = if negative { -1 } else { 1 };
+        let value = magnitude.as_ref().and_then(|value| value.to_i128());
+        let within = |low: i128, high: i128| {
+            value.is_some_and(|value| (low..=high).contains(&(value * sign)))
+        };
+        if within(i64::MIN.into(), i64::MAX.into()) {
+            return;
+        }
+        let pattern = text.starts_with('0')
+            && text[1..].starts_with(['x', 'X', 'b', 'B'])
+            && value.is_some_and(|value| value <= u64::MAX.into());
+        let error = match ty {
+            Ty::Integer => !pattern,
+            Ty::Natural => !pattern && !within(0, u64::MAX.into()),
+            _ => false,
+        }
+        .then(|| {
+            let shown = format!("{}{text}", if negative { "-" } else { "" });
+            let help = match magnitude {
+                Some(magnitude) => {
+                    // A negative number's sign takes a bit of its own.
+                    let magnitude =
+                        magnitude.sub(&consteval::Wide::from_i128(i128::from(negative)));
+                    let bits = magnitude
+                        .limbs()
+                        .iter()
+                        .rev()
+                        .fold(0, |bits, limb| match bits {
+                            0 => 64 - limb.leading_zeros(),
+                            bits => bits + 64,
+                        });
+                    let holder = match (negative, bits) {
+                        (true, _) => format!("`signed<{}>`", bits + 1),
+                        (false, 64) => "`natural` or `unsigned<64>`".to_string(),
+                        (false, _) => format!("`unsigned<{bits}>`"),
+                    };
+                    format!("give it a type that holds it, such as {holder}")
+                }
+                None => "give it a type that holds it".to_string(),
+            };
+            Diagnostic::error(format!("`{shown}` does not fit `{}`", self.ty_name(ty)))
+                .with_code(codes::TYPE_MISMATCH)
+                .at(span)
+                .help(help)
+        });
+        // Lowering compares by the operands' types: beside a `natural`, a
+        // literal left an `integer` read as negative and never equalled it.
+        if *ty == Ty::Natural && error.is_none() {
+            self.expr_types.borrow_mut().insert(span, Ty::Natural);
+        }
+        match self.oversized_literals.get(&span) {
+            Some((stronger, _)) if *stronger > site => {}
+            // Two instantiations of one body: either may not fit.
+            Some((same, Some(_))) if *same == site => {}
+            _ => {
+                self.oversized_literals.insert(span, (site, error));
+            }
+        }
+    }
+
+    /// Report each literal its deciding site cannot hold, once every site has
+    /// been seen: `9223372036854775808` printed -9223372036854775808.
+    pub(super) fn report_oversized_literals(&mut self) {
+        let mut errors: Vec<_> = std::mem::take(&mut self.oversized_literals)
+            .into_iter()
+            .filter_map(|(span, (_, error))| Some((span, error?)))
+            .collect();
+        errors.sort_by_key(|(span, _)| (span.file.0, span.start, span.expansion));
+        for (_, error) in errors {
+            self.sink.emit(error);
+        }
+    }
+
     /// An instance's connection to a newtype port (`a: Vector<integer, 3>`)
     /// is a store site, as a `let` is: `.a = [1, 2, 3]` or `.a = arr`
     /// converts through an `Into`, recorded for lowering, and a value with
@@ -47,6 +216,7 @@ impl<'a> Checker<'a> {
             if port.dir == Some(Direction::Out) || matches!(value, Expr::Construct { .. }) {
                 continue;
             }
+            self.type_literals(&port.ty, value, LiteralSite::Typed, sym);
             let newtype = matches!(&port.ty, Ty::Named(owner, _) if
             self.declarations.structure(*owner).is_some_and(|structure| {
                 structure.base.is_some() && structure.fields.is_empty()
@@ -361,6 +531,7 @@ impl<'a> Checker<'a> {
         sym: &HashMap<String, Ty>,
     ) {
         let expected = self.ast_ty(declared);
+        self.type_literals(&expected, value, LiteralSite::Typed, sym);
 
         // A name-less nested literal gets its type from this field. Recurse so
         // every nested leaf is contextualized, instead of accepting it merely
@@ -471,5 +642,14 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+    }
+}
+
+/// The type of a literal operand that `ty` types: `real` arithmetic widens
+/// the `integer` the literal is.
+pub(super) fn widened(ty: &Ty) -> &Ty {
+    match ty {
+        Ty::Real => &Ty::Integer,
+        ty => ty,
     }
 }

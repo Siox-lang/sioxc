@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 
 use super::{DefId, Resolved};
-use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
+use crate::diag::{codes, Diagnostic, DiagnosticSink, FastMap, Span};
 use crate::syntax::ast::*;
 
 pub(crate) fn is_target_kind(name: &str) -> bool {
@@ -423,15 +423,15 @@ struct Scope {
 impl Reads<'_> {
     /// Fold every read in `module`.
     fn fold_module(&self, module: &mut Module, sink: &mut DiagnosticSink) {
-        let scopes: Vec<Scope> = module
-            .items
-            .iter()
-            .map(|item| match item {
-                Item::Impl(implementation) => scope_of(module, implementation, self.resolved),
-                _ => Scope::default(),
-            })
-            .collect();
-        for (item, scope) in module.items.iter_mut().zip(&scopes) {
+        let scopes = scopes(module, self.resolved);
+        let empty = Scope::default();
+        for item in &mut module.items {
+            let scope = match item {
+                Item::Impl(implementation) => type_identity(&implementation.target, self.resolved)
+                    .and_then(|owner| scopes.get(&owner)),
+                _ => None,
+            }
+            .unwrap_or(&empty);
             match item {
                 Item::Impl(implementation) => {
                     for member in &mut implementation.items {
@@ -747,19 +747,17 @@ impl Reads<'_> {
     }
 }
 
-/// The members a read inside `implementation` can name.
-fn scope_of(module: &Module, implementation: &ImplDecl, resolved: &Resolved) -> Scope {
-    let mut scope = Scope::default();
-    let Some(owner) = type_identity(&implementation.target, resolved) else {
-        return scope;
-    };
+/// The members a read inside an implementation can name, by the type it is for.
+fn scopes(module: &Module, resolved: &Resolved) -> FastMap<DefId, Scope> {
+    let mut scopes: FastMap<DefId, Scope> = FastMap::default();
     for item in &module.items {
         match item {
-            Item::Impl(candidate)
-                if candidate.trait_.is_none()
-                    && type_identity(&candidate.target, resolved) == Some(owner) =>
-            {
-                for member in &candidate.items {
+            Item::Impl(implementation) if implementation.trait_.is_none() => {
+                let Some(owner) = type_identity(&implementation.target, resolved) else {
+                    continue;
+                };
+                let scope = scopes.entry(owner).or_default();
+                for member in &implementation.items {
                     if let ImplItem::Let(declaration) = member {
                         let entity = match &declaration.value {
                             Some(Expr::Construct { ty: Some(ty), .. }) => {
@@ -777,7 +775,11 @@ fn scope_of(module: &Module, implementation: &ImplDecl, resolved: &Resolved) -> 
                     }
                 }
             }
-            Item::Entity(entity) if resolved.declared(entity.name.span) == Some(owner) => {
+            Item::Entity(entity) => {
+                let Some(owner) = resolved.declared(entity.name.span) else {
+                    continue;
+                };
+                let scope = scopes.entry(owner).or_default();
                 for port in &entity.ports {
                     scope
                         .members
@@ -788,7 +790,7 @@ fn scope_of(module: &Module, implementation: &ImplDecl, resolved: &Resolved) -> 
             _ => {}
         }
     }
-    scope
+    scopes
 }
 
 /// The applied attribute with identity `id` among `attrs`.

@@ -306,8 +306,8 @@ pub(super) fn stage_group_codes<'ctx>(
     ) else {
         return Some(());
     };
-    let offsets = signal_group_offsets(design, signals, Some(layout))?;
-    for (signal, offset) in signals.iter().zip(offsets) {
+    let leaves = signal_group(design, signals, Some(layout))?;
+    for (signal, GroupLeaf { offset, .. }) in signals.iter().zip(leaves) {
         let width = design.signal_width(*signal)?;
         if let Some(&companion) = design.meta_of.get(&signal.0) {
             let part = extract_companion(builder, codes, offset, width)?;

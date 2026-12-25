@@ -431,6 +431,7 @@ pub fn check<'a>(
         }
     }
     checker.check_hardware_fn_calls();
+    checker.report_oversized_literals();
     checker.finish()
 }
 
@@ -480,6 +481,19 @@ type GenericInstantiation = (DefId, Vec<(DefId, Ty)>);
 /// The environment one impl body is checked in: port directions,
 /// named types in scope, and declared numeric ranges.
 type ImplEnvironment = (PortDirs, HashMap<String, Ty>, HashMap<String, (i64, i64)>);
+
+/// What decides an integer literal's type, weakest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LiteralSite {
+    /// Nothing does, so the literal is an `integer`.
+    Default,
+    /// A place whose type is unknown here, so nothing is reported.
+    Unknown,
+    /// A generic parameter, inferred from the arguments alone.
+    Inferred,
+    /// The type it is stored into, or the operand beside it.
+    Typed,
+}
 
 /// Resolved owner of a collected method: the implementing declaration and,
 /// for a view applied to a backing type (`impl Source for Stream`), that
@@ -669,6 +683,10 @@ struct Checker<'a> {
     /// As [`Typed::literal_elements`]; `None` for a literal that a generic body
     /// or a macro reads as more than one.
     literal_elements: std::cell::RefCell<HashMap<Span, Option<DefId>>>,
+    /// Integer literals past `integer`, by span: the strongest site that
+    /// decides the type, and the error when the value does not fit it. The
+    /// deciding site is checked before or after the literal itself.
+    oversized_literals: HashMap<Span, (LiteralSite, Option<Diagnostic>)>,
     /// Expressions of a generic body two instantiations typed differently;
     /// their type is left unrecorded.
     conflicting_expr_types: HashSet<Span>,

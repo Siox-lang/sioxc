@@ -449,6 +449,7 @@ fn suspend_with_delay<'ctx>(
         index_sites,
         cache,
     )?;
+    stop_on_failure(context, module, builder, design, cache)?;
     let i32 = context.i32_type();
     let i64 = context.i64_type();
     let (name, mut arguments) = match timeout {
@@ -582,6 +583,7 @@ pub(super) fn emit_settle_await<'ctx>(
         index_sites,
         cache,
     )?;
+    stop_on_failure(context, module, builder, design, cache)?;
     let i32 = context.i32_type();
     let i64 = context.i64_type();
     let name = if computed {

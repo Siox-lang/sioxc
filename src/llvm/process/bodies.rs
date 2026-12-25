@@ -294,9 +294,8 @@ pub(super) fn body_call<'ctx>(
             passed.push(fit(builder, beside, codes)?.into());
         }
     }
-    // What the arguments latched is reported, not what a call given their
-    // stand-ins would latch after it.
-    flush_checks(context, module, builder, design, cache)?;
+    // The body never runs on the stand-in of an argument that failed.
+    stop_on_failure(context, module, builder, design, cache)?;
     let inkwell::values::ValueKind::Basic(returned) = builder
         .build_call(function, &passed, "pv.body")
         .ok()?

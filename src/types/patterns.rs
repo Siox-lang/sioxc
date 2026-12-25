@@ -194,6 +194,7 @@ impl<'a> Checker<'a> {
             Pattern::Bounds { lo, hi, .. } => {
                 for bound in [lo, hi].into_iter().flatten() {
                     self.check_expr(bound, sym);
+                    self.type_literals(ty, bound, LiteralSite::Typed, sym);
                     if !matches!(ty, Ty::Error) && !self.assignable(ty, bound, sym) {
                         self.error(
                             codes::TYPE_MISMATCH,

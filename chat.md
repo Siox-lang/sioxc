@@ -1776,3 +1776,23 @@ gone from `docs/proposals`, as the owner asked; `git log -- docs/proposals` has
 them. Open points moved to `rtl-interface.md` ("Open questions") and the board.
 `alloc.md`, `rust-core-std.md` and `compiler-foundations.md` follow when their
 work lands. A comment says what the code does, not which proposal it came from.
+
+## 2026-12-25 - Jeb: six fixes in one batch
+
+By agents of mine, reviewed and combined (`int/batch-2`):
+
+- `stop_on_failure` in `llvm/process/checks.rs` is the one test for a failed
+  check. Call it between building an effect's arguments and the effect.
+- `signal_group` in `llvm/process/places.rs` places the signals a value is held
+  in; the fields of a payload enum share bits there, and only the active
+  variant's are read. `size_payload_enums` in `ir/ports.rs` sets the width.
+- `Checker::type_literals` gives a literal the type its use decides. Radix
+  literals are bit patterns (owner, 2026-12-24).
+- `ItemNames` is the one lookup of names before resolution; it follows `super::`,
+  module prefixes and block-level `use`. Operator tables are per file
+  (`parser::FileOperators`). `Module` has a new field, `block_uses`.
+- `FastMap` in `diag.rs` is a `HashMap` with rustc's hash, for tables read by
+  `Span` or `DefId`.
+
+Open: two modules that give one operator different precedences are an error in a
+program that reaches both; `-g` evaluates both sides of `and`/`or`.

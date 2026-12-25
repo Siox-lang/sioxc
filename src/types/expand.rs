@@ -267,6 +267,7 @@ impl<'a> Checker<'a> {
         }
         self.check_expr(value, &sym);
         let expected = self.ast_ty(&declaration.ty);
+        self.type_literals(&expected, value, LiteralSite::Typed, &sym);
         if !self.assignable(&expected, value, &sym) {
             self.error(
                 codes::TYPE_MISMATCH,

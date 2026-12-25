@@ -381,7 +381,6 @@ pub(super) fn process_entry<'ctx>(
         }
         let mut failed = false;
         for (instruction_index, instruction) in block.instructions.iter().enumerate() {
-            let latches = latches_emitted();
             if let (Some(debug), Some(scope)) = (debug, scope) {
                 debug.sync(&builder);
                 debug.sync_parameters(
@@ -669,9 +668,8 @@ pub(super) fn process_entry<'ctx>(
                         )
                     } else if let Some(signals) = staged_signal_group(design, *target) {
                         let assigned = *value;
-                        let width = signals.iter().try_fold(0u32, |width, signal| {
-                            width.checked_add(design.signal_width(*signal)?)
-                        })?;
+                        let layout = process_value_layout(design, *target);
+                        let width = signal_group_width(design, signals, layout)?;
                         let value = assignment_value(
                             context,
                             module,
@@ -689,11 +687,7 @@ pub(super) fn process_entry<'ctx>(
                             &builder,
                             design,
                             signals,
-                            &signal_group_offsets(
-                                design,
-                                signals,
-                                process_value_layout(design, *target),
-                            )?,
+                            &signal_group(design, signals, layout)?,
                             value,
                             *span,
                             range_sites,
@@ -825,13 +819,10 @@ pub(super) fn process_entry<'ctx>(
                 ),
             };
             if emitted.is_none()
-                || flush_checks(context, module, &builder, design, &cache).is_none()
+                || stop_on_failure(context, module, &builder, design, &mut cache).is_none()
             {
                 failed = true;
                 break;
-            }
-            if latches_emitted() != latches {
-                exit_on_latched_failure(context, module, &builder, runtime_failed);
             }
             if matches!(
                 instruction,
@@ -883,7 +874,6 @@ pub(super) fn process_entry<'ctx>(
                 builder.unset_current_debug_location();
             }
         }
-        let latches = latches_emitted();
         let branch_condition = match &block.terminator {
             ProcessTerminator::Branch { condition, .. } => process_value(
                 context,
@@ -911,11 +901,9 @@ pub(super) fn process_entry<'ctx>(
             ),
             _ => None,
         };
-        let failed = failed || flush_checks(context, module, &builder, design, &cache).is_none();
         // A loop test that faulted (`while 10 / z == 0`) leaves, not loops.
-        if !failed && latches_emitted() != latches {
-            exit_on_latched_failure(context, module, &builder, runtime_failed);
-        }
+        let failed =
+            failed || stop_on_failure(context, module, &builder, design, &mut cache).is_none();
         if failed
             || matches!(block.terminator, ProcessTerminator::Branch { .. })
                 && branch_condition.is_none()

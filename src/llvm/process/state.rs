@@ -1357,8 +1357,8 @@ thread_local! {
 }
 
 /// How many index, arithmetic and immediate range latches have been
-/// emitted here: an instruction that emitted one checks them before
-/// anything after it runs (#903). Counted by thread, as an instruction is
+/// emitted here: those emitted since the last test are tested before an
+/// effect and after each instruction ([`stop_on_failure`], #903). Counted by thread, as an instruction is
 /// emitted on one: another design compiled beside this one, or another
 /// codegen unit of it, emits its own.
 pub(super) fn latches_emitted() -> u32 {
