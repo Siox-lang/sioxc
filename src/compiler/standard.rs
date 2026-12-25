@@ -112,9 +112,13 @@ fn imports(path: &Path, sources: &BTreeMap<String, String>) -> Imports {
     imports
 }
 
-/// The file in `directory` for what importing the modules `wanted` takes of `core` and
-/// `std`. `None` if they cannot be read.
-pub(super) fn place(directory: &Path, std_root: &Path, wanted: Vec<String>) -> Option<PathBuf> {
+/// What importing the modules `wanted` takes of `core` and `std`, in one order for every
+/// program, and the file for it in `directory`. `None` if they cannot be read.
+pub(super) fn place(
+    directory: &Path,
+    std_root: &Path,
+    wanted: Vec<String>,
+) -> Option<(BTreeSet<String>, PathBuf)> {
     let mut files = BTreeMap::new();
     sources(std_root, "std", &mut files).ok()?;
     let absolute = std::fs::canonicalize(std_root).ok()?;
@@ -142,9 +146,10 @@ pub(super) fn place(directory: &Path, std_root: &Path, wanted: Vec<String>) -> O
             }
         }
     }
-    let modules = modules.iter().map(|module| module.as_bytes());
-    let modules = key([&library.to_le_bytes()[..]].into_iter().chain(modules));
-    Some(directory.join(format!("std-{modules:016x}.smeta")))
+    let names = modules.iter().map(|module| module.as_bytes());
+    let name = key([&library.to_le_bytes()[..]].into_iter().chain(names));
+    let path = directory.join(format!("std-{name:016x}.smeta"));
+    Some((modules, path))
 }
 
 /// [`remove_old`] goes by this.

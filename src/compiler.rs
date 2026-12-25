@@ -1926,7 +1926,7 @@ fn discover_dependencies(
                 .map(|module: &Vec<String>| module.join("::"))
                 .collect();
             let place = standard::place(directory, std_root, imported);
-            if let Some(stored) = place.as_deref().and_then(standard::read) {
+            if let Some(stored) = place.as_ref().and_then(|(_, path)| standard::read(path)) {
                 for head in &stored.header.interface.modules {
                     let module = head.name.split("::").map(str::to_string).collect();
                     files.insert(module, Some(declared.len()));
@@ -1936,7 +1936,12 @@ fn discover_dependencies(
                 standard = Standard::Stored(Box::new(stored));
                 break;
             }
-            standard = Standard::Checked(place);
+            if let Some((modules, path)) = place {
+                // What is stored has the same order, whichever program is first.
+                let names = modules.iter().map(|name| name.split("::"));
+                queue.extend(names.map(|name| name.map(str::to_string).collect::<Vec<_>>()));
+                standard = Standard::Checked(Some(path));
+            }
             for module in library_modules.drain(..) {
                 files.remove(&module);
                 queue.push_back(module);

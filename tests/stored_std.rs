@@ -201,6 +201,34 @@ fn what_is_written_does_not_depend_on_it() {
     assert!(first.0 == second.0);
 }
 
+/// A program is the same byte for byte whether it reads `std`, stores it, or finds what
+/// a program with other imports stored: also the numbers of the files in it.
+#[test]
+fn the_program_does_not_depend_on_who_stored_it() {
+    let project = Project::new("order");
+    // It divides, which can fail at a place in `std`.
+    let app = |imports: &str| {
+        format!(
+            "module app; {imports} #[test] entity Tb {{}} impl Tb {{ process {{
+                let x: unsigned<8> = 9; let y: sfixed<8, 4> = sfixed<8, 4>(3.0);
+                print!(\"{{}} {{}}\", x / 2, y / y); }} }}"
+        )
+    };
+    let one = app("use std::bits::unsigned; use std::fixed::sfixed;");
+    let other = app("use std::fixed::sfixed; use std::logic::Bit; use std::bits::unsigned;");
+    project.write("app.siox", &one);
+    let stored = project.app("cache");
+    assert!(stored.contains("std/fixed.siox") && stored.contains("std/bits.siox"));
+    assert_eq!(stored, project.app("cache"));
+    std::fs::remove_dir_all(project.0.join("cache")).unwrap();
+    project.write("app.siox", &other);
+    project.app("cache");
+    assert_eq!(project.stored().len(), 1);
+    project.write("app.siox", &one);
+    assert_eq!(stored, project.app("cache"));
+    assert_eq!(project.stored().len(), 1);
+}
+
 /// The files that were used last stay.
 #[test]
 fn old_files_are_removed() {
