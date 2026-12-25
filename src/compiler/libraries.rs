@@ -2,6 +2,7 @@
 //! session. The caller names every path; nothing here looks for packages.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -98,7 +99,7 @@ pub(super) fn find(
         waiting.push(found);
     }
     // Every library of a library, from the first directory that has it.
-    let mut listed: Option<Vec<Found>> = None;
+    let mut listed: Option<Vec<(u64, PathBuf)>> = None;
     let mut next = 0;
     while next < waiting.len() {
         for needed in waiting[next].header.unit.dependencies.clone() {
@@ -107,10 +108,11 @@ pub(super) fn find(
             }
             let listed = listed.get_or_insert_with(|| list(directories));
             // One of another build is reported when the library that needs it is read.
-            let place = (listed.iter()).position(|found| found.dependency() == needed);
-            if let Some(place) = place {
-                waiting.push(listed.remove(place));
-            }
+            let found = (listed.iter())
+                .filter(|(hash, _)| *hash == needed.hash)
+                .filter_map(|(_, path)| read(path).ok())
+                .find(|found| found.dependency() == needed);
+            waiting.extend(found);
         }
         next += 1;
     }
@@ -142,8 +144,9 @@ pub(super) fn find(
     Ok(ordered)
 }
 
-/// The libraries in these directories that this compiler can read.
-fn list(directories: &[PathBuf]) -> Vec<Found> {
+/// The libraries in these directories, by their hash. Of each file only the start is
+/// read: a build tool has all libraries of a project in one directory.
+fn list(directories: &[PathBuf]) -> Vec<(u64, PathBuf)> {
     let extension = super::FileArtifact::Metadata.default_path(Path::new("library"));
     let mut found = Vec::new();
     for directory in directories {
@@ -156,15 +159,20 @@ fn list(directories: &[PathBuf]) -> Vec<Found> {
             .filter(|path| path.extension() == extension.extension())
             .collect();
         paths.sort();
-        found.extend(paths.iter().filter_map(|path| read(path).ok()));
+        found.extend(paths.into_iter().filter_map(|path| {
+            let mut start = [0; library::PREFIX];
+            let mut file = std::fs::File::open(&path).ok()?;
+            file.read_exact(&mut start).ok()?;
+            Some((library::listed_hash(&start)?, path))
+        }));
     }
     found
 }
 
-/// The target every library of a build is for.
+/// What a library is compiled for: the platform whose facts `cfg` had. LLVM has another
+/// name for it, which a compiler without LLVM does not know.
 pub(super) fn target() -> String {
-    let info = super::toolchain::ToolchainInfo::current();
-    info.native_target.unwrap_or_else(|| info.host.to_string())
+    super::toolchain::ToolchainInfo::current().host.to_string()
 }
 
 /// Add the libraries to the units that are checked, which are `core` and `std`.

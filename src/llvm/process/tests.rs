@@ -373,11 +373,13 @@ fn shared_return_boundary_preserves_canonical_bits() {
                         source: Box::new(source),
                     }),
                     node(ProcessValueKind::SharedCall {
+                        caller: None,
                         function: ProcessFunctionId(0),
                         arguments: vec![ProcessValueId(0)],
                     }),
                 ],
                 functions: vec![ProcessFunction {
+                    tracked: false,
                     id: ProcessFunctionId(0),
                     name: "identity".into(),
                     span,
@@ -1465,6 +1467,7 @@ fn schedule_waveforms_share_only_driver_and_exact_place() {
 #[test]
 fn emits_runtime_discovery_metadata() {
     let process_ir = ProcessIr {
+        tracked: Default::default(),
         functions: Vec::new(),
         calls: Vec::new(),
         processes: vec![

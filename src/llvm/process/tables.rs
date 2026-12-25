@@ -166,6 +166,7 @@ pub(super) fn emit_host_read_check<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
+    design: &Design,
     span: siox::diag::Span,
 ) -> Option<()> {
     let i32 = context.i32_type();
@@ -183,10 +184,7 @@ pub(super) fn emit_host_read_check<'ctx>(
     builder
         .build_call(
             note,
-            &[
-                i32.const_int(u64::from(span.file.0), false).into(),
-                i32.const_int(u64::from(span.start), false).into(),
-            ],
+            &source_place(context, builder, design, span)?.map(Into::into),
             "",
         )
         .ok()?;
@@ -233,6 +231,7 @@ pub(super) fn emit_buffered_read_value<'ctx>(
     width: u32,
     runtime_name: &str,
     capacity: u32,
+    design: &Design,
     span: siox::diag::Span,
 ) -> Option<IntValue<'ctx>> {
     let i8 = context.i8_type();
@@ -267,7 +266,7 @@ pub(super) fn emit_buffered_read_value<'ctx>(
             "pv.buffered.read",
         )
         .ok()?;
-    emit_host_read_check(context, module, builder, span)?;
+    emit_host_read_check(context, module, builder, design, span)?;
 
     let ty = context
         .custom_width_int_type(std::num::NonZeroU32::new(width)?)

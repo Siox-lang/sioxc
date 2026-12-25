@@ -31,7 +31,7 @@ pub(super) enum Check<'ctx> {
     Index {
         valid: IntValue<'ctx>,
         offending: IntValue<'ctx>,
-        site: u32,
+        site: IntValue<'ctx>,
     },
     /// Arithmetic that failed where `failed` holds.
     Arithmetic {

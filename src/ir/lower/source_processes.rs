@@ -8,7 +8,7 @@
 
 use crate::elab::Hierarchy;
 use crate::ir::{
-    arena_constant_integer, integer_words_width, shifted_arena_width, Design, ItemBody,
+    arena_constant_integer, integer_words_width, shifted_arena_width, Caller, Design, ItemBody,
     LayoutDirection, LayoutKind, ProcessActivation, ProcessAggregateField, ProcessAssignment,
     ProcessBinaryOp, ProcessBlock, ProcessBlockId, ProcessCfg, ProcessDisplayKind,
     ProcessFormatPart, ProcessHostValueOp, ProcessId, ProcessInstruction, ProcessIr, ProcessLocal,
@@ -236,6 +236,12 @@ struct LoweringContext<'a> {
     frame_functions: std::collections::HashSet<crate::diag::Span>,
     /// Functions a debug build calls by a body too: no frame can run them.
     body_functions: std::collections::HashSet<crate::diag::Span>,
+    /// Whose failures those of the source being lowered are, in a
+    /// `#[track_caller]` function.
+    caller: Option<Caller>,
+    /// Where the function selected next is called, if not where its call
+    /// starts: the name in `x.f()`.
+    called_at: Option<crate::diag::Span>,
 }
 
 /// What lowering notes of the source for a report made from a process: a
@@ -251,6 +257,15 @@ struct SourceNotes {
 }
 
 impl LoweringContext<'_> {
+    /// The caller a call at `span` gives `function`: that of the function the
+    /// call is in, where both are tracked. `None` for one that is not.
+    fn caller_for(&self, function: &ast::FnDecl, span: crate::diag::Span) -> Option<Caller> {
+        function.track_caller.then(|| {
+            let own = self.process_ir.tracked.caller(span).or(self.caller);
+            own.unwrap_or(Caller::At(span))
+        })
+    }
+
     fn active_function(&self, key: InlineFunctionKey) -> bool {
         self.inline_functions
             .iter()
@@ -1576,6 +1591,8 @@ impl<'a> Procedures<'a> {
             frames: Vec::new(),
             frame_functions: Default::default(),
             body_functions: Default::default(),
+            caller: None,
+            called_at: None,
         }
     }
 
@@ -2108,6 +2125,7 @@ impl<'a> Procedures<'a> {
         }
         // The native backend looks calls up by value.
         process_ir.calls.sort_unstable_by_key(|call| call.value.0);
+        process_ir.track_instructions();
         // A debugger steps through a testbench as it is written.
         if !self.keep_calls {
             crate::ir::reduce_processes(&mut process_ir);
@@ -5612,7 +5630,12 @@ fn inline_process_procedure_call(
     let bindings = bindings.into_iter().collect();
     let resume = process.push_block();
     let previous_scope = context.inline_scope;
-    let scope = begin_inline_call(function, call_span, receiver, &bindings, process, context);
+    let at = method_name(callee).unwrap_or(call_span);
+    let caller = context.caller_for(function, at);
+    let scope = begin_inline_call(
+        function, call_span, receiver, &bindings, caller, process, context,
+    );
+    let outer = std::mem::replace(&mut context.caller, caller);
     let entry = process.push_block();
     process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(entry);
     context.value_bindings.push(bindings);
@@ -5620,6 +5643,7 @@ fn inline_process_procedure_call(
     context.inline_return_types.push(None);
     context.inline_return_blocks.push((resume, None));
     let tail = lower_statements(&body.stmts, context, process, entry);
+    context.caller = outer;
     finish_inline_call(scope, entry, first_local, process);
     context.inline_scope = previous_scope;
     context.inline_return_blocks.pop();
@@ -5717,11 +5741,21 @@ fn unpacked_slice_argument(
     Some((elements.clone(), semantics?))
 }
 
+/// The name a method is called by, where a call of it is reported: a chain of
+/// calls may start lines before.
+fn method_name(callee: &ast::Expr) -> Option<crate::diag::Span> {
+    match callee {
+        ast::Expr::Field { field, .. } => Some(field.span),
+        _ => None,
+    }
+}
+
 fn begin_inline_call(
     function: &ast::FnDecl,
     call: crate::diag::Span,
     receiver: Option<ProcessValueId>,
     bindings: &std::collections::HashMap<crate::resolve::DefId, ProcessValueId>,
+    caller: Option<Caller>,
     process: &mut ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> u32 {
@@ -5736,6 +5770,7 @@ fn begin_inline_call(
         name,
         function: function.span,
         call,
+        caller,
         parameters: function
             .params
             .iter()
@@ -6606,6 +6641,9 @@ fn lower_format_display(
     if !context.enter_function(key) {
         return None;
     }
+    let at = context.process_ir.values[value.0 as usize].span;
+    let caller = context.caller_for(function, at);
+    let outer = std::mem::replace(&mut context.caller, caller);
     context.inline_self_values.push(Some(value));
     context
         .value_bindings
@@ -6666,6 +6704,7 @@ fn lower_format_display(
     context.value_bindings.pop();
     context.inline_self_values.pop();
     context.leave_function(key);
+    context.caller = outer;
     expanded
 }
 
@@ -15984,6 +16023,7 @@ fn inline_process_call(
             }
         }
     }
+    context.called_at = method_name(callee);
     let result = inline_process_function(
         function,
         ast::expr_span(expression),
@@ -16282,6 +16322,7 @@ fn inline_selected_function(
     return_type: Option<&crate::types::Ty>,
 ) -> Option<ProcessValueId> {
     let function = selected.function;
+    let called_at = context.called_at.take();
     if let Some(value) = constant_call(function, call, receiver, arguments, return_type, context) {
         return Some(value);
     }
@@ -16290,28 +16331,28 @@ fn inline_selected_function(
     for (argument, parameter) in arguments.iter_mut().zip(declared) {
         *argument = ranges::declared(*argument, parameter.ty.as_ref(), process, context);
     }
+    let caller = context.caller_for(function, called_at.unwrap_or(call));
     let result = selected_function_value(
         selected,
-        call,
+        (call, caller),
         receiver,
         &arguments,
         process,
         context,
         return_type,
     )?;
-    Some(ranges::declared(
-        result,
-        function.ret.as_ref(),
-        process,
-        context,
-    ))
+    // What it returns is checked as it returns it.
+    let outer = std::mem::replace(&mut context.caller, caller);
+    let result = ranges::declared(result, function.ret.as_ref(), process, context);
+    context.caller = outer;
+    Some(result)
 }
 
 /// The body of `selected` over arguments its parameters take, and the call of
 /// its shared copy that may stand for it.
 fn selected_function_value(
     selected: FunctionInstance<'_>,
-    call: crate::diag::Span,
+    (call, caller): (crate::diag::Span, Option<Caller>),
     receiver: Option<ProcessValueId>,
     arguments: &[ProcessValueId],
     process: &ProcessCfg,
@@ -16322,7 +16363,7 @@ fn selected_function_value(
     let first_value = context.process_ir.values.len();
     let result = expand_process_function(
         selected,
-        call,
+        (call, caller),
         receiver,
         arguments,
         process,
@@ -16405,12 +16446,16 @@ fn selected_function_value(
             value: result,
             function: shared,
             arguments: operands,
+            caller,
         });
         for (value, arguments) in recursive {
+            let at = context.process_ir.values[value.0 as usize].span;
+            let caller = context.caller_for(function, at);
             context.process_ir.calls.push(crate::ir::ProcessCall {
                 value,
                 function: shared,
                 arguments,
+                caller,
             });
             context.self_calls.borrow_mut().insert(value);
         }
@@ -16547,9 +16592,10 @@ fn shared_process_function(
     } else {
         (None, &parameters[..])
     };
+    let caller = function.track_caller.then_some(Caller::Given);
     let result = expand_process_function(
         selected,
-        function.span,
+        (function.span, caller),
         receiver,
         arguments,
         process,
@@ -16582,6 +16628,7 @@ fn shared_process_function(
                     never_inline: matches!(function.inline, ast::Inline::Never),
                     recursive: false,
                     fails: false,
+                    tracked: caller.is_some(),
                 });
             Some(id)
         }
@@ -16772,7 +16819,7 @@ fn standalone_body(
 #[allow(clippy::too_many_arguments)]
 fn expand_process_function(
     selected: FunctionInstance<'_>,
-    call: crate::diag::Span,
+    (call, caller): (crate::diag::Span, Option<Caller>),
     receiver: Option<ProcessValueId>,
     arguments: &[ProcessValueId],
     process: &ProcessCfg,
@@ -16929,7 +16976,9 @@ fn expand_process_function(
     context.inline_value_locals.push(Vec::new());
     context.inline_value_branches.push(Vec::new());
     let statements = body.stmts.iter().collect::<Vec<_>>();
+    let outer = std::mem::replace(&mut context.caller, caller);
     let result = inline_value_statements(&statements, process, context);
+    context.caller = outer;
     let branches = context.inline_value_branches.pop().unwrap();
     let mut locals = context.inline_value_locals.pop().unwrap();
     for local in &mut locals {
@@ -18116,7 +18165,7 @@ fn selected_operator_value<'a>(
 /// ([`selected_operator_value`]). Inside that method its symbol is the
 /// kernel's operation, as in std wrappers such as `unsigned + unsigned`.
 fn inline_process_binary_operator(
-    operator: &ast::BinOp,
+    (operator, at): (&ast::BinOp, crate::diag::Span),
     lhs: &ast::Expr,
     rhs: &ast::Expr,
     process: &ProcessCfg,
@@ -18176,7 +18225,7 @@ fn inline_process_binary_operator(
     };
     let symbol = crate::syntax::pretty::bin_op(operator);
     if let Some(value) = inline_process_comparison(
-        operator,
+        (operator, at),
         lhs,
         rhs,
         &left_type,
@@ -18280,15 +18329,8 @@ fn inline_process_binary_operator(
     let own_type = process_type_owner(&left_type, context)
         .is_some_and(|owner| context.functions.returns_owner(function, owner));
     let return_type = return_type.or(own_type.then_some(&left_type));
-    let result = selected_operator_value(
-        selected,
-        ast::expr_span(lhs),
-        left,
-        &[right],
-        process,
-        context,
-        return_type,
-    );
+    let result =
+        selected_operator_value(selected, at, left, &[right], process, context, return_type);
     if result.is_none() {
         truncate_process_values(context, first_value);
     }
@@ -18606,7 +18648,7 @@ fn compare_values_eq(
 }
 
 fn inline_process_comparison(
-    operator: &ast::BinOp,
+    (operator, at): (&ast::BinOp, crate::diag::Span),
     lhs: &ast::Expr,
     rhs: &ast::Expr,
     left_type: &crate::types::Ty,
@@ -18682,7 +18724,7 @@ fn inline_process_comparison(
     // wraps to the type first, as the built-in comparison would.
     let left = narrow_to_type(left, Some(left_type), context);
     let right = narrow_to_type(right, right_context, context);
-    let (span, truth) = (ast::expr_span(lhs), bool_type(context.resolved));
+    let (span, truth) = (at, bool_type(context.resolved));
     let truth = truth.as_ref();
     let result = if store {
         let instance = FunctionInstance::operator(selected);
@@ -19014,7 +19056,7 @@ fn inherit_receiver_layout(
 /// receiver implementation is considered; plain numeric/vector primitives
 /// keep their compact native Process operation when no such impl exists.
 fn inline_process_unary_operator(
-    operator: &ast::UnOp,
+    (operator, at): (&ast::UnOp, crate::diag::Span),
     rhs: &ast::Expr,
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
@@ -19053,15 +19095,7 @@ fn inline_process_unary_operator(
 
     let first_value = context.process_ir.values.len();
     let operand = value_ref_with_type(rhs, process, context, Some(&operand_type));
-    let result = selected_operator_value(
-        selected,
-        ast::expr_span(rhs),
-        operand,
-        &[],
-        process,
-        context,
-        return_type,
-    );
+    let result = selected_operator_value(selected, at, operand, &[], process, context, return_type);
     if result.is_none() {
         truncate_process_values(context, first_value);
     }
@@ -20626,14 +20660,14 @@ fn value_ref_with_type_inner(
                 return value;
             }
             if let Some(value) =
-                inline_process_binary_operator(op, lhs, rhs, process, context, ty.as_ref())
+                inline_process_binary_operator((op, span), lhs, rhs, process, context, ty.as_ref())
             {
                 return value;
             }
         }
         ast::Expr::Unary { op, rhs, .. } => {
             if let Some(value) =
-                inline_process_unary_operator(op, rhs, process, context, ty.as_ref())
+                inline_process_unary_operator((op, span), rhs, process, context, ty.as_ref())
             {
                 return value;
             }
@@ -22612,6 +22646,30 @@ fn same_stored_fields(layout: &SourceLayout, typed: &SourceLayout) -> bool {
     }
 }
 
+/// The span of a value of the source being lowered, which in a
+/// `#[track_caller]` function has whose failures its own are, or those of the
+/// call that it is.
+fn tracked_value(
+    span: crate::diag::Span,
+    kind: &mut ProcessValueKind,
+    context: &mut LoweringContext<'_>,
+) -> crate::diag::Span {
+    let Some(caller) = context.caller else {
+        return span;
+    };
+    let tracked = &mut context.process_ir.tracked;
+    match kind {
+        ProcessValueKind::CheckedIndex { span: at, .. } => *at = tracked.track(*at, caller),
+        ProcessValueKind::Binary { .. }
+        | ProcessValueKind::Unary { .. }
+        | ProcessValueKind::HostCall { .. }
+        | ProcessValueKind::ForeignCall { .. }
+        | ProcessValueKind::Call { .. } => {}
+        _ => return span,
+    }
+    tracked.track(span, caller)
+}
+
 fn push_value(
     span: crate::diag::Span,
     ty: Option<crate::types::Ty>,
@@ -22632,13 +22690,14 @@ fn push_value(
         }
         _ => {}
     }
+    let mut kind = kind;
+    let span = tracked_value(span, &mut kind, context);
     let id = crate::ir::ProcessValueId(context.process_ir.values.len() as u32);
     // Places and projections already have a declaration-owned layout whose
     // labels and direction are more precise than `Ty` (which stores only an
     // array length). Retain a type-derived layout only for values that own
     // their aggregate representation; otherwise `[Bit; 3..0]` would silently
     // become `[Bit; 0..3]` merely because it was read into the arena.
-    let mut kind = kind;
     let layout = match &kind {
         // Entity-qualified ports do not enter through a lexical storage node.
         // Carry their declaration's range/nominal shape before indexing; a
@@ -23919,6 +23978,8 @@ mod tests {
             frames: vec![],
             frame_functions: Default::default(),
             body_functions: Default::default(),
+            caller: None,
+            called_at: None,
         };
         let ast::Item::Fn(function) = modules[0].items.last().unwrap() else {
             panic!("expected shape parameters");
@@ -24597,6 +24658,8 @@ mod tests {
             frames: Vec::new(),
             frame_functions: Default::default(),
             body_functions: Default::default(),
+            caller: None,
+            called_at: None,
         };
 
         let result = inherit_receiver_layout(ProcessValueId(1), ProcessValueId(0), &mut context);
@@ -25863,6 +25926,7 @@ mod tests {
         let span = crate::diag::Span::new(FileId(0), 0..1);
         let design = Design {
             process_ir: ProcessIr {
+                tracked: Default::default(),
                 functions: Vec::new(),
                 calls: Vec::new(),
                 storages: Vec::new(),

@@ -970,6 +970,7 @@ impl<'a> Checker<'a> {
                 || matches!(expected, Ty::Error)
                 || self.assignable(&expected, argument, sym)
             {
+                self.record_chosen(&expected, argument, sym);
                 continue;
             }
             let actual = self.type_of(argument, sym);

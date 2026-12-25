@@ -1883,9 +1883,11 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         let arguments = body_cache.debug_arguments.take()?;
         let values = arguments.values;
         let literals = arguments.literals;
-        // The failures follow the values.
+        // The failures follow the values, and the caller them.
+        let caller = requested_caller(draft);
         let formals = (values.iter().map(|argument| argument.value))
             .chain(values.iter().filter_map(|argument| argument.failure))
+            .chain(caller)
             .collect::<Vec<_>>();
         let types = (formals.iter())
             .map(|formal| formal.get_type().into())
@@ -1898,6 +1900,9 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
             Some(Linkage::Internal),
         );
         ty.declare(debug.context, function, Some(debug));
+        if caller.is_some() {
+            name_caller(function);
+        }
         function.set_subprogram(draft.get_subprogram()?);
         if ty.parameter_offset() != 0 {
             draft
@@ -1958,6 +1963,9 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
             }
         }
         arguments.append(&mut failures);
+        if names_caller(function) {
+            arguments.push(given_caller(debug.context, builder)?.into());
+        }
         call_return(
             debug.context,
             builder,
@@ -4233,6 +4241,7 @@ mod demand_tests {
         assert!(!joint_aggregate_demand(&design, &fields));
         design.process_ir.values.pop();
         design.process_ir.functions.push(siox::ir::ProcessFunction {
+            tracked: false,
             id: siox::ir::ProcessFunctionId(0),
             name: "independent".into(),
             span,
