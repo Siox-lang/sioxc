@@ -87,7 +87,9 @@ fn a_copy_has_no_dispatch() {
     assert!(instructions(ir) <= 5, "{ir}");
     let code = process_code("copy", COPY);
     let copy = &code[0];
-    assert!(copy.len() <= 5, "a copy takes {}: {copy:#?}", copy.len());
+    // Seven of them put the signal on the list of what is written, which spares
+    // the commit a look at every signal.
+    assert!(copy.len() <= 12, "a copy takes {}: {copy:#?}", copy.len());
     assert!(
         !copy.iter().any(|line| line.contains("%edi")),
         "a copy tests its resume block: {copy:#?}"

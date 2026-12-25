@@ -6,7 +6,7 @@ use inkwell::values::{ArrayValue, FunctionValue, IntValue, PointerValue, ValueKi
 use inkwell::IntPredicate;
 use siox::ir::{ProcessActivation, ProcessId, ProcessSensitivity};
 
-use super::Codegen;
+use super::{Codegen, Publish, STAGED_COUNT};
 
 /// Whether the wiring has yet to run since the last reset, and the root that
 /// was reset.
@@ -151,6 +151,11 @@ impl<'ctx> Codegen<'ctx, '_> {
         if words > first_late {
             pass(first_late, words, seen);
         }
+        // What the wires staged is committed. Left on the list, a signal that
+        // is then staged again would be there twice.
+        self.builder
+            .build_store(self.wiring_global(STAGED_COUNT), word.const_zero())
+            .unwrap();
         self.builder.build_return(None).unwrap();
     }
 
@@ -382,7 +387,7 @@ impl<'ctx> Codegen<'ctx, '_> {
             (self.builder.build_conditional_branch(valid, staged, after)).unwrap();
             self.builder.position_at_end(staged);
             (self.builder.build_store(valid_pointer, byte.const_zero())).unwrap();
-            self.commit_signal(function, signal, Some(woken));
+            self.commit_signal(function, signal, Publish::Wired { woken });
             self.builder.build_unconditional_branch(after).unwrap();
             self.builder.position_at_end(after);
         });

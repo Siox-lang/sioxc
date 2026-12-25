@@ -116,10 +116,10 @@ fn processes_waiting_for_a_condition_wake() {
     }
 }
 
-/// The object lists the processes that wait for each signal once, and a
-/// commit tests the flags of a block of signals together.
+/// The object lists the processes that wait for each signal once, and a commit
+/// visits what was written and what changed before, not every signal.
 #[test]
-fn a_commit_tests_blocks_of_signals() {
+fn a_commit_visits_what_was_written() {
     let emitted = |count| {
         let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
             CompileRequest::new(SourceInput::memory("wakeup.siox", design(count)), Emit::Ir),
@@ -137,14 +137,52 @@ fn a_commit_tests_blocks_of_signals() {
     };
     let ir = emitted(150);
     let commit_all = commit(&ir);
-    let blocks = commit_all
-        .lines()
-        .filter(|line| line.contains("load <64 x i8>, ptr"))
-        .count();
-    assert_eq!(blocks, 1, "one loop over the blocks:\n{commit_all}");
-    // The loop and what commits a signal are written once, however many
+    for whole in ["memcpy", "memset", " x i8>"] {
+        assert!(
+            !commit_all.contains(whole),
+            "`{whole}` goes over every signal:\n{commit_all}"
+        );
+    }
+    // The loops and what commits a signal are written once, however many
     // signals there are.
     let few = commit(&emitted(3));
     assert_eq!(few.lines().count(), commit_all.lines().count());
     assert!(ir.contains("@sx_process_waiters = constant"));
+}
+
+/// `old` and `event` are of the last change alone: a signal that then stays as
+/// it is has no event, and its old value is its value, all of it.
+#[test]
+fn a_change_is_an_event_once() {
+    let source = "module m;\n\
+         use std::logic::*; use std::bits::*;\n\
+         entity Seen { a: Logic in, one: Bit in, v: unsigned<7> in, w: unsigned<40> in, \
+         x: unsigned<100> in, rises: integer out, sum: unsigned<100> out }\n\
+         impl Seen {\n\
+         let r: integer = 0; if a.rising() { r = r + 1; } rises = r;\n\
+         process { if a::event { \
+         sum = unsigned<100>(v::old) + unsigned<100>(w::old) + x::old; } }\n\
+         }\n\
+         #[test] entity T {}\n\
+         impl T {\n\
+         let a: Logic = '0'; let one: Bit = '0'; let v: unsigned<7> = 0; \
+         let w: unsigned<40> = 0; let x: unsigned<100> = 0;\n\
+         let rises: integer; let sum: unsigned<100>;\n\
+         let s: Seen = { .a = a, .one = one, .v = v, .w = w, .x = x, \
+         .rises = rises, .sum = sum };\n\
+         process {\n\
+         one = '1'; v = 101; w = 0x10_0000_0000; x = 0x1000_0000_0000_0000_0000; await 1ns;\n\
+         a = '1'; await 1ns; print!(\"first {} {:x}\", rises, sum);\n\
+         for i in 1..3 { v = v + 1; await 1ns; }\n\
+         a = '0'; await 1ns; print!(\"then {} {:x}\", rises, sum);\n\
+         a = '1'; await 1ns; one = '0'; await 1ns; print!(\"last {} {:x}\", rises, sum);\n\
+         }\n}\n";
+    let printed = run("events", source);
+    for line in [
+        "first 1 10000000001000000065",
+        "then 1 10000000001000000068",
+        "last 2 10000000001000000068",
+    ] {
+        assert!(printed.contains(line), "no `{line}` in\n{printed}");
+    }
 }

@@ -31,6 +31,10 @@ assertions, and VCD export — predates this changelog. See
   comparison was always false; `and` and other operators refused them, and `unsigned`
   beside `if c { "10" } else { "00" }` counted wrong. They take the other operand's type,
   as a literal alone does, also in tuples, arrays and generic arguments.
+- **Simulation of large designs is much faster.** A delta cycle costs what changes in it.
+  It copied and tested every signal of the design, so a step of a clocked counter took
+  67 ns alone and 3.5 µs beside 8000 signals that never change; it now takes 70 to 80 ns
+  in both. The same holds for registers on another clock and for processes that wait.
 - **Faster writes to arrays of small elements.** `a[i] = '1'` in an array of `Logic`,
   `Bool` or an enum stores the word the element is in, where it copied the whole
   array: a loop that fills 256 of them takes 7 ms where it took 26.
