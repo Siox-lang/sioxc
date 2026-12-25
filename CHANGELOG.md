@@ -22,7 +22,8 @@ assertions, and VCD export — predates this changelog. See
 - **`core` and `std` are checked once.** The first build stores them as checked in
   the user's cache directory (`~/.cache/siox`; `SIOX_CACHE_DIR` sets another, empty is
   off), and later builds read them: a one-line test builds about 20% faster, and
-  checking it takes about half as long. Embedders ask for it with
+  checking it takes about half as long. The truth tables of `Logic` are kept beside
+  them: 20% off a check and 9% off a one-line test build. Embedders ask for it with
   `Compiler::with_std_cache`.
 - **`for e in v` in hardware**, over any array of fixed length: in a process, and
   as a generate over a constant array, one copy per element.

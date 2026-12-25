@@ -1,8 +1,20 @@
 //! Source-defined logic encodings, signal construction, and metavalue planes.
 
 use super::*;
+use crate::ir::logic_tables::LogicTables;
 use crate::ir::storage::{companion_width, counted_codes, logic_codes, stored_as};
 use crate::types::enum_values::EnumValues;
+
+/// The operators of two values that a logic enum has a table of.
+const LOGIC_OPERATORS: [&str; 7] = ["and", "or", "xor", "nand", "nor", "xnor", "resolve"];
+
+/// What the impls of one of them are found by.
+fn operator_key(operator: &'static str) -> &'static str {
+    match operator {
+        "resolve" => "Resolve",
+        symbol => symbol,
+    }
+}
 
 impl<'a> Lowering<'a> {
     /// Read the logic encodings and store each enum as codes: a logic enum as
@@ -13,8 +25,8 @@ impl<'a> Lowering<'a> {
     /// An enum and its newtypes (`Logic` over `ULogic`) convert as they are,
     /// so the base's codes are theirs too. One with an unknown number was
     /// reported and keeps its numbers.
-    pub(super) fn store_codes(&mut self) {
-        let mut encodings = self.compute_logic_encodings();
+    pub(super) fn store_codes(&mut self, tables: &mut LogicTables) {
+        let mut encodings = self.compute_logic_encodings(tables);
         let mut stored = HashMap::new();
         for (owner, _) in self.free_fns.declarations().enumerations() {
             let mut root = owner;
@@ -79,7 +91,10 @@ impl<'a> Lowering<'a> {
     ///
     /// The tables are over the source's numbers, as the evaluator computes
     /// them; [`Self::store_codes`] turns them into codes.
-    fn compute_logic_encodings(&self) -> HashMap<DefId, LogicEncoding> {
+    ///
+    /// Those of `std` are taken from `tables`, or added there: one whose impls are all in
+    /// `std`, and so are the same in every program.
+    fn compute_logic_encodings(&self, tables: &mut LogicTables) -> HashMap<DefId, LogicEncoding> {
         // A compiler hook trait keeps its short key (`is_compiler_trait`).
         const CONTRACT: &str = "LogicEncoding";
         let constants = super::constant_values::EnumConstants::new(self);
@@ -121,8 +136,11 @@ impl<'a> Lowering<'a> {
             ) else {
                 continue;
             };
-            let mut encoding = LogicEncoding::default();
-            for disc in variants.clone() {
+            let kept = self.kept_logic_table(owner, ty, methods, tables);
+            let stored = kept.as_ref().and_then(|name| tables.get(name));
+            let known = stored.is_some();
+            let mut encoding = stored.unwrap_or_default();
+            for disc in variants.clone().filter(|_| !known) {
                 let (Some(bit), Some(binary), Some(high_impedance), Some(x01)) = (
                     constants.predicate(to_bool, owner, disc),
                     constants.predicate(is_binary, owner, disc),
@@ -165,9 +183,8 @@ impl<'a> Lowering<'a> {
                     (!encoding.binary.contains(normalized)).then_some(disc)
                 }));
 
-            for op in ["and", "or", "xor", "nand", "nor", "xnor", "resolve"] {
-                let hook = if op == "resolve" { "Resolve" } else { op };
-                let Some(functions) = self.op_impls.get(hook, ty) else {
+            for op in LOGIC_OPERATORS.into_iter().filter(|_| !known) {
+                let Some(functions) = self.op_impls.get(operator_key(op), ty) else {
                     continue;
                 };
                 let mut table = HashMap::new();
@@ -184,6 +201,7 @@ impl<'a> Lowering<'a> {
                 .op_impls
                 .get("not", ty)
                 .and_then(|functions| functions.first())
+                .filter(|_| !known)
             {
                 let mut table = HashMap::new();
                 for disc in variants.clone() {
@@ -192,6 +210,10 @@ impl<'a> Lowering<'a> {
                     }
                 }
                 encoding.unary_ops.insert("not".to_string(), table);
+            }
+
+            if let Some(name) = kept.filter(|_| !known) {
+                tables.add(name, &encoding);
             }
 
             // Derived enums share representation, not source expression identities.
@@ -247,6 +269,34 @@ impl<'a> Lowering<'a> {
             out.insert(owner, encoding);
         }
         out
+    }
+
+    /// What the table of `owner` is kept as, if it depends on nothing but `std`: the
+    /// enum, its `contract` and every operator it is computed from are there.
+    fn kept_logic_table(
+        &self,
+        owner: DefId,
+        ty: ImplOwner,
+        contract: &OperatorCandidates<'_>,
+        tables: &LogicTables,
+    ) -> Option<String> {
+        let own = |functions: &OperatorCandidates<'_>| {
+            let mut files = functions.iter().map(|(_, _, found)| found.span.file);
+            files.all(|file| tables.files.contains(&file))
+        };
+        let definition = self.resolved.def(owner)?;
+        let operators = LOGIC_OPERATORS.into_iter().map(operator_key).chain(["not"]);
+        (definition
+            .span
+            .is_some_and(|span| tables.files.contains(&span.file))
+            && own(contract)
+            && operators
+                .filter_map(|key| self.op_impls.get(key, ty))
+                .all(|functions| own(functions)))
+        .then(|| {
+            let module = definition.module.as_deref().unwrap_or_default();
+            format!("{module}::{}", definition.name)
+        })
     }
 
     /// A packed vector over a plain enum carries each element's code whole in

@@ -3,6 +3,7 @@
 //! This module is the only large IR component allowed to depend on Siox AST
 //! details. The surrounding modules define and transform backend-facing data.
 
+use super::logic_tables::LogicTables;
 use super::*;
 
 mod block_locals;
@@ -70,10 +71,29 @@ pub fn lower_in(
     base_dir: &std::path::Path,
     keep_calls: bool,
 ) -> Design {
+    let tables = &mut LogicTables::default();
+    lower_with(
+        modules, resolved, typed, hier, plan, sink, base_dir, keep_calls, tables,
+    )
+}
+
+/// [`lower_in`], with the logic tables of earlier builds.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_with(
+    modules: &[Module],
+    resolved: &Resolved,
+    typed: &crate::types::Typed,
+    hier: &Hierarchy,
+    plan: Option<&crate::testbench::TestPlan>,
+    sink: &mut DiagnosticSink,
+    base_dir: &std::path::Path,
+    keep_calls: bool,
+    tables: &mut LogicTables,
+) -> Design {
     let functions = source_processes::process_functions(modules, resolved, typed);
     let procedures =
         source_processes::Procedures::new(modules, resolved, typed, hier, &functions, keep_calls);
-    let mut design = lower_hardware(modules, resolved, hier, &procedures, sink, base_dir);
+    let mut design = lower_hardware(modules, resolved, hier, &procedures, sink, base_dir, tables);
     procedures.lower_tests(plan, &mut design, sink);
     design
 }
@@ -86,6 +106,7 @@ fn lower_hardware(
     procedures: &source_processes::Procedures<'_>,
     sink: &mut DiagnosticSink,
     base_dir: &std::path::Path,
+    tables: &mut LogicTables,
 ) -> Design {
     let mut l = Lowering::new(sink, resolved);
     l.free_fns
@@ -113,7 +134,7 @@ fn lower_hardware(
         }
     }
     l.array_families = array_families(modules, &l.free_fns);
-    l.store_codes();
+    l.store_codes(tables);
     // Constants need structural enum defaults before explicit overrides can fold.
     l.out.new_defaults = (hier.enum_values.owners())
         .filter_map(|owner| {

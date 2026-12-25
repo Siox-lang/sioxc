@@ -2,7 +2,8 @@
 
 Status: **in progress** (owner, 2026-12-24). Steps 1 to 4 are implemented: `sioxc`
 writes a compiled library and builds with it, and Wafer (step 6) compiles each
-dependency once. Next are stored constants (step 5) and the language server.
+dependency once. The logic tables of `std` are stored too (step 5). Next is the
+language server.
 
 A library is compiled once. A build that uses it reads the result, and does not
 read, expand, resolve or check the library's source again. Rust does this with
@@ -230,7 +231,12 @@ Each is its own pull request, with the corpus green in both configurations.
    `sioxc` chooses itself (rule 5); `SIOX_CACHE_DIR` sets it, and empty is off. A
    program that embeds the compiler has none unless it names one.
 5. **Stored constants and logic tables.** *Accepted when* results are equal and
-   the one-line test is measurably faster.
+   the one-line test is measurably faster. **Done** for logic tables: what was computed
+   between checking and the IR took 4.0 ms, of which the tables of `std`'s logic types
+   3.3 and all other constants less than 0.1. They are kept in a file beside the stored
+   `std` (`src/ir/logic_tables.rs`), and used if every operator of the type is in `std`.
+   A one-line test builds in 38 ms where it took 42, and a check takes 13 where it took
+   16. Other constants are not stored: there is little to gain.
 6. **Wafer and the language server.** *Accepted when* a change to one library
    rebuilds exactly what depends on it. **Wafer is done**, on its branch
    `feat/compiled-libraries`: a library unit writes its `.smeta` file, and an object only
