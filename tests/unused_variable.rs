@@ -274,3 +274,57 @@ fn it_has_levels_like_any_lint() {
         2
     );
 }
+
+/// From source, with a stored std and with a compiled library the program is
+/// told the same, and never of the library's own code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_library_changes_nothing() {
+    let dir = std::env::temp_dir().join(format!("siox_unused_library_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = "module base;
+pub macro spare($name: ident) { let $name: integer = 1; let extra: integer = 2; }
+pub enum Op { Nop, Add { by: integer } }
+pub fn ignore<T>(value: T) -> integer { let own: integer = 1; return 0; }
+";
+    let app = "module app;
+use base::{spare, ignore, Op};
+fn f(op: Op, x: integer) -> integer {
+    spare!(mine);
+    let _kept: integer = ignore(1);
+    return match op { Op::Add { by } => 1, Op::Nop => Some(2).unwrap() };
+}
+#[test] entity Tb {}
+impl Tb { process { let last: integer = 0; last = f(Op::Nop, 3); } }
+";
+    std::fs::write(dir.join("base.siox"), base).unwrap();
+    std::fs::write(dir.join("app.siox"), app).unwrap();
+    let sioxc = |cache: &str, arguments: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sioxc"))
+            .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+            .args(arguments)
+            .args(["--emit", "metadata"])
+            .env("SIOX_CACHE_DIR", cache)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(output.status.success(), "{text}");
+        let start = text.find("warning[").unwrap_or(text.len());
+        text[start..].to_string()
+    };
+    let read = sioxc("", &["app.siox", "--module", "base=base.siox"]);
+    for name in ["mine", "by", "x", "last"] {
+        assert!(read.contains(&format!("`{name}`")), "{name}: {read}");
+    }
+    assert_eq!(read.matches("warning[").count(), 4, "{read}");
+    let own = sioxc("", &["base.siox", "-o", "base.smeta"]);
+    assert_eq!(own.matches("warning[").count(), 2, "{own}");
+    std::fs::remove_file(dir.join("base.siox")).unwrap();
+    // The second build with a cache reads what the first one stored.
+    for cache in ["", "cache", "cache"] {
+        let compiled = sioxc(cache, &["app.siox", "--extern", "base=base.smeta"]);
+        assert_eq!(compiled, read, "cache `{cache}`");
+    }
+}

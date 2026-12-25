@@ -37,7 +37,7 @@ fn a_time_literal_past_64_bits_is_an_error() {
 #[test]
 fn the_longest_time_literals_are_none() {
     for statement in [
-        "let u: time = 9223s;",
+        "let _u: time = 9223s;",
         "await 9223372036854775807fs;",
         "await 1.5ns;",
     ] {
