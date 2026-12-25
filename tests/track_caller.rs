@@ -651,7 +651,8 @@ fn a_stored_std_reports_the_program() {
     let place = place(source, "entity T ");
     for debug in [&[][..], &["-g"]] {
         for stored in [false, true] {
-            let kept = std::fs::read_dir(dir.join("cache")).is_ok_and(|mut kept| kept.next().is_some());
+            let kept =
+                std::fs::read_dir(dir.join("cache")).is_ok_and(|mut kept| kept.next().is_some());
             assert!(kept || !stored, "nothing was stored");
             let output = Command::new(env!("CARGO_BIN_EXE_sioxc"))
                 .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
@@ -664,7 +665,10 @@ fn a_stored_std_reports_the_program() {
             let said = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{said}");
             let text = run(&dir.join("tests"), "T");
-            assert!(text.contains(&place), "{debug:?} {stored}: want {place}{text}");
+            assert!(
+                text.contains(&place),
+                "{debug:?} {stored}: want {place}{text}"
+            );
         }
     }
 }

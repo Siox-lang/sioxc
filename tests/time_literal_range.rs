@@ -23,7 +23,7 @@ fn a_time_literal_past_64_bits_is_an_error() {
         ("let u: time = 1ns + 40000s;", "40000s"),
     ] {
         let said = diagnostics(statement);
-        let message = format!("`{literal}` does not fit `time`");
+        let message = format!("`{literal}` exceeds the native 64-bit femtosecond timeline");
         assert_eq!(said.matches(&message).count(), 1, "{statement}: {said}");
         assert_eq!(said.matches("error").count(), 1, "{statement}: {said}");
         assert!(said.contains("app.siox:5:"), "{statement}: {said}");

@@ -1218,9 +1218,11 @@ impl<'a> Checker<'a> {
                             self.error_with_help(
                                 codes::TYPE_MISMATCH,
                                 *span,
-                                format!("`{text}{}` does not fit `time`", suffix.text),
-                                "`time` counts femtoseconds in 64 bits; keep a longer one as a number of seconds"
-                                    .to_string(),
+                                format!(
+                                    "`{text}{}` exceeds the native 64-bit femtosecond timeline",
+                                    suffix.text
+                                ),
+                                "count a longer time in an `integer` of a larger unit".to_string(),
                             );
                         }
                     }

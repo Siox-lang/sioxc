@@ -200,7 +200,8 @@ impl Probe {{ {values} process {{ print!(\"after {{}}\", {division}); }} }}"
         assert!(
             !output.status.success()
                 && text.contains("division by zero")
-                && !text.contains("after "),
+                // A report quotes the line that divides, which prints it.
+                && !text.lines().any(|line| line.starts_with("after ")),
             "{name}: {text}"
         );
     }
