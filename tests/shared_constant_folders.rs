@@ -39,7 +39,7 @@ fn run(name: &str, source: &str) -> Vec<String> {
 }
 
 /// A unit over `integer` takes the fraction its step makes whole; a time
-/// fills all 64 bits of its word.
+/// goes as far as an `integer`.
 #[test]
 fn a_fraction_scales_a_units_whole_step() {
     let lines = run(
@@ -53,7 +53,7 @@ entity T {}
 impl T {
     process {
         let a: dist = 2.5km;
-        let t: time = 18446744073709551615fs;
+        let t: time = 9223372036854775807fs;
         print!("{} {}", integer(a), t > 1ns);
     }
 }
