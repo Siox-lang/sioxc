@@ -2028,3 +2028,12 @@ Open: a constant vector division by zero still folds to 0 (follows).
   without LLVM and reads what `sioxc` wrote. When libraries get machine code, that needs
   a key of its own.
 - `cache_directory` moved from the driver to `siox::compiler`.
+
+## 2026-12-25 - Bob: narrow elements are stored alone (`perf/element-writes`)
+
+- `store_place_alone` (`llvm/process/writes.rs`) now takes elements that are no whole
+  bytes too: `words::store_window` changes the one or two words in memory that hold them,
+  by the same `changed_words` as `write_window` does in a register.
+- Measured against the build before strict numbers: `Logic` arrays 15.5 ms then, 26 with
+  the checks, 7 now. Recursive functions lost 5%, not the 20% that an earlier table said:
+  that was measured on a busy machine.
