@@ -2122,8 +2122,9 @@ void sx_runtime_suspend_condition_for_signed(uint32_t process,
                                      delay);
 }
 
-/* Say which check of the design failed: `sx_design_fault` is not zero. */
-static int sx_design_failure(void) {
+/* Say which check of the design failed: `sx_design_fault` is not zero. Kept
+ * out of line, or every test of the scheduler pays for its registers. */
+__attribute__((noinline, cold)) static int sx_design_failure(void) {
     uint32_t index = sx_index_error();
     if (index) {
         uint32_t site = index - 1;
@@ -2188,9 +2189,9 @@ static int sx_design_failure(void) {
 
 /* Whether the design has failed: a check in a process, or a conversion in a
  * connection, which a commit runs. */
-static inline int sx_design_failed(void) {
-    if (sx_error) return 1;
-    return sx_design_fault() ? sx_design_failure() : 0;
+__attribute__((always_inline)) static inline int sx_design_failed(void) {
+    if (__builtin_expect(sx_error != 0, 0)) return 1;
+    return __builtin_expect(sx_design_fault() != 0, 0) ? sx_design_failure() : 0;
 }
 
 /* A set of processes, visited in the order of their ids. After its words comes
