@@ -1317,25 +1317,55 @@ impl ValueArguments<'_> {
         self.ids.contains(&id)
     }
 
-    /// A struct literal's fields are arguments as the literal is: the body
-    /// reads `wrapped.word` as the field's own value.
-    fn new(design: &Design, source: &ProcessValueInline) -> Self {
+    /// The arguments of the call `source`, whose body is `operand`.
+    ///
+    /// An argument that can fail (`7 / z` in `z == 0 or 7 / z == 1`) and that
+    /// the body reads only where it selects it is built in the body, from the
+    /// values within it that cannot: the caller would evaluate it always.
+    /// `sensitive` marks the values that run only where they are selected, for
+    /// the ordinary emitter too.
+    fn new(
+        design: &Design,
+        sensitive: &[bool],
+        operand: ProcessValueId,
+        source: &ProcessValueInline,
+    ) -> Self {
+        let sensitive = |id: ProcessValueId| sensitive.get(id.0 as usize) == Some(&true);
+        let (mut selected, given): (Vec<_>, Vec<_>) = argument_ids(design, source)
+            .into_iter()
+            .partition(|id| sensitive(*id) && !always_computes(design, operand, *id));
+        let mut ids: HashSet<_> = given.into_iter().collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = selected.pop() {
+            if !sensitive(id) {
+                ids.insert(id);
+            } else if seen.insert(id) {
+                let kind = &design.process_ir.values[id.0 as usize].kind;
+                crate::ir::for_each_process_value_dependency(kind, |id| selected.push(id));
+                // What a call within it is given in turn.
+                if let ProcessValueKind::InlineCall { source, .. } = kind {
+                    selected.extend(argument_ids(design, source));
+                }
+            }
+        }
         Self {
-            ids: source
-                .parameters
-                .iter()
-                .flat_map(|parameter| {
-                    let fields = literal_fields(design, parameter).unwrap_or_default();
-                    parameter
-                        .values()
-                        .chain(fields.into_iter().filter_map(|(_, id)| id))
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
+            ids,
             values: Vec::new(),
             literals: Vec::new(),
         }
     }
+}
+
+/// A struct literal's fields are arguments as the literal is: the body reads
+/// `wrapped.word` as the field's own value.
+fn argument_ids(design: &Design, source: &ProcessValueInline) -> Vec<ProcessValueId> {
+    let mut ids = Vec::new();
+    for parameter in &source.parameters {
+        let fields = literal_fields(design, parameter).unwrap_or_default();
+        ids.extend(parameter.values());
+        ids.extend(fields.into_iter().filter_map(|(_, id)| id));
+    }
+    ids
 }
 
 fn literal_argument(
@@ -1625,7 +1655,12 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         let mut body_cache = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
-        body_cache.debug_arguments = Some(ValueArguments::new(design, source));
+        body_cache.debug_arguments = Some(ValueArguments::new(
+            design,
+            cache.activity_sensitive,
+            operand,
+            source,
+        ));
         let returned = inline_body(
             module,
             &body_builder,
@@ -1784,7 +1819,12 @@ pub(in crate::llvm::process) fn literal_value<'ctx>(
         let mut body_cache = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
-        body_cache.debug_arguments = Some(ValueArguments::new(design, source));
+        body_cache.debug_arguments = Some(ValueArguments::new(
+            design,
+            cache.activity_sensitive,
+            *operand,
+            source,
+        ));
         let mut emitted = false;
         inline_body(
             module,
@@ -3032,26 +3072,61 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
     Some(result.as_basic_value().into_int_value())
 }
 
-/// Whether evaluating `from` always evaluates `target`: reached through
-/// operators only, never through a select's arms, which run one at a time.
+/// Whether evaluating `from` always evaluates `target`: an operand that is
+/// always read, or one that both arms of a select do.
 fn always_computes(design: &Design, from: ProcessValueId, target: ProcessValueId) -> bool {
     let values = &design.process_ir.values;
+    let mut known = HashMap::from([(target, true)]);
     let mut pending = vec![from];
-    let mut visited = std::collections::HashSet::new();
-    while let Some(id) = pending.pop() {
-        if id == target {
-            return true;
-        }
-        if !visited.insert(id) || visited.len() > 256 {
+    while let Some(id) = pending.last().copied() {
+        if known.contains_key(&id) {
+            pending.pop();
             continue;
         }
-        if let Some(kind @ (ProcessValueKind::Binary { .. } | ProcessValueKind::Unary { .. })) =
-            values.get(id.0 as usize).map(|value| &value.kind)
-        {
-            crate::ir::for_each_process_value_dependency(kind, |id| pending.push(id));
+        // ponytail: a larger body counts as not computing it.
+        if known.len() > 256 {
+            return false;
+        }
+        let mut read = Vec::new();
+        let mut arms = None;
+        match values.get(id.0 as usize).map(|value| &value.kind) {
+            Some(ProcessValueKind::Select {
+                condition,
+                then_value,
+                else_value,
+            }) => {
+                read.push(*condition);
+                arms = Some([*then_value, *else_value]);
+            }
+            Some(ProcessValueKind::Binary {
+                operation,
+                left,
+                right,
+            }) => {
+                read.push(*left);
+                if eager_binary_right(design, operation, *left, *right) {
+                    read.push(*right);
+                }
+            }
+            Some(ProcessValueKind::CheckedIndex { index, .. }) => read.push(*index),
+            Some(
+                kind @ (ProcessValueKind::Unary { .. }
+                | ProcessValueKind::RawResize { .. }
+                | ProcessValueKind::InlineCall { .. }
+                | ProcessValueKind::SharedCall { .. }),
+            ) => crate::ir::for_each_process_value_dependency(kind, |id| read.push(id)),
+            _ => {}
+        }
+        let open = pending.len();
+        let operands = read.iter().chain(arms.iter().flatten());
+        pending.extend(operands.filter(|id| !known.contains_key(id)));
+        if pending.len() == open {
+            let computes = read.iter().any(|id| known[id])
+                || arms.is_some_and(|arms| arms.iter().all(|id| known[id]));
+            known.insert(id, computes);
         }
     }
-    false
+    known[&from]
 }
 
 fn value_location<'ctx>(
