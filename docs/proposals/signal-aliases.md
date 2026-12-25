@@ -105,10 +105,10 @@ Each step is a pull request of its own, with its measurement and tests.
    one signal per element. A connection to `w[3]` is then a connection to a
    whole signal, which is shared as any other. See "Bundles of wires" below.
 
-4. **Outputs a test observes.** Every commit copies every observed output into
-   its test variable, changed or not: 1,000 counters are 1,000 copies per
-   delta. Either the variable is the output's signal, or only the changed ones
-   are copied. Measured first, then chosen.
+4. **Outputs a test observes.** Measured, and dropped. With 1,000 counters the
+   copies into the test's variables do not show in the profile: of about 600
+   instructions per counter and clock cycle, 250 are the scheduler, 140 the
+   commit of four staged signals and 130 the wake-ups.
 
 5. **Fields.** Looked at: a struct signal is a signal per leaf already. The
    18 connections left are fields of the elements of an array of structs
