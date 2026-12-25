@@ -49,6 +49,10 @@ fn a_time_literal_longer_than_a_time_is_an_error() {
         ("let t: time = 9223.4s;", "9223.4s"),
         ("let t: time = 12000.5s;", "12000.5s"),
         ("let t: time = -10000s;", "10000s"),
+        (
+            "let t: time = -9223372036854775809fs;",
+            "9223372036854775809fs",
+        ),
         ("let t: time = u + 10000s;", "10000s"),
         ("if u < 10000s { print!(\"0\"); }", "10000s"),
         ("print!(\"{}\", 10000s);", "10000s"),
@@ -105,6 +109,8 @@ fn what_fits_is_no_error() {
     for statement in [
         "let t: time = 9223372036854775807fs;",
         "let t: time = -9223372036854775807fs;",
+        "let t: time = -9223372036854775808fs;",
+        "let t: time = u + -9223372036854775808fs;",
         "let t: time = 9223.372s;",
         "let t: time = 9_223s;",
         "await 10000s;",
@@ -162,5 +168,51 @@ fn now_stops_where_a_time_ends() {
                 }
             }
         }
+    }
+}
+
+/// `-9223372036854775808fs` is a `time`, as the number is an `integer`.
+#[cfg(feature = "llvm")]
+#[test]
+fn the_least_time_is_a_literal() {
+    let source = "module app;
+use std::sim::*;
+const LEAST: time = -9223372036854775808fs;
+const BOTH: [time; 2] = [-9223372036854775808fs, 1ns];
+fn same(t: time) -> Bool { return t == -9223372036854775808fs; }
+entity E { t: time out }
+impl E { t = -9223372036854775808fs; }
+#[test] entity T {}
+impl T { let t: time; let e: E = { .t = t }; process { await 1ns;
+    let u: time = -9223372036854775808fs;
+    print!(\"{} {} {} {}\", integer(u), integer(LEAST), integer(BOTH[0]), integer(t));
+    print!(\"{} {} {}\", same(u), u == LEAST, u < -9223372036854775807fs);
+    print!(\"{}\", integer(u + 1fs)); } }
+";
+    for debug in [false, true] {
+        let name = format!("siox_least_time_{debug}_{}", std::process::id());
+        let binary = std::env::temp_dir().join(name);
+        let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+            CompileRequest::new(
+                SourceInput::memory("app.siox", source),
+                Emit::TestExecutable,
+            )
+            .with_tests(true)
+            .with_debug(debug)
+            .with_output(&binary),
+        );
+        let said = compilation.render_diagnostics();
+        assert!(compilation.succeeded(), "{said}");
+        let output = std::process::Command::new(&binary).output().unwrap();
+        let _ = std::fs::remove_file(&binary);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let least = i64::MIN;
+        assert!(
+            text.contains(&format!(
+                "\n{least} {least} {least} {least}\ntrue true true\n{}\n",
+                least + 1
+            )),
+            "{debug}: {text}"
+        );
     }
 }

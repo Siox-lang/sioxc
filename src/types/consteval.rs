@@ -638,6 +638,28 @@ pub(crate) fn evaluate_suffix(
     .selected_suffix(text, selected, 0, span)
 }
 
+/// The least `time`, where `literal` is the number of it without its minus:
+/// one more than the greatest, as `9223372036854775808` is to an `integer`.
+pub(crate) fn least_time(literal: &Expr, environment: &dyn Environment) -> Option<Value> {
+    let Expr::SuffixLit { text, suffix, span } = literal else {
+        return None;
+    };
+    let source = environment.source()?.on_timeline();
+    let selected = source.suffix_function(&suffix.text)?;
+    let implementation = selected.implementation?;
+    let value = evaluate_suffix(text, selected.function, implementation, &source, *span).ok()?;
+    let Value::Record { owner, fields } = value else {
+        return None;
+    };
+    let least = i128::from(i64::MIN);
+    (source.resolved().lang_of(owner) == Some("time")
+        && matches!(fields.as_ref(), [Value::Integer(count)] if *count == -least))
+    .then(|| Value::Record {
+        owner,
+        fields: Arc::from([Value::Integer(least)]),
+    })
+}
+
 /// Execute a selected source implementation, retaining Self and trait arguments.
 #[cfg(test)]
 fn evaluate_impl_function(
@@ -810,6 +832,9 @@ impl<'a> Interpreter<'a> {
                         if unsigned_lit_text(text) == Some(i64::MIN.unsigned_abs()))
                 {
                     return Ok(Value::Integer(i128::from(i64::MIN)));
+                }
+                if let (UnOp::Neg, Some(least)) = (op, least_time(rhs, environment)) {
+                    return Ok(least);
                 }
                 let value = self.expression(rhs, None, depth + 1)?;
                 if let Some(function) = environment.operator_function(expression, &value, None) {

@@ -161,7 +161,7 @@ impl<'i, 'a> Source<'i, 'a> {
         self
     }
 
-    fn resolved(&self) -> &'a Resolved {
+    pub(super) fn resolved(&self) -> &'a Resolved {
         self.declarations.resolved()
     }
 

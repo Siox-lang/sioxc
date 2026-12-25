@@ -753,8 +753,9 @@ struct Checker<'a> {
     /// Functions of an `extern "runtime"` block (`std::sim`'s `now`): the
     /// simulator answers them, so only a testbench calls them.
     runtime_fns: HashSet<DefId>,
-    /// The time literals written as the delay of an `await` or `after`.
-    delay_literals: HashSet<Span>,
+    /// How far a time literal goes that is not limited as a `time` is: the
+    /// delay of an `await` or `after`, and the literal after a minus.
+    time_limits: HashMap<Span, i128>,
     /// The function whose body is being checked, if any.
     current_fn: std::cell::Cell<Option<DefId>>,
     /// Functions whose bodies call an operation only a testbench can run

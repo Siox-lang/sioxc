@@ -284,6 +284,11 @@ impl<'a> Checker<'a> {
                 if matches!((op, rhs.as_ref()), (UnOp::Neg, Expr::Int { .. })) {
                     self.type_literals(&Ty::Integer, e, LiteralSite::Default, sym);
                 } else {
+                    // `-9223372036854775808fs`, as an integer's literal.
+                    if let (UnOp::Neg, Expr::SuffixLit { span, .. }) = (op, rhs.as_ref()) {
+                        let least = i128::from(i64::MIN);
+                        self.time_limits.insert(*span, -least);
+                    }
                     self.check_expr(rhs, sym);
                 }
                 if matches!(self.type_of(rhs, sym), Ty::Void) {
@@ -1458,7 +1463,7 @@ impl<'a> Checker<'a> {
         if let Expr::SuffixLit { text, suffix, span } = delay {
             // One in parentheses has them in its span.
             if (span.end - span.start) as usize == text.len() + suffix.text.len() {
-                self.delay_literals.insert(*span);
+                self.time_limits.insert(*span, u64::MAX.into());
             }
         }
     }
@@ -1477,10 +1482,8 @@ impl<'a> Checker<'a> {
             _ => None,
         })?;
         let source = consteval::Source::new(&self.declarations).on_timeline();
-        let past = match self.delay_literals.contains(&span) {
-            true => i128::from(u64::MAX),
-            false => i128::from(i64::MAX),
-        };
+        let limit = self.time_limits.get(&span).copied();
+        let past = limit.unwrap_or(i64::MAX.into());
         let count = |text: &str| {
             let at = function.name.span;
             match consteval::evaluate_suffix(text, function, implementation, &source, at) {

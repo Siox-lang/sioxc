@@ -20063,6 +20063,21 @@ fn value_ref_with_type_shared(
         let target = contextual_type
             .or_else(|| context.typed.expr_type(span))
             .cloned();
+        // The least `time`, whose magnitude is no `time` either.
+        if let ast::Expr::Unary {
+            op: ast::UnOp::Neg,
+            rhs,
+            ..
+        } = expression
+        {
+            use crate::types::consteval::{least_time, Source};
+            let source = Source::new(context.functions.declarations());
+            if least_time(rhs, &source).is_some() {
+                let least = ProcessNumber::Integer(vec![i64::MIN as u64]);
+                let ty = context.typed.expr_type(span).cloned();
+                return push_value(span, ty, Some(64), ProcessValueKind::Number(least), context);
+            }
+        }
         // A signed literal's positive magnitude need not fit its kernel type;
         // complete the literal before a consumer extends that magnitude.
         if matches!(target.as_ref(), Some(crate::types::Ty::Integer))
