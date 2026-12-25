@@ -2044,3 +2044,26 @@ Open: a constant vector division by zero still folds to 0 (follows).
   `if` or `match` chooses among character or text literals is recorded with the type of
   the other operand, so lowering needs no rule of its own. `is_contextual_literal` is now
   also true for such an `if` or `match`.
+
+## 2026-12-25 - Jeb: arguments and lets always run; newtypes convert; unused_variable
+
+- A call run in place lists what must be evaluated before its body: `given`
+  (arguments) and `written` (`let`s) on `ProcessValueKind::InlineCall`, whose
+  `source` is an `Option` now (`None`: the rest of a body after its `let`s). The
+  backend drops what cannot fail; `ir::overflow::arithmetic_can_fail` decides.
+- `attr short_circuit = true;` on an impl (core and std only, read by lang role)
+  marks the operators that skip their right operand.
+- `lower_newtype_of_another` (`ir/lower/source_processes.rs`): a newtype's
+  constructor, and a conversion of its value, go through the base's conversion.
+- A constant that fails has a `Reason` with a `failure()`; constants, generate
+  conditions, widths and initial values report it once, at the user's constant.
+- `syntax/unused.rs` is the `unused_variable` lint, run at the end of macro
+  expansion; `DiagnosticSink::hold`/`release_held` keep its warnings back until
+  checking ends and drop them when there is an error.
+- `usable_index` (`ir/reduce.rs`): an index known to be out of range keeps its
+  value where it is used a second time.
+- A `time` literal is checked against the signed range where it is written
+  (`types/expressions.rs`); only the whole delay of `await`/`after` is unsigned.
+
+Open: a pattern that names an imported variant (`Some(Idle)`) still binds a new
+name; a failure at compile time in a `#[track_caller]` function names the library.
