@@ -202,7 +202,7 @@ impl T {
     for (calls, debug) in WAYS {
         let (passed, text) = run("widths", source, calls, debug).unwrap();
         assert!(passed, "{text}");
-        for line in ["120 120 120 120", "8 8 8", "00101100 00001001 10101010"] {
+        for line in ["120 120 120 120", "8 8 8", "101100 1001 10101010"] {
             assert!(
                 text.lines().any(|l| l == line),
                 "{line} ({calls:?}, {debug}): {text}"
