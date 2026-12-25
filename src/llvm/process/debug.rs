@@ -56,6 +56,8 @@ type ValueFunction<'ctx> = (
     Vec<ProcessValueId>,
 );
 
+type RegisterReturn<'ctx> = (SourceLayout, Option<PointerValue<'ctx>>);
+
 struct AggregateReturn {
     layout: SourceLayout,
     /// Only retained executable operands, at their carrier's packed offsets.
@@ -97,8 +99,9 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     aggregate_returns: HashMap<ProcessValueId, AggregateReturn>,
     aggregate_members: HashMap<ProcessValueId, (ProcessValueId, u32, u32)>,
     value_functions: RefCell<HashMap<ValueFunctionKey, ValueFunction<'ctx>>>,
-    /// Reversible native register packing, never executable inspection storage.
-    register_returns: RefCell<HashMap<FunctionValue<'ctx>, SourceLayout>>,
+    /// Reversible native register packing, never executable inspection storage,
+    /// and where the result is read instead when that would lose bits.
+    register_returns: RefCell<HashMap<FunctionValue<'ctx>, RegisterReturn<'ctx>>>,
 }
 
 struct Mirror<'ctx> {
@@ -839,24 +842,10 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             return;
         }
         match &layout.kind {
-            // The variants of an enum with payloads share the bits after the tag; each
-            // has bytes of its own in the copy.
-            LayoutKind::Struct {
-                fields,
-                overlay: true,
-                ..
-            } => {
-                let shared = *logical + fields[0].layout.packed_width().unwrap();
-                for (index, field) in fields.iter().enumerate() {
-                    let mut at = if index == 0 { *logical } else { shared };
-                    self.copy_fields(builder, buffer, value, &field.layout, &mut at, byte);
-                }
-                *logical += layout.packed_width().unwrap();
-            }
             LayoutKind::Struct { fields, .. } => {
-                for field in fields {
-                    self.copy_fields(builder, buffer, value, &field.layout, logical, byte);
-                }
+                each_field(fields, layout.is_overlay(), logical, |field, logical| {
+                    self.copy_fields(builder, buffer, value, field, logical, byte);
+                });
             }
             LayoutKind::Array {
                 range: Some(range),
@@ -1273,6 +1262,26 @@ fn has_shared_elements(layout: &SourceLayout) -> bool {
         }
         LayoutKind::Array { element, .. } => has_shared_elements(element),
         _ => shared_elements(layout).is_some_and(|(elements, _)| elements.count() > 1),
+    }
+}
+
+/// Visit a struct's fields, each with where its bits begin: the variants of a
+/// payload enum (`overlay`) share those after its tag. The debugger's copy
+/// holds them one after another.
+fn each_field(
+    fields: &[siox::ir::LayoutField],
+    overlay: bool,
+    logical: &mut u32,
+    mut visit: impl FnMut(&SourceLayout, &mut u32),
+) {
+    let mut start = *logical;
+    for (index, field) in fields.iter().enumerate() {
+        let mut at = start;
+        visit(&field.layout, &mut at);
+        if !overlay || index == 0 {
+            start = at;
+        }
+        *logical = (*logical).max(at);
     }
 }
 

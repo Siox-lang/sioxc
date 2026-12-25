@@ -349,6 +349,49 @@ fn chain(z: integer) -> integer {{
     );
 }
 
+/// A function's result keeps all its bits: a generic one read as narrower
+/// numbers than its arguments are, the codes of an array of vectors, and the
+/// variants of an enum, which share their bits. The first and the last did
+/// not build with `-g`, and the codes read as `'0'`.
+#[test]
+fn a_function_returns_the_same_value() {
+    same(
+        "results",
+        &process(
+            r#"
+enum Msg { Empty, Word(unsigned<4>), Pair(integer, Logic) }
+fn swap<T>(a: T, b: T) -> (T, T) { return (b, a); }
+fn both<T>(a: T, b: T) -> [T; 2] { return [b, a]; }
+fn order<T>(c: integer, a: T, b: T) -> (T, T) { if c == 0 { return (a, b); } return (b, a); }
+fn same(a: [unsigned<4>; 2]) -> [unsigned<4>; 2] { return a; }
+fn message(c: integer) -> Msg { if c == 0 { return Msg::Pair(5, 'X'); } return Msg::Word("1X0Z"); }"#,
+            r#"
+    let p: (unsigned<8>, unsigned<8>) = swap(3, 4);
+    let q: ((unsigned<8>, integer), (unsigned<8>, integer)) = swap((1, 2), (3, 4));
+    let r: (unsigned<8>, unsigned<8>) = order(z + 1, z + 5, 4);
+    let s: [unsigned<8>; 2] = both(3, i);
+    print!("{:?} {:?} {:?} {:?} {}", p, q, r, s, p == swap(3, 4));
+    let v: [unsigned<4>; 2] = ["1X0Z", "ZZ01"];
+    let w: [unsigned<4>; 2] = same(v);
+    print!("{} {} {} {}", w[0][3], w[0][2], w[1][3], w[1][1]);
+    let m: [Msg; 2] = [message(z), message(z + 1)];
+    for k in 0..1 {
+        match m[k] {
+            Msg::Pair(n, l) => { print!("pair {} {}", n, l); }
+            Msg::Word(b) => { print!("word {} {}", b[3], b[2]); }
+            Msg::Empty => { print!("empty"); }
+        }
+    }"#,
+        ),
+        &[
+            "(4, 3) ((3, 4), (1, 2)) (4, 5) [9, 3] true",
+            "'1' 'X' 'Z' '0'",
+            "pair 5 'X'",
+            "word '1' 'X'",
+        ],
+    );
+}
+
 /// A debugger shows an argument where its function begins, though it can fail
 /// and the body reads it only in one branch.
 #[test]

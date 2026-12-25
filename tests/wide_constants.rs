@@ -1,6 +1,7 @@
 //! Untyped literal arithmetic is exact past 2^127 in every position — a
-//! constant, a testbench `let`, a hardware driver — and a packed constant's
-//! quotient by zero is 0, as at run time (language.md 3.25).
+//! constant, a testbench `let`, a hardware driver — and a packed constant
+//! divided by zero folds to 0 where it is evaluated, while one that is
+//! computed at run time stops the test (std's `Div` and `Rem`).
 
 #![cfg(feature = "llvm")]
 
@@ -152,23 +153,12 @@ impl Top {
 impl Probe {
     let u: Bit; let s: Bit;
     let top: Top = { .u = u, .s = s };
-    let ua: unsigned<8> = UA;
-    let uh: unsigned<8> = UH;
-    let sa: signed<8> = SA;
-    let sh: signed<8> = SH;
-    process {
-        await 1ns;
-        print!("gen {}{}\n", u, s);
-        print!("udiv {} {}\n", ua / (uh + uh), UDIV);
-        print!("urem {} {}\n", ua % (uh + uh), UREM);
-        print!("sdiv {} {}\n", sa / (sh + sh), SDIV);
-        print!("srem {} {}\n", sa % (sh + sh), SREM);
-    }
+    process { await 1ns; print!("gen {}{}\n", u, s); }
 }
 "#;
 
 #[test]
-fn packed_constant_division_by_zero_is_zero_as_at_run_time() {
+fn packed_constant_division_by_zero_folds_to_zero_and_stops_at_run_time() {
     let (dir, compilation) = compile("divzero", DIVIDE_BY_ZERO);
     // Elaboration folded the constants: each generate branch was placed.
     let hierarchy = compilation.hierarchy.as_ref().unwrap();
@@ -186,15 +176,32 @@ fn packed_constant_division_by_zero_is_zero_as_at_run_time() {
         placed.contains(&"c_u") && placed.contains(&"c_s"),
         "{placed:?}"
     );
-    let lines = run(&dir);
-    assert_values(
-        &lines,
-        &[
-            ("gen", "'1''1'"),
-            ("udiv", "0"),
-            ("urem", "0"),
-            ("sdiv", "0"),
-            ("srem", "0"),
-        ],
-    );
+    assert_values(&run(&dir), &[("gen", "'1''1'")]);
+    let values = "let ua: unsigned<8> = UA; let uh: unsigned<8> = UH;
+        let sa: signed<8> = SA; let sh: signed<8> = SH;";
+    let divisions = [
+        ("udiv", "ua / (uh + uh)"),
+        ("urem", "ua % (uh + uh)"),
+        ("sdiv", "sa / (sh + sh)"),
+        ("srem", "sa % (sh + sh)"),
+        ("constant", "UDIV"),
+    ];
+    for (name, division) in divisions {
+        let (constants, _) = DIVIDE_BY_ZERO.split_once("entity Leaf").unwrap();
+        let source = format!(
+            "{constants}#[test] entity Probe {{}}
+impl Probe {{ {values} process {{ print!(\"after {{}}\", {division}); }} }}"
+        );
+        let (dir, _) = compile(name, &source);
+        let output = std::process::Command::new(dir.join("test.bin"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !output.status.success()
+                && text.contains("division by zero")
+                && !text.contains("after "),
+            "{name}: {text}"
+        );
+    }
 }

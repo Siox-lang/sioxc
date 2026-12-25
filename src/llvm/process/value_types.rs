@@ -1350,12 +1350,18 @@ pub(super) fn process_value_width_in_layout(
         // An element a runtime index selects from a child's aggregate port
         // (`line.links[r]`) carries no width of its own; it is the layout's
         // (#307).
-        LayoutKind::Array { .. } | LayoutKind::Struct { .. } => design
-            .process_ir
-            .values
-            .get(id.0 as usize)?
-            .bit_width
-            .or_else(|| layout_width(layout)),
+        LayoutKind::Array { .. } | LayoutKind::Struct { .. } => {
+            let value = design.process_ir.values.get(id.0 as usize)?;
+            // A literal, and a call returning one, is built in the layout: a
+            // generic `swap(3, 4)` of two integers as two `unsigned<8>`.
+            let built = matches!(
+                value.kind,
+                ProcessValueKind::Construct { .. } | ProcessValueKind::InlineCall { .. }
+            );
+            (built.then(|| layout_width(layout)).flatten())
+                .or(value.bit_width)
+                .or_else(|| layout_width(layout))
+        }
         LayoutKind::Scalar { .. } | LayoutKind::Packed { .. } | LayoutKind::Opaque { .. } => {
             layout_width(layout)
         }
