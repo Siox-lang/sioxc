@@ -654,6 +654,27 @@ pub(super) fn process_binary<'ctx>(
             fail(failed, kind)?;
             return Some(result);
         }
+        // Of two numbers, the result is one: LLVM's builder folds an `add` of
+        // them, but not the intrinsic.
+        let number = |value: IntValue<'ctx>| match natural {
+            true => value.get_zero_extended_constant().map(i128::from),
+            false => value.get_sign_extended_constant().map(i128::from),
+        };
+        let known = match (number(left), number(right), name) {
+            (_, Some(0), "add" | "sub") => return Some(left),
+            (Some(0), _, "add") => return Some(right),
+            (Some(a), Some(b), "add") => Some(a + b),
+            (Some(a), Some(b), "sub") => Some(a - b),
+            (Some(a), Some(b), _) => a.checked_mul(b),
+            _ => None,
+        };
+        let fits = |number: &i128| match natural {
+            true => u64::try_from(*number).is_ok(),
+            false => i64::try_from(*number).is_ok(),
+        };
+        if let Some(number) = known.filter(fits) {
+            return Some(ty.const_int(number as u64, true));
+        }
         let sign = if natural { 'u' } else { 's' };
         let intrinsic =
             inkwell::intrinsics::Intrinsic::find(&format!("llvm.{sign}{name}.with.overflow"))?;
