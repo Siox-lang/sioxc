@@ -176,10 +176,10 @@ pub struct CompileRequest {
     /// Compile a library, as rustc's `--crate-type lib`: an object needs no
     /// single top, and holds every structural root (possibly none).
     pub library: bool,
-    /// How many function partitions of a native test executable LLVM
+    /// How many partitions of a native test executable LLVM optimizes and
     /// compiles in parallel, as rustc's `-C codegen-units`. `None` uses the
-    /// host's threads, at most 4; `Some(1)` is serial. The module is always
-    /// optimized whole; a single object or a debug build is one unit.
+    /// host's threads, at most 4; `Some(1)` is serial. A single object or a
+    /// debug build is one unit.
     pub codegen_units: Option<usize>,
     /// Build the design a test executable runs, `#[test]` entities and all,
     /// and emit it as `emit` asks: `--test --emit ir` prints the testbench's
