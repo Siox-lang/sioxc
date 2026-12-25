@@ -9,6 +9,15 @@ use std::process::Command;
 /// Build and run `source` with and without `-g`: both print `expected` and
 /// pass, and record one waveform.
 fn same(name: &str, source: &str, expected: &[&str]) {
+    compare(name, source, expected, true);
+}
+
+/// [`same`] of a test that fails, with one message at one place.
+fn same_failure(name: &str, source: &str, expected: &[&str]) {
+    compare(name, source, expected, false);
+}
+
+fn compare(name: &str, source: &str, expected: &[&str], passes: bool) {
     if Command::new("clang").arg("--version").output().is_err() {
         eprintln!("skipping: clang not found");
         return;
@@ -39,7 +48,7 @@ fn same(name: &str, source: &str, expected: &[&str]) {
         let ran = Command::new(&binary).arg("-o").arg(&wave).output().unwrap();
         let text = String::from_utf8_lossy(&ran.stdout).to_string()
             + &String::from_utf8_lossy(&ran.stderr);
-        assert!(ran.status.success(), "{name} {flags:?} failed:\n{text}");
+        assert_eq!(ran.status.success(), passes, "{name} {flags:?}:\n{text}");
         (text, std::fs::read_to_string(&wave).unwrap())
     };
     let plain = run(&[]);
@@ -266,6 +275,161 @@ fn an_argument_read_in_two_places_is_built_once() {
         .matches(" sdiv ")
         .count();
     assert!((1..8).contains(&divisions), "{divisions} divisions");
+}
+
+/// What the body reads fails as it does without `-g`: with the first check
+/// that is read, at its own place, and once the argument was also given to
+/// a body that does not read it.
+#[test]
+fn an_argument_that_is_read_fails_where_it_was_written() {
+    let functions = r#"
+fn pick(a: integer, b: integer) -> integer { if a == 0 { return 0; } return b; }
+fn last(a: integer, b: integer) -> integer { return pick(a, b) + b; }
+fn swapped(a: integer, b: integer) -> integer { return b - a; }
+fn kept(z: integer) -> integer {
+    let d: integer = 7 / z;
+    let c: Bool = z == 0 or d == 1;
+    if c { return pick(z, d) + d; }
+    return 1;
+}
+#[inline(never)]
+fn called(z: integer) -> integer { return pick(z + 1, 7 / z); }"#;
+    for (name, body, message) in [
+        ("division", "pick(z + 1, 7 / z)", "division by zero"),
+        (
+            "index",
+            "pick(z + 1, a[i])",
+            "index 9 is outside declared range 0..3",
+        ),
+        (
+            "both",
+            "swapped(a[i], 7 / z)",
+            "index 9 is outside declared range 0..3",
+        ),
+        ("unread_then_read", "last(z, 7 / z)", "division by zero"),
+        ("kept", "kept(z)", "division by zero"),
+        ("called", "called(z)", "division by zero"),
+        (
+            "operand",
+            "(if i == 9 and 7 / z == 1 { 1 } else { 2 })",
+            "division by zero",
+        ),
+        (
+            "nested",
+            "pick(z + 1, pick(z + 2, a[i]))",
+            "index 9 is outside declared range 0..3",
+        ),
+    ] {
+        let source = process(functions, &format!("print!(\"{{}}\", {body});"));
+        same_failure(name, &source, &[&format!("    {message}")]);
+    }
+}
+
+/// `a` is given to two calls at each level, and built once for both.
+#[test]
+fn an_argument_given_to_two_calls_is_built_once() {
+    let mut levels = "    let a0: integer = 60 / (z + 1);\n".to_string();
+    for level in 0..16 {
+        levels += &format!(
+            "    let a{}: integer = step(z, a{level}) + other(z, a{level});\n",
+            level + 1
+        );
+    }
+    let functions = format!(
+        "fn step(z: integer, b: integer) -> integer {{ if z == 0 {{ return b / 2; }} return 0; }}
+fn other(z: integer, b: integer) -> integer {{ if z == 9 {{ return 0; }} return b / 2; }}
+fn chain(z: integer) -> integer {{
+{levels}    return a16;
+}}"
+    );
+    same(
+        "two_calls",
+        &process(&functions, "print!(\"{}\", chain(z));"),
+        &["60"],
+    );
+}
+
+/// A debugger shows an argument where its function begins, though it can fail
+/// and the body reads it only in one branch.
+#[test]
+fn a_debugger_shows_an_argument_that_can_fail() {
+    if Command::new("gdb").arg("--version").output().is_err() {
+        eprintln!("skipping: gdb not found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("siox_debug_arguments_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = r#"module shown;
+use std::bits::*;
+struct Pair { pub left: integer, pub right: integer }
+fn pick(a: integer, b: integer) -> integer { if a == 0 { return 0; } return b; }
+fn both(a: Bool, b: Bool) -> Bool { return a and b; }
+fn array(v: [integer; 2], i: integer) -> integer { return v[i]; }
+fn total(v: [integer; 2], i: integer) -> Pair { return Pair { .left = v[1 - i], .right = v[i] }; }
+fn part(p: Pair, c: integer) -> integer { if c == 0 { return p.left; } return p.right; }
+fn vector(v: unsigned<8>, c: integer) -> unsigned<8> { if c == 0 { return 1; } return v; }
+fn nested(a: integer, b: integer) -> integer { return pick(a, b); }
+#[test] entity T {}
+impl T { process {
+    let value: integer = 0; while value < 2 { value = value + 1; }
+    let a: [integer; 4] = [10, 20, 30, 40];
+    let z: integer = value - 2;
+    print!("{}", pick(z, 10 / value));
+    print!("{}", both(z == 0, 10 / value == 5));
+    print!("{}", array([value, 13 / value], z));
+    let t: Pair = total([value, 14 / value], z); print!("{} {}", t.left, t.right);
+    print!("{}", part(Pair { .left = 1, .right = 15 / value }, z));
+    print!("{}", vector(unsigned<8>(16 / value), z));
+    print!("{}", nested(z, 17 / value + a[value]));
+    print!("{}", pick(z, a[value]));
+} }
+"#;
+    let python = r#"import gdb
+gdb.execute('set disable-randomization off')
+for name in ['pick', 'both', 'array', 'total', 'part', 'vector', 'nested']:
+    gdb.Breakpoint('shown::' + name)
+gdb.execute('run', to_string=True)
+seen = []
+while gdb.selected_thread() is not None:
+    frame = gdb.selected_frame()
+    name = frame.name().rsplit('::', 1)[-1]
+    text = lambda value: [int(value[k]) for k in range(2)] if name in ['array', 'total'] else (
+        [int(value['left']), int(value['right'])] if name == 'part' else int(value))
+    which = {'pick': 'b', 'both': 'b', 'nested': 'b', 'part': 'p'}.get(name, 'v')
+    seen.append((name, text(frame.read_var(which))))
+    gdb.execute('continue', to_string=True)
+expected = [('pick', 5), ('both', 1), ('array', [2, 6]), ('total', [2, 7]), ('part', [1, 7]),
+    ('vector', 8), ('nested', 38), ('pick', 38), ('pick', 30)]
+assert seen == expected, seen
+"#;
+    let file = dir.join("shown.siox");
+    std::fs::write(&file, source).unwrap();
+    let binary = dir.join("shown");
+    let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+        .args(["-g", "--test", "-o"])
+        .arg(&binary)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let shown = Command::new("gdb")
+        .args(["-nx", "-q", "-batch", "-ex"])
+        .arg(format!("python exec({python:?})"))
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        shown.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&shown.stdout),
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
