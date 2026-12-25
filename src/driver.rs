@@ -64,9 +64,15 @@ struct Cli {
     /// those it can, to check that it changes no result.
     #[arg(long, value_enum, default_value_t = CliCalls::Chosen, hide = true)]
     calls: CliCalls,
-    /// Compiler artifact to emit.
-    #[arg(long, value_enum, default_value_t = CliEmit::Object)]
-    emit: CliEmit,
+    /// Compiler artifact to emit. `object,metadata` writes the compiled library too,
+    /// beside the object.
+    #[arg(
+        long = "emit",
+        value_enum,
+        value_delimiter = ',',
+        default_value = "object"
+    )]
+    emits: Vec<CliEmit>,
     /// Include frontend token/item tracing in textual frontend output.
     #[arg(short, long)]
     verbose: bool,
@@ -83,7 +89,8 @@ struct Cli {
     /// Where the libraries of libraries are (repeatable: `-L dependency=DIR`).
     #[arg(short = 'L', value_name = "dependency=DIR", value_parser = library_directory)]
     library_directories: Vec<PathBuf>,
-    /// The name a compiled library has to others (default: of its module).
+    /// The name a compiled library has to others, also of its root module (default: as
+    /// the file declares it).
     #[arg(long, value_name = "NAME")]
     crate_name: Option<String>,
     /// `metadata=TEXT` tells libraries of one name apart, such as two versions.
@@ -286,30 +293,38 @@ fn print_queries(cli: &Cli) -> Result<String, String> {
                     .file
                     .as_deref()
                     .ok_or("--print file-names requires FILE (it need not exist)")?;
-                let kind = if cli.test && cli.emit == CliEmit::Object {
-                    FileArtifact::TestExecutable
-                } else if cli.emit == CliEmit::Object {
-                    FileArtifact::Object
-                } else if cli.emit == CliEmit::Metadata {
-                    FileArtifact::Metadata
-                } else {
-                    return Err(
-                        "--print file-names requires --emit object, --emit metadata or --test"
-                            .into(),
-                    );
-                };
-                let path = cli.out.clone().unwrap_or_else(|| kind.default_path(input));
-                let filename = path
-                    .file_name()
-                    .ok_or("the output path has no filename")?
-                    .to_str()
-                    .ok_or("the output filename is not valid UTF-8")?;
-                if filename.chars().any(char::is_control) {
-                    return Err(
-                        "the output filename cannot be represented by a line-based query".into(),
-                    );
+                let mut names = Vec::new();
+                for emit in &cli.emits {
+                    let kind = match emit {
+                        CliEmit::Object if cli.test => FileArtifact::TestExecutable,
+                        CliEmit::Object => FileArtifact::Object,
+                        CliEmit::Metadata if !cli.test => FileArtifact::Metadata,
+                        _ => {
+                            return Err("--print file-names requires --emit object, --emit \
+                                        metadata or --test"
+                                .into())
+                        }
+                    };
+                    let path = match &cli.out {
+                        // Beside the object.
+                        Some(out) if cli.emits.len() > 1 => kind.default_path(out),
+                        Some(out) => out.clone(),
+                        None => kind.default_path(input),
+                    };
+                    let filename = path
+                        .file_name()
+                        .ok_or("the output path has no filename")?
+                        .to_str()
+                        .ok_or("the output filename is not valid UTF-8")?;
+                    if filename.chars().any(char::is_control) {
+                        return Err(
+                            "the output filename cannot be represented by a line-based query"
+                                .into(),
+                        );
+                    }
+                    names.push(filename.to_owned());
                 }
-                filename.to_owned()
+                names.join("\n")
             }
         });
     }
@@ -348,7 +363,20 @@ pub fn run() -> ExitCode {
         };
     }
     let lints = lint_levels(&matches, &cli);
-    if cli.test && !matches!(cli.emit, CliEmit::Object | CliEmit::Ir | CliEmit::LlvmIr) {
+    let (main, library) = match cli.emits[..] {
+        [one] => (one, false),
+        [CliEmit::Object, CliEmit::Metadata] | [CliEmit::Metadata, CliEmit::Object]
+            if !cli.test =>
+        {
+            (CliEmit::Object, true)
+        }
+        _ => {
+            return cli
+                .error_format
+                .error("--emit takes one artifact, or object,metadata without --test")
+        }
+    };
+    if cli.test && !matches!(main, CliEmit::Object | CliEmit::Ir | CliEmit::LlvmIr) {
         return cli
             .error_format
             .error("--test requires --emit object, --emit ir or --emit llvm-ir");
@@ -370,10 +398,10 @@ pub fn run() -> ExitCode {
     let file = cli
         .file
         .expect("clap requires FILE without --explain, --version or --print");
-    let emit = if cli.test && cli.emit == CliEmit::Object {
+    let emit = if cli.test && main == CliEmit::Object {
         Emit::TestExecutable
     } else {
-        match cli.emit {
+        match main {
             CliEmit::Object => Emit::Object { top: cli.top },
             CliEmit::Metadata => Emit::Metadata,
             CliEmit::TestPlan => Emit::TestPlan,
@@ -398,7 +426,7 @@ pub fn run() -> ExitCode {
         };
         module.cfg.push(spec.to_string());
     }
-    let mut request = CompileRequest::new(SourceInput::path(file), emit.clone())
+    let mut request = CompileRequest::new(SourceInput::path(&file), emit.clone())
         .with_debug(cli.debug)
         .with_calls(match cli.calls {
             CliCalls::Chosen => siox::ir::Calls::Chosen,
@@ -423,7 +451,14 @@ pub fn run() -> ExitCode {
     }
     if let Some(name) = &cli.crate_name {
         let metadata = cli.metadata.as_deref().unwrap_or_default();
-        request = request.with_crate_identity(siox::resolve::CrateIdentity::new(name, metadata));
+        request = request
+            .with_crate_identity(siox::resolve::CrateIdentity::new(name, metadata))
+            .with_root_name(name);
+    }
+    if library {
+        let object = cli.out.clone();
+        let object = object.unwrap_or_else(|| FileArtifact::Object.default_path(&file));
+        request = request.with_library_output(FileArtifact::Metadata.default_path(&object));
     }
     let output = cli.out.clone();
     if let Some(output) = cli.out {

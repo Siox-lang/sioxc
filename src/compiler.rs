@@ -180,6 +180,11 @@ pub struct CompileRequest {
     pub test_sources: Option<Vec<PathBuf>>,
     /// Explicit semantic compilation-unit identity, not a package/version resolver.
     pub crate_identity: Option<crate::resolve::CrateIdentity>,
+    /// The name of the entry's root module, whatever its file declares, as rustc's
+    /// `--crate-name`: two versions of a library are two modules of a program.
+    pub root_name: Option<String>,
+    /// Where to write the compiled library as well, when an object is emitted.
+    pub library_output: Option<PathBuf>,
     /// Conditional-compilation options, as rustc's `--cfg` takes them
     /// (`feature="fast"`), added to the host's `--print cfg` facts.
     pub cfg: Vec<String>,
@@ -220,6 +225,8 @@ impl CompileRequest {
             library_directories: Vec::new(),
             test_sources: None,
             crate_identity: None,
+            root_name: None,
+            library_output: None,
             cfg: Vec::new(),
             library: false,
             codegen_units: None,
@@ -296,6 +303,27 @@ impl CompileRequest {
     pub fn with_output(mut self, path: impl Into<PathBuf>) -> Self {
         self.output = Some(path.into());
         self
+    }
+
+    /// Write the compiled library too, beside an object.
+    pub fn with_library_output(mut self, path: impl Into<PathBuf>) -> Self {
+        self.library_output = Some(path.into());
+        self
+    }
+
+    /// Call the entry's root module `name`, whatever its file declares.
+    pub fn with_root_name(mut self, name: impl Into<String>) -> Self {
+        self.root_name = Some(name.into());
+        self
+    }
+
+    /// The file that the compiled library is written to.
+    fn library_file(&self) -> Option<&Path> {
+        match self.emit {
+            Emit::Metadata => self.output.as_deref(),
+            Emit::Object { .. } => self.library_output.as_deref(),
+            _ => None,
+        }
     }
 
     /// Track the exact source inputs of this compilation in a Make-format sidecar.
@@ -743,10 +771,28 @@ impl Compiler {
             return result;
         }
 
-        let renamed = rename_libraries(&source, &result.entry_tokens, &aliases);
-        let (scanned, scanned_tokens, renamed) = match &renamed {
-            Some((text, tokens, renamed)) => (text, tokens, renamed.clone()),
-            None => (&source, &result.entry_tokens, HashMap::new()),
+        let entry_rename = (request.root_name.as_ref())
+            .and_then(|name| Some((declared_path(&source)?, name.clone())))
+            .filter(|(declared, name)| *declared != [name.as_str()]);
+        if let Some((_, name)) = &entry_rename {
+            if !matches!(module_inputs::segments(name), Ok(segments) if segments.len() == 1)
+                || is_library_name(name)
+            {
+                result.failure = Some(CompileFailure::new(
+                    FailureKind::Input,
+                    format!("`{name}` cannot name a library"),
+                ));
+                return result;
+            }
+        }
+        let names = Names {
+            rename: entry_rename.as_ref(),
+            aliases: &aliases,
+        };
+        let scanned = names.scanned(&source, &result.entry_tokens);
+        let (scanned, scanned_tokens) = match &scanned {
+            Some((text, tokens)) => (text, tokens),
+            None => (&source, &result.entry_tokens),
         };
         let Discovered {
             entry_operators,
@@ -755,6 +801,7 @@ impl Compiler {
         } = match discover_dependencies(
             scanned,
             scanned_tokens,
+            entry_rename.as_ref(),
             &path,
             path.parent().unwrap_or_else(|| Path::new(".")),
             &self.std_root,
@@ -771,15 +818,12 @@ impl Compiler {
             }
         };
         let mut operators = parser::FileOperators::from([(file, entry_operators)]);
-        let entry = parser::Parser::new(
-            &source,
-            std::mem::take(&mut result.entry_tokens),
-            &mut result.diagnostics,
-        )
-        .with_renamed(renamed)
-        .with_custom_operators(&operators)
-        .with_cfg(&cfg)
-        .parse_module();
+        let (tokens, renamed) = names.parsed(&source, std::mem::take(&mut result.entry_tokens));
+        let entry = parser::Parser::new(&source, tokens, &mut result.diagnostics)
+            .with_renamed(renamed)
+            .with_custom_operators(&operators)
+            .with_cfg(&cfg)
+            .parse_module();
         let entry_module = entry
             .path
             .segments
@@ -841,17 +885,8 @@ impl Compiler {
             };
             operators.insert(file, dependency.operators);
             let tokens = Lexer::new(file, &dependency.source).tokenize(&mut result.diagnostics);
-            let (tokens, mut renamed) = match &dependency.rename {
-                Some((declared, alias)) => {
-                    let (tokens, renamed, _) = mount(&dependency.source, tokens, declared, alias);
-                    (tokens, renamed)
-                }
-                None => (tokens, HashMap::new()),
-            };
-            if !is_library_name(&module_name) {
-                let libraries = rename_libraries(&dependency.source, &tokens, &aliases);
-                renamed.extend(libraries.into_iter().flat_map(|(_, _, renamed)| renamed));
-            }
+            let names = Names::of(&module_name, dependency.rename.as_ref(), &aliases);
+            let (tokens, renamed) = names.parsed(&dependency.source, tokens);
             let module = parser::Parser::new(&dependency.source, tokens, &mut result.diagnostics)
                 .with_renamed(renamed)
                 .with_custom_operators(&operators)
@@ -918,7 +953,7 @@ impl Compiler {
         for mismatch in mismatches {
             result.diagnostics.emit(mismatch);
         }
-        let writes_library = request.emit == Emit::Metadata && request.output.is_some();
+        let writes_library = request.library_file().is_some();
         if request.keep_written || writes_library {
             result.written = (result.modules.iter())
                 .map(|module| crate::library::Written {
@@ -1269,21 +1304,22 @@ impl Compiler {
                 .map(|design| Artifact::Text(design.to_ir_string()));
             return result;
         }
-        if request.emit == Emit::Metadata && !result.diagnostics.has_errors() {
-            if let (Some(output), Some(library)) = (request.output.clone(), library) {
+        if !result.diagnostics.has_errors() {
+            if let (Some(output), Some(library)) = (request.library_file(), library) {
                 let library = library.map_err(|error| std::io::Error::other(error.to_string()));
-                match library.and_then(|bytes| std::fs::write(&output, bytes)) {
+                match library.and_then(|bytes| std::fs::write(output, bytes)) {
                     Ok(()) => {
                         result.artifact = Some(Artifact::File {
                             kind: FileArtifact::Metadata,
-                            path: output,
+                            path: output.to_path_buf(),
                         })
                     }
                     Err(error) => {
                         result.failure = Some(CompileFailure::new(
                             FailureKind::Output,
                             format!("cannot write {}: {error}", output.display()),
-                        ))
+                        ));
+                        return result;
                     }
                 }
             }
@@ -1781,6 +1817,63 @@ fn rename_libraries(
     Some((text, tokens, renamed))
 }
 
+/// What a file calls modules that this build has under another name.
+struct Names<'a> {
+    /// The root that the file declares, and its name in this build.
+    rename: Option<&'a (Vec<String>, String)>,
+    /// The program's names for libraries, and their own.
+    aliases: &'a [(String, String)],
+}
+
+impl<'a> Names<'a> {
+    /// Those of the file of `module`: `core` and `std` know no other libraries.
+    fn of(
+        module: &str,
+        rename: Option<&'a (Vec<String>, String)>,
+        aliases: &'a [(String, String)],
+    ) -> Self {
+        let aliases = if is_library_name(module) {
+            &[]
+        } else {
+            aliases
+        };
+        Self { rename, aliases }
+    }
+
+    /// The file as the scans before the parse read it, with the names of this build:
+    /// its text and tokens. `None` if it is the file's own text.
+    fn scanned(&self, source: &str, tokens: &[Token]) -> Option<(String, Vec<Token>)> {
+        let mounted = self.rename.map(|(declared, name)| {
+            let text = mount(source, tokens.to_vec(), declared, name).2;
+            let tokens = Lexer::new(FileId(0), &text).tokenize(&mut DiagnosticSink::new());
+            (text, tokens)
+        });
+        let (text, tokens) = match &mounted {
+            Some((text, tokens)) => (text.as_str(), tokens.as_slice()),
+            None => (source, tokens),
+        };
+        match rename_libraries(text, tokens, self.aliases) {
+            Some((text, tokens, _)) => Some((text, tokens)),
+            None => mounted,
+        }
+    }
+
+    /// The file as it is parsed, so that messages show its own text: its tokens, and
+    /// the new names by where the old ones are (#911).
+    fn parsed(&self, source: &str, tokens: Vec<Token>) -> (Vec<Token>, HashMap<Span, String>) {
+        let (tokens, mut renamed) = match self.rename {
+            Some((declared, name)) => {
+                let (tokens, renamed, _) = mount(source, tokens, declared, name);
+                (tokens, renamed)
+            }
+            None => (tokens, HashMap::new()),
+        };
+        let libraries = rename_libraries(source, &tokens, self.aliases);
+        renamed.extend(libraries.into_iter().flat_map(|(_, _, renamed)| renamed));
+        (tokens, renamed)
+    }
+}
+
 /// Whether this is a module of `core` or `std`.
 fn is_library_name(module: &str) -> bool {
     matches!(module.split("::").next(), Some("core" | "std"))
@@ -1828,6 +1921,7 @@ struct Discovered {
 fn discover_dependencies(
     entry_source: &str,
     entry_tokens: &[Token],
+    entry_rename: Option<&(Vec<String>, String)>,
     entry_path: &Path,
     source_root: &Path,
     std_root: &Path,
@@ -1884,6 +1978,7 @@ fn discover_dependencies(
             let declared = declared_path(&input.read().ok()?)?;
             (declared != *root).then(|| (root[0].clone(), declared))
         })
+        .chain(entry_rename.map(|(declared, name)| (name.clone(), declared.clone())))
         .collect();
     // Each file's own operators, and the modules it imports.
     let mut declared = vec![parser::discover_custom_operators(
@@ -1997,7 +2092,14 @@ fn discover_dependencies(
             || {
                 library_module_file(&roots, &module)
                     .filter(|path| path.is_file())
-                    .unwrap_or_else(|| module_file(source_root, std_root, &module))
+                    .unwrap_or_else(|| match entry_rename {
+                        // Beside the entry, files have the names it declares.
+                        Some((declared, name)) if module[0] == *name => {
+                            let path = [declared, &module[1..]].concat();
+                            module_file(source_root, std_root, &path)
+                        }
+                        _ => module_file(source_root, std_root, &module),
+                    })
             },
             |input| input.name().to_path_buf(),
         );
@@ -2033,23 +2135,10 @@ fn discover_dependencies(
             .map(|segments| segments.join("::"));
         let mut discovery_sink = DiagnosticSink::new();
         let tokens = Lexer::new(FileId(0), &source).tokenize(&mut discovery_sink);
-        // The scans read the mounted text; the parse reads the file's own,
-        // its root renamed token by token (#911).
-        let mounted = rename
-            .as_ref()
-            .map(|(declared, alias)| mount(&source, tokens.clone(), declared, alias).2);
-        let scanned = mounted.as_deref().unwrap_or(&source);
-        let tokens = match &mounted {
-            Some(text) => Lexer::new(FileId(0), text).tokenize(&mut discovery_sink),
-            None => tokens,
-        };
-        let renamed = match is_library_name(&name) {
-            true => None,
-            false => rename_libraries(scanned, &tokens, aliases),
-        };
+        let renamed = Names::of(&name, rename.as_ref(), aliases).scanned(&source, &tokens);
         let (scanned, tokens) = match &renamed {
-            Some((text, tokens, _)) => (text.as_str(), tokens),
-            None => (scanned, &tokens),
+            Some((text, tokens)) => (text.as_str(), tokens),
+            None => (source.as_str(), &tokens),
         };
         files.insert(module.clone(), Some(declared.len()));
         loaded.insert(key, declared.len());

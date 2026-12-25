@@ -173,9 +173,11 @@ included, and the entity states which inputs its outputs follow without a clock.
 
 As rustc's, where the meaning is the same:
 
-- `--crate-name NAME` and a disambiguator (`-C metadata=`) name the unit.
-- `--emit metadata` writes the compiled library; today it writes a stamp that
-  only says that the check passed.
+- `--crate-name NAME` and a disambiguator (`-C metadata=`) name the unit. The root
+  module has the crate name too, whatever its file declares: a program with two
+  versions of a library has two modules.
+- `--emit metadata` writes the compiled library, and `--emit object,metadata` writes it
+  beside the object.
 - `--extern NAME=PATH` gives a compiled library. The name is how this build calls
   it; its declarations keep their own identity.
 - `-L dependency=DIR` is where libraries of libraries are, found by identity and

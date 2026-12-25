@@ -1990,3 +1990,10 @@ Open: a constant vector division by zero still folds to 0 (follows).
   instance to debug the checking of `std` itself.
 - `SIOX_LIBRARY_CORPUS=DIR cargo test --test checked_units -- --ignored` now compares
   that form as well.
+
+## 2026-12-25 - Bob: `--crate-name` names the root module; `--emit object,metadata`
+
+- For Wafer, which compiles each dependency once (`feat/library-names`).
+- `compiler.rs`: `Names` is how a file with other names in this build is read, for the
+  scans (`scanned`) and for the parse (`parsed`). The entry uses it as dependencies do.
+- `CompileRequest::root_name` renames the entry's root; the crate identity alone does not.
