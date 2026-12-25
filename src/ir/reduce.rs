@@ -932,12 +932,16 @@ impl<'a> Reducer<'a> {
         index: ProcessValueId,
         known: ProcessValueId,
     ) -> ProcessValueId {
-        let outside = arena_constant_integer(known, &self.ir.values)
-            .zip(self.place_layout(base).and_then(|base| base.index_range()))
-            .is_some_and(|(number, range)| {
+        if known == index {
+            return known;
+        }
+        let outside = arena_constant_integer(known, &self.ir.values).is_some_and(|number| {
+            let range = self.place_layout(base).and_then(|base| base.index_range());
+            range.is_some_and(|range| {
                 let (left, right) = (i128::from(range.left), i128::from(range.right));
                 !(left.min(right)..=left.max(right)).contains(&number)
-            });
+            })
+        });
         if outside {
             index
         } else {
