@@ -29,11 +29,11 @@ fn compile(name: &str, source: &str) -> (bool, String, std::path::PathBuf) {
 #[test]
 fn literal_fields_and_elements_must_fit() {
     for (name, source, expected) in [
-        ("struct", STRUCT, "`20` does not fit in a 4-bit vector"),
-        ("tuple", TUPLE, "`20` does not fit in a 4-bit vector"),
-        ("hardware", HARDWARE, "`20` does not fit in a 4-bit vector"),
-        ("nested", NESTED, "`30` does not fit in a 4-bit vector"),
-        ("nested", NESTED, "`7` does not fit in a 2-bit vector"),
+        ("struct", STRUCT, "`20` does not fit in unsigned<4>"),
+        ("tuple", TUPLE, "`20` does not fit in unsigned<4>"),
+        ("hardware", HARDWARE, "`20` does not fit in unsigned<4>"),
+        ("nested", NESTED, "`30` does not fit in unsigned<4>"),
+        ("nested", NESTED, "`7` does not fit in unsigned<2>"),
     ] {
         let (ok, text, _) = compile(name, source);
         assert!(!ok, "{name}: {text}");

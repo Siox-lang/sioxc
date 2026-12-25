@@ -46,7 +46,7 @@ fn an_impl_constant_is_width_checked() {
     let (ok, text, _) = compile("limit", LIMIT);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("`20` does not fit in a 4-bit vector"),
+        text.contains("`20` does not fit in unsigned<4>"),
         "{text}"
     );
 }
@@ -141,7 +141,7 @@ entity Test {}
 impl Test {
     const LIMIT: integer = 20;
     run: process {
-        // Expected: error[E-P003]: `20` does not fit in a 4-bit vector
+        // Expected: error[E-P003]: `20` does not fit in unsigned<4>
         // Actual: Compiles with 0 errors! Silently truncates 20 to 4 at runtime!
         let k: unsigned<4> = LIMIT;
         print!("k is: {}\\n", k); // Prints 4

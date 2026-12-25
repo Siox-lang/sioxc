@@ -44,7 +44,7 @@ fn a_constant_that_does_not_fit_is_reported() {
     let (ok, text, _) = compile("overflow", OVERFLOW);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("`300` does not fit in a 8-bit vector"),
+        text.contains("`300` does not fit in unsigned<8>"),
         "{text}"
     );
 }
