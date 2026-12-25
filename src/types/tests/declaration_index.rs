@@ -259,7 +259,12 @@ fn view_duplicates_compare_normalized_backing_identity() {
          view Source for Bus { data out }
          view Source for Alias { data out }"]);
     let mut sink = DiagnosticSink::default();
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     drop(checker);
     assert_eq!(sink.error_count(), 1, "{:?}", sink.diagnostics());
@@ -296,7 +301,12 @@ fn borrowed_struct_classification_and_array_bases_keep_aliases_labels_and_scope(
     for _ in 0..2 {
         let (modules, resolved) = parse(&sources);
         let mut sink = DiagnosticSink::default();
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         for module in &modules {
             let left = module.path.segments[0].text == "left";
@@ -454,7 +464,12 @@ fn borrowed_array_representations_stop_at_invalid_source_cycles() {
             errors > 0,
             "a malformed cycle needs its resolver diagnostic"
         );
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         let Item::Fn(probe) = modules[0].items.last().unwrap() else {
             panic!("probe")
@@ -481,7 +496,12 @@ fn borrowed_struct_fields_stop_at_array_storage_instead_of_its_element() {
         #[vector] struct Family(Storage);
         struct Chained(Family);"]);
     let mut sink = DiagnosticSink::default();
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     for item in &modules[0].items {
         let Item::Struct(structure) = item else {
@@ -521,7 +541,12 @@ fn field_contracts_borrow_resolved_source_without_legacy_struct_maps() {
     for _ in 0..2 {
         let (modules, resolved) = parse(&sources);
         let mut sink = DiagnosticSink::default();
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         for module in &modules {
             let structure = |name: &str| {
@@ -596,7 +621,12 @@ fn borrowed_field_contracts_stop_on_invalid_base_cycles() {
     )];
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     assert!(sink.has_errors());
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     for item in &modules[0].items {
         let Item::Struct(structure) = item else {
@@ -834,7 +864,12 @@ fn const_context_checker_queries_use_shared_enum_encodings() {
         fn width() -> integer { return integer(Code::Next); }
         const WIDTH: integer = width();"]);
     let mut sink = DiagnosticSink::default();
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     assert_eq!(
         checker.const_int(&constant(&modules[0], "WIDTH").value),
@@ -851,7 +886,12 @@ fn const_context_checker_queries_share_scalar_receiver_methods() {
         impl Code { pub fn code() -> integer { return integer(self); } }
         const RESULT: integer = Code::Next.code();"]);
     let mut sink = DiagnosticSink::default();
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     assert_eq!(
         checker.const_int(&constant(&modules[0], "RESULT").value),
@@ -873,7 +913,12 @@ fn const_context_scalar_methods_keep_owner_ids_and_borrow_trait_defaults() {
     for sources in [sources, [sources[1], sources[0]]] {
         let (modules, resolved) = parse(&sources);
         let mut sink = DiagnosticSink::default();
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         for module in &modules {
             let expected = if module.path.segments[0].text == "left" {
@@ -941,7 +986,12 @@ fn checker_enum_domains_share_inherited_members_even_when_values_are_unknown() {
     for sources in [sources, [sources[1], sources[0]]] {
         let (modules, resolved) = parse(&sources);
         let mut sink = DiagnosticSink::default();
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         let mut owners = HashMap::new();
         for (owner, _) in checker.declarations.enumerations() {
@@ -1031,7 +1081,12 @@ fn checker_struct_conversion_ancestry_uses_normalized_borrowed_declarations() {
             .unwrap();
         extended.base = Some(parent);
         let mut sink = DiagnosticSink::default();
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         let owners: HashMap<_, _> = modules
             .iter()
@@ -1097,7 +1152,12 @@ fn conversion_targets_keep_resolved_owners_through_renamed_aliases() {
     for sources in [sources, [sources[2], sources[1], sources[0]]] {
         let (modules, resolved) = parse(&sources);
         let mut sink = DiagnosticSink::default();
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         let caller = modules
             .iter()
@@ -1269,7 +1329,12 @@ fn generated_enum_members_keep_their_resolved_declaration_owner() {
         assert_eq!(resolved.def(id).unwrap().parent, Some(left));
     }
     let right = resolved.declared(enums[1].name.span).unwrap();
-    let checker = Checker::new(&mut sink, &resolved, &modules);
+    let checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     for owner in [left, right, derived] {
         let names = checker
             .enum_member_names(owner)
@@ -1311,7 +1376,12 @@ fn checker_alias_types_share_applied_shapes_and_definition_site_identity() {
          const text: [Text; 5] = 0;",
     ]);
     let mut sink = DiagnosticSink::default();
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     let checked = |name| checker.ast_ty(&constant(&modules[1], name).ty);
     assert_eq!(checked("scalar"), Ty::Real);
@@ -1371,7 +1441,12 @@ fn checker_alias_cycles_use_shared_normalization_without_follow_on_types() {
         let mut modules = [crate::syntax::parse_module(FileId(0), source, &mut sink)];
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         assert!(sink.has_errors(), "the resolver diagnoses the cycle");
-        let checker = Checker::new(&mut sink, &resolved, &modules);
+        let checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         assert_eq!(
             checker.ast_ty(&constant(&modules[0], "value").ty),
             Ty::Error

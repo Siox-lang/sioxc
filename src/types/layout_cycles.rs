@@ -260,7 +260,12 @@ mod tests {
             .collect();
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         checker.check_struct_field_cycles();
         drop(checker);
@@ -383,7 +388,12 @@ mod tests {
         let resolved = crate::resolve::resolve(&mut modules, &mut sink);
         let errors = sink.error_count();
         assert_eq!(errors, 2, "{:?}", sink.diagnostics());
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         checker.check_struct_field_cycles();
         drop(checker);

@@ -27,7 +27,9 @@ use crate::types::Typed;
 mod toolchain;
 pub use toolchain::ToolchainInfo;
 mod dep_info;
+mod libraries;
 mod module_inputs;
+pub use libraries::Extern;
 pub use module_inputs::ModuleSource;
 
 #[cfg(feature = "llvm")]
@@ -166,6 +168,11 @@ pub struct CompileRequest {
     /// Explicit source modules supplied by the caller, loaded only when used.
     /// Package discovery and version selection belong to the project tool.
     pub module_sources: Vec<ModuleSource>,
+    /// Compiled libraries the program uses.
+    pub libraries: Vec<Extern>,
+    /// Where the libraries that those were compiled with are, found by identity and
+    /// hash.
+    pub library_directories: Vec<PathBuf>,
     /// Source modules whose tests may become roots. None retains all tests.
     /// Selection follows the owning module, including expanded declarations.
     pub test_sources: Option<Vec<PathBuf>>,
@@ -190,6 +197,8 @@ pub struct CompileRequest {
     pub calls: crate::ir::Calls,
     /// Keep every module as it was parsed, for a compiled library.
     pub keep_written: bool,
+    /// Check `core` and `std` before the program, as a unit of their own.
+    pub separate_units: bool,
 }
 
 impl CompileRequest {
@@ -205,6 +214,8 @@ impl CompileRequest {
             lints: Vec::new(),
             link: Vec::new(),
             module_sources: Vec::new(),
+            libraries: Vec::new(),
+            library_directories: Vec::new(),
             test_sources: None,
             crate_identity: None,
             cfg: Vec::new(),
@@ -213,6 +224,7 @@ impl CompileRequest {
             tests: false,
             calls: Default::default(),
             keep_written: false,
+            separate_units: false,
         }
     }
 
@@ -232,6 +244,13 @@ impl CompileRequest {
     /// Build the design a test executable runs, whatever is emitted.
     pub fn with_tests(mut self, tests: bool) -> Self {
         self.tests = tests;
+        self
+    }
+
+    /// Check `core` and `std` before the program instead of with it, as a build that
+    /// reads compiled libraries does. The result is the same.
+    pub fn with_separate_units(mut self, separate: bool) -> Self {
+        self.separate_units = separate;
         self
     }
 
@@ -294,6 +313,17 @@ impl CompileRequest {
     /// match their source declarations; core/std cannot be overridden.
     pub fn with_module_sources(mut self, modules: impl IntoIterator<Item = ModuleSource>) -> Self {
         self.module_sources.extend(modules);
+        self
+    }
+
+    /// Use compiled libraries, and find theirs in `directories`.
+    pub fn with_libraries(
+        mut self,
+        libraries: impl IntoIterator<Item = Extern>,
+        directories: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
+        self.libraries.extend(libraries);
+        self.library_directories.extend(directories);
         self
     }
 
@@ -455,6 +485,10 @@ pub struct Compilation {
     pub macro_expansions: Vec<crate::syntax::macros::MacroExpansion>,
     /// Every module as it was parsed, if the request keeps them.
     pub written: Vec<crate::library::Written>,
+    /// Every compiled library that was read.
+    pub libraries: Vec<PathBuf>,
+    /// The files those hold. Nothing was read from where they were.
+    library_files: HashSet<FileId>,
 }
 
 impl Compilation {
@@ -479,6 +513,8 @@ impl Compilation {
             stats: CompilationStats::default(),
             macro_expansions: Vec::new(),
             written: Vec::new(),
+            libraries: Vec::new(),
+            library_files: HashSet::new(),
         }
     }
 
@@ -658,6 +694,20 @@ impl Compiler {
                 return result;
             }
         };
+        let libraries = match libraries::find(&request.libraries, &request.library_directories) {
+            Ok(libraries) => libraries,
+            Err(failure) => {
+                result.failure = Some(failure);
+                return result;
+            }
+        };
+        let aliases = match library_aliases(&libraries) {
+            Ok(aliases) => aliases,
+            Err(failure) => {
+                result.failure = Some(failure);
+                return result;
+            }
+        };
         let path = request.input.name().to_path_buf();
         let source = match request.input.read() {
             Ok(source) => source,
@@ -681,13 +731,20 @@ impl Compiler {
             return result;
         }
 
+        let renamed = rename_libraries(&source, &result.entry_tokens, &aliases);
+        let (scanned, scanned_tokens, renamed) = match &renamed {
+            Some((text, tokens, renamed)) => (text, tokens, renamed.clone()),
+            None => (&source, &result.entry_tokens, HashMap::new()),
+        };
         let (entry_operators, dependencies) = match discover_dependencies(
-            &source,
-            &result.entry_tokens,
+            scanned,
+            scanned_tokens,
             &path,
             path.parent().unwrap_or_else(|| Path::new(".")),
             &self.std_root,
             &module_sources,
+            &libraries,
+            &aliases,
             &mut result.diagnostics,
         ) {
             Ok(dependencies) => dependencies,
@@ -696,13 +753,13 @@ impl Compiler {
                 return result;
             }
         };
-        let mut operators = parser::FileOperators::from([(file, entry_operators.sees)]);
-        let mut declared_operators = HashMap::from([(file, entry_operators.declares)]);
+        let mut operators = parser::FileOperators::from([(file, entry_operators)]);
         let entry = parser::Parser::new(
             &source,
             std::mem::take(&mut result.entry_tokens),
             &mut result.diagnostics,
         )
+        .with_renamed(renamed)
         .with_custom_operators(&operators)
         .with_cfg(&cfg)
         .parse_module();
@@ -713,6 +770,22 @@ impl Compiler {
             .map(|segment| segment.text.as_str())
             .collect::<Vec<_>>()
             .join("::");
+        let taken = |module: &str| {
+            libraries
+                .iter()
+                .find(|found| is_below(module, found.root()))
+        };
+        if let Some(found) = taken(&entry_module) {
+            result.failure = Some(CompileFailure::new(
+                FailureKind::Input,
+                format!(
+                    "module `{entry_module}` is compiled with library {}, which declares `{}`",
+                    found.path.display(),
+                    found.root()
+                ),
+            ));
+            return result;
+        }
         let mut module_crates = HashMap::new();
         let mut source_module_names = HashMap::new();
         // Retain the tokens for editor consumers. Re-lexing is deterministic
@@ -749,15 +822,18 @@ impl Compiler {
                 )
             };
             operators.insert(file, dependency.operators);
-            declared_operators.insert(file, dependency.declares);
             let tokens = Lexer::new(file, &dependency.source).tokenize(&mut result.diagnostics);
-            let (tokens, renamed) = match &dependency.rename {
+            let (tokens, mut renamed) = match &dependency.rename {
                 Some((declared, alias)) => {
                     let (tokens, renamed, _) = mount(&dependency.source, tokens, declared, alias);
                     (tokens, renamed)
                 }
                 None => (tokens, HashMap::new()),
             };
+            if !is_library_name(&module_name) {
+                let libraries = rename_libraries(&dependency.source, &tokens, &aliases);
+                renamed.extend(libraries.into_iter().flat_map(|(_, _, renamed)| renamed));
+            }
             let module = parser::Parser::new(&dependency.source, tokens, &mut result.diagnostics)
                 .with_renamed(renamed)
                 .with_custom_operators(&operators)
@@ -821,63 +897,66 @@ impl Compiler {
         for mismatch in mismatches {
             result.diagnostics.emit(mismatch);
         }
-        if request.keep_written {
+        let writes_library = request.emit == Emit::Metadata && request.output.is_some();
+        if request.keep_written || writes_library {
             result.written = (result.modules.iter())
-                .map(|module| {
-                    let file = module.span.file;
-                    crate::library::Written {
-                        module: module.clone(),
-                        declares: listed_operators(&declared_operators[&file]),
-                        sees: listed_operators(&operators[&file]),
-                    }
+                .map(|module| crate::library::Written {
+                    module: crate::library::outline(module),
+                    operators: listed_operators(&operators[&module.span.file]),
                 })
                 .collect();
         }
-        let (macro_warnings, expansions) = crate::syntax::macros::expand_logged(
-            &mut result.modules,
-            &operators,
-            &|module: &Module| {
-                let name: Vec<&str> = module
-                    .path
-                    .segments
-                    .iter()
-                    .map(|segment| segment.text.as_str())
-                    .collect();
-                cfg_of(&name.join("::")).clone()
+        let library_cfg = match (libraries.iter())
+            .map(|found| Ok((found.root(), cfg_set(&found.header.unit.cfg)?)))
+            .collect::<Result<Vec<_>, String>>()
+        {
+            Ok(sets) => sets,
+            Err(message) => {
+                result.failure = Some(CompileFailure::new(FailureKind::Input, message));
+                return result;
+            }
+        };
+        let frontend = Frontend {
+            cfg_of: &|module: &Module| {
+                let name = module_name(module);
+                let library = library_cfg.iter().find(|(root, _)| is_below(&name, root));
+                library
+                    .map_or_else(|| cfg_of(&name), |(_, cfg)| cfg)
+                    .clone()
             },
-            &mut result.diagnostics,
-        );
-        result.macro_expansions = expansions;
-        crate::syntax::generate::hoist(
-            &mut result.modules,
-            &result.sources,
-            &mut result.diagnostics,
-        );
-        crate::syntax::blocks::flatten(&mut result.modules, &mut result.diagnostics);
-        crate::syntax::assoc::substitute(&mut result.modules, &mut result.diagnostics);
-        crate::syntax::assoc::own_constants(&mut result.modules);
-        crate::syntax::methods::self_paths(&mut result.modules);
-        crate::syntax::try_op::lower(&mut result.modules, &mut result.diagnostics);
-        crate::syntax::sum::lower(
-            &mut result.modules,
-            &mut result.sources,
-            &mut result.diagnostics,
-        );
-        crate::syntax::macros::derive(
-            &mut result.modules,
-            &operators,
-            &mut result.sources,
-            &mut result.diagnostics,
-        );
-        crate::syntax::macros::hardware_statics(&mut result.modules, &mut result.diagnostics);
-        crate::syntax::methods::impl_aliases(&mut result.modules);
-        crate::syntax::methods::builtin_paths(&mut result.modules);
-        crate::syntax::methods::struct_defaults(&mut result.modules);
-        crate::syntax::methods::entity_methods(
-            &mut result.modules,
-            &mut result.sources,
-            &mut result.diagnostics,
-        );
+            identity: request.crate_identity.clone().unwrap_or_else(|| {
+                let name = entry_module.split("::").next();
+                let name = name.filter(|name| !name.is_empty());
+                crate::resolve::CrateIdentity::new(name.unwrap_or("siox"), "")
+            }),
+            module_crates: &module_crates,
+            source_module_names: &source_module_names,
+        };
+        let mut done = CheckedUnits::default();
+        let separate = request.separate_units && !is_library_name(&entry_module);
+        if separate || !libraries.is_empty() {
+            let (library, own) = std::mem::take(&mut result.modules)
+                .into_iter()
+                .partition(|module| is_library_name(&module_name(module)));
+            result.modules = library;
+            done.written = result.modules.iter().map(crate::library::outline).collect();
+            frontend.expand(&mut result, &[], &operators);
+            (done.resolved, done.typed) = frontend.check(&mut result, CheckedUnits::default());
+            // Lints of `core` and `std` are never the user's.
+            result.diagnostics.keep_errors();
+            done.modules = std::mem::replace(&mut result.modules, own);
+            if result.diagnostics.has_errors() {
+                return result;
+            }
+            if let Err(failure) =
+                libraries::load(&libraries, &mut result, &mut done, &mut operators)
+            {
+                result.failure = Some(failure);
+                return result;
+            }
+            result.library_files = libraries::files(&done);
+        }
+        let macro_warnings = frontend.expand(&mut result, &done.written, &operators);
         if request.emit == Emit::Expanded {
             // A module's sum types are lowered into a generated second file
             // of it (`<sum types of m>`): print its items with the entry's,
@@ -922,6 +1001,7 @@ impl Compiler {
                     .get(module.span.file)
                     .is_some_and(|file| file.name.starts_with("<sum types of "));
                 generated
+                    || result.library_files.contains(&module.span.file)
                     || Some(module.span.file) != result.entry_file
                         && (in_dependency(module, &request.module_sources)
                             || matches!(
@@ -949,36 +1029,20 @@ impl Compiler {
         for warning in macro_warnings {
             result.diagnostics.emit(warning);
         }
-        crate::syntax::imports::desugar(&mut result.modules, &mut result.diagnostics);
-        crate::syntax::methods::format_constructors(&mut result.modules);
-        let identity = request.crate_identity.clone().unwrap_or_else(|| {
-            crate::resolve::CrateIdentity::new(
-                result
-                    .modules
-                    .first()
-                    .and_then(|module| module.path.segments.first())
-                    .map_or("siox", |segment| segment.text.as_str()),
-                "",
+        let (mut resolved, mut typed) = frontend.check(&mut result, done);
+        // A library holds its modules as they were checked. What follows rewrites them
+        // for this program, with what it instantiates.
+        let library = (writes_library && !result.diagnostics.has_errors()).then(|| {
+            libraries::encode(
+                &result,
+                &resolved,
+                &typed,
+                &request,
+                &frontend.identity,
+                &module_crates,
+                &libraries,
             )
         });
-        let mut resolved = crate::resolve::resolve_mounted_modules(
-            &mut result.modules,
-            &mut result.diagnostics,
-            &identity,
-            &module_crates,
-            &source_module_names,
-        );
-        crate::resolve::rewrite_implicit_fields(&mut result.modules, &resolved);
-        result.stats.definitions = Some(resolved.defs().len());
-        crate::resolve::normalize_aliases(&mut result.modules, &resolved, &mut result.diagnostics);
-        crate::resolve::attributes::attach(&mut result.modules, &resolved, &mut result.diagnostics);
-        crate::resolve::attributes::fold_reads(
-            &mut result.modules,
-            &resolved,
-            &mut result.diagnostics,
-        );
-        crate::types::inline_loop_ranges(&mut result.modules, &resolved);
-        let mut typed = crate::types::check(&result.modules, &resolved, &mut result.diagnostics);
         crate::types::fold_metadata_constants(&mut result.modules, &typed);
         // `x::integers` -> `x::high + 1`: later stages see system attributes only.
         crate::types::expand_type_attrs(&mut result.modules, &typed);
@@ -1080,13 +1144,15 @@ impl Compiler {
                 // modules are not roots, as Cargo never runs a dependency's
                 // tests in a dependent's harness; `--test-source` selects them.
                 let selected = selected.or_else(|| {
-                    (!request.module_sources.is_empty()).then(|| {
+                    let others = !request.module_sources.is_empty() || !libraries.is_empty();
+                    others.then(|| {
                         result
                             .modules
                             .iter()
                             .filter(|module| {
                                 Some(module.span.file) == result.entry_file
                                     || !in_dependency(module, &request.module_sources)
+                                        && !result.library_files.contains(&module.span.file)
                             })
                             .map(|module| module.span.file)
                             .collect::<HashSet<_>>()
@@ -1161,10 +1227,9 @@ impl Compiler {
             return result;
         }
         if request.emit == Emit::Metadata && !result.diagnostics.has_errors() {
-            if let Some(output) = request.output.clone() {
-                // ponytail: a check stamp only; compiled libraries will put
-                // their interface here.
-                match std::fs::write(&output, "siox-metadata 1\n") {
+            if let (Some(output), Some(library)) = (request.output.clone(), library) {
+                let library = library.map_err(|error| std::io::Error::other(error.to_string()));
+                match library.and_then(|bytes| std::fs::write(&output, bytes)) {
                     Ok(()) => {
                         result.artifact = Some(Artifact::File {
                             kind: FileArtifact::Metadata,
@@ -1523,19 +1588,164 @@ fn select_top(
     }
 }
 
-/// The custom operators of the entry file.
-struct EntryOperators {
-    /// Those it declares.
-    declares: HashMap<String, u8>,
-    /// Those and the ones it imports.
-    sees: parser::VisibleOperators,
+/// Units that are checked already: what the next one builds on.
+#[derive(Default)]
+struct CheckedUnits {
+    /// Their modules as they were parsed.
+    written: Vec<Module>,
+    /// The same modules, and generated ones, as they were checked.
+    modules: Vec<Module>,
+    /// What names mean in them.
+    resolved: Resolved,
+    /// What their expressions are.
+    typed: Typed,
+}
+
+/// The passes up to and with checking, which run once for each unit.
+struct Frontend<'a> {
+    cfg_of: &'a dyn Fn(&Module) -> crate::syntax::cfg::CfgSet,
+    identity: crate::resolve::CrateIdentity,
+    module_crates: &'a HashMap<String, crate::resolve::CrateIdentity>,
+    source_module_names: &'a HashMap<String, String>,
+}
+
+impl Frontend<'_> {
+    /// Expand the modules of a unit. These passes find macros, enums with payloads
+    /// and more in the modules of the units before as those were parsed, `written`;
+    /// they stay among the modules, after the unit's own, until it is checked.
+    fn expand(
+        &self,
+        result: &mut Compilation,
+        written: &[Module],
+        operators: &parser::FileOperators,
+    ) -> Vec<Diagnostic> {
+        let sink = &mut result.diagnostics;
+        let modules = &mut result.modules;
+        let sources = &mut result.sources;
+        sink.silence(written.iter().map(|module| module.span.file));
+        modules.extend(written.iter().cloned());
+        let expansions = &mut result.macro_expansions;
+        let warnings =
+            crate::syntax::macros::expand_logged(modules, operators, self.cfg_of, sink, expansions);
+        crate::syntax::generate::hoist(modules, sources, sink);
+        crate::syntax::blocks::flatten(modules, sink);
+        crate::syntax::assoc::substitute(modules, sink);
+        crate::syntax::assoc::own_constants(modules);
+        crate::syntax::methods::self_paths(modules);
+        crate::syntax::try_op::lower(modules, sink);
+        crate::syntax::sum::lower(modules, sources, sink);
+        crate::syntax::macros::derive(modules, operators, sources, sink);
+        crate::syntax::macros::hardware_statics(modules, sink);
+        crate::syntax::methods::impl_aliases(modules);
+        crate::syntax::methods::builtin_paths(modules);
+        crate::syntax::methods::struct_defaults(modules);
+        crate::syntax::methods::entity_methods(modules, sources, sink);
+        warnings
+    }
+
+    /// Resolve and check the modules [`Self::expand`] left, on top of the units
+    /// before, whose modules join them as they were checked.
+    fn check(&self, result: &mut Compilation, before: CheckedUnits) -> (Resolved, Typed) {
+        let sink = &mut result.diagnostics;
+        let modules = &mut result.modules;
+        crate::syntax::imports::desugar(modules, sink);
+        crate::syntax::methods::format_constructors(modules);
+        sink.silence([]);
+        let CheckedUnits {
+            written,
+            modules: checked,
+            resolved: mut base,
+            typed,
+        } = before;
+        let names: HashSet<String> = written.iter().map(module_name).collect();
+        modules.retain(|module| !names.contains(&module_name(module)));
+        base.import(&checked);
+        modules.extend(checked);
+        let resolved = crate::resolve::resolve_mounted_modules(
+            modules,
+            sink,
+            &self.identity,
+            self.module_crates,
+            self.source_module_names,
+            base,
+        );
+        crate::resolve::rewrite_implicit_fields(modules, &resolved);
+        result.stats.definitions = Some(resolved.defs().len());
+        crate::resolve::normalize_aliases(modules, &resolved, sink);
+        crate::resolve::attributes::attach(modules, &resolved, sink);
+        crate::resolve::attributes::fold_reads(modules, &resolved, sink);
+        crate::types::inline_loop_ranges(modules, &resolved);
+        let typed = crate::types::check_unit(modules, &resolved, sink, typed);
+        (resolved, typed)
+    }
+}
+
+/// `a::b` of `module a::b;`.
+fn module_name(module: &Module) -> String {
+    let segments: Vec<_> = (module.path.segments.iter())
+        .map(|segment| segment.text.as_str())
+        .collect();
+    segments.join("::")
+}
+
+/// Whether `module` is `root` or a module below it.
+fn is_below(module: &str, root: &str) -> bool {
+    (module.strip_prefix(root)).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+}
+
+/// The names the program has for libraries that call themselves something else, and
+/// what those do.
+fn library_aliases(
+    libraries: &[libraries::Found],
+) -> Result<Vec<(String, String)>, CompileFailure> {
+    let mut aliases = Vec::new();
+    for found in libraries {
+        let root = found.root();
+        for name in found.names.iter().filter(|name| *name != root) {
+            if name.contains("::") || root.contains("::") {
+                let path = found.path.display();
+                return Err(CompileFailure::new(
+                    FailureKind::Input,
+                    format!("library {path} declares module `{root}`, not `{name}`"),
+                ));
+            }
+            aliases.push((name.clone(), root.to_string()));
+        }
+    }
+    Ok(aliases)
+}
+
+/// Read each alias in a file as the library's own name: the text with those names,
+/// its tokens, and the new names by where the old ones are. `None` if there are none.
+#[allow(clippy::type_complexity)]
+fn rename_libraries(
+    source: &str,
+    tokens: &[Token],
+    aliases: &[(String, String)],
+) -> Option<(String, Vec<Token>, HashMap<Span, String>)> {
+    let mut renamed = HashMap::new();
+    let mut text = source.to_string();
+    for (alias, name) in aliases {
+        let from = std::slice::from_ref(alias);
+        renamed.extend(mount(source, tokens.to_vec(), from, name).1);
+        let tokens = Lexer::new(FileId(0), &text).tokenize(&mut DiagnosticSink::new());
+        text = mount(&text, tokens, from, name).2;
+    }
+    if renamed.is_empty() {
+        return None;
+    }
+    let tokens = Lexer::new(FileId(0), &text).tokenize(&mut DiagnosticSink::new());
+    Some((text, tokens, renamed))
+}
+
+/// Whether this is a module of `core` or `std`.
+fn is_library_name(module: &str) -> bool {
+    matches!(module.split("::").next(), Some("core" | "std"))
 }
 
 /// One file reached through the import graph, kept with its text so the
 /// pre-parse operator scan does not have to read it twice.
 struct DependencySource {
-    /// The custom operators the file declares.
-    declares: HashMap<String, u8>,
     /// The custom operators the file sees.
     operators: parser::VisibleOperators,
     /// Path the dependency was read from.
@@ -1569,8 +1779,10 @@ fn discover_dependencies(
     source_root: &Path,
     std_root: &Path,
     module_sources: &HashMap<Vec<String>, &SourceInput>,
+    libraries: &[libraries::Found],
+    aliases: &[(String, String)],
     sink: &mut DiagnosticSink,
-) -> Result<(EntryOperators, Vec<DependencySource>), CompileFailure> {
+) -> Result<(parser::VisibleOperators, Vec<DependencySource>), CompileFailure> {
     let load_key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Files are numbered in load order, the entry first.
     let mut loaded = HashMap::from([(load_key(entry_path), 0)]);
@@ -1633,13 +1845,50 @@ fn discover_dependencies(
         queue.push_back(preludes[1].clone());
     }
 
+    // What a library refers to in `core` and `std` must be there.
+    let standard = libraries
+        .iter()
+        .flat_map(|found| &found.header.interface.standard);
+    queue.extend(standard.map(|file| file.module.split("::").map(str::to_string).collect()));
+
     let mut missing_std_reported = false;
-    let mut dependencies = Vec::new();
+    let mut dependencies: Vec<DependencySource> = Vec::new();
+    // Which of the files above each of them is.
+    let mut places = Vec::new();
     while let Some(module) = queue.pop_front() {
         if files.contains_key(&module) {
             continue;
         }
         files.insert(module.clone(), None);
+        let name = module.join("::");
+        if let Some(found) = libraries.iter().find(|found| is_below(&name, found.root())) {
+            if found.names.is_empty() {
+                sink.emit(
+                    Diagnostic::error(format!(
+                        "`{name}` is in a library of a library, {}",
+                        found.path.display()
+                    ))
+                    .with_code(crate::diag::codes::UNRESOLVED_IMPORT)
+                    .help(format!(
+                        "to use it here, add `--extern {}=PATH`",
+                        found.root()
+                    )),
+                );
+                continue;
+            }
+            let modules = &found.header.interface.modules;
+            if let Some(head) = modules.iter().find(|head| head.name == name) {
+                files.insert(module, Some(declared.len()));
+                let words = head.operators.iter();
+                declared.push(
+                    words
+                        .map(|word| (word.symbol.clone(), word.precedence))
+                        .collect(),
+                );
+                imports.push(Vec::new());
+            }
+            continue;
+        }
         let is_std = module.first().is_some_and(|segment| segment == "std");
         if is_std && !std_root.is_dir() {
             if !missing_std_reported {
@@ -1703,14 +1952,22 @@ fn discover_dependencies(
             Some(text) => Lexer::new(FileId(0), text).tokenize(&mut discovery_sink),
             None => tokens,
         };
+        let renamed = match is_library_name(&name) {
+            true => None,
+            false => rename_libraries(scanned, &tokens, aliases),
+        };
+        let (scanned, tokens) = match &renamed {
+            Some((text, tokens, _)) => (text.as_str(), tokens),
+            None => (scanned, &tokens),
+        };
         files.insert(module.clone(), Some(declared.len()));
         loaded.insert(key, declared.len());
-        declared.push(parser::discover_custom_operators(scanned, &tokens));
-        let imported = discover_import_modules(scanned, &tokens, module_sources);
+        places.push(declared.len());
+        declared.push(parser::discover_custom_operators(scanned, tokens));
+        let imported = discover_import_modules(scanned, tokens, module_sources);
         queue.extend(imported.iter().cloned());
         imports.push(imported);
         dependencies.push(DependencySource {
-            declares: HashMap::new(),
             operators: Rc::default(),
             path,
             module,
@@ -1727,17 +1984,11 @@ fn discover_dependencies(
             modules.filter_map(|module| files[module]).collect()
         })
         .collect();
-    let mut visible = visible_operators(&declared, &imports).into_iter();
-    let mut declared = declared.into_iter();
-    let entry = EntryOperators {
-        declares: declared.next().unwrap_or_default(),
-        sees: visible.next().unwrap_or_default(),
-    };
-    for (dependency, (operators, declares)) in dependencies.iter_mut().zip(visible.zip(declared)) {
-        dependency.operators = operators;
-        dependency.declares = declares;
+    let visible = visible_operators(&declared, &imports);
+    for (dependency, place) in dependencies.iter_mut().zip(places) {
+        dependency.operators = Rc::clone(&visible[place]);
     }
-    Ok((entry, dependencies))
+    Ok((Rc::clone(&visible[0]), dependencies))
 }
 
 /// A table of operators as a compiled library holds it.

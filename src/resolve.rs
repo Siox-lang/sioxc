@@ -310,7 +310,14 @@ pub struct Resolved {
     attribute_accesses: HashSet<Span>,
     /// The generated struct each tuple arity lowers to.
     tuple_structs: HashMap<usize, DefId>,
+    /// The files of modules that were compiled before this unit.
+    imported: ImportedFiles,
 }
+
+/// Files whose modules are resolved and checked already. A fact of one build, which
+/// a compiled library does not hold.
+#[derive(Clone, Default)]
+struct ImportedFiles(HashSet<crate::diag::FileId>);
 
 impl Resolved {
     pub(crate) fn parameter_kind(&self, parameter: DefId) -> Option<ParameterKind> {
@@ -329,6 +336,20 @@ impl Resolved {
 
     pub(crate) fn view_group(&self, view: DefId) -> Option<DefId> {
         self.view_groups.get(&view).copied()
+    }
+
+    /// Take everything so far, `modules`, as done: a unit resolved on top of this
+    /// refers to it and changes none of it.
+    pub(crate) fn import(&mut self, modules: &[Module]) {
+        self.imported.0 = file_modules(modules).into_keys().collect();
+        // Rewrites that were made.
+        self.implicit_fields.clear();
+        self.attribute_accesses.clear();
+    }
+
+    /// Whether `module` was resolved and checked before this unit.
+    pub(crate) fn is_imported(&self, module: &Module) -> bool {
+        self.imported.0.contains(&module.span.file)
     }
 
     fn insert_definition(&mut self, definition: DefInfo) -> DefId {
@@ -560,6 +581,7 @@ pub fn resolve_with_module_crates(
         crate_identity,
         module_crates,
         &HashMap::new(),
+        Resolved::default(),
     )
 }
 
@@ -570,6 +592,7 @@ pub(crate) fn resolve_mounted_modules(
     crate_identity: &CrateIdentity,
     module_crates: &HashMap<String, CrateIdentity>,
     source_module_names: &HashMap<String, String>,
+    base: Resolved,
 ) -> Resolved {
     let (resolved, vector_families) = resolve_names(
         modules,
@@ -577,6 +600,7 @@ pub(crate) fn resolve_mounted_modules(
         crate_identity,
         module_crates,
         source_module_names,
+        base,
     );
     families::normalize(modules, &resolved, &vector_families, sink);
     rewrite_attribute_accesses(modules, &resolved);
@@ -584,6 +608,9 @@ pub(crate) fn resolve_mounted_modules(
 }
 fn rewrite_attribute_accesses(modules: &mut [Module], resolved: &Resolved) {
     for module in modules {
+        if resolved.is_imported(module) {
+            continue;
+        }
         for item in &mut module.items {
             crate::syntax::walk::walk_item(item, &mut |expression| {
                 if let Expr::Call { type_args, .. } = expression {
@@ -654,8 +681,12 @@ fn resolve_names(
     crate_identity: &CrateIdentity,
     module_crates: &HashMap<String, CrateIdentity>,
     source_module_names: &HashMap<String, String>,
+    base: Resolved,
 ) -> (Resolved, HashSet<DefId>) {
     let mut r = Resolver::new(sink);
+    r.imported_definitions = base.defs.len();
+    r.decl_param_order = base.definition_parameters.clone();
+    r.out = base;
     r.seed_builtins();
     r.type_attribute_names = modules
         .iter()
@@ -792,6 +823,9 @@ fn resolve_names(
     for m in modules {
         r.set_current_module(m);
         // A lint directive's word (`allow`) names a built-in directive.
+        if r.out.is_imported(m) {
+            continue;
+        }
         for directive in &m.lints {
             r.resolve_directive_word(directive);
         }
@@ -823,6 +857,8 @@ fn resolve_names(
     r.lint_unused_params(&std_files);
     r.out.enum_variants = r.enum_variants;
     r.out.builtins = r.builtins;
+    let imported = std::mem::take(&mut r.out.persistent);
+    let imported_scopes = std::mem::take(&mut r.out.scope_ids);
     (r.out.persistent, r.out.scope_ids) = identity::index(
         &r.out,
         modules,
@@ -831,6 +867,11 @@ fn resolve_names(
         source_module_names,
         &r.decl_param_order,
     );
+    // What was compiled before keeps the identity it had.
+    for (now, before) in r.out.persistent.iter_mut().zip(imported) {
+        *now = before;
+    }
+    r.out.scope_ids.extend(imported_scopes);
     r.out.definition_parameters = r.decl_param_order;
     (r.out, vector_families)
 }
@@ -1009,6 +1050,10 @@ enum BindingOwner {
 struct Resolver<'a> {
     /// Original owners of associated constants/functions, which remain namespace accesses.
     associated_values: HashSet<(DefId, String)>,
+    /// How many definitions there were before this unit.
+    imported_definitions: usize,
+    /// Builtins seen while they are declared again over those.
+    seeding: Option<u32>,
     /// Candidate type-attribute spellings; ownership is still checked on the receiver.
     type_attribute_names: HashSet<String>,
     /// Where resolution diagnostics are emitted.
@@ -1200,6 +1245,8 @@ impl<'a> Resolver<'a> {
     fn new(sink: &'a mut DiagnosticSink) -> Self {
         Resolver {
             associated_values: HashSet::new(),
+            imported_definitions: 0,
+            seeding: None,
             type_attribute_names: HashSet::new(),
             sink,
             struct_fields: HashMap::new(),
@@ -1238,6 +1285,8 @@ impl<'a> Resolver<'a> {
     /// Declare the compiler-provided names: the numeric and character kernels,
     /// the operator hooks, and the builtin attributes. These have no source span.
     fn seed_builtins(&mut self) {
+        // The first unit declared them; they are the first definitions there are.
+        self.seeding = (self.imported_definitions > 0).then_some(0);
         // The numeric and character kernels are intrinsic. Digital scalar
         // enums and indexed families come from std declarations.
         for name in [
@@ -1287,11 +1336,15 @@ impl<'a> Resolver<'a> {
                 self.seed_lang(name, id);
             }
         }
+        self.seeding = None;
     }
 
     /// A builtin fallback for a lang role. A library declaration of the role
     /// replaces it in the forward table; both keep the role.
     fn seed_lang(&mut self, role: &str, id: DefId) {
+        if self.seeding.is_some() {
+            return;
+        }
         self.out.lang.insert(role.to_string(), id);
         self.out.lang_of.insert(id, role.to_string());
     }
@@ -2327,6 +2380,19 @@ impl<'a> Resolver<'a> {
         span: Option<Span>,
         parent: Option<DefId>,
     ) -> DefId {
+        if let Some(next) = &mut self.seeding {
+            let id = DefId(*next);
+            *next += 1;
+            debug_assert_eq!(self.out.defs[id.0 as usize].name, name);
+            return id;
+        }
+        // Declared by a unit that is done: the definition it made then.
+        if let Some(id) = span
+            .filter(|span| self.out.imported.0.contains(&span.file))
+            .and_then(|span| self.out.declared(span))
+        {
+            return id;
+        }
         self.out.insert_definition(DefInfo {
             name,
             module: self.current_module.clone(),
@@ -4327,6 +4393,9 @@ pub fn rewrite_implicit_fields(modules: &mut [Module], resolved: &Resolved) {
         return;
     }
     for module in modules.iter_mut() {
+        if resolved.is_imported(module) {
+            continue;
+        }
         for item in &mut module.items {
             crate::syntax::walk::walk_item(item, &mut |e| {
                 if let Expr::Path(path) = e {

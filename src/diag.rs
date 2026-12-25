@@ -471,6 +471,8 @@ pub struct DiagnosticSink {
     /// Each macro expansion's call and macro name, indexed by
     /// [`Span::expansion`] - 1.
     expansions: Vec<(Span, String)>,
+    /// Files whose diagnostics were reported before. See [`Self::silence`].
+    silenced: std::collections::HashSet<FileId>,
 }
 
 impl DiagnosticSink {
@@ -483,6 +485,9 @@ impl DiagnosticSink {
     /// single run reports as much as it can.
     pub fn emit(&mut self, mut diag: Diagnostic) {
         if let Some(primary) = diag.primary {
+            if self.silenced.contains(&primary.file) {
+                return;
+            }
             for (region, note) in &self.regions {
                 let inside = region.file == primary.file
                     && region.start <= primary.start
@@ -531,6 +536,18 @@ impl DiagnosticSink {
     pub fn record_expansion(&mut self, call: Span, name: impl Into<String>) -> u32 {
         self.expansions.push((call, name.into()));
         self.expansions.len() as u32
+    }
+
+    /// Drop what is emitted about `files` from now on, instead of the files given
+    /// before: passes run again over modules that were compiled already.
+    pub(crate) fn silence(&mut self, files: impl IntoIterator<Item = FileId>) {
+        self.silenced = files.into_iter().collect();
+    }
+
+    /// Drop every warning so far.
+    pub(crate) fn keep_errors(&mut self) {
+        self.diagnostics
+            .retain(|diagnostic| diagnostic.severity == Severity::Error);
     }
 
     /// Apply lint levels from the command line and the source's directives

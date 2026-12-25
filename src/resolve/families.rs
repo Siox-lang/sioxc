@@ -193,6 +193,9 @@ pub(super) fn normalize(
         problems: Vec::new(),
     };
     for module in modules {
+        if resolved.is_imported(module) {
+            continue;
+        }
         for item in &mut module.items {
             visit_item(item, &mut sizes);
         }

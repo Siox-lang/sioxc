@@ -16,8 +16,8 @@ use siox::compiler::{
 };
 use siox::diag::{DiagnosticSink, SourceMap};
 use siox::library::{
-    decode, encode, Expansion, Expected, Library, LibraryError, Offsets, Operator, Outside,
-    Program, Unit, Written,
+    decode, encode, Expansion, Expected, Interface, Library, LibraryError, ModuleHead, Offsets,
+    Outside, Program, Unit, Written,
 };
 use siox::resolve::{CrateIdentity, DefId, Resolved};
 use siox::syntax::ast::Item;
@@ -106,7 +106,7 @@ impl Session {
     }
 
     fn outside(&self) -> Outside {
-        Outside::of(&self.sources, &self.modules, &self.resolved)
+        Outside::of(&self.program())
     }
 
     fn add(&mut self, mut library: Library) {
@@ -453,12 +453,20 @@ impl Counter {
     assert!(kept(
         |item| matches!(item, Item::Enum(e) if e.variants[0].payload.is_some())
     ));
-    let symbols = |operators: &[Operator]| -> Vec<String> {
-        (operators.iter().map(|operator| operator.symbol.clone())).collect()
+    let plus3 = written
+        .operators
+        .iter()
+        .find(|known| known.symbol == "plus3");
+    assert_eq!(plus3.unwrap().precedence, 55);
+    assert!(written.operators.len() > 1);
+    // The head says what a build has to find before it reads the rest.
+    let Interface { modules, standard } = &library.header.interface;
+    let [ModuleHead { name, operators }] = &modules[..] else {
+        panic!("{modules:?}")
     };
-    assert_eq!(symbols(&written.declares), ["plus3"]);
-    assert_eq!(written.declares[0].precedence, 55);
-    assert!(written.sees.len() > 1 && symbols(&written.sees).contains(&"plus3".into()));
+    assert_eq!((name.as_str(), operators), ("lib", &written.operators));
+    assert!(standard.iter().any(|file| file.module == "std::bits"));
+    assert!(standard.iter().all(|file| file.module != "app"));
     session.add(library);
 
     // Written again from the other session it is the same file.

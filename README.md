@@ -145,6 +145,7 @@ timeline.
 | --- | --- |
 | `sioxc file.siox --emit metadata` | type-check and elaborate without code generation |
 | `sioxc --test file.siox -o tests` | compile the `#[test]` test executable |
+| `sioxc lib.siox --emit metadata -o lib.smeta` | compile a library; build with it by `--extern lib=lib.smeta` |
 | `./tests -o out.vcd [filter]` | run generated tests and write text VCD |
 | `./tests -o out.fst [filter]` | run generated tests and write compressed FST (any non-`.vcd` path) |
 | `sioxc file.siox` | compile the sole structural root to a native object (`--top` when ambiguous) |
