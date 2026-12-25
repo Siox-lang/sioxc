@@ -585,10 +585,7 @@ fn source_from_contract_names_the_source_and_target_types() {
              }}"
         );
         assert_errors(
-            &check_modules(&[
-                (include_str!("../../../core/convert.siox"), FileId(0)),
-                (&user, FileId(1)),
-            ]),
+            &check_modules(&[(&core_convert(), FileId(0)), (&user, FileId(1))]),
             expected,
         );
     }

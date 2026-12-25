@@ -15,19 +15,6 @@ fn is_place(target: &Expr) -> bool {
     }
 }
 
-/// Metadata integers use the kernel integer domain, not wider analysis results.
-struct MetadataIntegers<'a, 's>(consteval::Source<'a, 's>);
-
-impl consteval::Environment for MetadataIntegers<'_, '_> {
-    fn domain(&self) -> consteval::IntegerDomain {
-        consteval::IntegerDomain::NativeWord
-    }
-
-    fn source(&self) -> Option<consteval::Source<'_, '_>> {
-        Some(self.0)
-    }
-}
-
 impl<'a> Checker<'a> {
     pub(super) fn attr_identity(&self, attr: &Attr) -> Option<DefId> {
         self.resolved
@@ -304,9 +291,9 @@ impl<'a> Checker<'a> {
                 matches!(value, Expr::Int { .. })
             }
             Some(AttrValueTy::Integer) => {
-                let source =
-                    consteval::Source::new(&self.declarations).with_enums(&self.enum_values);
-                match consteval::evaluate(value, &MetadataIntegers(source), 0) {
+                // Metadata integers use the kernel's 64 bits.
+                let evaluated = consteval::evaluate(value, &self.native_environment(), 0);
+                match evaluated {
                     Ok(integer) => {
                         self.metadata_constants.insert(
                             expr_span(value),
@@ -953,11 +940,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        let expr_types = self.expr_types.borrow().clone();
-        let promotions = self.promotions.clone();
-        let type_attr_reads = self.type_attr_reads.clone();
-        let covered = self.covered_tuple_matches.clone();
-        let calls = self.specialized_calls.clone();
+        self.enter_instantiation();
         let saved = self.type_bindings.replace(bindings);
         let literals = self.checked_struct_literals.replace(HashSet::new());
         self.instantiating.borrow_mut().push(function);
@@ -965,82 +948,58 @@ impl<'a> Checker<'a> {
         self.instantiating.borrow_mut().pop();
         self.type_bindings.replace(saved);
         self.checked_struct_literals.replace(literals);
-        self.keep_instantiation_types(expr_types);
-        self.promotions = promotions;
-        self.keep_instantiation_tables(type_attr_reads, covered, calls);
+        self.leave_instantiation(true);
     }
 
-    /// After a generic body is checked for one instantiation, restore the
-    /// tables it recorded into, keeping what it found: its attribute reads
-    /// (`p::total_bits`) and exhaustive tuple matches. A type-generic body is
-    /// checked only through its instantiations, and discarding these left
-    /// such a read unexpanded and such a match unlowered (#386). A read two
-    /// instantiations expand differently is dropped instead, as is a method
-    /// two instantiations select differently (two views' same-named method).
-    /// The expression types an instantiation recorded, kept as its tables
-    /// are: a tuple match in a generic body is lowered from its scrutinee's
-    /// type (#386). A type two instantiations disagree on is dropped.
-    pub(super) fn keep_instantiation_types(&mut self, saved: HashMap<Span, Ty>) {
-        let recorded = self.expr_types.replace(saved);
-        let mut types = self.expr_types.borrow_mut();
-        for (span, ty) in recorded {
-            if self.conflicting_expr_types.contains(&span) || matches!(ty, Ty::Error) {
-                continue;
-            }
-            match types.get(&span) {
-                None => {
-                    types.insert(span, ty);
-                }
-                Some(existing) if existing != &ty => {
-                    types.remove(&span);
-                    self.conflicting_expr_types.insert(span);
-                }
-                Some(_) => {}
-            }
-        }
+    /// Note what checking one instantiation of a generic body records.
+    pub(super) fn enter_instantiation(&mut self) {
+        self.expr_types.get_mut().enter();
+        self.promotions.enter();
+        self.type_attr_reads.enter();
+        self.specialized_calls.enter();
+        self.covered_tuple_matches.enter();
+        self.literal_elements.get_mut().enter();
+        self.metadata_constants.enter();
+        self.conversions.enter();
+        self.array_from_calls.enter();
+        self.constructor_formats.enter();
+        self.partial_ranges.enter();
+        self.change_reads.enter();
+        self.slice_constants.enter();
+        self.packed_slices.enter();
     }
 
-    pub(super) fn keep_instantiation_tables(
-        &mut self,
-        saved_reads: HashMap<Span, Expr>,
-        saved_covered: HashSet<Span>,
-        saved_calls: HashMap<Span, DefId>,
-    ) {
-        let recorded = std::mem::replace(&mut self.specialized_calls, saved_calls);
-        for (span, id) in recorded {
-            if self.conflicting_specialized_calls.contains(&span) {
-                continue;
-            }
-            match self.specialized_calls.get(&span) {
-                None => {
-                    self.specialized_calls.insert(span, id);
-                }
-                Some(existing) if *existing != id => {
-                    self.specialized_calls.remove(&span);
-                    self.conflicting_specialized_calls.insert(span);
-                }
-                Some(_) => {}
-            }
+    /// Merge what an instantiation recorded into the tables. A type-generic
+    /// body is checked only through its instantiations: without their
+    /// attribute reads (`p::total_bits`), exhaustive tuple matches and the
+    /// types those are lowered from, such a read stayed unexpanded and such a
+    /// match unlowered (#386). What two instantiations disagree on is left to
+    /// lowering: a type, a read that expands differently (`x::length` with
+    /// `x: T`), or a call that selects another method (two views' `read`).
+    /// `types`: whether the expression types are kept at all.
+    pub(super) fn leave_instantiation(&mut self, types: bool) {
+        if types {
+            let usable = |ty: &Ty| !matches!(ty, Ty::Error);
+            self.expr_types.get_mut().merge(usable, Ty::eq);
+        } else {
+            self.expr_types.get_mut().discard();
         }
-        let recorded = std::mem::replace(&mut self.type_attr_reads, saved_reads);
-        for (span, read) in recorded {
-            if self.conflicting_attr_reads.contains(&span) {
-                continue;
-            }
-            let shown = crate::syntax::pretty::expr_string(&read);
-            match self.type_attr_reads.get(&span) {
-                None => {
-                    self.type_attr_reads.insert(span, read);
-                }
-                Some(existing) if crate::syntax::pretty::expr_string(existing) != shown => {
-                    self.type_attr_reads.remove(&span);
-                    self.conflicting_attr_reads.insert(span);
-                }
-                Some(_) => {}
-            }
-        }
-        let recorded = std::mem::replace(&mut self.covered_tuple_matches, saved_covered);
-        self.covered_tuple_matches.extend(recorded);
+        self.promotions.discard();
+        self.type_attr_reads.merge(
+            |_| true,
+            |a, b| crate::syntax::pretty::expr_string(a) == crate::syntax::pretty::expr_string(b),
+        );
+        self.specialized_calls.merge(|_| true, DefId::eq);
+        self.covered_tuple_matches.accept();
+        self.literal_elements.get_mut().accept();
+        self.metadata_constants.accept();
+        self.conversions.accept();
+        self.array_from_calls.accept();
+        self.constructor_formats.accept();
+        self.partial_ranges.accept();
+        self.change_reads.accept();
+        self.slice_constants.accept();
+        self.packed_slices.accept();
     }
 
     /// Whether a type is exactly the resolved parameter, rather than
@@ -1123,15 +1082,60 @@ impl<'a> Checker<'a> {
     /// impl without false-flagging unsigned/signed/etc.
     pub(super) fn satisfies(&self, ty: &Ty, trait_id: DefId) -> bool {
         let builtin = is_compiler_trait(self.resolved, trait_id);
-        // Built-in ordering does not order a tuple or a plain array (#772).
-        if matches!(ty, Ty::Array { family: None, .. } | Ty::Tuple(_))
-            && self.resolved.lang_of(trait_id) == Some("ord")
-        {
-            return false;
+        let role = self.resolved.lang_of(trait_id);
+        // Built-in ordering does not order a tuple or a plain array (#772), and
+        // no arithmetic is built in for those or a character.
+        let arithmetic = matches!(role, Some("add" | "sub" | "mul" | "div" | "rem"));
+        if match ty {
+            Ty::Array { family: None, .. } | Ty::Tuple(_) => arithmetic || role == Some("ord"),
+            Ty::Char => arithmetic,
+            _ => false,
+        } {
+            return self.implements_trait(ty, trait_id);
         }
-        self.implements_trait(ty, trait_id)
+        self.implements_trait(ty, trait_id) && self.meets_impl_bounds(ty, trait_id)
             || (!matches!(ty, Ty::Named(..)) && builtin)
-            || self.is_string(ty) && self.resolved.lang_of(trait_id) == Some("eq")
+            // `==` compares text and an enum's variants without an impl.
+            || (self.is_string(ty)
+                || matches!(ty, Ty::Named(id, _) if self.resolved.kind_of(*id) == Some(DefKind::Enum)))
+                && self.resolved.lang_of(trait_id) == Some("eq")
+    }
+
+    /// Whether the arguments of the generic `ty` meet the bounds of an impl of
+    /// the trait for it: `impl<T: Eq> Eq for Vec<T>` is none for a `Vec<Raw>`
+    /// whose `Raw` has no `Eq`. True where no such impl is written.
+    fn meets_impl_bounds(&self, ty: &Ty, trait_id: DefId) -> bool {
+        let Ty::Named(owner, Some(_)) = ty else {
+            return true;
+        };
+        let equality = self.resolved.lang_of(trait_id) == Some("eq");
+        let mut implementations = (self.declarations.implementations_for(*owner))
+            .filter(|implementation| {
+                (implementation.trait_.as_ref())
+                    .and_then(|path| self.resolved.resolved(path.span))
+                    .is_some_and(|id| id == trait_id)
+            })
+            .peekable();
+        if implementations.peek().is_none() {
+            return true;
+        }
+        implementations.any(|implementation| {
+            let met = self.with_impl_scope(ty, implementation, || {
+                implementation.params.params.iter().all(|parameter| {
+                    let argument = (self.resolved.declared(parameter.name.span))
+                        .and_then(|id| self.type_bindings.borrow().get(&id).cloned());
+                    let bound = (parameter.bound.as_ref()).and_then(|it| self.trait_type_id(it));
+                    let (Some(argument), Some(bound)) = (argument, bound) else {
+                        return true;
+                    };
+                    argument.contains_error()
+                        || self.satisfies(&argument, bound)
+                        || equality && self.enum_operand_name(&argument).is_some()
+                })
+            });
+            // One whose arguments are not found is not known to be unmet.
+            met.unwrap_or(true)
+        })
     }
 }
 

@@ -38,7 +38,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
 use crate::syntax::ast::*;
-use crate::syntax::item_names::{absolute, type_name, ItemNames};
+use crate::syntax::item_names::{absolute, ItemNames};
+use crate::syntax::lang_names::LangNames;
 use crate::syntax::parser::{FileOperators, Parser};
 use crate::syntax::token::TokenKind;
 
@@ -256,6 +257,11 @@ impl Index {
                             }
                             imports.leaves.insert(binding, (full, *is_pub));
                         }
+                    }
+                    Item::ExternBlock { fns, .. } => {
+                        let names = fns.iter().map(|function| function.name.text.clone());
+                        let items = index.items.entry(here.clone()).or_default();
+                        items.extend(names);
                     }
                     other => {
                         if let Some(name) = item_name(other) {
@@ -1162,9 +1168,7 @@ impl Expander<'_> {
                 ..
             } => {
                 if *bang {
-                    let builtin = matches!(callee.as_ref(), Expr::Path(p)
-                        if p.segments.len() == 1
-                            && matches!(p.segments[0].text.as_str(), "assert" | "print" | "warn" | "write" | "format"));
+                    let builtin = is_builtin_macro(callee);
                     match self.take_args(*span) {
                         // `builtin # …`: a bang call with no argument tokens.
                         // Only `core`'s macro bodies may write it, and it
@@ -1197,8 +1201,21 @@ impl Expander<'_> {
                     }
                 }
                 self.expr(callee, depth);
-                for arg in args {
+                for arg in args.iter_mut() {
                     self.expr(arg, depth);
+                }
+                // `builtin # concat("text: ", $message)`: one literal, where
+                // the message is written. Anything but a literal is left as
+                // it is, for the check of the macro it is given to.
+                let joined =
+                    *bang && matches!(callee.as_ref(), Expr::Path(p) if p.is_name("concat"));
+                if let (true, [Expr::StrLit { text: lead, .. }, message]) =
+                    (joined, args.as_mut_slice())
+                {
+                    if let Expr::StrLit { text, .. } = message {
+                        text.insert_str(0, lead);
+                    }
+                    *expression = message.clone();
                 }
             }
             Expr::Construct { args, spread, .. } => {
@@ -1548,29 +1565,38 @@ pub fn derive(
 /// What an array's bound or element may name, by module and name: another
 /// module's constant, alias or enum of the same name is not meant.
 struct Names {
+    types: LangNames,
+    /// What each module's constant names mean.
+    values: ItemNames,
     /// An enum is never a packed family, so an array of one derives
     /// element-wise (#548), wherever the enum is declared: one imported or
     /// named by path (`std::numeric::[Overflow; 4]`) kept the conversion,
     /// which a plain array does not have (#613).
     enums: HashSet<(String, String)>,
+    /// The types with an ordering of their own.
+    ordered: HashSet<(String, String)>,
     /// A module constant (`[Bit; N]`) (#771).
     consts: HashMap<(String, String), Expr>,
     /// An alias (`[MyBit; 4]` of `type MyBit = Bit`) (#771).
     aliases: HashMap<(String, String), Type>,
-    /// What each module's names mean, over every type and constant.
-    items: ItemNames,
 }
 
 impl Names {
     fn new(modules: &[Module]) -> Self {
         let mut names = Names {
+            types: LangNames::new(modules),
+            values: ItemNames::new(modules, |item| match item {
+                Item::Const(constant) => Some(&constant.name),
+                _ => None,
+            }),
             enums: HashSet::new(),
+            ordered: HashSet::new(),
             consts: HashMap::new(),
             aliases: HashMap::new(),
-            items: ItemNames::new(modules, type_or_constant),
         };
         for module in modules {
-            let key = |name: &Ident| (path_text(&module.path), name.text.clone());
+            let at = path_text(&module.path);
+            let key = |name: &Ident| (at.clone(), name.text.clone());
             for item in &module.items {
                 match item {
                     Item::Enum(declaration) => {
@@ -1586,6 +1612,15 @@ impl Names {
                     }) => {
                         names.aliases.insert(key(name), ty.clone());
                     }
+                    Item::Impl(implementation) => {
+                        let trait_ = implementation.trait_.as_ref();
+                        if let (true, Type::Path(target)) = (
+                            trait_.is_some_and(|path| names.types.is(&at, path, "ord")),
+                            &implementation.target,
+                        ) {
+                            (names.ordered).extend(names.types.declaration(&at, target));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1600,8 +1635,8 @@ impl Names {
             let Type::Path(path) = ty else {
                 break;
             };
-            let found = (self.items.resolve_path(at, &path.segments))
-                .and_then(|key| self.aliases.get_key_value(&key));
+            let found =
+                (self.types.declaration(at, path)).and_then(|key| self.aliases.get_key_value(&key));
             let Some(((module, _), target)) = found else {
                 break;
             };
@@ -1642,20 +1677,12 @@ impl Names {
                     _ => None,
                 }
             }
-            Expr::Path(path) if path.segments.len() == 1 => {
-                let key = self.items.resolve(at, &path.segments[0].text)?;
+            Expr::Path(path) => {
+                let key = self.values.resolve_path(at, &path.segments)?;
                 self.bound(&key.0, self.consts.get(&key)?, depth + 1)
             }
             _ => None,
         }
-    }
-}
-
-/// The declaration of a type or a constant.
-fn type_or_constant(item: &Item) -> Option<&Ident> {
-    match item {
-        Item::Const(constant) => Some(&constant.name),
-        _ => type_name(item),
     }
 }
 
@@ -1669,7 +1696,16 @@ fn derive_text(
     sink: &mut DiagnosticSink,
 ) -> Option<String> {
     let name = &declaration.name.text;
-    if !matches!(derive.text.as_str(), "Eq" | "Ord") {
+    // `derive(Eq)` names core's trait, also beside a trait `Eq` of the
+    // module's own: a derive is not a name in scope, as in Rust.
+    let written = Path {
+        segments: vec![derive.clone()],
+        span: derive.span,
+    };
+    let derives =
+        |spelled: &str, role: &str| derive.text == spelled || names.types.is(at, &written, role);
+    let ordering = derives("Ord", "ord");
+    if !ordering && !derives("Eq", "eq") {
         sink.emit(
             Diagnostic::error(format!(
                 "cannot derive `{}`: only `Eq` and `Ord` derive",
@@ -1681,10 +1717,10 @@ fn derive_text(
         );
         return None;
     }
-    // `Bit`, `Logic`, `ULogic` and `Bool` have no ordering: a derived `Ord`
+    // A library enum such as `Bit` or `Bool` has no ordering: a derived `Ord`
     // over one compared it with an operator it does not have, reported
     // inside the generated impl (#405). It is reported here, at the derive.
-    if derive.text == "Ord" {
+    if ordering {
         let unordered = |at: &str, ty: &crate::syntax::ast::Type| -> Option<String> {
             let (mut at, mut current) = names.resolve(at, ty);
             while let crate::syntax::ast::Type::Indexed { base, .. } = current {
@@ -1693,8 +1729,11 @@ fn derive_text(
             let crate::syntax::ast::Type::Path(path) = current else {
                 return None;
             };
-            let last = &path.segments.last()?.text;
-            matches!(last.as_str(), "Bit" | "Logic" | "ULogic" | "Bool").then(|| last.clone())
+            let item = names.types.declaration(at, path)?;
+            (crate::resolve::is_library_module(&item.0)
+                && names.enums.contains(&item)
+                && !names.ordered.contains(&item))
+            .then_some(item.1)
         };
         // A tuple or a plain array (`[integer; 2]`) has no `<` of its own: a
         // field of one, or a position of one in a newtype's tuple, wrote a
@@ -1739,15 +1778,31 @@ fn derive_text(
     // trait: `impl<A: Eq, B: Eq> Eq<Pair<A, B>> for Pair<A, B>`, as Rust's
     // derive bounds each type parameter (#403). A bounded parameter (a value
     // `<W: integer>`, or a type with its own trait) keeps its bound.
+    let path = |role: &str, spelled: &str| {
+        (names.types.path(at, role)).unwrap_or_else(|| vec![spelled.to_string()])
+    };
+    let derived = if ordering {
+        path("ord", "Ord")
+    } else {
+        path("eq", "Eq")
+    };
     let mut bounded = declaration.params.clone();
     for parameter in &mut bounded.params {
         if parameter.bound.is_none() {
-            parameter.bound = Some(crate::syntax::ast::Type::Path(crate::syntax::ast::Path {
-                segments: vec![derive.clone()],
+            parameter.bound = Some(crate::syntax::ast::Type::Path(Path {
+                segments: derived
+                    .iter()
+                    .map(|segment| Ident {
+                        text: segment.clone(),
+                        span: derive.span,
+                    })
+                    .collect(),
                 span: derive.span,
             }));
         }
     }
+    let derived = derived.join("::");
+    let truth = path("bool", "Bool").join("::");
     let binder = crate::syntax::pretty::params(&bounded);
     let arguments: Vec<&str> = declaration
         .params
@@ -1787,7 +1842,12 @@ fn derive_text(
             let base = match base {
                 crate::syntax::ast::Type::Indexed {
                     base, vector: true, ..
-                } if !declaration.params.params.is_empty() => base,
+                }
+                | crate::syntax::ast::Type::Generic { base, .. }
+                    if !declaration.params.params.is_empty() =>
+                {
+                    base
+                }
                 base => base,
             };
             let base = crate::syntax::pretty::type_str(base);
@@ -1804,8 +1864,8 @@ fn derive_text(
             })
             .collect(),
     };
-    Some(match derive.text.as_str() {
-        "Eq" => {
+    Some(match operands.len() {
+        _ if !ordering => {
             let body = if operands.is_empty() {
                 "true".to_string()
             } else {
@@ -1815,12 +1875,12 @@ fn derive_text(
                     .collect::<Vec<_>>()
                     .join(" and ")
             };
-            format!("impl{binder} Eq<{applied}> for {applied} {{ fn eq(rhs: {applied}) -> Bool {{ return {body}; }} }}")
+            format!("impl{binder} {derived}<{applied}> for {applied} {{ fn eq(rhs: {applied}) -> {truth} {{ return {body}; }} }}")
         }
         // A long comparison is flat statements, the first difference
         // returning: as one expression each element nests two levels, and
         // 64 of them passed the parser's limit (#635).
-        _ if operands.len() > 32 => {
+        33.. => {
             let order = |tie: &str| {
                 operands
                     .iter()
@@ -1834,17 +1894,17 @@ fn derive_text(
                     + &format!("return {tie};")
             };
             format!(
-                "impl{binder} Ord<{applied}> for {applied} {{ \
-                 fn lt(rhs: {applied}) -> Bool {{ {} }} \
-                 fn le(rhs: {applied}) -> Bool {{ {} }} }}",
+                "impl{binder} {derived}<{applied}> for {applied} {{ \
+                 fn lt(rhs: {applied}) -> {truth} {{ {} }} \
+                 fn le(rhs: {applied}) -> {truth} {{ {} }} }}",
                 order("false"),
                 order("true"),
             )
         }
         _ => format!(
-            "impl{binder} Ord<{applied}> for {applied} {{ \
-             fn lt(rhs: {applied}) -> Bool {{ return {}; }} \
-             fn le(rhs: {applied}) -> Bool {{ return {}; }} }}",
+            "impl{binder} {derived}<{applied}> for {applied} {{ \
+             fn lt(rhs: {applied}) -> {truth} {{ return {}; }} \
+             fn le(rhs: {applied}) -> {truth} {{ return {}; }} }}",
             lexicographic(&operands, "<"),
             lexicographic(&operands, "<="),
         ),
@@ -1888,13 +1948,15 @@ fn plain_array_element(at: &str, ty: &Type, names: &Names) -> bool {
         return false;
     };
     // `std::logic::Bit` names `Bit` as much as `Bit` does (#548).
-    path.segments.last().is_some_and(|head| {
-        matches!(
-            head.text.as_str(),
-            "Bit" | "Logic" | "ULogic" | "Bool" | "integer" | "natural" | "real" | "Char"
-        ) || (names.items.resolve_path(at, &path.segments))
-            .is_some_and(|key| names.enums.contains(&key))
-    })
+    match names.types.declaration(at, path) {
+        Some(declared) => names.enums.contains(&declared),
+        None => path.segments.last().is_some_and(|kernel| {
+            matches!(
+                kernel.text.as_str(),
+                "integer" | "natural" | "real" | "Char"
+            )
+        }),
+    }
 }
 
 /// `self < rhs` (or `<=`) over `operands` in order: the first pair that

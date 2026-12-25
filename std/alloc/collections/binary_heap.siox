@@ -3,7 +3,7 @@ module std::alloc::collections::binary_heap;
 // `BinaryHeap<T>`: a priority queue, as Rust's
 // `alloc::collections::BinaryHeap`: a max-heap, so `pop` returns the
 // greatest element. Elements need `Ord`. Testbench storage with no
-// hardware form. See `docs/proposals/alloc.md`.
+// hardware form.
 
 use std::alloc::vec::VecIter;
 use std::alloc::vec::Vec;

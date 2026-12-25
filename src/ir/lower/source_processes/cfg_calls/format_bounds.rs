@@ -3,6 +3,7 @@
 use super::*;
 use crate::resolve::{DefId, ParameterKind};
 use crate::types::consteval::Value;
+use crate::types::{ConstantArgument, TypeArgument};
 
 #[derive(Default)]
 struct Affine<'a> {
@@ -88,36 +89,14 @@ fn at(
     value: i128,
     context: &LoweringContext<'_>,
 ) -> Option<i128> {
-    match expr {
-        ast::Expr::Path(path) if context.resolved.resolved(path.span) == Some(unknown) => {
-            Some(value)
-        }
-        ast::Expr::Unary {
-            op: ast::UnOp::Neg,
-            rhs,
-            ..
-        } => at(rhs, unknown, value, context)?.checked_neg(),
-        ast::Expr::Binary { op, lhs, rhs, .. } => {
-            let left = at(lhs, unknown, value, context)?;
-            let right = at(rhs, unknown, value, context)?;
-            let count = || u32::try_from(right).ok().filter(|count| *count < 64);
-            match op {
-                ast::BinOp::Add => left.checked_add(right),
-                ast::BinOp::Sub => left.checked_sub(right),
-                ast::BinOp::Mul => left.checked_mul(right),
-                ast::BinOp::Div => left.checked_div(right),
-                ast::BinOp::Shl => left.checked_mul(1i128 << count()?),
-                ast::BinOp::Shr => Some(left >> count()?),
-                _ => None,
-            }
-        }
-        ast::Expr::Path(_) | ast::Expr::Int { .. } => {
-            match process_declared_types(context).constant(expr, None)? {
-                Value::Integer(value) => Some(value),
-                Value::Natural(value) => Some(i128::from(value)),
-                _ => None,
-            }
-        }
+    let mut declared = process_declared_types(context);
+    let bound = ConstantArgument::from_value(Value::Integer(value));
+    let mut arguments = declared.arguments.to_vec();
+    arguments.insert(0, (unknown, TypeArgument::Value(Some(bound))));
+    declared.arguments = &arguments;
+    match declared.constant(expr, None)? {
+        Value::Integer(value) => Some(value),
+        Value::Natural(value) => Some(i128::from(value)),
         _ => None,
     }
 }

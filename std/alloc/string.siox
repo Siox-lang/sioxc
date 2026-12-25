@@ -1,10 +1,11 @@
 module std::alloc::string;
 
+use std::str::FromStr;
+
 // `String`: growable text, as Rust's `alloc::string::String`. Fixed text is
 // `Char[N]` (a literal `"abc"` is a `Char[3]`); a `Char[N]` assigns into a
 // `String`, never the reverse. Its characters live in the simulator, so a
-// `String` is testbench storage with no hardware form. See
-// `docs/proposals/alloc.md`.
+// `String` is testbench storage with no hardware form.
 
 pub struct String {}
 
@@ -50,6 +51,13 @@ impl String {
     // Removes every character.
     pub fn clear() {
         self = "";
+    }
+
+    // The value it writes, of the type the result is taken as, or why it is
+    // none:
+    //   let n: Result<integer, ParseIntError> = text.parse();
+    pub fn parse<F: FromStr>() -> Result<F, F::Err> {
+        return F::from_str(self);
     }
 
     // Whether `pattern` occurs at character `at`.
@@ -178,6 +186,97 @@ impl String {
         return pieces;
     }
 
+    // The first character of the first `pattern`, or `None` without one. A
+    // position counts characters, as an index into the text does (Rust's
+    // counts bytes).
+    pub fn find(pattern: String) -> Option<integer> {
+        let at: integer = 0;
+        while at + pattern::length <= self::length {
+            if self.matches_at(pattern, at) { return Some(at); }
+            at = at + 1;
+        }
+        return None;
+    }
+
+    // The text without the whitespace `trim` takes away, at its start only.
+    pub fn trim_start() -> String {
+        let first: integer = 0;
+        while first < self::length and is_space(self[first]) {
+            first = first + 1;
+        }
+        return self.from_position(first);
+    }
+
+    // The same at its end only.
+    pub fn trim_end() -> String {
+        let count: integer = self::length;
+        while count > 0 and is_space(self[count - 1]) {
+            count = count - 1;
+        }
+        let trimmed: String = "";
+        if count > 0 { trimmed = self[0 .. count - 1]; }
+        return trimmed;
+    }
+
+    // The text after `prefix`, or `None` when it does not begin with it.
+    pub fn strip_prefix(prefix: String) -> Option<String> {
+        if not self.starts_with(prefix) { return None; }
+        return Some(self.from_position(prefix::length));
+    }
+
+    // The text before `suffix`, or `None` when it does not end with it.
+    pub fn strip_suffix(suffix: String) -> Option<String> {
+        if not self.ends_with(suffix) { return None; }
+        let count: integer = self::length - suffix::length;
+        let rest: String = "";
+        if count > 0 { rest = self[0 .. count - 1]; }
+        return Some(rest);
+    }
+
+    // The characters from `first` on.
+    fn from_position(first: integer) -> String {
+        let rest: String = "";
+        if first < self::length { rest = self[first .. self::length - 1]; }
+        return rest;
+    }
+
+    // The lines, without their line breaks (`"\n"` or `"\r\n"`). A break at the
+    // very end ends the last line, and begins none.
+    pub fn lines() -> Vec<String> {
+        let lines: Vec<String> = [];
+        let line: String = "";
+        let open: Bool = false;
+        for c in self {
+            if c == '\n' {
+                lines.push(without_return(line));
+                line = "";
+                open = false;
+            } else {
+                line.push(c);
+                open = true;
+            }
+        }
+        if open { lines.push(line); }
+        return lines;
+    }
+
+    // The pieces between runs of the whitespace `trim` takes away; no piece is
+    // empty.
+    pub fn split_whitespace() -> Vec<String> {
+        let pieces: Vec<String> = [];
+        let piece: String = "";
+        for c in self {
+            if not is_space(c) {
+                piece.push(c);
+            } else if piece::length > 0 {
+                pieces.push(piece);
+                piece = "";
+            }
+        }
+        if piece::length > 0 { pieces.push(piece); }
+        return pieces;
+    }
+
     // The text `count` times over.
     pub fn repeat(count: integer) -> String {
         let result: String = "";
@@ -211,6 +310,14 @@ impl Ord<String> for String {
     fn le(rhs: String) -> Bool {
         return not (rhs < self);
     }
+}
+
+fn without_return(line: String) -> String {
+    let length: integer = line::length;
+    if length == 0 or line[length - 1] != '\r' { return line; }
+    let rest: String = "";
+    if length > 1 { rest = line[0 .. length - 2]; }
+    return rest;
 }
 
 fn is_space(c: Char) -> Bool {

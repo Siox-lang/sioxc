@@ -95,7 +95,7 @@ impl<'a> Checker<'a> {
                 self.joined_value_type(&values, sym)
             }
             // A suffix defined by `impl Suffix for T` types the literal as T;
-            // the fixed fs/Hz table backs bare files as integer.
+            // an unknown one is reported where the literal is checked.
             Expr::SuffixLit { suffix, .. } => {
                 if let Some(targets) = self.suffix_types.get(&suffix.text) {
                     return match targets.as_slice() {
@@ -103,11 +103,7 @@ impl<'a> Checker<'a> {
                         _ => Ty::Error,
                     };
                 }
-                if suffix_scale(&suffix.text).is_some() {
-                    Ty::Integer
-                } else {
-                    Ty::Error
-                }
+                Ty::Error
             }
             Expr::BitStrLit { base, digits, .. } => self.radix_literal_type(*base, digits),
             // A char literal defaults to `Char`; an annotation/target
@@ -375,10 +371,7 @@ impl<'a> Checker<'a> {
                     } if is_range => {
                         // A bound is a literal or a named constant: `x[0..HI]`
                         // typed as width 0, assignable to any width (#661).
-                        let lit = |e: &Expr| {
-                            signed_lit(e)
-                                .or_else(|| self.const_int(e).and_then(|v| i64::try_from(v).ok()))
-                        };
+                        let lit = |e: &Expr| self.constant_value(e);
                         // An open end of an element array's slice (`s[2..]` of
                         // a `[Char; 5]`) is the array's own: the slice is sized
                         // too, rather than read as a runtime `[T]`.
@@ -406,18 +399,19 @@ impl<'a> Checker<'a> {
                         let width = if runtime {
                             0
                         } else {
-                            explicit_range_len(index)
-                                .or_else(|| match index.as_ref() {
-                                    Expr::Range { lo, hi, .. } => lit(lo)
-                                        .zip(lit(hi))
-                                        .and_then(|(a, b)| u32::try_from(a.abs_diff(b) + 1).ok()),
-                                    _ => None,
-                                })
-                                .or_else(|| {
-                                    let (left, right) = open()?;
-                                    u32::try_from(left.abs_diff(right).checked_add(1)?).ok()
-                                })
-                                .unwrap_or(0)
+                            match index.as_ref() {
+                                Expr::Range { lo, hi, .. } => {
+                                    lit(lo).zip(lit(hi)).and_then(|(left, right)| {
+                                        u32::try_from(left.abs_diff(right)).ok()?.checked_add(1)
+                                    })
+                                }
+                                _ => None,
+                            }
+                            .or_else(|| {
+                                let (left, right) = open()?;
+                                u32::try_from(left.abs_diff(right).checked_add(1)?).ok()
+                            })
+                            .unwrap_or(0)
                         };
                         // A range is a slice at any width: `v[0..0]` is a
                         // one-element vector, as `v(0 downto 0)` is in VHDL and
@@ -446,7 +440,8 @@ impl<'a> Checker<'a> {
                     Ty::Array { elem, .. } if !is_range => {
                         // An unconstrained array (`len` 0: a runtime string or
                         // `[T]`) checks its bounds when the test runs.
-                        if signed_lit(index)
+                        if self
+                            .constant_value(index)
                             .zip(self.known_index_bounds(base, &base_ty))
                             .is_some_and(|(index, (low, high))| index < low || index > high)
                         {
@@ -547,7 +542,8 @@ impl<'a> Checker<'a> {
                             .as_deref()
                             .map(|qualifier| self.ast_ty(qualifier))
                             .or_else(|| self.associated_owner_ty(path))
-                            .and_then(|applied| self.specialized_static(&applied, name));
+                            .and_then(|applied| self.specialized_static(&applied, name))
+                            .or_else(|| self.static_overload(owner, name, args, sym));
                         match specialized
                             .or_else(|| owner.and_then(|owner| self.method(owner, name)))
                         {
@@ -562,7 +558,8 @@ impl<'a> Checker<'a> {
                                     {
                                         applied
                                     } else {
-                                        self.ast_ty_for_method(ret, &applied, method)
+                                        let result = self.ast_ty_for_method(ret, &applied, method);
+                                        sized_as(result, &applied)
                                     }
                                 }
                                 Some(ret) => self.ast_ty_for_method(
@@ -857,5 +854,48 @@ impl Checker<'_> {
             _ => left.abs_diff(right) as i128 + 1,
         };
         Some(Some((int(value), result)))
+    }
+}
+
+/// `ty` with each unsized word of `applied`'s family as `applied`: the
+/// `unsigned` of `-> Option<unsigned>` in `unsigned<8>::f(x)`, as that of
+/// `-> unsigned` is.
+pub(crate) fn sized_as(ty: Ty, applied: &Ty) -> Ty {
+    let Ty::Array {
+        family: Some(family),
+        len: len @ 1..,
+        low,
+        ..
+    } = applied
+    else {
+        return ty;
+    };
+    match ty {
+        Ty::Array {
+            family: Some(own),
+            len: 0,
+            elem,
+            ..
+        } if own == *family => Ty::Array {
+            elem,
+            len: *len,
+            family: Some(own),
+            low: *low,
+        },
+        Ty::Named(id, Some(arguments)) => {
+            let arguments = (arguments.iter().cloned())
+                .map(|(slot, argument)| match argument {
+                    TypeArgument::Type(ty) => (slot, TypeArgument::Type(sized_as(ty, applied))),
+                    value => (slot, value),
+                })
+                .collect();
+            Ty::Named(id, Some(arguments))
+        }
+        Ty::Tuple(elements) => Ty::Tuple(
+            (elements.into_iter())
+                .map(|element| sized_as(element, applied))
+                .collect(),
+        ),
+        ty => ty,
     }
 }

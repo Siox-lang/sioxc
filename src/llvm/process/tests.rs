@@ -582,6 +582,7 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
                     c_result: None,
                     pointer_arguments: Vec::new(),
                     aggregate_result: false,
+                    runtime: false,
                 }),
                 node(ProcessValueKind::Number(ProcessNumber::Integer(vec![1]))),
                 node(ProcessValueKind::Binary {
@@ -1514,6 +1515,7 @@ fn emits_runtime_discovery_metadata() {
             root: InstanceId(7),
             qualified_name: "examples::Smoke".into(),
             span: span(),
+            directives: Default::default(),
             processes: vec![ProcessId(0), ProcessId(1)],
         }],
         storages: vec![],
@@ -1552,7 +1554,7 @@ fn emits_runtime_discovery_metadata() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(llvm.contains("@sx_process_abi_version = constant i32 24"));
+    assert!(llvm.contains("@sx_process_abi_version = constant i32 25"));
     assert!(llvm.contains("define i8 @sx_process_commit()"));
     assert!(llvm.contains("@sx_process_change_count = global i32 0"));
     assert!(llvm.contains("@sx_process_changes = global [1 x i32]"));

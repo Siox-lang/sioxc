@@ -166,6 +166,8 @@ pub struct ProcessTest {
     pub qualified_name: String,
     /// The entity declaration site, for selection diagnostics.
     pub span: crate::diag::Span,
+    /// `#[should_fail]` and `#[ignore]`, for the runner.
+    pub directives: crate::resolve::TestDirectives,
     /// Stimulus, clocks, and nested DUT hardware processes the test runs.
     pub processes: Vec<ProcessId>,
 }
@@ -565,14 +567,21 @@ pub enum ProcessHostValueOp {
     /// Append one element to a runtime array (the handle, the value); the
     /// result is the array's handle, a new one when it was empty (zero).
     ArrayPush,
+    /// Set a runtime array's length: the handle, the length and the words of
+    /// an element. Added elements are zero; the result is the handle, a new one
+    /// when it was empty (zero).
+    ArrayResize,
     /// `xs[left..right]` of a runtime string or array, as a new one: the
     /// handle and the inclusive bounds; a descending range reverses.
     ArraySlice,
-    /// A runtime array whose elements lie in a range, or a failure: the
-    /// handle, which is the result, the range's bounds, how many levels of
-    /// runtime arrays it holds, whose elements are the ones checked, and the
-    /// first bit and the width of the integer in each.
-    ArrayInRange,
+    /// A runtime array after something was done with parts of its elements:
+    /// the handle, which is the result, and a map of the parts. For each, the
+    /// kind (0 an integer that must lie in a range, 1 an array to enter, 2 an
+    /// array to copy and then enter), its first bit and width, the number of
+    /// tags it depends on, for each of them its first bit, width and code, the
+    /// range's bounds, and the length of the map of the array's own elements,
+    /// which follows.
+    ArrayWalk,
     /// A runtime array's text, `[a, b]`, as a runtime string: the handle,
     /// how each element reads (0 signed, 1 unsigned, 2 `real`, 3 `Char`, 4 a
     /// runtime string, 5 `Bool`), its width in bits, and 1 for `{:?}`.
@@ -980,8 +989,8 @@ pub enum ProcessBinaryOp {
     FloatDiv,
     /// IEEE-754 remainder, C's `fmod`.
     FloatRem,
-    /// IEEE-754 power, `core::intrinsics::pow`.
-    FloatPow,
+    /// A two-operand function of `core::intrinsics`, as `pow`.
+    FloatCall(super::RealPairFunction),
     /// Ordered IEEE-754 equality.
     FloatEq,
     /// Ordered IEEE-754 inequality.
@@ -1082,6 +1091,9 @@ pub enum ProcessValueKind {
         trait_: Option<DefId>,
         /// The member's name.
         name: String,
+        /// The packed type `Self` is in its body: the applied `unsigned<8>`
+        /// of `unsigned<8>::f(x)`, which the owner alone does not say.
+        self_type: Option<crate::types::Ty>,
     },
     /// The recursive default value of the declared [`ProcessValue::ty`].
     ///
@@ -1286,6 +1298,11 @@ pub enum ProcessValueKind {
         /// Whether the result is a struct, array or wide packed value,
         /// returned by the platform's struct-return rules.
         aggregate_result: bool,
+        /// Whether the simulation runtime implements it (`extern "runtime"`):
+        /// each argument and the result is a word, a `String` its handle. One
+        /// without a result is also given where it is called, and says
+        /// whether it failed, which stops the process.
+        runtime: bool,
     },
     /// A value-producing operation owned by the fixed simulation runtime.
     HostCall {
@@ -1500,7 +1517,7 @@ pub(crate) fn arena_constant_integer_with_layouts(
                 | ProcessBinaryOp::FloatMul
                 | ProcessBinaryOp::FloatDiv
                 | ProcessBinaryOp::FloatRem
-                | ProcessBinaryOp::FloatPow
+                | ProcessBinaryOp::FloatCall(_)
                 | ProcessBinaryOp::FloatEq
                 | ProcessBinaryOp::FloatNe
                 | ProcessBinaryOp::FloatLt
@@ -1743,6 +1760,7 @@ impl ProcessIr {
                 c_result: *c_ret,
                 pointer_arguments: Vec::new(),
                 aggregate_result: false,
+                runtime: false,
             },
             Expr::Unknown => ProcessValueKind::Invalid,
         };
@@ -2293,10 +2311,11 @@ impl ProcessIr {
                                 })
                         }
                         ProcessHostValueOp::ArrayStore
+                        | ProcessHostValueOp::ArrayResize
                         | ProcessHostValueOp::ArrayFrom
                         | ProcessHostValueOp::ArraySlice => 3,
                         ProcessHostValueOp::ArrayText => 4,
-                        ProcessHostValueOp::ArrayInRange => 6,
+                        ProcessHostValueOp::ArrayWalk => arguments.len().max(2),
                     } =>
                 {
                     issues.push(format!(
@@ -2509,8 +2528,15 @@ impl ProcessIr {
                 .map(|process| format!("%p{}", process.0))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let mut directives = String::new();
+            if test.directives.should_fail {
+                directives.push_str(" should_fail");
+            }
+            if test.directives.ignore {
+                directives.push_str(" ignore");
+            }
             output.push_str(&format!(
-                "test @{} root {} processes [{}]\n",
+                "test @{} root {} processes [{}]{directives}\n",
                 test.qualified_name, test.root.0, processes
             ));
         }
@@ -3071,7 +3097,7 @@ pub(crate) fn process_binary_from_digital(operation: BinOp) -> ProcessBinaryOp {
         BinOp::FMul => ProcessBinaryOp::FloatMul,
         BinOp::FDiv => ProcessBinaryOp::FloatDiv,
         BinOp::FRem => ProcessBinaryOp::FloatRem,
-        BinOp::FPow => ProcessBinaryOp::FloatPow,
+        BinOp::FCall(function) => ProcessBinaryOp::FloatCall(function),
         BinOp::FEq => ProcessBinaryOp::FloatEq,
         BinOp::FNe => ProcessBinaryOp::FloatNe,
         BinOp::FLt => ProcessBinaryOp::FloatLt,

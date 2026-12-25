@@ -22,7 +22,7 @@ fn nested_into_literals_read_through_the_declared_source_shape() {
                 return result;
             }}"
         );
-        let sink = check_modules(&[(&source, FileId(0)), (CORE_CONVERT, FileId(1))]);
+        let sink = check_modules(&[(&source, FileId(0)), (&core_convert(), FileId(1))]);
         assert_eq!(
             sink.error_count(),
             errors,
@@ -51,7 +51,7 @@ fn into_contracts_bind_source_arguments_before_checking_the_target() {
     let mut modules = with_core(
         vec![
             crate::syntax::parse_module(FileId(0), source, &mut sink),
-            crate::syntax::parse_module(FileId(1), CORE_CONVERT, &mut sink),
+            crate::syntax::parse_module(FileId(1), &core_convert(), &mut sink),
         ],
         &mut sink,
     );

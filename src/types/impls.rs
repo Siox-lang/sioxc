@@ -93,11 +93,7 @@ impl<'a> Checker<'a> {
             self.checked_impl_instances
                 .insert((identity, owner.clone()));
             self.checking_impls.insert(identity);
-            let expression_types = self.expr_types.borrow().clone();
-            let promotions = self.promotions.clone();
-            let reads = self.type_attr_reads.clone();
-            let covered = self.covered_tuple_matches.clone();
-            let calls = self.specialized_calls.clone();
+            self.enter_instantiation();
             let cache = std::mem::take(self.type_cache.get_mut());
             let saved = self.bind_arguments(Some(&bindings));
             let literals = self.checked_struct_literals.replace(HashSet::new());
@@ -112,15 +108,15 @@ impl<'a> Checker<'a> {
                 .file_modules
                 .get(&type_span(ty).file)
                 .is_some_and(|module| crate::resolve::is_library_module(module));
-            if from_library {
-                self.expr_types.replace(expression_types);
-            } else {
-                self.keep_instantiation_types(expression_types);
-            }
-            self.promotions = promotions;
-            self.keep_instantiation_tables(reads, covered, calls);
+            self.leave_instantiation(!from_library);
         }
     }
+    /// The type of `self` in an `impl`. Methods of the `array` lang item have
+    /// the array they are called on, of a length the body does not know.
+    fn impl_self_ty(&self, im: &ImplDecl) -> Ty {
+        runtime_view(&self.ast_ty(self_ty(im)), self.resolved.lang("array"))
+    }
+
     /// Type-check an `impl` block.
     pub(super) fn check_impl(&mut self, im: &ImplDecl) {
         // Stimulus primitives are meaningful in a testbench; in an entity body
@@ -131,7 +127,7 @@ impl<'a> Checker<'a> {
                 .is_some_and(|id| self.test_entities.contains(&id)),
         );
         let saved_params = self.push_generic_scope(&im.params);
-        let concrete_self = self.ast_ty(self_ty(im));
+        let concrete_self = self.impl_self_ty(im);
         let saved_self = self.current_self_ty.replace(Some(concrete_self));
         let saved_impl_owner = self.current_impl_owner.replace(self.type_owner(&im.target));
         let saved_impl_target = self
@@ -348,7 +344,7 @@ impl<'a> Checker<'a> {
                             self.array_bounds.borrow().clone();
                         for param in &f.params {
                             if param.is_self {
-                                body_sym.insert("self".to_string(), self.ast_ty(self_ty(im)));
+                                body_sym.insert("self".to_string(), self.impl_self_ty(im));
                             } else if let (Some(n), Some(t)) = (&param.name, &param.ty) {
                                 body_sym.insert(n.text.clone(), self.ast_ty(t));
                                 if let Some(range) = self.declared_range(t) {

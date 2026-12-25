@@ -412,7 +412,8 @@ fn normalize_value(
                         .iter()
                         .any(|value| has_call(*value, context))
                 {
-                    lowered = capture_process_operand(lowered, context, process, *block);
+                    let later = &dependencies[index + 1..];
+                    lowered = capture_before(lowered, later, context, process, *block);
                 }
                 operands.push(lowered);
                 // Snapshots of mutable reads are evaluation boundaries, not
@@ -956,7 +957,11 @@ pub(super) fn inline_call_once(
                 ProcessValueKind::Call { .. }
             ) && process_value_type(base, context).is_none();
             let base = if pending {
-                normalize_value(base, false, block, process, context, memo)?
+                let value = normalize_value(base, false, block, process, context, memo)?;
+                match context.functions.shrinks_arrays_named(&field) {
+                    true => elements::own_result(base, value, process, *block, context),
+                    false => value,
+                }
             } else {
                 base
             };
@@ -974,6 +979,7 @@ pub(super) fn inline_call_once(
                 owner,
                 trait_,
                 name,
+                ..
             },
             None,
         ) => (
@@ -983,7 +989,13 @@ pub(super) fn inline_call_once(
                 (Some(owner), Some(trait_)) => {
                     context.functions.get_trait_associated(owner, trait_, &name)
                 }
-                (owner, _) => context.functions.get_associated_of(owner, &name),
+                (owner, _) => (arguments.first())
+                    .and_then(|argument| process_value_type(*argument, context))
+                    .zip(owner)
+                    .and_then(|(ty, owner)| {
+                        context.functions.get_static_overload(owner, &name, &ty)
+                    })
+                    .or_else(|| context.functions.get_associated_of(owner, &name)),
             }?,
             None,
         ),
@@ -997,6 +1009,25 @@ pub(super) fn inline_call_once(
         }
         _ => None,
     };
+    // `unsigned<8>::f(x)`: `Self` in the body is that type.
+    let self_format = match &context.process_ir.values[callee.0 as usize].kind {
+        ProcessValueKind::Associated {
+            self_type: Some(ty),
+            ..
+        } => {
+            let ty = ty.clone();
+            let layout = process_layout_for_type(&ty, function.span, context)?;
+            let zero = ProcessValueKind::Number(ProcessNumber::Integer(vec![0]));
+            let width = layout.packed_width();
+            let value = push_value(function.span, Some(ty), width, zero, context);
+            context.process_ir.value_layouts[value.0 as usize] = Some(layout);
+            Some(value)
+        }
+        _ => None,
+    };
+    let format = format
+        .or_else(|| self_format.filter(|value| returns_self_format(function, *value, context)));
+    let self_format = self_format.or(format);
     let body = function.body.as_ref()?;
     // A procedure (no result) comes here when it recurses, for the frame a
     // statement-level expansion has no means to keep (#392); its result is
@@ -1015,6 +1046,7 @@ pub(super) fn inline_call_once(
         && function.params.iter().any(|parameter| parameter.is_self) == receiver.is_some();
     let mut arguments = std::borrow::Cow::Borrowed(arguments);
     let mut receiver = receiver;
+    let shrinks = context.functions.shrinks_arrays_named(&function.name.text);
     let expand = std::mem::take(&mut context.building_body);
     let only_body = context.only_body.take();
     if only_body.is_some_and(|procedure| procedure != function.span) {
@@ -1023,13 +1055,23 @@ pub(super) fn inline_call_once(
     if complete
         && !expand
         && !context.frame_functions.contains(&function.span)
+        // A called body is one for every `Self`.
+        && self_format.is_none()
         && bodies::calls_bodies(key, process, context)
     {
         // Evaluated here either way, each before a call in a later one.
         let count = receiver.iter().len();
         let mut operands: Vec<_> = receiver.into_iter().chain(arguments.to_vec()).collect();
         for index in 0..operands.len() {
-            let value = normalize_value(operands[index], true, block, process, context, memo)?;
+            let from = operands[index];
+            let mut value = normalize_value(from, true, block, process, context, memo)?;
+            if shrinks {
+                value = elements::own_result(from, value, process, *block, context);
+            }
+            let parameter = index.checked_sub(count).and_then(|at| parameters.get(at));
+            if let Some(parameter) = parameter {
+                value = empty_array(function, parameter, value, receiver, process, context);
+            }
             let later = (index + 1..operands.len()).any(|next| has_call(operands[next], context));
             operands[index] = match later {
                 true => capture_call_argument(value, context, process, *block),
@@ -1047,6 +1089,10 @@ pub(super) fn inline_call_once(
         // What a call passes out of range is reported at that call.
         let mut passed = operands.clone();
         for (argument, parameter) in passed[count..].iter_mut().zip(&parameters) {
+            *argument = fixed_text(*argument, parameter.ty.as_ref(), context);
+            *argument = text_for_string_parameter(
+                function, parameter, *argument, receiver, process, context,
+            );
             if !function_writes_parameter(function, Some(parameter)) {
                 *argument = ranges::declared(*argument, parameter.ty.as_ref(), process, context);
             }
@@ -1088,7 +1134,13 @@ pub(super) fn inline_call_once(
     }
     let receiver = match receiver {
         Some(receiver) => {
-            let receiver = normalize_value(receiver, true, block, process, context, memo)?;
+            let from = receiver;
+            let mut receiver = normalize_value(from, true, block, process, context, memo)?;
+            if shrinks {
+                receiver = elements::own_result(from, receiver, process, *block, context);
+            }
+            let ty = process_value_type(receiver, context);
+            let receiver = string_receiver(ty, receiver, process, context);
             Some(capture_call_argument(receiver, context, process, *block))
         }
         None => None,
@@ -1103,7 +1155,10 @@ pub(super) fn inline_call_once(
     let mut lowered_arguments = std::borrow::Cow::Borrowed(arguments);
     for (position, (parameter, original)) in parameters.iter().zip(arguments).enumerate() {
         let definition = context.resolved.declared(parameter.name.as_ref()?.span)?;
-        let argument = normalize_value(*original, true, block, process, context, memo)?;
+        let mut argument = normalize_value(*original, true, block, process, context, memo)?;
+        if shrinks {
+            argument = elements::own_result(*original, argument, process, *block, context);
+        }
         // `key: K` of a `BTreeMap<String, integer>`: the receiver binds `K`
         // to `String`, so fixed text (`m.insert("b", 2)`) is stored as one.
         let converted =
@@ -1156,7 +1211,15 @@ pub(super) fn inline_call_once(
     // expects of a method it calls next (`return self.buf.pop().unwrap();`).
     let declared_struct = declared_generic_struct(function, context);
     // `-> Matrix<T, C, R>` with the receiver's and arguments' generics put in.
-    let generics = call_generic_arguments(function, receiver, arguments, process, context, span);
+    let generics = call_generic_arguments(
+        function,
+        receiver,
+        arguments,
+        process,
+        context,
+        span,
+        node.ty.as_ref(),
+    );
     bind_generic_values(&generics, span, &mut bindings, context);
     context.generic_arguments.push(generics);
     let bound_return = context
@@ -1173,6 +1236,7 @@ pub(super) fn inline_call_once(
             Some(definition) => matches!(ty, crate::types::Ty::Named(own, _) if *own == definition),
             None => true,
         })
+        .filter(|ty| !completes(bound_return.as_ref(), ty))
         .filter(|ty| {
             !matches!((ty, &bound_return),
             (crate::types::Ty::Named(a, None), Some(crate::types::Ty::Named(b, Some(_)))) if a == b)
@@ -1190,6 +1254,10 @@ pub(super) fn inline_call_once(
         // body): the store's element.
         .or_else(|| store_element_type(receiver?, process, context));
     node.ty = with_applied_arguments(node.ty, function, receiver, arguments, process, context);
+    // `-> Result<unsigned, E>` of `Self::f(x)`: `Self`'s width.
+    if let Some(applied) = self_format.and_then(|format| process_value_type(format, context)) {
+        node.ty = node.ty.map(|ty| crate::types::sized_as(ty, &applied));
+    }
     let result = result_local(&node, call, process, context);
     // `Ty` retains element count, not the source labels/direction. A return
     // frame must keep the function's declared shape, including nested ranges.
@@ -1273,11 +1341,11 @@ pub(super) fn inline_call_once(
     }
     let first_body_block = entry.0 as usize;
     let first_body_value = context.process_ir.values.len();
-    if let Some(format) = format {
-        context.self_formats.push(format);
-    }
+    // A method's `Self` is its receiver's type.
+    let self_format = self_format.or(receiver);
+    context.self_formats.extend(self_format);
     let tail = lower_statements(&body.stmts, context, process, entry);
-    if format.is_some() {
+    if self_format.is_some() {
         context.self_formats.pop();
     }
     // Before normalization adds the recursive sites' own argument bindings.
@@ -1712,6 +1780,7 @@ pub(super) fn call_generic_arguments(
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
     call: crate::diag::Span,
+    expected: Option<&crate::types::Ty>,
 ) -> GenericArguments {
     use crate::types::TypeArgument;
 
@@ -1803,8 +1872,52 @@ pub(super) fn call_generic_arguments(
         .into_iter()
         .filter(|(id, _)| !conflicts.contains(id))
         .collect::<Vec<_>>();
+    // `fn parse<T>() -> Result<T, E>`: what no argument binds, the type the
+    // caller takes the result as does.
+    let own = result_parameters(function, context);
+    if bindings.iter().filter(|(id, _)| own.contains(id)).count() < own.len() {
+        for (id, argument) in
+            result_argument_bindings(function, expected, context).unwrap_or_default()
+        {
+            if own.contains(&id)
+                && !conflicts.contains(&id)
+                && bindings.iter().all(|(known, _)| *known != id)
+            {
+                bindings.push((id, argument));
+            }
+        }
+    }
     bindings.sort_unstable_by_key(|(id, _)| id.0);
     bindings
+}
+
+/// The parameters of `function` its receiver does not bind: its own, and
+/// those only the trait's arguments name (`U` of `impl<T, U> Make<U> for T`).
+pub(super) fn result_parameters(
+    function: &ast::FnDecl,
+    context: &LoweringContext<'_>,
+) -> Vec<DefId> {
+    let implementation = context.functions.owner(function);
+    let of_trait = implementation.into_iter().flat_map(|implementation| {
+        let target = match &implementation.target {
+            ast::Type::Path(path) => context.resolved.resolved(path.span),
+            _ => None,
+        };
+        (implementation.trait_args.iter())
+            .filter_map(|argument| match argument.as_type()? {
+                ast::Type::Path(path) => context.resolved.resolved(path.span),
+                _ => None,
+            })
+            .filter(move |id| Some(*id) != target)
+            .filter(|id| {
+                (implementation.params.params.iter())
+                    .any(|own| context.resolved.declared(own.name.span) == Some(*id))
+            })
+    });
+    (function.generics.params.iter())
+        .filter_map(|own| context.resolved.declared(own.name.span))
+        .chain(of_trait)
+        .collect()
 }
 
 /// Bind the impl's original parameters to an explicit qualifier, not a
@@ -1997,6 +2110,26 @@ fn bind_call_pattern(
                 }
             }
         }
+        // `[T; N]` and `[T]` take the methods of the `array` and `vec` items.
+        (
+            ast::Type::Generic { base, args, .. },
+            Ty::Array {
+                elem,
+                len,
+                family: None,
+                ..
+            },
+        ) if declarations.scalar_type_id(base).is_some_and(|owner| {
+            context
+                .resolved
+                .lang(if *len == 0 { "vec" } else { "array" })
+                == Some(owner)
+        }) =>
+        {
+            if let Some(pattern) = args.first().and_then(|arg| arg.as_type()) {
+                bind_call_pattern(&pattern, elem, parameters, bind, context);
+            }
+        }
         (ast::Type::Generic { base, args, .. }, Ty::Tuple(actual))
             if tuple_type_base(base) == Some(actual.len()) =>
         {
@@ -2109,8 +2242,70 @@ pub(super) fn length_generics(
     bound
 }
 
-/// `argument` as a runtime string when `parameter` is written as a type
-/// parameter the receiver binds to `String` and the argument is fixed text.
+/// `argument` as a runtime array when it is `[]`, which has no element type of
+/// its own: the one `parameter` has, itself or as the type parameter that the
+/// receiver binds to an array.
+fn empty_array(
+    function: &ast::FnDecl,
+    parameter: &ast::FnParam,
+    argument: ProcessValueId,
+    receiver: Option<ProcessValueId>,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let kind = &context.process_ir.values[argument.0 as usize].kind;
+    if !matches!(kind, ProcessValueKind::Array(elements) if elements.is_empty()) {
+        return argument;
+    }
+    let written = parameter.ty.as_ref();
+    let bound = match written {
+        Some(ast::Type::Path(path)) => receiver.and_then(|receiver| {
+            receiver_type_argument(receiver, path, function, process, context)
+        }),
+        _ => None,
+    };
+    let ty = bound
+        .or_else(|| process_declared_type(written?, context))
+        .map(|ty| match runtime_vec_element(&ty, context.resolved) {
+            Some(element) => runtime_array_of(element),
+            None => ty,
+        });
+    runtime_array_copy(argument, ty.as_ref(), context)
+}
+
+/// A literal given to a `[Char]` parameter, as text of its own length: the
+/// checked type leaves the length out, which a `String`'s does too.
+fn fixed_text(
+    argument: ProcessValueId,
+    declared: Option<&ast::Type>,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let node = &context.process_ir.values[argument.0 as usize];
+    let (
+        ProcessValueKind::String(text),
+        Some(ast::Type::Indexed {
+            base, index: None, ..
+        }),
+    ) = (&node.kind, declared)
+    else {
+        return argument;
+    };
+    let len = text.chars().count() as u32;
+    if len == 0 || !is_kernel_char(base, context) {
+        return argument;
+    }
+    let ty = crate::types::Ty::Array {
+        elem: Box::new(crate::types::Ty::Char),
+        len,
+        family: None,
+        low: 0,
+    };
+    let (span, kind) = (node.span, node.kind.clone());
+    push_value(span, Some(ty), Some(32 * len), kind, context)
+}
+
+/// `argument` as a runtime string when it is fixed text and `parameter` is a
+/// `String`, or written as a type parameter the receiver binds to one.
 pub(super) fn text_for_string_parameter(
     function: &ast::FnDecl,
     parameter: &ast::FnParam,
@@ -2125,16 +2320,24 @@ pub(super) fn text_for_string_parameter(
         family: None,
         low: 0,
     };
+    let argument = empty_array(function, parameter, argument, receiver, process, context);
     let Some(ast::Type::Path(path)) = parameter.ty.as_ref() else {
         return argument;
     };
-    // A type parameter only (`K`); a written type (`text: String`) is its
-    // own, and its argument converts where any argument does.
-    if context
-        .resolved
-        .resolved(path.span)
-        .and_then(|id| context.resolved.parameter_kind(id))
-        != Some(crate::resolve::ParameterKind::Type)
+    let string = context.resolved.lang("String");
+    let written = context.resolved.resolved(path.span);
+    // Any other written type is its own.
+    if written.is_none_or(|id| {
+        Some(id) != string
+            && context.resolved.parameter_kind(id) != Some(crate::resolve::ParameterKind::Type)
+    }) {
+        return argument;
+    }
+    // A written one gets a string of its own where it is captured, and the
+    // empty literal is a string already.
+    if written == string
+        && (function_writes_parameter(function, Some(parameter))
+            || !needs_string(argument, process, context))
     {
         return argument;
     }
@@ -2144,8 +2347,8 @@ pub(super) fn text_for_string_parameter(
                 if len > 0 && matches!(elem.as_ref(), crate::types::Ty::Char));
     let bound = receiver
         .and_then(|receiver| receiver_type_argument(receiver, path, function, process, context));
-    let string = context.resolved.lang("String");
     let is_string = match &bound {
+        _ if written == string => true,
         Some(crate::types::Ty::Named(definition, _)) => Some(*definition) == string,
         Some(ty) => *ty == runtime,
         None => false,

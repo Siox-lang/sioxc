@@ -452,10 +452,12 @@ fn suffix_traits_define_and_disambiguate_literals() {
 #[test]
 /// Suffix and radix bit-string literals are type-checked.
 fn suffix_and_bitstring_literals_are_checked() {
-    // Known unit suffixes and valid bit-strings pass.
+    // Declared suffixes and valid bit-strings pass.
     assert_eq!(
             check_src(
-                "module m;\nentity E { y: unsigned<8> out, }\nimpl E {\n  let t: integer = 10ns;\n  let f: integer = 100MHz;\n  y = x\"AB\";\n}\n"
+                "module m;\nstruct Time(integer);\n\
+                 impl Suffix<\"ns\", integer> for Time { static fn suffix(v: integer) -> Time { return Time(v); } }\n\
+                 entity E { y: unsigned<8> out, }\nimpl E {\n  let t: Time = 10ns;\n  y = x\"AB\";\n}\n"
             ),
             0
         );

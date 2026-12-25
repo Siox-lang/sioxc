@@ -276,6 +276,13 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// Whether `place` was checked as a `String`, the one text `write!` takes.
+    fn is_text(&self, place: &Expr) -> bool {
+        matches!(self.typed.expr_type(expr_span(place)),
+            Some(super::Ty::Array { elem, len: 0, family: None, .. })
+                if matches!(elem.as_ref(), super::Ty::Char))
+    }
+
     fn stmt(&mut self, statement: &mut Stmt) {
         match statement {
             Stmt::Let(declaration) => self.let_decl(declaration),
@@ -308,7 +315,17 @@ impl Lower<'_, '_> {
                 self.expr(cond);
                 self.block(body);
             }
-            Stmt::Expr(e) => self.expr(e),
+            Stmt::Expr(e) => {
+                if let Some(target) = write_target(e).filter(|target| self.is_text(target)) {
+                    // The place is read and written: one evaluation of what
+                    // an index in it calls.
+                    self.shared.extend(call_spans(target));
+                    *statement = appended(e);
+                    self.stmt(statement);
+                } else {
+                    self.expr(e);
+                }
+            }
             Stmt::Return { value, .. } => {
                 if let Some(value) = value {
                     self.expr(value);
@@ -518,8 +535,20 @@ impl Lower<'_, '_> {
                 type_args,
                 qualifier,
                 args,
+                bang,
                 ..
             } => {
+                // `assert_eq!(l, r)` holds its comparison; lowering also
+                // wants the operands, which a split comparison has lost.
+                if *bang
+                    && matches!(callee.as_ref(), Expr::Path(p)
+                        if p.is_name("assert_eq") || p.is_name("assert_ne"))
+                {
+                    if let Some(Expr::Binary { lhs, rhs, .. }) = args.first() {
+                        let operands = [lhs.as_ref().clone(), rhs.as_ref().clone()];
+                        args.splice(0..0, operands);
+                    }
+                }
                 // An alias-expanded tuple callee names a type, not tuple values.
                 if matches!(callee.as_ref(), Expr::Tuple { .. }) && args.is_empty() {
                     if let Some(mut target) = type_from_expr(callee) {
@@ -643,9 +672,50 @@ fn tuple_equality(lhs: &Expr, rhs: &Expr, ty: &super::Ty, span: Span, offset: &m
     all.expect("a tuple has two or more positions")
 }
 
+/// `write!(s, "x {}", n)` on a `String`, as `s = format!("{}x {}", s, n)`.
+// ponytail: copies the text each time, as `String::push_str` does; an in-place
+// runtime append serves both when a testbench builds long texts.
+fn appended(write: &Expr) -> Stmt {
+    let Expr::Call { args, span, .. } = write else {
+        unreachable!("`write_target` found a call");
+    };
+    let text = match args.get(1) {
+        Some(Expr::StrLit { text, .. }) => format!("{{}}{text}"),
+        _ => "{}".to_string(),
+    };
+    let values = args.iter().take(1).chain(args.iter().skip(2));
+    Stmt::Assign {
+        label: None,
+        target: args[0].clone(),
+        value: format_call(*span, text, values.cloned().collect()),
+        after: None,
+        span: *span,
+    }
+}
+
+/// `format!(text, values)` at `span`.
+pub(super) fn format_call(span: Span, text: String, values: Vec<Expr>) -> Expr {
+    let name = Ident {
+        text: "format".to_string(),
+        span,
+    };
+    let literal = Expr::StrLit { text, span };
+    Expr::Call {
+        callee: Box::new(Expr::Path(Path {
+            span,
+            segments: vec![name],
+        })),
+        type_args: Vec::new(),
+        qualifier: None,
+        args: std::iter::once(literal).chain(values).collect(),
+        bang: true,
+        span,
+    }
+}
+
 /// The spans of the calls in `e`, which a tuple comparison reads once per
 /// position (#917).
-fn call_spans(e: &Expr) -> Vec<Span> {
+pub(crate) fn call_spans(e: &Expr) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut e = e.clone();
     crate::syntax::walk::walk_expr(&mut e, &mut |inner| {

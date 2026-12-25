@@ -948,7 +948,14 @@ pub(super) fn process_value<'ctx>(
     value
 }
 
-/// [`process_value`] once its request is recorded.
+/// Whether `kind` formats values, which it can read only where it is
+/// selected: the fields of a sum type's other variants share their bits, and
+/// `Err(3)` has no string that `Ok(text)` could print.
+fn formats_values(kind: &ProcessValueKind) -> bool {
+    matches!(kind, ProcessValueKind::Format { parts }
+        if parts.iter().any(|part| matches!(part, ProcessFormatPart::Value { .. })))
+}
+
 /// The packed vector layout a text literal of `width` bits fills: the
 /// characters are its elements' codes, metavalues included.
 pub(super) fn text_vector_layout(
@@ -970,6 +977,7 @@ pub(super) fn text_vector_layout(
         })
 }
 
+/// [`process_value`] once its request is recorded.
 #[allow(clippy::too_many_arguments)]
 fn process_value_built<'ctx>(
     context: &'ctx Context,
@@ -1013,7 +1021,8 @@ fn process_value_built<'ctx>(
         matches!(
             value.kind,
             ProcessValueKind::ForeignCall { .. } | ProcessValueKind::HostCall { .. }
-        ) || selected_call(design, &value.kind)
+        ) || formats_values(&value.kind)
+            || selected_call(design, &value.kind)
     }) {
         if let Some(value) = cache.evaluated_calls.get(&(id, Some(active))).copied() {
             return Some(value);
@@ -2734,9 +2743,23 @@ fn host_call_value<'ctx>(
                 ],
             )
         }
-        ProcessHostValueOp::ArrayInRange => (
-            "sx_runtime_array_in_range",
-            i64.fn_type(&[i64.into(); 6], false),
+        ProcessHostValueOp::ArrayWalk => {
+            let (handle, map) = arguments.split_first()?;
+            let map = constant_numbers(design, map)?;
+            let table = private_u64_table(context, module, &format!("sx.host.map.{}", id.0), &map);
+            (
+                "sx_runtime_array_walk",
+                i64.fn_type(&[i64.into(), pointer.into(), i64.into()], false),
+                vec![
+                    scalar_argument(*handle, cache)?,
+                    table.into(),
+                    i64.const_int(map.len() as u64, false).into(),
+                ],
+            )
+        }
+        ProcessHostValueOp::ArrayResize => (
+            "sx_runtime_array_resize",
+            i64.fn_type(&[i64.into(); 3], false),
             (arguments.iter())
                 .map(|argument| scalar_argument(*argument, cache))
                 .collect::<Option<_>>()?,
@@ -2843,7 +2866,8 @@ fn host_call_value<'ctx>(
             | ProcessHostValueOp::ReadSymbols
             | ProcessHostValueOp::ArrayCopy
             | ProcessHostValueOp::ArraySlice
-            | ProcessHostValueOp::ArrayInRange
+            | ProcessHostValueOp::ArrayWalk
+            | ProcessHostValueOp::ArrayResize
     ) {
         emit_host_read_check(context, module, builder, value.span)?;
     }
@@ -2877,6 +2901,7 @@ fn foreign_call_value<'ctx>(
         c_result,
         pointer_arguments,
         aggregate_result,
+        runtime,
     } = &design.process_ir.values.get(id.0 as usize)?.kind
     else {
         return None;
@@ -3017,6 +3042,15 @@ fn foreign_call_value<'ctx>(
                 }
             }
         }
+        // Where a runtime function that fails says it was called.
+        if *runtime && *void_result {
+            let span = design.process_ir.values.get(id.0 as usize)?.span;
+            for place in [span.file.0, span.start] {
+                let place = context.i64_type().const_int(u64::from(place), false);
+                parameter_types.push(context.i64_type().into());
+                argument_values.push(place.into());
+            }
+        }
         // A struct result follows the platform's struct-return rules: in
         // registers, or through a buffer passed as a hidden first `sret`
         // pointer.
@@ -3040,7 +3074,7 @@ fn foreign_call_value<'ctx>(
             _ => None,
         };
         let function = module.get_function(name).unwrap_or_else(|| {
-            let signature = if *void_result || sret.is_some() {
+            let signature = if *void_result && !*runtime || sret.is_some() {
                 context.void_type().fn_type(&parameter_types, false)
             } else if let Some((_, crate::llvm::foreign::CReturn::Direct(ty))) = &aggregate_return {
                 inkwell::types::BasicType::fn_type(ty, &parameter_types, false)
@@ -3144,7 +3178,16 @@ fn foreign_call_value<'ctx>(
         }
         // `fn srand(seed: integer);`: called for its effect, read as 0.
         if *void_result {
-            builder.build_call(function, &argument_values, "").ok()?;
+            let called = builder.build_call(function, &argument_values, "").ok()?;
+            // `fs::write(path, text);` says whether it failed: the process
+            // leaves, and what called the body being written too.
+            if let (true, inkwell::values::ValueKind::Basic(failed)) =
+                (*runtime, called.try_as_basic_value())
+            {
+                let failed = fit(builder, failed.into_int_value(), 32)?;
+                builder.build_store(process_stop(module), failed).ok()?;
+                latch_emitted();
+            }
             write_back(builder)?;
             flush_checks(context, module, builder, design, cache)?;
             cache.clear();

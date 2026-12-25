@@ -1,7 +1,7 @@
 //! Packed constants wider than 128 bits fold exactly in the shared
 //! evaluator: the checker's shapes, elaboration's generate branches and IR
 //! lowering all read the same number, and the native run computes the same
-//! value from the same expression at runtime (compiler-foundations §3).
+//! value from the same expression at runtime.
 
 #![cfg(feature = "llvm")]
 

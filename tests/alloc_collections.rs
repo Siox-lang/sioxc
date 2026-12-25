@@ -1,5 +1,5 @@
-//! `BTreeSet`, `BinaryHeap` and `LinkedList` from `std::collections`
-//! (`docs/proposals/alloc.md`), written in std. A store method's result
+//! `BTreeSet`, `BinaryHeap` and `LinkedList` from `std::collections`,
+//! written in std. A store method's result
 //! declared at an open type in a generic body (`let dropped: T =
 //! self.items.remove(at)`) takes the store's element.
 

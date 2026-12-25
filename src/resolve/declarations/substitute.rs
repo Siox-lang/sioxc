@@ -4,6 +4,7 @@ use super::super::ParameterKind;
 use super::*;
 use crate::diag::Span;
 use crate::syntax::ast::*;
+use std::borrow::Cow;
 
 #[derive(Debug)]
 pub(crate) enum ArgumentError {
@@ -69,7 +70,7 @@ fn type_has_value_head(ty: &Type, resolved: &Resolved) -> bool {
 
 pub(super) enum Argument<'a> {
     Type(Type),
-    Value(&'a Expr),
+    Value(Cow<'a, Expr>),
 }
 
 pub(super) fn bind<'a>(
@@ -145,7 +146,7 @@ pub(super) fn bind<'a>(
                     return Err(ArgumentError::ExpectedValue { parameter, span });
                 }
             }
-            Argument::Value(value)
+            Argument::Value(Cow::Borrowed(value))
         };
         bindings.insert(id, argument);
     }
@@ -254,7 +255,7 @@ fn expr(
             {
                 *value = match argument {
                     Argument::Type(actual) => type_expression(actual)?,
-                    Argument::Value(actual) => (*actual).clone(),
+                    Argument::Value(actual) => actual.as_ref().clone(),
                 };
             }
         }

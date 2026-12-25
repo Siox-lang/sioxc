@@ -1,7 +1,7 @@
 //! Signed and wide packed constants mean one thing everywhere: the checker
 //! and elaboration fold them through the shared evaluator at their declared
 //! width, IR lowering stores the same value, and the native run computes the
-//! same result from the same expression at runtime (compiler-foundations §3).
+//! same result from the same expression at runtime.
 
 #![cfg(feature = "llvm")]
 

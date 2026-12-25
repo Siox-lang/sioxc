@@ -219,6 +219,17 @@ impl<'a> Interpreter<'a> {
                 fields: Arc::from([value]),
             });
         }
+        if let Expr::Call {
+            callee, args, span, ..
+        } = expression
+        {
+            let selected = (self.environment.source())
+                .and_then(|source| source.applied_static(callee, ty))
+                .filter(|selected| selected.function.params.len() == args.len());
+            if let Some(selected) = selected {
+                return self.call_applied(selected, args, receiver, depth, *span);
+            }
+        }
         // An unsized word (`rhs: unsigned`) keeps the general path.
         if let Some((Some(index), signed)) = self
             .environment
@@ -314,6 +325,30 @@ impl<'a> Interpreter<'a> {
             };
         let value = self.bind_concrete(ty, value, receiver, depth, expr_span(expression))?;
         self.checked_value(value, expr_span(expression))
+    }
+
+    /// Calls a static function whose type parameters are bound.
+    fn call_applied(
+        &mut self,
+        selected: SelectedFunction<'a>,
+        arguments: &[Expr],
+        receiver: Option<DefId>,
+        depth: u32,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let source = self.environment.source().ok_or_else(fail)?;
+        let applied = selected.applied.as_ref().ok_or_else(fail)?;
+        let mut values = Vec::with_capacity(arguments.len());
+        for (parameter, argument) in selected.function.params.iter().zip(arguments) {
+            let ty = parameter.ty.as_ref().ok_or_else(fail)?;
+            let ty = source.instantiated_type(applied, ty).ok_or_else(fail)?;
+            values.push(self.declared_expression(argument, &ty, receiver, depth + 1)?);
+        }
+        self.invoke_selected(selected, values, depth + 1, span)
     }
 
     /// A sized vector family's value as a bit pattern: the family over an
@@ -1688,7 +1723,24 @@ impl<'a> Interpreter<'a> {
                 ty, args, spread, ..
             } => {
                 let source = source.ok_or_else(fail)?;
-                let written = ty.as_ref().or(declared).ok_or_else(fail)?;
+                let mut written = ty.as_ref().or(declared).ok_or_else(fail)?;
+                let applied;
+                if ty.is_some() {
+                    applied = self.instantiated_type(written).ok_or_else(fail)?;
+                    written = applied.as_ref();
+                }
+                // `Pair { .a = 5 }` for a `Pair<integer>` has its arguments.
+                if let (None, Some(declared)) =
+                    (source.structure_fields(written, receiver), declared)
+                {
+                    let generic = |ty: &Type| match source.normalized_type(ty)?.as_ref() {
+                        Type::Generic { base, .. } => source.type_id(base, receiver),
+                        plain => source.type_id(plain, receiver),
+                    };
+                    if generic(written).is_some() && generic(written) == generic(declared) {
+                        written = declared;
+                    }
+                }
                 let (owner, types) = source
                     .structure_fields(written, receiver)
                     .ok_or_else(fail)?;
@@ -1757,6 +1809,23 @@ impl<'a> Interpreter<'a> {
         let environment = self.environment;
         let source = environment.source().ok_or_else(fail)?;
         let selected = source.suffix_function(symbol).ok_or_else(fail)?;
+        self.selected_suffix(text, selected, depth, span)
+    }
+
+    /// [`Self::suffix_literal`] of the implementation its caller selected.
+    pub(super) fn selected_suffix(
+        &mut self,
+        text: &str,
+        selected: SelectedFunction<'a>,
+        depth: u32,
+        span: Span,
+    ) -> Result<Value, NotConstant> {
+        let fail = || NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        };
+        let environment = self.environment;
+        let source = environment.source().ok_or_else(fail)?;
         let input = selected
             .function
             .params

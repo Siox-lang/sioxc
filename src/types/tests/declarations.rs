@@ -27,11 +27,12 @@ fn into_conversions_preserve_nominal_owner_identity() {
             let caller = format!(
                 "module caller; fn convert(value: {parameter}) -> {result} {{ return value; }}"
             );
+            let convert = core_convert();
             let mut sources = vec![
                 (provider, FileId(0)),
                 (other, FileId(1)),
                 (caller.as_str(), FileId(2)),
-                (CORE_CONVERT, FileId(3)),
+                (convert.as_str(), FileId(3)),
             ];
             if reversed {
                 sources.reverse();
@@ -79,11 +80,12 @@ fn into_array_contracts_keep_element_identity_and_declared_widths() {
             let caller = format!(
                 "module caller; fn convert(value: {parameter}) -> {result} {{ return value; }}"
             );
+            let convert = core_convert();
             let mut sources = vec![
                 (provider, FileId(0)),
                 (other, FileId(1)),
                 (caller.as_str(), FileId(2)),
-                (CORE_CONVERT, FileId(3)),
+                (convert.as_str(), FileId(3)),
             ];
             if reversed {
                 sources.reverse();

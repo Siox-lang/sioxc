@@ -370,6 +370,7 @@ mod tests {
                         c_result: None,
                         pointer_arguments: Vec::new(),
                         aggregate_result: false,
+                        runtime: false,
                     },
                 },
                 ProcessValue {
@@ -2101,6 +2102,7 @@ signed main(void) {
                         root: InstanceId(0),
                         qualified_name: "runtime::delta".into(),
                         span,
+                        directives: Default::default(),
                         processes: vec![ProcessId(0), ProcessId(1)],
                     },
                     ProcessTest {
@@ -2108,6 +2110,7 @@ signed main(void) {
                         root: InstanceId(1),
                         qualified_name: "runtime::range_failure".into(),
                         span,
+                        directives: Default::default(),
                         processes: vec![ProcessId(2)],
                     },
                     ProcessTest {
@@ -2115,6 +2118,7 @@ signed main(void) {
                         root: InstanceId(2),
                         qualified_name: "runtime::delayed".into(),
                         span,
+                        directives: Default::default(),
                         processes: vec![ProcessId(3)],
                     },
                     ProcessTest {
@@ -2122,6 +2126,7 @@ signed main(void) {
                         root: InstanceId(3),
                         qualified_name: "runtime::zero_delay".into(),
                         span,
+                        directives: Default::default(),
                         processes: vec![ProcessId(4), ProcessId(5)],
                     },
                     ProcessTest {
@@ -2129,6 +2134,7 @@ signed main(void) {
                         root: InstanceId(4),
                         qualified_name: "runtime::timed_suspend".into(),
                         span,
+                        directives: Default::default(),
                         processes: vec![ProcessId(6)],
                     },
                 ],

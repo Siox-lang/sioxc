@@ -58,6 +58,21 @@ pub(crate) enum Reason {
     ArityMismatch,
 }
 
+impl Reason {
+    /// Why a value is not constant, as the end of a sentence about it.
+    pub(crate) fn problem(self) -> &'static str {
+        match self {
+            Self::Overflow => "leaves the range of its number",
+            Self::DivisionByZero => "divides by zero",
+            Self::InvalidShift => "shifts by its number's width or more",
+            Self::RecursionLimit => "calls a function that does not return in time",
+            Self::Unsupported | Self::UnknownConstant | Self::ArityMismatch => {
+                "is known only when the design runs"
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NotConstant {
     pub span: Span,
@@ -566,8 +581,33 @@ pub(crate) fn evaluate_function(
     .invoke(function, arguments, depth, function.name.span)
 }
 
+/// `text` with the suffix that `function` of `implementation` gives: `4kB`
+/// runs its body on `4`, `1.5ns` scales its unit exactly.
+pub(crate) fn evaluate_suffix(
+    text: &str,
+    function: &FnDecl,
+    implementation: &ImplDecl,
+    environment: &dyn Environment,
+    span: Span,
+) -> Result<Value, NotConstant> {
+    let selected = environment
+        .source()
+        .and_then(|source| source.selected_impl_function(function, implementation))
+        .ok_or(NotConstant {
+            span,
+            reason: Reason::Unsupported,
+        })?;
+    Interpreter {
+        environment,
+        locals: Vec::new(),
+        operators: Vec::new(),
+    }
+    .selected_suffix(text, selected, 0, span)
+}
+
 /// Execute a selected source implementation, retaining Self and trait arguments.
-pub(crate) fn evaluate_impl_function(
+#[cfg(test)]
+fn evaluate_impl_function(
     function: &FnDecl,
     implementation: &crate::syntax::ast::ImplDecl,
     arguments: Vec<Value>,
@@ -814,6 +854,18 @@ impl<'a> Interpreter<'a> {
             } => self.suffix_literal(text, &suffix.text, depth, *span)?,
             _ => return Err(fail(Reason::Unsupported)),
         };
+        // A packed word a function returns, an element or a field holds is
+        // within its own width, whatever the native word.
+        let holds_word = match expression {
+            Expr::Call { .. } => self.has_word(expression),
+            Expr::Index { .. } | Expr::Field { .. } => self
+                .declared_type(expression)
+                .is_some_and(|ty| self.is_word_type(&ty)),
+            _ => false,
+        };
+        if holds_word {
+            return Ok(value);
+        }
         self.checked_value(value, expr_span(expression))
     }
 
@@ -942,6 +994,15 @@ impl<'a> Interpreter<'a> {
         if let Some(value) = self.peer_bits(expression, peer) {
             return value;
         }
+        // Beside a packed word a literal is the number it spells.
+        if let (Value::Wide(_), Some((text, negative))) =
+            (peer, Self::numeric_literal_parts(expression))
+        {
+            if let Some(value) = Wide::parse_literal(text) {
+                let value = if negative { value.neg() } else { value };
+                return Ok(Value::from_exact(value));
+            }
+        }
         self.expression(expression, peer.enum_owner(), depth)
     }
 
@@ -959,10 +1020,11 @@ impl<'a> Interpreter<'a> {
                 .iter()
                 .rev()
                 .find(|binding| binding.key == key)
-                .map(|binding| binding.value.clone())
+                .map(|binding| (binding.value.clone(), binding.ty))
         });
-        if let Some(value) = local {
-            return Ok((value.ok_or_else(fail)?, false));
+        if let Some((value, ty)) = local {
+            let packed = ty.is_some_and(|ty| self.is_word_type(ty));
+            return Ok((value.ok_or_else(fail)?, packed));
         }
         Ok(match environment.binding(path).ok_or_else(fail)? {
             Binding::Value(value) => (value, false),
@@ -1042,24 +1104,23 @@ impl<'a> Interpreter<'a> {
                 };
                 equivalent(&other).ok_or_else(fail)
             }
-            Pattern::Range { lo, hi, .. } => match value {
-                Value::Integer(_) => self.matches_bounds(
-                    value,
-                    Some(Value::Integer(i128::from(*lo))),
-                    Some(Value::Integer(i128::from(*hi))),
-                    span,
-                    depth + 1,
-                ),
-                _ => Err(fail()),
-            },
+            Pattern::Range { lo, hi, .. } => {
+                let bound = |bound: i64| match value {
+                    Value::Integer(_) | Value::Wide(_) => Some(Value::Integer(i128::from(bound))),
+                    Value::Natural(_) => u64::try_from(bound).ok().map(Value::Natural),
+                    _ => None,
+                };
+                let (low, high) = bound(*lo).zip(bound(*hi)).ok_or_else(fail)?;
+                self.matches_bounds(value, Some(low), Some(high), span, depth + 1)
+            }
             Pattern::Bounds { lo, hi, .. } => {
                 let low = lo
                     .as_deref()
-                    .map(|bound| self.expression(bound, value.enum_owner(), depth + 1))
+                    .map(|bound| self.contextual_expression(bound, value, depth + 1))
                     .transpose()?;
                 let high = hi
                     .as_deref()
-                    .map(|bound| self.expression(bound, value.enum_owner(), depth + 1))
+                    .map(|bound| self.contextual_expression(bound, value, depth + 1))
                     .transpose()?;
                 self.matches_bounds(value, low, high, span, depth + 1)
             }
@@ -1274,8 +1335,7 @@ impl<'a> Interpreter<'a> {
                 None => self.expression(argument, None, depth + 1)?,
             });
         }
-        let value = self.invoke_selected(selected, values, depth + 1, span)?;
-        self.checked_value(value, span)
+        self.invoke_selected(selected, values, depth + 1, span)
     }
 
     fn checked_value(&self, value: Value, span: Span) -> Result<Value, NotConstant> {

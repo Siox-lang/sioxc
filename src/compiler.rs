@@ -2067,18 +2067,37 @@ const CORE: &[(&str, &str)] = &[
     ("macros", include_str!("../core/macros.siox")),
     ("fmt", include_str!("../core/fmt.siox")),
     ("intrinsics", include_str!("../core/intrinsics.siox")),
+    ("char", include_str!("../core/char.siox")),
+    ("array", include_str!("../core/array.siox")),
+    ("num", include_str!("../core/num.siox")),
     ("option", include_str!("../core/option.siox")),
     ("result", include_str!("../core/result.siox")),
 ];
+
+#[cfg(test)]
+type CoreEdit = Box<dyn Fn(&str) -> &'static str>;
+
+#[cfg(test)]
+thread_local! {
+    /// The `core` a test compiles against instead of the embedded one.
+    static TEST_CORE: std::cell::RefCell<Option<CoreEdit>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// The embedded source of a `core::` module path.
 fn core_source(segments: &[String]) -> Option<&'static str> {
     match segments {
         [root, rest @ ..] if root == "core" => {
             let name = rest.join("/");
-            CORE.iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, source)| *source)
+            CORE.iter().find(|(n, _)| *n == name).map(|(_, source)| {
+                #[cfg(test)]
+                if let Some(edited) =
+                    TEST_CORE.with(|edit| edit.borrow().as_ref().map(|edit| edit(source)))
+                {
+                    return edited;
+                }
+                *source
+            })
         }
         _ => None,
     }
@@ -2152,6 +2171,9 @@ fn tokens_string(source: &str, tokens: &[Token]) -> String {
     }
     out
 }
+
+#[cfg(all(test, feature = "llvm"))]
+mod lang_role_tests;
 
 #[cfg(test)]
 mod tests {

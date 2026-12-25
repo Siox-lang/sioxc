@@ -996,7 +996,7 @@ pub(super) fn process_value_is_real(design: &Design, id: ProcessValueId) -> bool
                 | ProcessBinaryOp::FloatMul
                 | ProcessBinaryOp::FloatDiv
                 | ProcessBinaryOp::FloatRem
-                | ProcessBinaryOp::FloatPow
+                | ProcessBinaryOp::FloatCall(_)
         ),
         ProcessValueKind::Select {
             then_value,

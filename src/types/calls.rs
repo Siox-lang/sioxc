@@ -247,13 +247,14 @@ impl<'a> Checker<'a> {
         );
         let span = expr_span(argument);
         let cached = self.type_cache.borrow().contains_key(&key);
-        let recorded = self.expr_types.borrow().contains_key(&span);
+        let recorded = self.expr_types.borrow().has(span);
+        let instantiated = self.expr_types.borrow().contains_key(&span);
         let source_ty = self.type_of(argument, sym);
         if !cached {
             self.type_cache.borrow_mut().remove(&key);
         }
         if !recorded {
-            self.expr_types.borrow_mut().remove(&span);
+            self.expr_types.borrow_mut().forget(span, instantiated);
         }
         let composite = match &source_ty {
             Ty::Named(id, _) => self
@@ -373,7 +374,10 @@ impl<'a> Checker<'a> {
                     None => return,
                 }
             }
-            Expr::Path(p) if p.segments.last().is_some_and(|name| name.text == "resize") => {
+            Expr::Path(p)
+                if p.segments.last().is_some_and(|name| name.text == "resize")
+                    && self.function_id(p).is_none() =>
+            {
                 match args
                     .get(1)
                     .and_then(|width| self.const_int(width))
@@ -476,7 +480,7 @@ impl<'a> Checker<'a> {
         // put the format string second.
         let fmt_at = match name {
             "print" | "format" => 0,
-            "assert" | "warn" | "write" => 1,
+            "assert" | "assert_eq" | "assert_ne" | "warn" | "write" => 1,
             _ => return,
         };
         let Some(Expr::StrLit { text, span }) = args.get(fmt_at) else {
@@ -919,8 +923,8 @@ impl<'a> Checker<'a> {
             "rand" | "randint" => Ty::Integer,
             "uniform" => Ty::Real,
             "exists" => self.bool_ty(),
-            "seed" | "print" | "assert" | "warn" | "write" | "await" | "wait" | "tick"
-            | "clock" | "stop" | "finish" => Ty::Void,
+            "seed" | "print" | "assert" | "assert_eq" | "assert_ne" | "warn" | "write"
+            | "await" | "wait" | "tick" | "clock" | "stop" | "finish" => Ty::Void,
             "read" | "resize" => Ty::Error,
             // `format!`: a `String` (alloc proposal).
             "format" => self.resolved.lang("String").map_or(Ty::Error, Ty::named),
@@ -943,6 +947,17 @@ impl<'a> Checker<'a> {
         let Some(name) = p.segments.last() else {
             return;
         };
+        // Every type has a default, also the one a parameter stands for.
+        if let [.., owner, _] = p.segments.as_slice() {
+            let parameter = (self.resolved.resolved(owner.span))
+                .and_then(|id| self.resolved.parameter_kind(id));
+            if name.text == "default"
+                && args.is_empty()
+                && parameter == Some(crate::resolve::ParameterKind::Type)
+            {
+                return;
+            }
+        }
         if let Some(owner) = self.associated_owner_key(p) {
             if self.has_method(owner, &name.text)
                 || (matches!(name.text.as_str(), "default" | "new")
@@ -1310,8 +1325,10 @@ impl<'a> Checker<'a> {
                 );
                 return;
             }
-        } else if matches!(function, "print" | "assert" | "warn" | "write" | "format")
-            && args.is_empty()
+        } else if matches!(
+            function,
+            "print" | "assert" | "assert_eq" | "assert_ne" | "warn" | "write" | "format"
+        ) && args.is_empty()
         {
             self.error(
                 codes::TYPE_MISMATCH,
@@ -1324,6 +1341,8 @@ impl<'a> Checker<'a> {
             "print"
                 | "format"
                 | "assert"
+                | "assert_eq"
+                | "assert_ne"
                 | "warn"
                 | "write"
                 | "rand"
@@ -1340,7 +1359,11 @@ impl<'a> Checker<'a> {
             return;
         }
 
-        if matches!(function, "print" | "assert" | "warn" | "write") && !bang {
+        if matches!(
+            function,
+            "print" | "assert" | "assert_eq" | "assert_ne" | "warn" | "write"
+        ) && !bang
+        {
             self.error_with_help(
                 codes::TYPE_MISMATCH,
                 expr_span(callee),
@@ -1384,13 +1407,13 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            "print" => {
+            "print" | "format" => {
                 let Some(format) = args.first() else { return };
                 if !matches!(format, Expr::StrLit { .. }) {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(format),
-                        "`print!` needs a string-literal format".to_string(),
+                        format!("`{function}!` needs a string-literal format"),
                     );
                 }
             }
@@ -1399,13 +1422,13 @@ impl<'a> Checker<'a> {
                 let formatter = self.type_of(&args[0], sym);
                 let is_formatter = matches!(&formatter, Ty::Named(id, _)
                     if self.resolved.lang("formatter") == Some(*id));
-                if !is_formatter {
+                if !is_formatter && !self.is_string(&formatter) && !matches!(formatter, Ty::Error) {
                     self.error_with_help(
                         codes::TYPE_MISMATCH,
                         expr_span(&args[0]),
-                        "`write!` writes to a `Formatter`".to_string(),
+                        "`write!` writes to a `Formatter` or a `String`".to_string(),
                         "use it in `impl Display for T { fn fmt(f: Formatter) { write!(f, ..); } }`, \
-                         or print with `print!`"
+                         append to a `String`, or print with `print!`"
                             .to_string(),
                     );
                 }
@@ -1413,7 +1436,8 @@ impl<'a> Checker<'a> {
                     self.error(
                         codes::TYPE_MISMATCH,
                         expr_span(args.get(1).unwrap_or(&args[0])),
-                        "`write!` needs a string-literal format after the formatter".to_string(),
+                        "`write!` needs a string-literal format after what it writes to"
+                            .to_string(),
                     );
                 }
             }
@@ -1463,7 +1487,7 @@ impl<'a> Checker<'a> {
                     self.check_condition(argument, sym);
                 }
             }
-            "assert" | "warn" => {
+            "assert" | "assert_eq" | "assert_ne" | "warn" => {
                 let Some(condition) = args.first() else {
                     return;
                 };
@@ -1484,7 +1508,7 @@ impl<'a> Checker<'a> {
 
     fn await_operand_is_time(&self, operand: &Expr, sym: &HashMap<String, Ty>) -> bool {
         let ty = self.type_of(operand, sym);
-        is_time_operand(operand, Some(&ty), self.resolved)
+        is_time_operand(Some(&ty), self.resolved)
     }
 
     /// Whether a bare call name is something the language declares somewhere:
@@ -1522,6 +1546,8 @@ impl<'a> Checker<'a> {
             name,
             "print"
                 | "assert"
+                | "assert_eq"
+                | "assert_ne"
                 | "warn"
                 | "write"
                 | "await"

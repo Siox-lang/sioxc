@@ -11,6 +11,7 @@ use std::process::Command;
 /// What every program here can call. `poke` says on standard output that it
 /// ran, and `note` leaves a file.
 const DECLARED: &str = r#"module effects;
+use std::sim::*;
 extern "C" { fn poke(x: integer) -> integer; fn note(x: integer) -> integer; }
 fn inverse(x: integer) -> integer { return 7 / x; }
 #[inline(never)] fn kept(x: integer) -> integer { return 7 / x + x * 3 - x * x + 5 * x; }
@@ -158,8 +159,9 @@ const FAILURES: [(&str, &str, &str, &str); 9] = [
 
 /// `name` and a statement that shows `EFFECT`, or leaves a file, when its `@`
 /// has a value.
-const EFFECTS: [(&str, &str); 16] = [
+const EFFECTS: [(&str, &str); 17] = [
     ("Print", r#"print!("EFFECT {}", @);"#),
+    ("Error", r#"eprint!("EFFECT {}", @);"#),
     ("Second", r#"print!("EFFECT {} {}", 1, @);"#),
     ("Message", r#"assert!(never, "EFFECT {}", @);"#),
     ("Condition", r#"assert!(@ == 123, "EFFECT");"#),

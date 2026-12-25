@@ -4,7 +4,7 @@ module std::alloc::collections::btree_map;
 // `alloc::collections::BTreeMap` (SystemVerilog's associative array). Keys
 // are kept in order, so iterating is reproducible run to run; keys need
 // `Ord`. Its entries live in the simulator, so it is testbench storage with
-// no hardware form. See `docs/proposals/alloc.md`.
+// no hardware form.
 //
 // ponytail: sorted key and value vectors with a linear search, O(n) per
 // operation; a B-tree or binary search if a testbench maps many keys.
@@ -103,13 +103,10 @@ pub struct BTreeMapIter<K, V> {
 impl<K, V> Iterator for BTreeMapIter<K, V> {
     type Item = (K, V);
 
-    fn done() -> Bool {
-        return self.at >= self.keys::length;
-    }
-
-    fn next() -> (K, V) {
+    fn next() -> Option<(K, V)> {
+        if self.at >= self.keys::length { return None; }
         self.at = self.at + 1;
-        return (self.keys[self.at - 1], self.values[self.at - 1]);
+        return Some((self.keys[self.at - 1], self.values[self.at - 1]));
     }
 }
 

@@ -130,6 +130,28 @@ pub(super) fn private_u32_table<'ctx>(
     global.as_pointer_value()
 }
 
+/// A private constant table of `values`, named `name`.
+pub(super) fn private_u64_table<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    name: &str,
+    values: &[u64],
+) -> PointerValue<'ctx> {
+    if let Some(global) = module.get_global(name) {
+        return global.as_pointer_value();
+    }
+    let i64 = context.i64_type();
+    let values: Vec<_> = (values.iter())
+        .map(|&value| i64.const_int(value, false))
+        .collect();
+    let initializer = i64.const_array(&values);
+    let global = module.add_global(initializer.get_type(), None, name);
+    global.set_initializer(&initializer);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+    global.as_pointer_value()
+}
+
 /// The block the function being written leaves by when a check has failed.
 pub(super) fn failing_exit<'ctx>(
     builder: &Builder<'ctx>,

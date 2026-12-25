@@ -199,7 +199,7 @@ impl Lowering<'_> {
         Some((words, codes))
     }
 
-    fn materialize_constant(
+    pub(super) fn materialize_constant(
         &self,
         value: &Value,
         layout: &mut SourceLayout,

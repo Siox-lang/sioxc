@@ -248,6 +248,28 @@ pub enum RealFunction {
     Ceil,
     /// Rounded to the nearest integer, ties away from zero.
     Round,
+    /// Rounded toward zero.
+    Trunc,
+    /// The tangent, in radians.
+    Tan,
+    /// The angle whose sine is the operand.
+    Asin,
+    /// The angle whose cosine is the operand.
+    Acos,
+    /// The angle whose tangent is the operand.
+    Atan,
+    /// The hyperbolic sine.
+    Sinh,
+    /// The hyperbolic cosine.
+    Cosh,
+    /// The hyperbolic tangent.
+    Tanh,
+    /// The logarithm in base 10.
+    Log10,
+    /// The logarithm in base 2.
+    Log2,
+    /// The cube root.
+    Cbrt,
 }
 
 impl RealFunction {
@@ -262,11 +284,23 @@ impl RealFunction {
             "floor" => Self::Floor,
             "ceil" => Self::Ceil,
             "round" => Self::Round,
+            "trunc" => Self::Trunc,
+            "tan" => Self::Tan,
+            "asin" => Self::Asin,
+            "acos" => Self::Acos,
+            "atan" => Self::Atan,
+            "sinh" => Self::Sinh,
+            "cosh" => Self::Cosh,
+            "tanh" => Self::Tanh,
+            "log10" => Self::Log10,
+            "log2" => Self::Log2,
+            "cbrt" => Self::Cbrt,
             _ => return None,
         })
     }
 
-    /// The LLVM intrinsic implementing it.
+    /// The LLVM intrinsic implementing it, or the C library's function where
+    /// LLVM has none.
     pub fn llvm_name(self) -> &'static str {
         match self {
             Self::Sqrt => "llvm.sqrt.f64",
@@ -277,6 +311,50 @@ impl RealFunction {
             Self::Floor => "llvm.floor.f64",
             Self::Ceil => "llvm.ceil.f64",
             Self::Round => "llvm.round.f64",
+            Self::Trunc => "llvm.trunc.f64",
+            Self::Tan => "llvm.tan.f64",
+            Self::Asin => "llvm.asin.f64",
+            Self::Acos => "llvm.acos.f64",
+            Self::Atan => "llvm.atan.f64",
+            Self::Sinh => "llvm.sinh.f64",
+            Self::Cosh => "llvm.cosh.f64",
+            Self::Tanh => "llvm.tanh.f64",
+            Self::Log10 => "llvm.log10.f64",
+            Self::Log2 => "llvm.log2.f64",
+            Self::Cbrt => "cbrt",
+        }
+    }
+}
+
+/// A `real` function of two operands, as [`RealFunction`] is of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RealPairFunction {
+    /// The first operand to the power of the second.
+    Pow,
+    /// The angle of the point `(second, first)`, in its own quadrant.
+    Atan2,
+    /// The length of the vector of the two, without overflow on the way.
+    Hypot,
+}
+
+impl RealPairFunction {
+    /// The two-argument intrinsic `core::intrinsics` declares by `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "pow" => Self::Pow,
+            "atan2" => Self::Atan2,
+            "hypot" => Self::Hypot,
+            _ => return None,
+        })
+    }
+
+    /// The LLVM intrinsic implementing it, or the C library's function where
+    /// LLVM has none.
+    pub fn llvm_name(self) -> &'static str {
+        match self {
+            Self::Pow => "llvm.pow.f64",
+            Self::Atan2 => "llvm.atan2.f64",
+            Self::Hypot => "hypot",
         }
     }
 }
@@ -384,8 +462,8 @@ pub enum BinOp {
     FDiv,
     /// Float remainder, C's `fmod`.
     FRem,
-    /// Float power, `core::intrinsics::pow` (`llvm.pow.f64`).
-    FPow,
+    /// A two-operand float function of `core::intrinsics`, as `pow`.
+    FCall(RealPairFunction),
     /// Float comparison on f64-bit values (`real` operands); the result is a
     /// `Bool` (0/1), computed with ordered IEEE-754 semantics — integer compare
     /// on the raw bits would misorder negatives and `±0.0`.

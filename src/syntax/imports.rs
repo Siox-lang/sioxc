@@ -1163,6 +1163,16 @@ impl Rewriter<'_> {
             GenericArg::Positional(e) | GenericArg::Named { value: e, .. } => {
                 self.expr(e, env, sink)
             }
+            // `Word<self::length>(v)` reads the receiver, unless the module
+            // declares a type of that name.
+            GenericArg::PositionalType(Type::Path(p))
+                if matches!(p.segments.as_slice(), [first, last]
+                if first.text == "self"
+                    && env.shadow.contains(&first.text)
+                    && !self.index.decls.contains_key(&(
+                        self.module.join("::"),
+                        last.text.clone(),
+                    ))) => {}
             GenericArg::PositionalType(t) | GenericArg::NamedType { ty: t, .. } => {
                 self.ty(t, env, sink)
             }

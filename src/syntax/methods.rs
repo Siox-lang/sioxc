@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::syntax::ast::*;
 use crate::syntax::item_names::{import, module_name, ItemNames};
+use crate::syntax::lang_names::LangNames;
 
 /// One public method of an entity: its signature, as the ports carry it.
 #[derive(Clone)]
@@ -338,6 +339,7 @@ pub fn struct_defaults(modules: &mut [Module]) {
         Item::Struct(declaration) => Some(&declaration.name),
         _ => None,
     });
+    let lang = LangNames::new(modules);
     let declarations: HashMap<(String, String), StructDecl> = modules
         .iter()
         .flat_map(|module| {
@@ -355,15 +357,14 @@ pub fn struct_defaults(modules: &mut [Module]) {
         .iter()
         .flat_map(|module| {
             let at = module_name(module);
-            let names = &names;
+            let (names, lang) = (&names, &lang);
             let declarations = &declarations;
             module.items.iter().filter_map(move |item| match item {
                 Item::Impl(implementation)
                     if implementation
                         .trait_
                         .as_ref()
-                        .and_then(|path| path.segments.last())
-                        .is_some_and(|name| name.text == "Default") =>
+                        .is_some_and(|path| lang.is(&at, path, "default")) =>
                 {
                     let target = match &implementation.target {
                         Type::Path(target) => target,
@@ -452,8 +453,7 @@ pub fn struct_defaults(modules: &mut [Module]) {
                     if implementation
                         .trait_
                         .as_ref()
-                        .and_then(|path| path.segments.last())
-                        .is_some_and(|name| name.text == "Default") => {}
+                        .is_some_and(|path| lang.is(&at, path, "default")) => {}
                 Item::Impl(implementation) => {
                     for member in &mut implementation.items {
                         member_lets(member, &mut give_default);
@@ -988,6 +988,7 @@ pub fn format_constructors(modules: &mut [Module]) {
 pub fn builtin_paths(modules: &mut [Module]) {
     struct Builtins<'a> {
         names: &'a ItemNames,
+        functions: &'a ItemNames,
         /// The module being rewritten.
         at: String,
         /// What the item's block-level `use`s bind, a loaded module or not.
@@ -1003,21 +1004,10 @@ pub fn builtin_paths(modules: &mut [Module]) {
             _ => None,
         }
     }
-    impl crate::syntax::walk::Visit for Builtins<'_> {
-        fn block_use(&mut self, using: &Using) {
-            if let UsingKind::Import { base, names } = &using.kind {
-                for name in names {
-                    let (from, item, local) = import(base, name, &self.at);
-                    let module = self.names.member_module(&from, &item, 16);
-                    self.block.insert(local, module);
-                }
-            }
-        }
-        fn expr(&mut self, e: &mut Expr) -> bool {
-            let Expr::Path(path) = e else {
-                return true;
-            };
-            let qualified = match path.segments.as_slice() {
+    impl Builtins<'_> {
+        /// Whether a path names a builtin through its std module.
+        fn qualified(&self, path: &Path) -> bool {
+            match path.segments.as_slice() {
                 [module, name] => {
                     builtin_module(&name.text) == Some(module.text.as_str()) && {
                         let block = self.block.get(&module.text).cloned();
@@ -1030,20 +1020,45 @@ pub fn builtin_paths(modules: &mut [Module]) {
                     root.text == "std" && builtin_module(&name.text) == Some(module.text.as_str())
                 }
                 _ => false,
-            };
-            if qualified {
-                let name = path
-                    .segments
-                    .pop()
-                    .expect("a qualified path has a last segment");
-                path.segments = vec![name];
+            }
+        }
+    }
+    impl crate::syntax::walk::Visit for Builtins<'_> {
+        fn block_use(&mut self, using: &Using) {
+            if let UsingKind::Import { base, names } = &using.kind {
+                for name in names {
+                    let (from, item, local) = import(base, name, &self.at);
+                    let module = self.names.member_module(&from, &item, 16);
+                    self.block.insert(local, module);
+                }
+            }
+        }
+        fn expr(&mut self, e: &mut Expr) -> bool {
+            // Where the bare name is a function of the program, the call is
+            // written as the compiler's own operation, as `print!`'s is.
+            if let Expr::Call { callee, bang, .. } = e {
+                if let Expr::Path(path) = callee.as_ref() {
+                    *bang |= self.qualified(path)
+                        && (path.segments.last())
+                            .is_some_and(|name| self.functions.visible(&self.at, &name.text));
+                }
+            }
+            if let Expr::Path(path) = e {
+                if self.qualified(path) {
+                    path.segments.drain(..path.segments.len() - 1);
+                }
             }
             true
         }
     }
     let names = ItemNames::new(modules, |_| None);
+    let functions = ItemNames::new(modules, |item| match item {
+        Item::Fn(function) => Some(&function.name),
+        _ => None,
+    });
     let mut builtins = Builtins {
         names: &names,
+        functions: &functions,
         at: String::new(),
         block: HashMap::new(),
     };
@@ -2488,15 +2503,12 @@ impl Callers<'_, '_> {
         // a shared one read the `await` callee as `Bool::true`.
         let span = self.spans.at("await true");
         let callee = self.spans.at("await");
-        let truth = self.spans.at("Bool::true");
+        let truth = self.spans.at("true");
         let segment = |text: &str, span: Span| Ident {
             text: text.to_string(),
             span,
         };
-        let truth = Expr::Path(Path {
-            segments: vec![segment("Bool", truth), segment("true", truth)],
-            span: truth,
-        });
+        let truth = Expr::Path(Path::boolean_literal("true".to_string(), truth));
         self.settles.insert(span);
         pre.push(Stmt::Expr(Expr::Call {
             callee: Box::new(Expr::Path(Path {

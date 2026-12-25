@@ -30,6 +30,21 @@ impl<'a> Checker<'a> {
                     .check_declaration(e, self.resolved, self.sink, None);
             }
             Item::Entity(e) => {
+                // `#[should_fail]` and `#[ignore]` say how a test runs.
+                let is_test = e.attrs.iter().any(|attribute| {
+                    crate::resolve::is_enabled_std_test_attribute(self.resolved, attribute)
+                });
+                for attribute in e.attrs.iter().filter(|_| !is_test) {
+                    let name = attribute.name.segments.last().map_or("", |name| &name.text);
+                    if attribute.directive && crate::syntax::ast::is_test_directive(name) {
+                        self.error_with_help(
+                            codes::INVALID_ATTR_TARGET,
+                            attribute.span,
+                            format!("`#[{name}]` needs a test, and `{}` is none", e.name.text),
+                            format!("write `#[test] #[{name}] entity {} {{}}`", e.name.text),
+                        );
+                    }
+                }
                 // A test is a root nothing instantiates: a port has nothing
                 // to connect to, and lowering failed on its writes (#188).
                 if let Some(port) = e.ports.first() {
@@ -160,7 +175,20 @@ impl<'a> Checker<'a> {
                             .to_string(),
                     );
                 }
-                for function in fns {
+                if abi == "runtime" {
+                    if !self.module_of(*span).starts_with("std::") {
+                        self.error_with_help(
+                            codes::LANG_ITEM,
+                            *span,
+                            "`extern \"runtime\"` is reserved for `std`".to_string(),
+                            "call the simulator through `std::sim`, `std::fs` and `std::env`, \
+                             or declare a C function with `extern \"C\"`"
+                                .to_string(),
+                        );
+                    }
+                    return;
+                }
+                for function in fns.iter().filter(|_| abi != "intrinsic") {
                     self.check_extern_c_signature(function);
                 }
             }
@@ -218,9 +246,12 @@ impl<'a> Checker<'a> {
     pub(super) fn collect_aggregate_extern_fns(&mut self, modules: &[Module]) {
         for module in modules {
             for item in &module.items {
-                let Item::ExternBlock { fns, .. } = item else {
+                let Item::ExternBlock { abi, fns, .. } = item else {
                     continue;
                 };
+                if abi == "runtime" {
+                    continue;
+                }
                 for function in fns {
                     let aggregate = function
                         .params

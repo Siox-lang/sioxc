@@ -1,5 +1,5 @@
-//! `format!` and `String`'s `push`, `push_str` and `clear`
-//! (`docs/proposals/alloc.md`): text formatted as `print!` would write it,
+//! `format!` and `String`'s `push`, `push_str` and `clear`:
+//! text formatted as `print!` would write it,
 //! as a new `String`, and `String` grown in std over it.
 
 use std::process::Command;

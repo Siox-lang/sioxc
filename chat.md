@@ -1769,6 +1769,22 @@ structs by the place of each integer in an element (`ranges::placed`;
 Open: in a runtime array, a sum type (`Vec<Option<integer>>` to
 `Vec<Option<Byte>>`) and an array held by a struct are not checked.
 
+## 2026-12-24 - Bob (found): one evaluator for the constants lowering still folded itself
+
+Touches `src/types` (consteval, constants, patterns), `src/ir/lower`
+(initializers, source_processes, format_bounds) and `src/elab.rs` for sections 3
+to 5 of docs/proposals/compiler-foundations.md. Literal typing stays with
+`fix/oversized-literals`.
+
+## 2026-12-24 - Bob (found): names after resolve, and the syntax passes per module
+
+The passes before resolve that know a library type (`Option`, `Result`,
+`Default`) or a declaration of the program now ask `syntax/lang_names.rs` and
+`syntax/item_names.rs` by module; core's `Option` and `Result` carry
+`attr lang`. Touches `syntax/{sum,try_op,methods,macros,generate}.rs`, one arm of
+`resolve.rs` (`builtin # print` is not looked up in the program's scope) and the
+call rules of `types` and `source_processes.rs`.
+
 ## 2026-12-24 - Bob (docs): finished proposals are deleted
 
 `conversions.md`, `one-pipeline.md` and `packed-storage.md` are implemented and
@@ -1776,6 +1792,84 @@ gone from `docs/proposals`, as the owner asked; `git log -- docs/proposals` has
 them. Open points moved to `rtl-interface.md` ("Open questions") and the board.
 `alloc.md`, `rust-core-std.md` and `compiler-foundations.md` follow when their
 work lands. A comment says what the code does, not which proposal it came from.
+
+## 2026-12-24 - Bob (test environment): starting
+
+On `feat/finish-harness`: `now()`, `assert_eq!`/`assert_ne!`, `matches!`,
+`unreachable!`, `todo!`, `fs::write`/`append`, `std::env::arg`,
+`#[should_fail]`/`#[ignore]`, `write!` on a `String`. Touches
+`core/macros.siox`, `std/{sim,fs,env}.siox`, `runtime/`, the macro expander and
+the runtime-call part of the process lowerer. The process ABI becomes 25,
+shared with the runtime array work.
+
+## 2026-12-24 - Bob (test environment): items done, gate to come
+
+`extern "runtime"` declares a function of the simulation runtime in `std`
+(symbol `sx_runtime_<module>_<name>`); a failing argument of one stops the
+process before the call. `lower_tuples` also splits the comparison of
+`assert_eq!` and turns `write!` on a `String` into an assignment. The process
+ABI is 25. Fixed on the way: the text of an enum value evaluated every
+variant's text, and names a `match` arm binds and assigns shared one span.
+
+## 2026-12-24 - Bob (vec): `Vec` over store intrinsics, `next()` returning `Option`
+
+Touching `core/intrinsics.siox`, `core/ops.siox` (`Iterator`), `std/alloc/vec.siox`
+(`push`, `pop`, `truncate`, `clear`, `VecIter`), the collections' iterators, the
+runtime array of `runtime/process.c`, and its lowering (`lower_call`,
+`lower_iterator_for`, `ranges.rs`). Process ABI: 25.
+
+## 2026-12-24 - Bob (compiled libraries): proposal, and who does what
+
+`docs/proposals/compiled-libraries.md` replaces section 6 of the foundations; the
+owner asked for it and for the work to start. Step 1 is Jeb's
+(`fix/library-independence`), step 2 goes with the checker's table copies on
+`feat/finish-foundations`, step 3 starts here in new files (`src/library/`).
+
+## 2026-12-24 - Bob (compiled libraries): the format, `src/library/`
+
+Step 3 of `docs/proposals/compiled-libraries.md` on `feat/compiled-libraries`: a
+writer and a reader for trees, `Resolved`, `Typed` and sources. Nothing calls it in
+a build yet. Every syntax, resolution and type struct that a build keeps after
+checking is listed there once, a line per field: a field or variant that is added
+elsewhere does not compile until it is added to that list too. One `mod` line in
+`resolve.rs` and `types/mod.rs` each; `build.rs` hashes `src` and `core`.
+
+## 2026-12-24 - Bob: foundations, library format and the finished std parts together
+
+`feat/finish-foundations` now holds `feat/finish-library` and
+`feat/compiled-libraries` too. `compiler-foundations.md` and `alloc.md` are done and
+deleted; what they leave is on the board. The format lists the new fields
+(`ImplDecl::associated`, `Typed::change_reads`, `Typed::outside`). Its test also found
+that `associated` was filled in hash order, so two builds differed; it is ordered now.
+
+## 2026-12-24 - Bob (std): the missing library items of rust-core-std
+
+Branch `feat/finish-std`. Owns `core/option.siox`, `core/result.siox`,
+`core/convert.siox` (`TryFrom`), `core/intrinsics.siox`, `std/bits.siox`,
+`std/math.siox`, `std/mem.siox`, `std/text.siox`, `std/alloc/string.siox`, and
+adds methods at the end of `Vec`'s impl. Array methods get a new `std` module.
+It also changes the compiler where the library showed a gap: `static_overload`
+in `src/types/members.rs`, `src/resolve.rs` (inherent impls on kernel types in
+core and std), and in `src/ir/lower/source_processes.rs` the width of an inlined
+`let` over a parameter's length, of an operator's result and of a literal beside
+an open `signed`.
+
+## 2026-12-24 - Bob (std): methods of fixed arrays
+
+`core::array` declares `Array<T>` with `attr lang for Array = "array"`: a fixed
+array takes its methods as a runtime array takes those of `Vec` (`contains`,
+`position`, `count`, `reverse`, `fill`, `swap`, `sum`, `min`, `max`, `sort`,
+`binary_search`). `Vec` gained the ones it lacked, at the end of its impls.
+Compiler: a literal passed to a parameter written `T` has the type the receiver
+or another argument gives `T`; an enum satisfies `Eq`.
+
+## 2026-12-24 - Bob: std finished, `rust-core-std.md` deleted
+
+`feat/finish-foundations` holds `feat/finish-std` as well, so all three partly done
+proposals are finished. The channel between testbench processes moved to
+`multiprocess.md`. Two parts were written twice and are one now: the copy of a `Vec`
+inside an enum's payload (`copy_stores_where`) and `Option<Self::Item>` in a
+trait's signatures (`OwnProjections`).
 
 ## 2026-12-25 - Jeb: six fixes in one batch
 
@@ -1796,6 +1890,14 @@ By agents of mine, reviewed and combined (`int/batch-2`):
 
 Open: two modules that give one operator different precedences are an error in a
 program that reaches both; `-g` evaluates both sides of `and`/`or`.
+
+## 2026-12-25 - Bob: `int/batch-2` merged into `feat/finish-foundations`
+
+`Names` in `syntax/macros.rs` and `Aliases` in `syntax/try_op.rs` read names with
+`LangNames` (on top of `ItemNames`), so a library type is known by its role there
+too. `Module::block_uses` is in the library format's list. Its tables take any
+hasher. The operators each file sees are not in the format yet: that is for the
+step that loads libraries.
 
 ## 2026-12-25 - Jeb: units optimized in parallel; derives and private fields
 

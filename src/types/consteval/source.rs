@@ -17,6 +17,8 @@ pub(crate) struct Source<'i, 'a> {
     declarations: &'i DeclarationIndex<'a>,
     functions: Option<&'i DeclarationIndex<'a>>,
     enums: Option<&'i EnumValues>,
+    /// Whether an `integer` may take all 64 bits: [`Source::on_timeline`].
+    timeline: bool,
 }
 
 impl<'i, 'a> Source<'i, 'a> {
@@ -25,11 +27,20 @@ impl<'i, 'a> Source<'i, 'a> {
             declarations,
             functions: None,
             enums: None,
+            timeline: false,
         }
     }
 
     pub(crate) fn with_enums(mut self, enums: &'i EnumValues) -> Self {
         self.enums = Some(enums);
+        self
+    }
+
+    /// Simulation time counts femtoseconds in all 64 bits of its word, so a
+    /// `time` literal is a number up to `u64::MAX` where an `integer` ends at
+    /// `i64::MAX`.
+    pub(crate) fn on_timeline(mut self) -> Self {
+        self.timeline = true;
         self
     }
 
@@ -265,6 +276,58 @@ impl<'i, 'a> Source<'i, 'a> {
         Some((owner, types))
     }
 
+    /// The static function `callee` of a generic type, called for a value of
+    /// the applied type `ty`: `Pair::of(5)` for a `Pair<integer>`, as a
+    /// variant with a payload is built (`Some(5)`). The impl is for every
+    /// `Pair<A>`; one for some of them the checker selects.
+    pub(super) fn applied_static(&self, callee: &Expr, ty: &Type) -> Option<SelectedFunction<'a>> {
+        let normalized = self.declarations.normalize_type(ty)?;
+        let Type::Generic { base, args, .. } = normalized.as_ref() else {
+            return None;
+        };
+        let Expr::Path(path) = callee else {
+            return None;
+        };
+        let [.., owner, name] = path.segments.as_slice() else {
+            return None;
+        };
+        let owner = self.resolved().resolved(owner.span)?;
+        if self.type_id(base, None)? != owner {
+            return None;
+        }
+        let (function, implementation) = self
+            .declarations
+            .implementations_for(owner)
+            .chain(
+                self.functions
+                    .into_iter()
+                    .flat_map(|index| index.implementations_for(owner)),
+            )
+            .filter(|implementation| {
+                implementation.trait_.is_none() && !implementation.has_specialized_receiver()
+            })
+            .find_map(|implementation| {
+                let function = implementation.items.iter().find_map(|item| match item {
+                    ImplItem::Fn(function) if function.name.text == name.text => Some(function),
+                    _ => None,
+                })?;
+                Some((function, implementation))
+            })?;
+        if !function.generics.params.is_empty() || function.params.iter().any(|p| p.is_self) {
+            return None;
+        }
+        let applied = self
+            .declarations
+            .arguments(&implementation.params, args)
+            .ok()?
+            .into_owned();
+        Some(SelectedFunction {
+            function,
+            implementation: Some(implementation),
+            applied: Some(applied),
+        })
+    }
+
     pub(super) fn derived_base(&self, owner: DefId) -> Option<&'a Type> {
         let structure = self.structure(owner)?;
         if !structure.params.params.is_empty() || !structure.fields.is_empty() {
@@ -446,9 +509,9 @@ impl<'i, 'a> Source<'i, 'a> {
             let Value::Integer(value) = value else {
                 return None;
             };
-            return i64::try_from(value)
-                .ok()
-                .map(|value| Value::Integer(i128::from(value)));
+            let fits =
+                i64::try_from(value).is_ok() || self.timeline && u64::try_from(value).is_ok();
+            return fits.then_some(Value::Integer(value));
         }
         if self.value_type(&value) == Some(id) {
             return Some(value);

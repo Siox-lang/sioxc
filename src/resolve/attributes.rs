@@ -124,6 +124,8 @@ fn declarations(modules: &[Module], resolved: &Resolved) -> HashMap<DefId, Decla
     let mut out = HashMap::new();
     for (name, targets) in [
         ("test", &["entity"][..]),
+        ("should_fail", &["entity"][..]),
+        ("ignore", &["entity"][..]),
         ("keep", &["let", "port"][..]),
         ("library", &["entity"][..]),
         ("name", &["entity"][..]),
@@ -861,7 +863,7 @@ mod tests {
         let count = modules.len();
         for source in [
             include_str!("../../core/primitive.siox"),
-            "module fixtures; pub enum Bit { '0', '1' } pub struct unsigned(integer);",
+            "module fixtures; pub enum Bit { '0', '1' } #[vector] pub struct unsigned([Bit]);",
             "module std::prelude; pub use core::primitive::Bool; pub use fixtures::{Bit, unsigned};",
         ] {
             modules.push(crate::syntax::parse_module(FileId(modules.len() as u32), source, &mut sink));

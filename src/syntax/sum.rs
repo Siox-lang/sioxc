@@ -22,6 +22,7 @@
 use crate::diag::{codes, Diagnostic, DiagnosticSink, SourceMap};
 use crate::syntax::ast::*;
 use crate::syntax::item_names::{module_name, ItemNames};
+use crate::syntax::lang_names::LangNames;
 use crate::syntax::pretty::type_str;
 use crate::syntax::walk;
 use std::collections::{HashMap, HashSet};
@@ -47,40 +48,13 @@ impl Sum {
 }
 
 /// The variants written bare, as Rust's prelude has them: `Some(x)`,
-/// `None`, `Ok(v)`, `Err(e)`.
+/// `None`, `Ok(v)`, `Err(e)`, and the lang item each belongs to.
 const BARE: &[(&str, &str)] = &[
-    ("Some", "Option"),
-    ("None", "Option"),
-    ("Ok", "Result"),
-    ("Err", "Result"),
+    ("Some", "option"),
+    ("None", "option"),
+    ("Ok", "result"),
+    ("Err", "result"),
 ];
-
-/// `path`, with a bare prelude variant qualified by its type (`Some` is
-/// `Option::Some`).
-fn qualified(path: &Path) -> Path {
-    match path.segments.as_slice() {
-        [variant] => match BARE.iter().find(|(name, _)| *name == variant.text) {
-            Some((_, ty)) => Path {
-                // The inserted type takes an empty span before the variant:
-                // resolution is recorded by span, and sharing the variant's
-                // made `Some` resolve as the type.
-                segments: vec![
-                    Ident {
-                        text: (*ty).to_string(),
-                        span: crate::diag::Span {
-                            end: variant.span.start,
-                            ..variant.span
-                        },
-                    },
-                    variant.clone(),
-                ],
-                span: path.span,
-            },
-            None => path.clone(),
-        },
-        _ => path.clone(),
-    }
-}
 
 /// The name of a sum type's tag enum.
 pub fn tag_name(sum: &str) -> String {
@@ -139,6 +113,7 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
         Item::Enum(declaration) => Some(&declaration.name),
         _ => None,
     });
+    let lang = LangNames::new(modules);
     for module in modules.iter() {
         for item in &module.items {
             let Item::Enum(declaration) = item else {
@@ -244,6 +219,7 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
     let mut lowering = Lowering {
         sums: &sums,
         names,
+        lang,
         sink,
         next: 0,
         module: String::new(),
@@ -449,6 +425,7 @@ fn source(declaration: &EnumDecl, sum: &Sum) -> String {
 struct Lowering<'a> {
     sums: &'a HashMap<(String, String), Sum>,
     names: ItemNames,
+    lang: LangNames,
     sink: &'a mut DiagnosticSink,
     next: usize,
     /// The module being lowered.
@@ -627,21 +604,51 @@ impl Lowering<'_> {
 
     /// The sum type a path's variant belongs to: `Option::Some`, with any
     /// module prefix before the type.
-    fn sum_of<'p>(&self, path: &'p Path) -> Option<(&Sum, &'p str, &'p str)> {
-        let (sum, ty, variant) = match path.segments.as_slice() {
-            [ty @ .., variant] if !ty.is_empty() => {
-                let name = ty.last()?.text.as_str();
-                (self.find(ty)?, name, variant.text.as_str())
-            }
-            [variant] => {
-                let (_, ty) = BARE.iter().find(|(name, _)| *name == variant.text)?;
-                let sum = self.sums.get(&self.names.resolve(&self.module, ty)?)?;
-                (sum, *ty, variant.text.as_str())
-            }
-            _ => return None,
-        };
+    fn sum_of<'p>(&self, path: &'p Path) -> Option<(&Sum, String, &'p str)> {
+        let variant = path.segments.last()?.text.as_str();
+        let path = self.qualified(path);
+        let (_, ty) = path.segments.split_last()?;
+        let sum = self.find(ty)?;
         sum.variant(variant)?;
-        Some((sum, ty, variant))
+        Some((sum, ty.last()?.text.clone(), variant))
+    }
+
+    /// `path`, with a bare prelude variant qualified by its type (`Some` is
+    /// `Option::Some`).
+    fn qualified(&self, path: &Path) -> Path {
+        let [variant] = path.segments.as_slice() else {
+            return path.clone();
+        };
+        let Some(ty) = (BARE.iter())
+            .find(|(name, _)| *name == variant.text)
+            .and_then(|(_, role)| self.lang.path(&self.module, role))
+        else {
+            return path.clone();
+        };
+        // The inserted type takes an empty span before the variant: resolution
+        // is recorded by span, and sharing the variant's made `Some` resolve
+        // as the type.
+        let span = crate::diag::Span {
+            end: variant.span.start,
+            ..variant.span
+        };
+        Path {
+            segments: (ty.into_iter())
+                .map(|text| Ident { text, span })
+                .chain([variant.clone()])
+                .collect(),
+            span: path.span,
+        }
+    }
+
+    /// `Option::Some` (or a bare `Some`) as the tag's `Option__Tag::Some`. A
+    /// pattern names its enum by type, so the tag must be in scope: core's
+    /// prelude has `Option__Tag` and `Result__Tag`.
+    fn tag_path(&self, path: &Path) -> Path {
+        let mut path = self.qualified(path);
+        let at = path.segments.len() - 2;
+        path.segments[at].text = tag_name(&path.segments[at].text);
+        path
     }
 
     /// `Option::None` is `Option::None()`; `Command::Write { .addr = a,
@@ -653,7 +660,7 @@ impl Lowering<'_> {
             Expr::Call { callee, .. } => {
                 if let Expr::Path(path) = callee.as_mut() {
                     if path.segments.len() == 1 && self.sum_of(path).is_some() {
-                        *path = qualified(path);
+                        *path = self.qualified(path);
                     }
                 }
                 false
@@ -709,7 +716,7 @@ impl Lowering<'_> {
                     {
                         let span = path.span;
                         *e = Expr::Call {
-                            callee: Box::new(Expr::Path(qualified(path))),
+                            callee: Box::new(Expr::Path(self.qualified(path))),
                             type_args: Vec::new(),
                             qualifier: None,
                             args: Vec::new(),
@@ -843,7 +850,7 @@ impl Lowering<'_> {
             let mut bindings: HashMap<String, Expr> = HashMap::new();
             arm.pattern = self.tag_pattern(&arm.pattern, &base, &mut bindings);
             if !bindings.is_empty() {
-                self.bind_and_substitute(&mut arm.body, arm.span, bindings, statement);
+                self.bind_and_substitute(&mut arm.body, bindings, statement);
             }
         }
     }
@@ -903,7 +910,7 @@ impl Lowering<'_> {
             if declared.is_empty() {
                 if let Some(first) = candidates.first() {
                     lowered.push(MatchArm {
-                        pattern: Pattern::Path(tag_path(path)),
+                        pattern: Pattern::Path(self.tag_path(path)),
                         body: first.body.clone(),
                         span: first.span,
                     });
@@ -995,7 +1002,7 @@ impl Lowering<'_> {
                 }
                 let mut body = arm.body.clone();
                 if !bindings.is_empty() {
-                    self.bind_and_substitute(&mut body, arm.span, bindings, statement);
+                    self.bind_and_substitute(&mut body, bindings, statement);
                 }
                 let pattern = match positions.len() {
                     0 => Pattern::Wildcard,
@@ -1017,7 +1024,7 @@ impl Lowering<'_> {
             if inner_arms.len() == 1 && irrefutable(&inner_arms[0].pattern) {
                 let only = inner_arms.remove(0);
                 lowered.push(MatchArm {
-                    pattern: Pattern::Path(tag_path(path)),
+                    pattern: Pattern::Path(self.tag_path(path)),
                     body: only.body,
                     span: only.span,
                 });
@@ -1055,7 +1062,7 @@ impl Lowering<'_> {
             };
             inner_before.push(inner);
             lowered.push(MatchArm {
-                pattern: Pattern::Path(tag_path(path)),
+                pattern: Pattern::Path(self.tag_path(path)),
                 body: Block {
                     stmts: inner_before,
                     span,
@@ -1080,7 +1087,7 @@ impl Lowering<'_> {
             return;
         };
         if sum.module != self.module && !sum.module.starts_with("core::") {
-            let entry = (self.module.clone(), sum.module.clone(), tag_name(ty));
+            let entry = (self.module.clone(), sum.module.clone(), tag_name(&ty));
             self.imports.push(entry);
         }
     }
@@ -1104,7 +1111,7 @@ impl Lowering<'_> {
             Pattern::Path(path) => match self.sum_of(path) {
                 Some(_) => {
                     self.import_tag(path);
-                    Pattern::Path(tag_path(path))
+                    Pattern::Path(self.tag_path(path))
                 }
                 None => pattern.clone(),
             },
@@ -1162,7 +1169,12 @@ impl Lowering<'_> {
                         );
                         continue;
                     }
-                    let read = field_read(base, variant, &field, *span, *span);
+                    // At the name it binds: two names of one arm share no span.
+                    let at = match elem {
+                        Pattern::Path(path) => path.span,
+                        _ => *span,
+                    };
+                    let read = field_read(base, variant, &field, at, *span);
                     match elem {
                         Pattern::Wildcard => {}
                         Pattern::Path(Path { segments, .. }) if segments.len() == 1 => {
@@ -1181,7 +1193,7 @@ impl Lowering<'_> {
                     }
                 }
                 self.import_tag(path);
-                Pattern::Path(tag_path(path))
+                Pattern::Path(self.tag_path(path))
             }
             _ => pattern.clone(),
         }
@@ -1274,16 +1286,6 @@ fn irrefutable(pattern: &Pattern) -> bool {
     }
 }
 
-/// `Option::Some` (or a bare `Some`) as the tag's `Option__Tag::Some`. A
-/// pattern names its enum by type, so the tag must be in scope: core's
-/// prelude has `Option__Tag` and `Result__Tag`.
-fn tag_path(path: &Path) -> Path {
-    let mut path = qualified(path);
-    let at = path.segments.len() - 2;
-    path.segments[at].text = tag_name(&path.segments[at].text);
-    path
-}
-
 /// Each bound name in `body` reads the field it stands for, at the name's
 /// own span: later stages key types by span, and two fields read at one
 /// span (`Write { addr, data }`) collided. Respects inner `let`/`for`
@@ -1292,7 +1294,6 @@ impl Lowering<'_> {
     fn bind_and_substitute(
         &mut self,
         body: &mut Block,
-        arm_span: crate::diag::Span,
         mut bindings: HashMap<String, Expr>,
         statement: bool,
     ) {
@@ -1311,16 +1312,19 @@ impl Lowering<'_> {
                     continue;
                 };
                 self.next += 1;
+                // Its own span: two names of an arm at one had one type and one
+                // definition between them.
+                let at = expr_span(&read);
                 let local_name = format!("payload__match_{}", self.next);
                 locals.push(Stmt::Let(LetDecl {
                     attrs: Vec::new(),
                     name: Ident {
                         text: local_name.clone(),
-                        span: arm_span,
+                        span: at,
                     },
                     ty: None,
                     value: Some(read),
-                    span: arm_span,
+                    span: at,
                     is_static: false,
                 }));
                 bindings.insert(
@@ -1328,9 +1332,9 @@ impl Lowering<'_> {
                     Expr::Path(Path {
                         segments: vec![Ident {
                             text: local_name,
-                            span: arm_span,
+                            span: at,
                         }],
-                        span: arm_span,
+                        span: at,
                     }),
                 );
             }
@@ -1378,6 +1382,13 @@ fn collect_assigned_roots_stmt(
         }
         Stmt::Assign { target, .. } => {
             if let Some(name) = root_ident(target) {
+                if !shadowed.contains(name) {
+                    mutated.insert(name.to_string());
+                }
+            }
+        }
+        Stmt::Expr(call) => {
+            if let Some(name) = write_target(call).and_then(root_ident) {
                 if !shadowed.contains(name) {
                     mutated.insert(name.to_string());
                 }

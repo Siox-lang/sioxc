@@ -1,4 +1,4 @@
-//! Generic structs over stores (`docs/proposals/alloc.md`): `struct Q<T> {
+//! Generic structs over stores: `struct Q<T> {
 //! items: Vec<T>, .. }` with methods in `impl<T> Q<T>`, the shape of every
 //! collection in std::alloc. A field and a method's result are typed at the
 //! receiver's arguments, and `push` in a generic body finds its element type.

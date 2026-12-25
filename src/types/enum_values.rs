@@ -8,7 +8,7 @@ mod tests;
 
 #[derive(Clone, Default)]
 pub(crate) struct EnumValues {
-    values: FastMap<DefId, Vec<(DefId, Option<i128>)>>,
+    pub(super) values: FastMap<DefId, Vec<(DefId, Option<i128>)>>,
 }
 
 impl EnumValues {

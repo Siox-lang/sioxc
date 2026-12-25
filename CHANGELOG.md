@@ -12,6 +12,26 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Parallel code generation** for native test executables, as rustc's
+  `-C codegen-units`: after the design module is optimized whole, its
+  functions are divided into partitions that LLVM compiles to objects on
+  separate threads. `--codegen-units N` sets the count (default: the host's
+  threads, at most 4; `1` is serial); small modules, `-g` builds and single
+  objects stay one unit. Output is unchanged. Designs of 50 to 400 distinct
+  entities compile 17 to 26% faster; the corpus's programs are too small to
+  divide and take the same time.
+- **Test environment.** `std::sim::now()` is the time of the current cycle;
+  `std::fs::write` and `append` write files; `std::env::arg("seed")` reads
+  `--arg seed=5` of the test executable; `eprint!` writes to standard error.
+  `#[should_fail]` has a test pass exactly when it fails, and `#[ignore]` leaves
+  one out until `--ignored` or `--include-ignored` asks for it.
+- **`assert_eq!`, `assert_ne!`, `matches!`, `unreachable!`, `todo!`**, and
+  `write!` on a `String`. `assert_eq!` prints both values when it fails.
+- **More of Rust's library.** `TryFrom`/`TryInto`, `String::parse`,
+  `from_str_radix`, `checked_*` and `overflowing_*`, the rest of the methods of
+  `Option`, `Result`, `Char` and `String` that take no closure, methods of fixed
+  arrays (`contains`, `sum`, `sort`, ...) that mostly work in hardware too, more
+  `real` functions, and `mem::take`.
 - **Parallel optimization and code generation** for native test executables, as
   rustc's `-C codegen-units`: the design is divided into units that LLVM
   optimizes and compiles on separate threads. `--codegen-units N` sets the
@@ -261,6 +281,14 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **Initial values that were "not a constant".** A struct literal may leave out a
+  field of any type (`unsigned<16>`, a ranged integer, a struct, an enum), which
+  then starts as an unset signal does; `Some(5)`, `None` and a generic struct are
+  initial values too.
+- **Ranged numbers inside a value.** `{:?}` of a struct or array holding one
+  compiles, and those of an unset array of structs start inside their range.
+- **Widths inside functions.** `x + y < 0`, `(x + y) >> 1` and `not max` of packed
+  numbers were computed at the wrong width.
 - `#[derive(Eq)]` and `#[derive(Ord)]` work on a struct with private fields.
 - **A failed check has no effect outside the process.** A division by zero, an
   index or value out of range or a conversion that does not fit stops the

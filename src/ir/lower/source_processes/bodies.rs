@@ -408,6 +408,9 @@ fn taken(
         process,
         context,
         span,
+        context.process_ir.values[called.call.0 as usize]
+            .ty
+            .as_ref(),
     );
     types.sort_by_key(|(parameter, _)| parameter.0);
     let mut taken = format!("{types:?}");
@@ -715,7 +718,9 @@ fn stores(first: usize, ir: &ProcessIr) -> bool {
         matches!(
             value.kind,
             ProcessValueKind::HostCall {
-                operation: ProcessHostValueOp::ArrayStore | ProcessHostValueOp::ArrayPush,
+                operation: ProcessHostValueOp::ArrayStore
+                    | ProcessHostValueOp::ArrayPush
+                    | ProcessHostValueOp::ArrayResize,
                 ..
             }
         )
@@ -791,8 +796,9 @@ fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
                         | ProcessHostValueOp::ArrayFrom
                         | ProcessHostValueOp::ArrayCopy
                         | ProcessHostValueOp::ArrayPush
+                        | ProcessHostValueOp::ArrayResize
                         | ProcessHostValueOp::ArraySlice
-                        | ProcessHostValueOp::ArrayInRange
+                        | ProcessHostValueOp::ArrayWalk
                         | ProcessHostValueOp::ArrayStore
                         | ProcessHostValueOp::ArrayText
                 ) =>

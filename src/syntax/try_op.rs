@@ -27,7 +27,8 @@ use std::collections::HashMap;
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
 use crate::syntax::ast::*;
-use crate::syntax::item_names::{module_name, type_name, ItemNames};
+use crate::syntax::item_names::module_name;
+use crate::syntax::lang_names::LangNames;
 use crate::syntax::walk;
 
 /// Which family a function returns, and so which early return a `?` makes.
@@ -37,62 +38,59 @@ enum Family {
     Result,
 }
 
-/// Every `type` alias, with what each module's type names mean: a
-/// dependency's `type Out = integer;` is not the module's own
-/// `type Out = Option<integer>;`, nor the one it imports (#913).
-struct Aliases {
-    types: HashMap<(String, String), Type>,
-    names: ItemNames,
-}
+/// The `type` aliases by module and name.
+type Aliases = HashMap<(String, String), Type>;
 
-impl Aliases {
-    /// Resolve a function return type module `at` writes through `type`
-    /// aliases to `Option` or `Result` (#841).
-    fn family(&self, at: &str, ty: &Type, depth: usize) -> Option<Family> {
-        if depth > 16 {
-            return None;
-        }
-        let path = match ty {
-            Type::Generic { base, .. } => {
-                let Type::Path(path) = base.as_ref() else {
-                    return None;
-                };
-                match path.segments.last()?.text.as_str() {
-                    "Option" => return Some(Family::Option),
-                    "Result" => return Some(Family::Result),
-                    _ => path,
-                }
-            }
-            Type::Path(path) => path,
-            _ => return None,
-        };
-        let alias = self.names.resolve_path(at, &path.segments)?;
-        self.family(&alias.0, self.types.get(&alias)?, depth + 1)
+/// The family a function's return type is, through `type` aliases (#841),
+/// each read where it is declared (#913).
+fn resolve_family(
+    ty: &Type,
+    aliases: &Aliases,
+    lang: &LangNames,
+    module: &str,
+    depth: usize,
+) -> Option<Family> {
+    if depth > 16 {
+        return None;
     }
+    let (path, applied) = match ty {
+        Type::Generic { base, .. } => match base.as_ref() {
+            Type::Path(path) => (path, true),
+            _ => return None,
+        },
+        Type::Path(path) => (path, false),
+        _ => return None,
+    };
+    if applied && lang.is(module, path, "option") {
+        return Some(Family::Option);
+    }
+    if applied && lang.is(module, path, "result") {
+        return Some(Family::Result);
+    }
+    let alias = lang.declaration(module, path)?;
+    resolve_family(aliases.get(&alias)?, aliases, lang, &alias.0, depth + 1)
 }
 
 /// Lower every `e?` in `modules`.
 pub fn lower(modules: &mut [Module], sink: &mut DiagnosticSink) {
-    let mut aliases = Aliases {
-        types: HashMap::new(),
-        names: ItemNames::new(modules, type_name),
-    };
-    for module in modules.iter() {
-        for item in &module.items {
-            if let Item::Using(Using {
-                kind: UsingKind::Alias { name, ty, .. },
-                ..
-            }) = item
-            {
-                let key = (module_name(module), name.text.clone());
-                aliases.types.insert(key, ty.clone());
-            }
-        }
-    }
+    let aliases = modules
+        .iter()
+        .flat_map(|module| {
+            let at = module_name(module);
+            module.items.iter().filter_map(move |item| match item {
+                Item::Using(Using {
+                    kind: UsingKind::Alias { name, ty, .. },
+                    ..
+                }) => Some(((at.clone(), name.text.clone()), ty.clone())),
+                _ => None,
+            })
+        })
+        .collect();
     let mut lowering = Lowering {
         sink,
-        aliases,
+        lang: LangNames::new(modules),
         module: String::new(),
+        aliases,
         next: 0,
     };
     for module in modules.iter_mut() {
@@ -160,9 +158,10 @@ fn take_marker(e: &mut Expr) -> Option<(Span, Expr)> {
 
 struct Lowering<'a> {
     sink: &'a mut DiagnosticSink,
-    aliases: Aliases,
+    lang: LangNames,
     /// The module being lowered.
     module: String,
+    aliases: Aliases,
     next: usize,
 }
 
@@ -237,7 +236,7 @@ impl Lowering<'_> {
         let family = function
             .ret
             .as_ref()
-            .and_then(|ret| self.aliases.family(&self.module, ret, 0));
+            .and_then(|ret| resolve_family(ret, &self.aliases, &self.lang, &self.module, 0));
         let (Some(family), Some(body)) = (family, &mut function.body) else {
             return;
         };

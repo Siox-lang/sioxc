@@ -592,7 +592,7 @@ impl<'a> Checker<'a> {
                 Some((self.constant_value(lo)?, self.constant_value(hi)?))
             }
             other => {
-                let n = Self::const_literal(other)?;
+                let n = self.constant_value(other)?;
                 (n > 0).then_some((0, n - 1))
             }
         }
@@ -614,7 +614,7 @@ impl<'a> Checker<'a> {
         let Some(&(lo, hi)) = ranged.get(&name) else {
             return;
         };
-        let Some(v) = Self::const_literal(value) else {
+        let Some(v) = self.constant_value(value) else {
             return;
         };
         if v < lo || v > hi {
@@ -633,7 +633,7 @@ impl<'a> Checker<'a> {
             return;
         };
         let (min, max) = (a.min(b), a.max(b));
-        if let Some(v) = signed_lit(value) {
+        if let Some(v) = self.constant_value(value) {
             if v < min || v > max {
                 self.error(
                     codes::TYPE_MISMATCH,

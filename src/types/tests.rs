@@ -11,6 +11,7 @@ mod concat_identity;
 mod declaration_index;
 mod declarations;
 mod generic_layouts;
+mod instantiation_layers;
 mod lang_items;
 mod matches;
 mod method_contracts;
@@ -23,7 +24,17 @@ mod visibility;
 mod writes;
 
 const CORE_OPS: &str = include_str!("../../core/ops.siox");
-const CORE_CONVERT: &str = include_str!("../../core/convert.siox");
+/// What `core::ops` takes from `core::option`.
+const CORE_OPTION: &str = "module core::option; pub enum Option<T> { None, Some(T) } \
+                           attr lang for Option = \"option\";";
+/// `From` and `Into` as `core::convert` declares them, without the fallible
+/// conversions after them, which name other modules.
+fn core_convert() -> String {
+    let source = include_str!("../../core/convert.siox");
+    let start = source.find("// Explicit conversion").unwrap();
+    let end = source.find("// A conversion that can fail").unwrap();
+    format!("module core::convert;\n{}", &source[start..end])
+}
 
 const VEC: &str = "\n\
         enum Bit { '0', '1' }\n\
@@ -168,29 +179,33 @@ fn count_warnings(mut modules: Vec<Module>, mut sink: DiagnosticSink, code: &str
         .count()
 }
 
-/// Use the real Boolean declaration instead of a spelling-based test fallback.
+/// Use the real Boolean declaration instead of a spelling-based test fallback,
+/// and give the real `core::ops` the `Option` it names.
 fn with_core(mut modules: Vec<Module>, sink: &mut DiagnosticSink) -> Vec<Module> {
-    if !modules.iter().any(|module| {
-        module
-            .path
-            .segments
-            .iter()
-            .map(|part| part.text.as_str())
-            .eq(["core", "primitive"])
-    }) {
-        let file = FileId(
-            modules
-                .iter()
-                .map(|module| module.span.file.0)
-                .max()
-                .unwrap_or(0)
-                + 1,
-        );
-        modules.push(crate::syntax::parse_module(
-            file,
-            include_str!("../../core/primitive.siox"),
-            sink,
-        ));
+    let has = |modules: &[Module], name: &str| {
+        modules.iter().any(|module| {
+            let path = module.path.segments.iter().map(|part| part.text.as_str());
+            path.eq(["core", name])
+        })
+    };
+    let mut add = |modules: &mut Vec<Module>, source| {
+        let last = modules.iter().map(|module| module.span.file.0).max();
+        let file = FileId(last.unwrap_or(0) + 1);
+        modules.push(crate::syntax::parse_module(file, source, sink));
+    };
+    if !has(&modules, "primitive") {
+        add(&mut modules, include_str!("../../core/primitive.siox"));
+    }
+    if has(&modules, "ops") && !has(&modules, "option") {
+        add(&mut modules, CORE_OPTION);
+        // As the compiler does before it resolves names; the generated text
+        // is a file after the modules'.
+        let mut files = crate::diag::SourceMap::new();
+        for module in 0..modules.len() {
+            files.add(module.to_string(), "");
+        }
+        crate::syntax::assoc::substitute(&mut modules, sink);
+        crate::syntax::sum::lower(&mut modules, &mut files, sink);
     }
     modules
 }

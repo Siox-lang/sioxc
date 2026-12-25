@@ -555,15 +555,17 @@ fn nullary_constructor_lowers_to_default() {
              entity E { y: Phase out, z: unsigned<8> out }\n\
              impl E { y = Phase(); z = unsigned<8>(); }\n",
     );
-    // The enum's is its first variant's code. The vector's is the default of
-    // its target's type, which the backend fills in from the layout: no call.
+    // The enum's is its first variant's code, the vector's zero: no call.
     let idle = code_of(&d, "Phase", "Idle");
     for (path, value) in [
         (
             "E.y",
             ProcessValueKind::Number(ProcessNumber::Integer(vec![idle])),
         ),
-        ("E.z", ProcessValueKind::Default),
+        (
+            "E.z",
+            ProcessValueKind::Number(ProcessNumber::Integer(vec![0])),
+        ),
     ] {
         assert!(
             written_kind(&d, path) == value,
@@ -587,10 +589,16 @@ fn nullary_constructor_defaults_struct_fields() {
              entity E { o: Packet out }\n\
              impl E { o = Packet::default(); }\n",
     );
-    // The whole struct is written once with its default, every leaf in it.
-    for path in [".o.header.flag", ".o.header.ph", ".o.data"] {
+    // Every leaf is written with its own default.
+    let idle = code_of(&d, "Phase", "Idle");
+    for (path, code) in [
+        (".o.header.flag", 0),
+        (".o.header.ph", idle),
+        (".o.data", 0),
+    ] {
+        let default = ProcessValueKind::Number(ProcessNumber::Integer(vec![code]));
         assert!(
-            matches!(written_kind(&d, path), ProcessValueKind::Default),
+            written_kind(&d, path) == default,
             "{path}: {:?}",
             written_kind(&d, path)
         );

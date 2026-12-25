@@ -5,30 +5,6 @@ use crate::types::consteval::{self, Binding, Environment, IntegerDomain};
 
 // --- helpers ----------------------------------------------------------------
 
-/// Whether an expression depends on a `::event`-family system attribute, which
-/// makes an enclosing `if` an event-controlled block (spec 3.11).
-pub(in crate::ir) fn expr_is_event(e: &ast::Expr) -> bool {
-    match e {
-        ast::Expr::SysAttr { base, attr, .. } => {
-            // `::event` is the primitive that makes an `if` sequential; the edge
-            // helpers are the `ClockLike` methods (handled by the Call arm).
-            attr.text == "event" || expr_is_event(base)
-        }
-        // A `ClockLike` edge method (`clk.rising()`, `clk.falling()`,
-        // `clk.edge()`) depends on `::event`, so it makes an `if` sequential.
-        ast::Expr::Call { callee, .. } => match callee.as_ref() {
-            ast::Expr::Field { field, .. } => {
-                matches!(field.text.as_str(), "rising" | "falling" | "edge")
-            }
-            _ => false,
-        },
-        ast::Expr::Unary { rhs, .. } => expr_is_event(rhs),
-        ast::Expr::Binary { lhs, rhs, .. } => expr_is_event(lhs) || expr_is_event(rhs),
-        ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } => expr_is_event(base),
-        _ => false,
-    }
-}
-
 /// Parse an integer literal that fits one word, honouring radix prefixes.
 pub(in crate::ir) fn parse_int(text: &str) -> Option<u64> {
     let normalized = text.trim().replace('_', "");

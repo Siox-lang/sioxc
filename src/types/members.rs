@@ -263,6 +263,42 @@ impl<'a> Checker<'a> {
         self.specialized_member(applied, name, false)
     }
 
+    /// The member `name` of the impl of a trait for this argument's type:
+    /// `impl TryFrom<integer> for T` beside `impl TryFrom<signed> for T`
+    /// declare one name of one owner, as `From`'s bodies do. `None` unless
+    /// there is such a choice.
+    pub(super) fn static_overload(
+        &self,
+        owner: Option<MethodOwner>,
+        name: &str,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) -> Option<MethodContract<'a>> {
+        let argument = args.first()?;
+        let candidates = (self
+            .method_overloads
+            .get(&(Some(owner?), name.to_owned()))?
+            .iter())
+        .filter(|method| !method.has_receiver() && method.implementation.trait_.is_some())
+        .copied()
+        .collect::<Vec<_>>();
+        if candidates.len() < 2 {
+            return None;
+        }
+        let head = |ty: &Ty| conversion_heads::ConversionHead::checked(self.resolved, ty);
+        let ty = self.type_of(argument, sym);
+        let written = |method: &MethodContract<'a>| {
+            let declared = method.parameters().next()?.ty.as_ref()?;
+            conversion_heads::ConversionHead::written(&self.declarations, declared)
+        };
+        let taking = |wanted: conversion_heads::ConversionHead| {
+            (candidates.iter().copied()).find(|method| written(method).as_ref() == Some(&wanted))
+        };
+        (head(&ty).and_then(taking))
+            .or_else(|| (ty == Ty::Natural).then(|| taking(head(&Ty::Integer)?))?)
+            .or_else(|| taking(conversion_heads::ConversionHead::Any))
+    }
+
     fn specialized_member(
         &self,
         receiver: &Ty,
@@ -306,7 +342,7 @@ impl<'a> Checker<'a> {
         let Expr::Field { base, field, span } = callee else {
             return;
         };
-        // A `Vec<T>` takes `Vec`'s methods and a runtime array's `push`.
+        // A `Vec<T>` takes `Vec`'s methods.
         let declared = self.type_of(base, sym);
         let recv = runtime_view(&declared, self.resolved.lang("vec"));
         if let Some(method) = self.specialized_receiver_method(&recv, &field.text) {
@@ -393,6 +429,9 @@ impl<'a> Checker<'a> {
                     .is_some_and(|(_, head)| self.has_method(head, &field.text))
                 || matches!(recv, Ty::Array { family: None, .. })
                     && (self.array_methods.contains(&field.text)
+                        || self
+                            .array_owner()
+                            .is_some_and(|owner| self.has_method(owner, &field.text))
                         || matches!(recv, Ty::Array { len: 0, .. })
                             && self
                                 .vec_owner()
@@ -419,45 +458,35 @@ impl<'a> Checker<'a> {
         {
             self.vec_char_unsupported(field.span, &format!("`Vec<Char>::{}`", field.text));
         }
-        // A runtime array (`[T]`) grows by `push`, as a Rust `Vec` does.
-        if let Ty::Array {
-            elem,
-            len: 0,
-            family: None,
-            ..
-        } = &recv
-        {
-            if !vec_method {
-                match (field.text.as_str(), args) {
-                    ("push", [value]) => {
-                        self.type_literals(elem, value, LiteralSite::Typed, sym);
-                        if !self.assignable(elem, value, sym) {
-                            self.error(
-                                codes::TYPE_MISMATCH,
-                                expr_span(value),
-                                format!(
-                                    "cannot push {} onto {}",
-                                    self.ty_display(&self.type_of(value, sym)),
-                                    self.ty_display(&recv)
-                                ),
-                            );
-                        }
-                    }
-                    _ => self.error_with_help(
-                        codes::INVALID_METHOD_CALL,
-                        *span,
-                        format!("a runtime array has no method `{}`", field.text),
-                        "a runtime array has `push(value)`; its length is `xs::length`".to_string(),
-                    ),
-                }
-                return;
+        if matches!(
+            &recv,
+            Ty::Array {
+                len: 0,
+                family: None,
+                ..
             }
+        ) && !vec_method
+        {
+            self.error_with_help(
+                codes::INVALID_METHOD_CALL,
+                *span,
+                format!("a runtime array has no method `{}`", field.text),
+                "a runtime array has `Vec`'s methods; its length is `xs::length`".to_string(),
+            );
+            return;
         }
         // A fixed array has only its blanket methods, and a tuple none:
         // `xs.push(4)` and `p.foo()` passed and did not lower (#205). A
         // string (`[Char]`) is one too: any method passed (#472).
         let fixed_array = matches!(recv, Ty::Array { family: None, .. });
-        if (fixed_array && !vec_method && !self.array_methods.contains(&field.text))
+        let array_method = fixed_array
+            && self
+                .array_owner()
+                .is_some_and(|owner| self.has_method(owner, &field.text));
+        if (fixed_array
+            && !vec_method
+            && !array_method
+            && !self.array_methods.contains(&field.text))
             || matches!(recv, Ty::Tuple(_))
         {
             let string = matches!(&recv, Ty::Array { elem, len: 0, .. } if matches!(elem.as_ref(), Ty::Char));
@@ -482,6 +511,9 @@ impl<'a> Checker<'a> {
                     "a tuple has fields `.0`, `.1`, ..., not methods".to_string()
                 },
             );
+            return;
+        }
+        if fixed_array && !vec_method && !array_method {
             return;
         }
         let Some(owner) = self.receiver_method_head(base, &recv) else {
@@ -590,9 +622,10 @@ impl<'a> Checker<'a> {
         }
         let mut known: Vec<&str> = self
             .methods
-            .keys()
-            .filter(|(h, _)| *h == Some(owner))
-            .map(|(_, m)| m.as_str())
+            .iter()
+            // `T::from_str(s)` is called on the type, not on a value.
+            .filter(|((h, _), method)| *h == Some(owner) && !method.function.is_static)
+            .map(|((_, m), _)| m.as_str())
             .collect();
         known.sort();
         // Named as written (`String`), as the field message names a type.
@@ -680,7 +713,8 @@ impl<'a> Checker<'a> {
             .or_else(|| self.associated_owner_ty(path))
             .unwrap_or(Ty::Error);
         let key = owner_id.map(|owner| (Some(owner), name.clone()));
-        let selected = self.specialized_static(&applied, name);
+        let selected = (self.specialized_static(&applied, name))
+            .or_else(|| self.static_overload(owner_id, name, args, sym));
         let method =
             selected.or_else(|| key.as_ref().and_then(|key| self.methods.get(key).copied()));
         if !specialized {
@@ -968,6 +1002,23 @@ impl Checker<'_> {
         recv: &Ty,
         method: &str,
     ) -> Option<(String, String, String)> {
+        // A fixed array is bounded as the `Array<T>` whose methods it takes.
+        let array = match recv {
+            Ty::Array {
+                elem,
+                len: 1..,
+                family: None,
+                ..
+            } => self.array_owner().and_then(|(array, _)| {
+                let [slot] = self.resolved.definition_parameters(array) else {
+                    return None;
+                };
+                let element = TypeArgument::Type(elem.as_ref().clone());
+                Some(Ty::Named(array, Some(vec![(*slot, element)].into())))
+            }),
+            _ => None,
+        };
+        let recv = array.as_ref().unwrap_or(recv);
         let Ty::Named(owner, Some(arguments)) = recv else {
             return None;
         };

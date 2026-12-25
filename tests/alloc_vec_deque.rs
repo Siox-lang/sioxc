@@ -1,4 +1,4 @@
-//! `std::collections::VecDeque<T>` (`docs/proposals/alloc.md`): a
+//! `std::collections::VecDeque<T>`: a
 //! double-ended queue written in std over a `Vec`, and the generic-body
 //! lowering it needs: a `Vec` method called on a field (`self.buf.clear()`,
 //! `self.buf.pop()`) in `impl<T> ..`.

@@ -259,6 +259,14 @@ test/run lifetimes. Buffer limits cannot silently drop effects or introduce
 semantic suspensions. Handle exhaustion explicitly, or choose safe serial
 dispatch before execution when appropriate.
 
+## A channel between testbench processes
+
+Decided by the owner (2026-11-29): a channel, as SystemVerilog's `mailbox` and
+Rust's `mpsc`, is designed here. One process does `tx.send(v)`, which never
+waits, and another waits for `rx.recv()`. Two processes on two threads may use it
+in one delta cycle, so the order of what arrives must be the serial order: a send
+is an ordered effect, merged like the others above. Testbench only.
+
 ## Configuration
 
 Current, supported compiler/executable separation:

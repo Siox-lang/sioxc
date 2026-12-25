@@ -143,7 +143,7 @@ impl<'a> Checker<'a> {
         // Every value is named: a target every arm assigns is no latch, and
         // a function's arms all return (#347).
         if complete {
-            self.covered_tuple_matches.insert(span);
+            self.covered_tuple_matches.insert(span, ());
             return;
         }
         let missing = if frontier == gap_end {
@@ -171,10 +171,16 @@ impl<'a> Checker<'a> {
             return;
         }
         let Some(value) = &l.value else { return };
+        if l.ty
+            .as_ref()
+            .is_some_and(|ty| self.ast_ty(ty) == Ty::Integer)
+        {
+            self.check_folds(value, constants::Use::Initial);
+        }
         // An instance's connection block, a struct/array literal and a
         // constant expression are all fine; anything that reads a signal is
         // not, because there is no time at which a reset value could sample it.
-        if !matches!(value, Expr::IfExpr { .. } | Expr::Match { .. }) {
+        if !matches!(value, Expr::IfExpr { .. } | Expr::Match { .. }) || self.is_constant(value) {
             return;
         }
         self.error_with_help(
@@ -195,6 +201,9 @@ impl<'a> Checker<'a> {
                 for bound in [lo, hi].into_iter().flatten() {
                     self.check_expr(bound, sym);
                     self.type_literals(ty, bound, LiteralSite::Typed, sym);
+                    if *ty == Ty::Integer {
+                        self.check_folds(bound, constants::Use::Pattern);
+                    }
                     if !matches!(ty, Ty::Error) && !self.assignable(ty, bound, sym) {
                         self.error(
                             codes::TYPE_MISMATCH,
@@ -452,7 +461,7 @@ impl<'a> Checker<'a> {
             }
             let missing = self.tuple_arms_missing(elems, arms);
             if missing.is_none() && !arms.iter().any(|arm| pattern_covers(&arm.pattern).1) {
-                self.covered_tuple_matches.insert(span);
+                self.covered_tuple_matches.insert(span, ());
             }
             if let Some(missing) = missing {
                 self.sink.emit(
@@ -502,7 +511,7 @@ impl<'a> Checker<'a> {
             .collect();
         // Every variant is named: a target every arm assigns is no latch.
         if missing.is_empty() {
-            self.covered_tuple_matches.insert(span);
+            self.covered_tuple_matches.insert(span, ());
         }
         if !missing.is_empty() {
             let names = missing

@@ -17,7 +17,8 @@ static inline uint32_t sx_companion_bit(uint32_t total, uint32_t element,
     return index * total + element;
 }
 
-/* Run one immutable Process IR test descriptor. Zero means success. */
+/* Run one immutable Process IR test descriptor. Zero means success, 1 that the
+ * test failed, 2 that it could not run. */
 int sx_runtime_run_test(uint32_t test);
 
 /* Human-readable explanation for the most recent nonzero result. */
@@ -26,6 +27,10 @@ const char *sx_runtime_error(void);
 /* Fail a test whose design still changes after `limit` delta cycles at one
  * simulation time; zero lets it run on. The default is 10000. */
 void sx_runtime_stop_delta(uint64_t limit);
+
+/* The test arguments `std::env::arg` reads, each `name=value` or `name`; they
+ * must outlive the tests. */
+void sx_runtime_arguments(const char *const *arguments, int count);
 
 /* Current simulation time in femtoseconds. */
 uint64_t sx_runtime_now(void);
@@ -136,8 +141,7 @@ void sx_runtime_array_index_words(uint64_t handle, uint64_t index,
                                   uint64_t *words, uint32_t count);
 uint64_t sx_runtime_array_copy(uint64_t handle, uint64_t depth);
 uint64_t sx_runtime_array_slice(uint64_t handle, uint64_t left, uint64_t right);
-uint64_t sx_runtime_array_in_range(uint64_t handle, uint64_t low, uint64_t high,
-                                   uint64_t depth, uint64_t offset, uint64_t width);
+uint64_t sx_runtime_array_walk(uint64_t handle, const uint64_t *map, uint64_t length);
 uint64_t sx_runtime_array_text(uint64_t handle, uint32_t kind, uint32_t width,
                                uint32_t debug);
 uint64_t sx_runtime_array_from(const uint64_t *words, uint64_t count,
@@ -148,6 +152,8 @@ uint64_t sx_runtime_string_from_utf8(const char *text);
 uint64_t sx_runtime_string_from_bytes(const char *text, uint64_t length);
 uint64_t sx_runtime_array_push(uint64_t handle, const uint64_t *words,
                                uint32_t count);
+uint64_t sx_runtime_array_resize(uint64_t handle, uint64_t length,
+                                 uint64_t words);
 void sx_runtime_array_store(uint64_t handle, uint64_t index,
                             const uint64_t *words, uint32_t count);
 uint64_t sx_runtime_file_exists(const char *path);

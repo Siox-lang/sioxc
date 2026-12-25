@@ -35,6 +35,8 @@ use crate::syntax::Module;
 pub mod attributes;
 pub(crate) mod declarations;
 mod families;
+#[path = "library/resolved.rs"]
+mod library;
 
 /// Materialize alias applications/constructors after resolution and before metadata
 /// attachment/type checking. Copied paths retain their definition-site IDs;
@@ -145,11 +147,36 @@ pub(crate) fn is_compiler_trait(resolved: &Resolved, id: DefId) -> bool {
 /// this check here gives type checking, elaboration, digital IR and test
 /// planning one rule.
 pub(crate) fn is_enabled_std_test_attribute(resolved: &Resolved, attr: &Attr) -> bool {
+    is_directive(resolved, attr, "test")
+}
+
+/// Whether an applied attribute is the built-in directive `name`.
+fn is_directive(resolved: &Resolved, attr: &Attr, name: &str) -> bool {
     attr.directive
         && attr.value.is_none()
         && resolved
             .resolved(attr.name.span)
-            .is_some_and(|id| resolved.lang_of(id) == Some("test"))
+            .is_some_and(|id| resolved.lang_of(id) == Some(name))
+}
+
+/// What the directives beside `#[test]` ask of the test runner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TestDirectives {
+    /// `#[should_fail]`: the test passes exactly when it fails.
+    pub should_fail: bool,
+    /// `#[ignore]`: the test is counted, and runs only when asked for.
+    pub ignore: bool,
+}
+
+impl TestDirectives {
+    /// The directives in an entity's attributes.
+    pub(crate) fn of(resolved: &Resolved, attrs: &[Attr]) -> Self {
+        let has = |name| attrs.iter().any(|attr| is_directive(resolved, attr, name));
+        Self {
+            should_fail: has("should_fail"),
+            ignore: has("ignore"),
+        }
+    }
 }
 
 mod identity;
@@ -559,7 +586,15 @@ fn rewrite_attribute_accesses(modules: &mut [Module], resolved: &Resolved) {
     for module in modules {
         for item in &mut module.items {
             crate::syntax::walk::walk_item(item, &mut |expression| {
-                if let Expr::Path(path) = expression {
+                if let Expr::Call { type_args, .. } = expression {
+                    for argument in type_args {
+                        if let GenericArg::PositionalType(Type::Path(path)) = argument {
+                            if resolved.attribute_accesses.contains(&path.span) {
+                                *argument = GenericArg::Positional(Expr::Path(path.clone()));
+                            }
+                        }
+                    }
+                } else if let Expr::Path(path) = expression {
                     if resolved.attribute_accesses.contains(&path.span) {
                         let span = path.span;
                         let mut prefix = path.clone();
@@ -996,6 +1031,9 @@ struct Resolver<'a> {
     /// Compiler-provided names remain available even when std declares the
     /// source-level trait/type with the same spelling.
     builtins: FastMap<String, DefId>,
+    /// The library's own names of the compiler's hook traits, in scope
+    /// everywhere as the fallbacks in `builtins` are.
+    hooks: HashMap<String, DefId>,
     /// Exact `(module path, leaf)` ownership for imports and qualified paths.
     module_defs: HashMap<(String, String), DefId>,
     /// Exact `(module path, leaf)` ownership for attribute declarations,
@@ -1172,6 +1210,7 @@ impl<'a> Resolver<'a> {
             current_body: None,
             globals: HashMap::new(),
             builtins: FastMap::default(),
+            hooks: HashMap::new(),
             module_defs: HashMap::new(),
             module_attrs: HashMap::new(),
             module_imports: HashMap::new(),
@@ -1228,6 +1267,8 @@ impl<'a> Resolver<'a> {
         // std::attrs metadata attributes (spec 3.5).
         for name in [
             "test",
+            "should_fail",
+            "ignore",
             "keep",
             "library",
             "name",
@@ -1242,8 +1283,8 @@ impl<'a> Resolver<'a> {
             if matches!(name, "keep" | "library" | "name" | "precedence") {
                 self.seed_lang(&format!("metadata_{name}"), id);
             }
-            if name == "test" {
-                self.seed_lang("test", id);
+            if is_test_directive(name) {
+                self.seed_lang(name, id);
             }
         }
     }
@@ -1320,6 +1361,12 @@ impl<'a> Resolver<'a> {
                             .label(first, "first bound here"),
                     );
                     continue;
+                }
+                if COMPILER_TRAITS
+                    .iter()
+                    .any(|name| trait_role(name) == Some(&role))
+                {
+                    self.hooks.insert(object.text.clone(), id);
                 }
                 self.out.lang.insert(role.clone(), id);
                 self.out.lang_of.insert(id, role);
@@ -1853,6 +1900,8 @@ impl<'a> Resolver<'a> {
                     continue;
                 };
                 let name = &trait_.name.text;
+                let role =
+                    (self.out.declared(trait_.name.span)).and_then(|id| self.out.lang_of(id));
                 if let Err(error) = declarations.arguments(&trait_.params, &im.trait_args) {
                     use declarations::ArgumentError;
                     let (message, span, parameter) = match error {
@@ -1906,14 +1955,21 @@ impl<'a> Resolver<'a> {
                     let method = &f.name.text;
                     let Some(declared) = trait_.items.iter().find(|d| d.name.text == *method)
                     else {
-                        self.sink.emit(
-                            Diagnostic::error(format!(
-                                "`{method}` is not a method of trait `{name}`"
-                            ))
-                            .with_code(codes::TYPE_MISMATCH)
-                            .at(f.name.span)
-                            .label(trait_.name.span, "trait declared here"),
-                        );
+                        let error = Diagnostic::error(format!(
+                            "`{method}` is not a method of trait `{name}`"
+                        ))
+                        .with_code(codes::TYPE_MISMATCH)
+                        .at(f.name.span)
+                        .label(trait_.name.span, "trait declared here");
+                        // Until 2026-12-24 an iterator had `done()` as well.
+                        let ends = method == "done" && role == Some("iterator");
+                        self.sink.emit(match ends {
+                            true => error.help(
+                                "an iterator ends when `next()` returns `None`: write \
+                                 `fn next() -> Option<..>` and leave `done()` out",
+                            ),
+                            false => error,
+                        });
                         continue;
                     };
                     let problem = if receiver(declared) != receiver(f) {
@@ -2581,6 +2637,15 @@ impl<'a> Resolver<'a> {
         let display = self
             .impl_owner_display(owner)
             .unwrap_or_else(|| definition.name.clone());
+        // The library is the kernel types' home, as it is `char`'s in Rust.
+        let kernel = definition.kind == DefKind::Builtin
+            && self
+                .current_module
+                .as_deref()
+                .is_some_and(is_library_module);
+        if kernel {
+            return;
+        }
         if !matches!(
             definition.kind,
             DefKind::Struct | DefKind::View | DefKind::Enum | DefKind::Entity
@@ -2923,14 +2988,14 @@ impl<'a> Resolver<'a> {
         let last = segs.last().map(|s| s.text.as_str()).unwrap_or("");
         // `#[test]` is a built-in directive, like rustc's: found by name,
         // never by an `attr` in scope.
-        if a.directive && last == "test" {
+        if a.directive && is_test_directive(last) {
             if segs.len() > 1 {
                 self.error(
                     codes::UNKNOWN_NAME,
                     a.name.span,
-                    "directives are built in and have no path; write `#[test]`".to_string(),
+                    format!("directives are built in and have no path; write `#[{last}]`"),
                 );
-            } else if let Some(&id) = self.out.builtin_attrs.get("test") {
+            } else if let Some(&id) = self.out.builtin_attrs.get(last) {
                 self.out.uses.insert(a.name.span, id);
             }
             return;
@@ -3195,10 +3260,13 @@ impl<'a> Resolver<'a> {
                 type_args,
                 qualifier,
                 args,
+                bang,
                 span,
-                ..
             } => {
-                if let Expr::Path(path) = callee.as_ref() {
+                // `builtin # print(..)` of `core`'s macros names the compiler's
+                // own operation, whatever `print` is where the macro is used.
+                if *bang && matches!(callee.as_ref(), Expr::Path(_)) {
+                } else if let Expr::Path(path) = callee.as_ref() {
                     // Parentheses select a function, not an attribute read.
                     self.resolve_value_path(path);
                     if !type_args.is_empty() {
@@ -3212,6 +3280,9 @@ impl<'a> Resolver<'a> {
                 }
                 for arg in type_args {
                     match arg {
+                        // `Word<x::length>(v)`: a width read from a value.
+                        GenericArg::PositionalType(Type::Path(path))
+                            if self.resolve_attribute_path(path) => {}
                         GenericArg::Positional(e) | GenericArg::Named { value: e, .. } => {
                             self.resolve_expr(e)
                         }
@@ -3278,7 +3349,10 @@ impl<'a> Resolver<'a> {
     fn resolve_attribute_use(&mut self, attr: &Ident) {
         if !SYS_ATTRS.contains(&attr.text.as_str()) && !PHASE2_ATTRS.contains(&attr.text.as_str()) {
             if let Some(id) = self.lookup_attr(&attr.text) {
-                if self.out.builtin_attribute("test") != Some(id) {
+                if !TEST_DIRECTIVES
+                    .iter()
+                    .any(|name| self.out.builtin_attribute(name) == Some(id))
+                {
                     self.record_qualified_use(attr.span, id);
                 }
             }
@@ -3790,8 +3864,12 @@ impl<'a> Resolver<'a> {
                         self.check_public_type(&a.ty, "public attribute")
                     }
                     Item::Using(u) if u.is_pub => {
-                        if let UsingKind::Alias { ty, .. } = &u.kind {
-                            self.check_public_type(ty, "public type alias");
+                        // `$`: `syntax::assoc`'s record of an associated type,
+                        // which no source names.
+                        if let UsingKind::Alias { name, ty, .. } = &u.kind {
+                            if !name.text.contains('$') {
+                                self.check_public_type(ty, "public type alias");
+                            }
                         }
                     }
                     Item::Impl(im)
@@ -4117,7 +4195,10 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        self.builtins.get(name).copied()
+        self.builtins
+            .get(name)
+            .or_else(|| self.hooks.get(name))
+            .copied()
     }
 
     /// Find an attribute by name, checking the current module before imports.

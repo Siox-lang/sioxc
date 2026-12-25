@@ -12,6 +12,7 @@ pub mod format;
 pub mod generate;
 pub mod imports;
 pub mod item_names;
+pub mod lang_names;
 pub mod lexer;
 pub mod macros;
 pub mod methods;

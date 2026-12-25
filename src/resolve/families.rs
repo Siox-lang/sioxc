@@ -64,6 +64,17 @@ pub(super) fn collect(
     (families, plain)
 }
 
+fn argument_span(argument: &GenericArg) -> Span {
+    match argument {
+        GenericArg::Positional(value) | GenericArg::Named { value, .. } => {
+            crate::syntax::ast::expr_span(value)
+        }
+        GenericArg::PositionalType(ty) | GenericArg::NamedType { ty, .. } => {
+            crate::syntax::ast::type_span(ty)
+        }
+    }
+}
+
 /// Preserve source spans so the rewritten bound and its base keep their
 /// original declaration references.
 pub(super) fn normalize(
@@ -85,8 +96,64 @@ pub(super) fn normalize(
         }
     }
 
+    impl Sizes<'_> {
+        /// `Word<8>`, the head of a call or an attribute read, as the indexed
+        /// form later stages read.
+        fn head(&self, callee: &Expr, type_args: &[GenericArg], end: Span) -> Option<Expr> {
+            let Expr::Path(path) = callee else {
+                return None;
+            };
+            let family = self.resolved.resolved(path.span)?;
+            if !self.families.contains(&family) {
+                return None;
+            }
+            let index = match type_args {
+                [GenericArg::Positional(value)] => value.clone(),
+                [GenericArg::PositionalType(Type::Path(path))] => Expr::Path(path.clone()),
+                _ => return None,
+            };
+            Some(Expr::Index {
+                span: path.span.to(end),
+                base: Box::new(callee.clone()),
+                index: Box::new(index),
+            })
+        }
+    }
+
     impl Visit for Sizes<'_> {
-        fn expr(&mut self, _: &mut Expr) -> bool {
+        fn expr(&mut self, expression: &mut Expr) -> bool {
+            match expression {
+                // `Word<8>::left`: the parser reads the applied type as a
+                // call without arguments.
+                Expr::SysAttr { base, .. } => {
+                    if let Expr::Call {
+                        callee,
+                        type_args,
+                        args,
+                        span,
+                        ..
+                    } = base.as_ref()
+                    {
+                        if let Some(head) = self
+                            .head(callee, type_args, *span)
+                            .filter(|_| args.is_empty())
+                        {
+                            **base = head;
+                        }
+                    }
+                }
+                Expr::Call {
+                    callee, type_args, ..
+                } => {
+                    let bound = type_args.first().map(argument_span);
+                    if let Some(head) = bound.and_then(|bound| self.head(callee, type_args, bound))
+                    {
+                        **callee = head;
+                        type_args.clear();
+                    }
+                }
+                _ => {}
+            }
             true
         }
 

@@ -17,3 +17,10 @@ pub fn replace<T>(dest: T, value: T) -> T {
     dest = value;
     return old;
 }
+
+// Take the value of `dest` and leave the type's default there.
+pub fn take<T>(dest: T) -> T {
+    let old: T = dest;
+    dest = T::default();
+    return old;
+}
