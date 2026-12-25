@@ -31,6 +31,10 @@ assertions, and VCD export — predates this changelog. See
   comparison was always false; `and` and other operators refused them, and `unsigned`
   beside `if c { "10" } else { "00" }` counted wrong. They take the other operand's type,
   as a literal alone does, also in tuples, arrays and generic arguments.
+- **Fixed: a declared value was an event at time zero.** A testbench's
+  `let clk: Bit = '1';` gave the hardware a rising edge before the test began, and a
+  register took its input then. The value a signal is declared with is the one it starts
+  with, as in VHDL; what hardware computes from it at time zero is still an event.
 - **Simulation of large designs is much faster.** A delta cycle costs what changes in it.
   It copied and tested every signal of the design, so a step of a clocked counter took
   67 ns alone and 3.5 µs beside 8000 signals that never change; it now takes 70 to 80 ns
