@@ -255,22 +255,16 @@ pub(in crate::ir) fn eval_declared_const(
     consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0).ok()
 }
 
-/// Whether a constant's value overflows its declared type (`1 << 64` shifts
-/// out of an `integer`): a kernel number is exact, and past its range is an
-/// error, never a wrapped word.
-pub(in crate::ir) fn declared_const_overflows(
+/// Why a constant has no value: it overflows its declared type (`1 << 64`
+/// shifts out of an `integer`: a kernel number is exact, and past its range is
+/// an error, never a wrapped word), divides by zero, or is not computed here.
+pub(in crate::ir) fn declared_const_failure(
     declaration: &ast::ConstDecl,
     env: &HashMap<String, i64>,
     fns: &FunctionIndex<'_>,
-) -> bool {
-    consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0).is_err_and(
-        |error| {
-            matches!(
-                error.reason,
-                consteval::Reason::Overflow | consteval::Reason::InvalidShift
-            )
-        },
-    )
+) -> Option<consteval::Reason> {
+    let value = consteval::evaluate_constant(declaration, &WordConstants::words(env, fns), 0);
+    value.err().map(|error| error.reason)
 }
 
 /// Type arguments keep semantic literal rules, not native-word wrapping.

@@ -1010,14 +1010,18 @@ impl<'a> Checker<'a> {
     ) {
         self.check_condition(&i.cond, sym);
         self.check_expr(&i.cond, sym);
-        self.check_stmt_sequence(&i.then.stmts, dirs, sym, ranged, expected_return);
-        match i.else_.as_deref() {
+        self.check_branch(&i.cond, false, |checker| {
+            checker.check_stmt_sequence(&i.then.stmts, dirs, sym, ranged, expected_return)
+        });
+        self.check_branch(&i.cond, true, |checker| match i.else_.as_deref() {
             Some(ElseBranch::Block(b)) => {
-                self.check_stmt_sequence(&b.stmts, dirs, sym, ranged, expected_return)
+                checker.check_stmt_sequence(&b.stmts, dirs, sym, ranged, expected_return)
             }
-            Some(ElseBranch::If(inner)) => self.check_if(inner, dirs, sym, ranged, expected_return),
+            Some(ElseBranch::If(inner)) => {
+                checker.check_if(inner, dirs, sym, ranged, expected_return)
+            }
             None => {}
-        }
+        });
     }
 
     /// A condition's type must implement `Boolean` (spec 3.16, generalized).

@@ -827,6 +827,15 @@ impl<'a> Interpreter<'a> {
                 rhs,
                 ..
             } => {
+                let role = match op {
+                    UnOp::Neg => "neg",
+                    _ => "not",
+                };
+                if (self.environment.source().zip(self.declared_type(rhs)))
+                    .is_some_and(|(source, ty)| source.defines_hook(&ty, role, None))
+                {
+                    return Err(fail(Reason::Unsupported));
+                }
                 let (value, word) = self.packed_operand(rhs, depth + 1)?;
                 if let Some(word) = word {
                     let value = match op {
@@ -847,6 +856,9 @@ impl<'a> Interpreter<'a> {
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                 ) =>
             {
+                if self.defines_operator(op, lhs, rhs) {
+                    return Err(fail(Reason::Unsupported));
+                }
                 let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
                 let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
                 let word = match (left_word, right_word) {
@@ -934,6 +946,17 @@ impl<'a> Interpreter<'a> {
             .exact()
             .map(|value| (value, None))
             .ok_or_else(|| fail(Reason::Unsupported))
+    }
+
+    /// Whether `op` between these operands is one that a newtype over a word
+    /// has of its own: it runs where the value is read, not as the word's.
+    fn defines_operator(&self, op: &BinOp, lhs: &Expr, rhs: &Expr) -> bool {
+        self.environment.source().is_some_and(|source| {
+            [lhs, rhs].into_iter().any(|operand| {
+                self.declared_type(operand)
+                    .is_some_and(|ty| source.defines_operator(&ty, op))
+            })
+        })
     }
 
     /// A local's value and declared type in the active frame, or `None`
@@ -1099,6 +1122,9 @@ impl<'a> Interpreter<'a> {
             let (value, _) = self.packed_operand(expression, depth)?;
             return Ok(Value::from_exact(value));
         };
+        if self.defines_operator(op, lhs, rhs) {
+            return Err(fail());
+        }
         let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
         let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
         if let Some(word) = left_word.or(right_word) {
@@ -2083,8 +2109,6 @@ pub(super) fn word_operation(
         BinOp::Add => left.add(right),
         BinOp::Sub => left.sub(right),
         BinOp::Mul => left.mul(right),
-        // A packed word's quotient and remainder by zero are 0, as at run
-        // time (language.md 3.25); an exact integer's are an error.
         BinOp::Div | BinOp::Rem => match left.div_rem(right) {
             Some((quotient, remainder)) => {
                 if matches!(op, BinOp::Div) {
@@ -2093,7 +2117,6 @@ pub(super) fn word_operation(
                     remainder
                 }
             }
-            None if word.is_some() => Wide::zero(),
             None => return Err(Reason::DivisionByZero),
         },
         BinOp::Shl | BinOp::Shr => {

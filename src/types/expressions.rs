@@ -353,8 +353,8 @@ impl<'a> Checker<'a> {
                 // Same condition rule as statement `if` (must be Boolean).
                 self.check_condition(cond, sym);
                 self.check_expr(cond, sym);
-                self.check_expr(then, sym);
-                self.check_expr(els, sym);
+                self.check_branch(cond, false, |checker| checker.check_expr(then, sym));
+                self.check_branch(cond, true, |checker| checker.check_expr(els, sym));
                 self.type_branch_literals(e, sym);
                 if self.growable_arms.get() != Some(*span)
                     && !self.value_expressions_compatible(then, els, sym)
@@ -372,7 +372,15 @@ impl<'a> Checker<'a> {
             }
             Expr::Binary { op, lhs, rhs, span } => {
                 self.check_expr(lhs, sym);
-                self.check_expr(rhs, sym);
+                match op {
+                    BinOp::And => {
+                        self.check_branch(lhs, false, |checker| checker.check_expr(rhs, sym))
+                    }
+                    BinOp::Or => {
+                        self.check_branch(lhs, true, |checker| checker.check_expr(rhs, sym))
+                    }
+                    _ => self.check_expr(rhs, sym),
+                }
                 // A literal takes the type of the operand beside it.
                 let (left, right) = (self.type_of(lhs, sym), self.type_of(rhs, sym));
                 for (operand, ty) in [(lhs, right), (rhs, left)] {
@@ -517,12 +525,12 @@ impl<'a> Checker<'a> {
                     false
                 };
                 self.check_intrinsic_binary_operands(op, lhs, rhs, *span, sym);
-                // A constant zero divisor is always a mistake: hardware has no
-                // trap for it, so today it just yields 0 with no complaint. A
-                // named constant (`10 / ZERO`) is one too (#233).
+                // A constant zero divisor is always a mistake: the division
+                // stops the test wherever it runs. A named constant (`10 /
+                // ZERO`) is one too (#233).
                 if matches!(op, BinOp::Div | BinOp::Rem)
-                    && !self.packed_value(rhs)
-                    && self.constant_value(rhs) == Some(0)
+                    && !self.unselected.get()
+                    && self.is_constant_zero(rhs)
                 {
                     self.error(
                         codes::TYPE_MISMATCH,
