@@ -1014,7 +1014,7 @@ pub(super) fn emit_place_assignment<'ctx>(
                 design,
                 root,
                 checked,
-                range_sites.get(&span).copied().unwrap_or(0),
+                range_site(context, builder, design, span, range_sites),
             )?;
         }
         // `write_static_place` stages the narrowed storage image. Replace its
@@ -1282,7 +1282,7 @@ pub(super) fn latch_place_range_failure<'ctx>(
     design: &Design,
     root: StaticPlaceRoot,
     value: IntValue<'ctx>,
-    site: u32,
+    site: IntValue<'ctx>,
 ) -> Option<()> {
     let ranged = super::metadata::ranged_places(design);
     let Some(position) = ranged.iter().position(|(id, _, _)| *id == root) else {
@@ -1340,7 +1340,7 @@ pub(super) fn latch_place_range_failure<'ctx>(
     for (name, ty, fired) in [
         ("range_error", i32, range_operand(builder, root, id)),
         ("range_value", i64, value),
-        ("range_site", i32, i32.const_int(u64::from(site), false)),
+        ("range_site", i32, site),
     ] {
         let pointer = module.get_global(name)?.as_pointer_value();
         let old = builder

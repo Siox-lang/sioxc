@@ -234,6 +234,7 @@ pub fn cmp<T: Ord<T>>(a: T, b: T) -> Ordering {
 // `rem(0 - 7, 2)` is -1 and `rem(5.5, 2.0)` is 1.5. It is `%` itself; the
 // former `a - (a / m) * m` relied on `/` truncating, which a `real` does not,
 // so every real remainder was 0.0 (#544).
+#[track_caller]
 pub fn rem<T: Rem<T, T>>(a: T, m: T) -> T {
     return a % m;
 }
@@ -242,6 +243,7 @@ pub fn rem<T: Rem<T, T>>(a: T, m: T) -> T {
 // The remainder is taken once: written four times, each call inlined its
 // own copy of the operands, and `mod(mod(mod(s, 2), 2), 2)` grew fourfold per
 // level (#527).
+#[track_caller]
 pub fn mod<T: Ord<T>>(a: T, m: T) -> T {
     let r: T = rem(a, m);
     if r != 0 and (r < 0) != (m < 0) { return r + m; }
