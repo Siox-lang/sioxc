@@ -101,7 +101,7 @@ impl T {
     print!("{} {} {} {}", integer(lk), integer(rk), integer(l.k), integer(rm.k));
     let lg: left::Grid = { .v = [1, 2, 3] }; let rg: right::Grid = { .v = [1, 2, 3, 4, 5] };
     print!("{} {} {} {}", lg[1], rg[1], lg.v::length, rg.v::length);
-    let lw: left::Word = 0 - 1; let rw: right::Word = 0 - 1;
+    let lw: left::Word = 63; let rw: right::Word = 1023;
     let ls: left::Wrap = 2uleft; let rs: right::Wrap = 2uright;
     print!("{} {} {} {}", integer(ls), integer(rs), left::pick(1), right::pick(1));
     print!("{} {} {}", lo, ro, only_left() + only_right());

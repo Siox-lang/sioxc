@@ -498,6 +498,8 @@ pub(super) fn process_packed_meta_supported(
                 | ProcessUnaryOp::IntegerToNatural
                 | ProcessUnaryOp::NaturalToInteger
                 | ProcessUnaryOp::RealToNatural
+                | ProcessUnaryOp::Fits { .. }
+                | ProcessUnaryOp::WordToNumber { .. }
                 | ProcessUnaryOp::NaturalToReal,
             ..
         } => false,

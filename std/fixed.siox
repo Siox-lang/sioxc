@@ -535,7 +535,10 @@ fn floor_div(n: integer, d: integer) -> integer {
 // bits above it until it is stored.
 // A 64-bit value is its own word (a shift by 64 is no shift: it read 0).
 fn word<T>(value: T) -> integer {
-    if value::length >= 64 { return integer(value); }
+    if value::length >= 64 {
+        let bits: signed<64> = { unsigned<64>(unsigned(value)) };
+        return integer(bits);
+    }
     return integer(value) - ((integer(value) >> value::length) << value::length);
 }
 

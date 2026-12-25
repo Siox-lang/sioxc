@@ -55,6 +55,8 @@ impl Design {
                             U::RealToInteger
                             | U::IntegerToNatural
                             | U::NaturalToInteger
+                            | U::Fits { .. }
+                            | U::WordToNumber { .. }
                             | U::RealToNatural,
                         ..
                     } => true,

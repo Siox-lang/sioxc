@@ -60,6 +60,8 @@ pub(super) fn normalized_value_width(
             | ProcessUnaryOp::NaturalToInteger
             | ProcessUnaryOp::RealToNatural
             | ProcessUnaryOp::NaturalToReal
+            | ProcessUnaryOp::Fits { .. }
+            | ProcessUnaryOp::WordToNumber { .. }
             | ProcessUnaryOp::Real(_) => Some(64),
             ProcessUnaryOp::Neg => {
                 let natural = width(operand)?;

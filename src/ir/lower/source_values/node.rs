@@ -56,6 +56,14 @@ pub(super) fn digital_node(
                 ProcessUnaryOp::NaturalToInteger => UnOp::NaturalToInt,
                 ProcessUnaryOp::RealToNatural => UnOp::RealToNatural,
                 ProcessUnaryOp::NaturalToReal => UnOp::NaturalToReal,
+                ProcessUnaryOp::Fits { width, signed } => UnOp::Fits {
+                    width: *width,
+                    signed: *signed,
+                },
+                ProcessUnaryOp::WordToNumber { width, signed } => UnOp::WordToNumber {
+                    width: *width,
+                    signed: *signed,
+                },
                 ProcessUnaryOp::Real(function) => UnOp::Real(*function),
             },
             rhs: recurse(*operand)?,

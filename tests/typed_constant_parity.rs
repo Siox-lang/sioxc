@@ -20,7 +20,7 @@ pub const HALF: unsigned<8> = (A + B) >> 1;
 // Arithmetic on literals alone is exact: 400 >> 2.
 pub const EXACT: unsigned<8> = (300 + 100) >> 2;
 pub const MASK: unsigned<64> = 1 << 63;
-pub const LOW: unsigned<4> = 0 - 1;
+pub const LOW: unsigned<4> = 0xF;
 pub const BYTE: range = 7..0;
 pub const COUNT: integer = 3;
 fn twice(n: integer) -> integer { return n * 2; }

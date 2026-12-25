@@ -104,6 +104,7 @@ impl<'a> Checker<'a> {
             expr_types: Default::default(),
             type_cache: std::cell::RefCell::new(HashMap::new()),
             covered_tuple_matches: Default::default(),
+            stored_numbers: Default::default(),
             checked_struct_literals: std::cell::RefCell::new(HashSet::new()),
             current_self_ty: std::cell::RefCell::new(None),
             current_impl_owner: std::cell::RefCell::new(None),
@@ -150,6 +151,7 @@ impl<'a> Checker<'a> {
         let (array_from_calls, own_array_calls) = self.array_from_calls.into_parts();
         let (specialized_calls, own_calls) = self.specialized_calls.into_parts();
         let (covered, own_covered) = self.covered_tuple_matches.into_parts();
+        let (stored, own_stored) = self.stored_numbers.into_parts();
         let (constructor_formats, own_formats) = self.constructor_formats.into_parts();
         let (partial_ranges, own_ranges) = self.partial_ranges.into_parts();
         let (change_reads, own_changes) = self.change_reads.into_parts();
@@ -170,6 +172,7 @@ impl<'a> Checker<'a> {
             array_from_calls,
             specialized_calls,
             covered_tuple_matches: covered.into_keys().collect(),
+            stored_numbers: stored.into_keys().collect(),
             constructor_formats,
             partial_ranges,
             change_reads: change_reads.into_keys().collect(),
@@ -191,6 +194,7 @@ impl<'a> Checker<'a> {
                 array_from_calls: own_array_calls,
                 specialized_calls: own_calls,
                 covered_tuple_matches: own_covered,
+                stored_numbers: own_stored,
                 constructor_formats: own_formats,
                 partial_ranges: own_ranges,
                 change_reads: own_changes,

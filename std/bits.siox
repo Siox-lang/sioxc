@@ -148,14 +148,14 @@ impl BinaryOperator<"xnor", signed, signed> for signed {
 // --- signed<N>: two's-complement signed --------------------------------------
 
 // Sign-extension is a library operation now that the compiler tracks no
-// signedness: `integer(x)` reads the raw (unsigned) bits, so `sext` recovers
-// the signed value by subtracting 2^width when the sign bit is set. Widen a
-// signed vector with `signed<N>(sext(x))`.
-pub fn sext(x: signed) -> integer {
-    // Test the sign bit on the RAW value: `x >> ..` would use signed's own
-    // (arithmetic) shift, but here we want the plain top bit.
-    if (integer(x) >> (x::length - 1)) == 1 {
-        return integer(x) - (1 << x::length);
+// signedness; `integer(x)` of a `signed` is its value.
+pub fn sext(x: signed) -> integer { return integer(x); }
+
+// The places a shift by `x` moves, more than any vector has when `x` is past
+// what an `integer` holds.
+fn places(x: unsigned) -> integer {
+    if x::length > 62 {
+        if (x >> 62) != 0 { return 1 << 62; }
     }
     return integer(x);
 }
@@ -250,12 +250,12 @@ impl Shr<signed, signed> for signed {
         // Shifted out entirely: all sign. The shift below needs
         // `rhs < self::length`. Compared as kernel words: `signed`'s own
         // order shifts, so it would call back here.
-        if integer(rhs) >= self::length {
+        if places({ rhs }) >= self::length {
             return resize(sign, self::length);
         }
         // Shifted up past the vacated places, the copies fill only those.
         return (resize(self, self::length) >> rhs)
-            or resize(sign << (self::length - integer(rhs)), self::length);
+            or resize(sign << (self::length - places({ rhs })), self::length);
     }
 }
 
@@ -284,12 +284,12 @@ impl Shr<unsigned, signed> for signed {
         // Shifted out entirely: all sign. The shift below needs
         // `rhs < self::length`. Compared as kernel words: `signed`'s own
         // order shifts, so it would call back here.
-        if integer(rhs) >= self::length {
+        if places(rhs) >= self::length {
             return resize(sign, self::length);
         }
         // Shifted up past the vacated places, the copies fill only those.
         return (resize(self, self::length) >> rhs)
-            or resize(sign << (self::length - integer(rhs)), self::length);
+            or resize(sign << (self::length - places(rhs)), self::length);
     }
 }
 
@@ -319,7 +319,7 @@ impl Ord<signed> for signed {
 impl From<unsigned> for real {
     static fn from(value: unsigned) -> real {
         if value::length < 64 {
-            return real(integer(value) - ((integer(value) >> value::length) << value::length));
+            return real(integer(value));
         }
         // 32 bits at a time from the top: `integer(value)` is signed and 64
         // bits wide, so 64 bits with the top one set read negative and wider
@@ -329,8 +329,7 @@ impl From<unsigned> for real {
         let chunks: integer = (value::length + 31) / 32;
         let r: real = 0.0;
         for c in 1..chunks {
-            let w: integer = integer(value >> ((chunks - c) * 32));
-            r = r * 4294967296.0 + real(w - ((w >> 32) << 32));
+            r = r * 4294967296.0 + real(integer(unsigned<32>(value >> ((chunks - c) * 32))));
         }
         return r;
     }
@@ -338,25 +337,21 @@ impl From<unsigned> for real {
 
 impl From<signed> for real {
     static fn from(value: signed) -> real {
-        if value::length < 64 {
-            let w: integer = integer(value) - ((integer(value) >> value::length) << value::length);
-            if (w >> (value::length - 1)) == 1 { return real(w - (1 << value::length)); }
-            return real(w);
-        }
+        if value::length <= 64 { return real(integer(value)); }
         // Two's complement: the bits' unsigned value (as for `unsigned`,
         // #921) less 2^length.
         // A negative value is minus its magnitude, the bits complemented
         // plus one: subtracting 2^length from their unsigned reading
         // cancelled to 0 in a `real` (#921).
+        let word: unsigned<value::length> = { value };
         let negative: integer = 0;
-        if integer(value >> (value::length - 1)) != 0 { negative = 1; }
+        if (word >> (value::length - 1)) != 0 { negative = 1; }
         let chunks: integer = (value::length + 31) / 32;
         let r: real = 0.0;
         for c in 1..chunks {
             let bits: integer = 32;
             if c == 1 { bits = value::length - (chunks - 1) * 32; }
-            let w: integer = integer(value >> ((chunks - c) * 32));
-            w = w - ((w >> bits) << bits);
+            let w: integer = integer(unsigned<32>(word >> ((chunks - c) * 32)));
             if negative == 1 { w = ((1 << bits) - 1) - w; }
             r = r * 4294967296.0 + real(w);
         }
@@ -369,12 +364,13 @@ impl From<signed> for real {
 // bits. `signed<9>(u)` zero-extends: every `unsigned<8>` value fits.
 impl From<integer> for signed {
     static fn from(value: integer) -> signed {
-        let converted: signed<Self::length> = value;
+        // A negative value is the complement of the one as far below -1 as it
+        // is, which has the sign in every bit above its 64 too.
         if value < 0 {
-            let magnitude: signed<Self::length> = 0 - value;
-            let zero: signed<Self::length> = 0;
-            return zero - magnitude;
+            let negative: signed<Self::length> = { not unsigned<Self::length>(-1 - value) };
+            return negative;
         }
+        let converted: signed<Self::length> = { unsigned<Self::length>(value) };
         return converted;
     }
 }
