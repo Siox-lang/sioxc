@@ -316,6 +316,11 @@ impl<'a> Reducer<'a> {
                         1 - operand
                     }
                     ProcessUnaryOp::IntegerToNatural | ProcessUnaryOp::NaturalToInteger => operand,
+                    // One that does not fit is left to fail where it runs.
+                    ProcessUnaryOp::Fits { width, signed } => {
+                        let (low, high) = crate::ir::overflow::vector_range(*width, *signed);
+                        (low..=high).contains(&operand).then_some(operand)?
+                    }
                     _ => return None,
                 }
             }
@@ -441,6 +446,10 @@ impl<'a> Reducer<'a> {
                     // A conversion that fails stops the process.
                     ProcessUnaryOp::IntegerToNatural => (low.max(0), high),
                     ProcessUnaryOp::NaturalToInteger => (low, high.min(i128::from(i64::MAX))),
+                    ProcessUnaryOp::Fits { width, signed } => intersect(
+                        (low, high),
+                        crate::ir::overflow::vector_range(*width, *signed),
+                    )?,
                     _ => return None,
                 }
             }
@@ -536,7 +545,10 @@ impl<'a> Reducer<'a> {
                 }
                 Kind::InlineCall { operand, .. }
                 | Kind::Unary {
-                    operation: ProcessUnaryOp::IntegerToNatural | ProcessUnaryOp::NaturalToInteger,
+                    operation:
+                        ProcessUnaryOp::IntegerToNatural
+                        | ProcessUnaryOp::NaturalToInteger
+                        | ProcessUnaryOp::Fits { .. },
                     operand,
                 } => value = *operand,
                 _ => return None,
@@ -1648,6 +1660,7 @@ fn own_flags(node: &ProcessValue, process: ProcessId) -> u8 {
             ProcessUnaryOp::RealToInteger
             | ProcessUnaryOp::IntegerToNatural
             | ProcessUnaryOp::NaturalToInteger
+            | ProcessUnaryOp::Fits { .. }
             | ProcessUnaryOp::RealToNatural => flag::FAIL,
             ProcessUnaryOp::Neg if number => flag::FAIL,
             _ => 0,

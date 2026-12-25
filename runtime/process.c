@@ -2150,6 +2150,9 @@ static int sx_design_failed(void) {
         case 2:
             sx_set_error("division by zero");
             break;
+        case 4:
+            sx_set_error("a number does not fit the vector it is stored in; a written conversion keeps its low bits");
+            break;
         default:
             sx_set_error("a `natural` result is outside 0 to 2^64 - 1");
             break;

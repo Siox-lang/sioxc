@@ -7984,6 +7984,7 @@ fn process_display_kind_from_value(
             .or(match operation {
                 ProcessUnaryOp::Neg
                 | ProcessUnaryOp::RealToInteger
+                | ProcessUnaryOp::Fits { .. }
                 | ProcessUnaryOp::NaturalToInteger => Some(ProcessDisplayKind::Signed),
                 ProcessUnaryOp::IntegerToReal
                 | ProcessUnaryOp::NaturalToReal
@@ -8237,6 +8238,65 @@ fn process_converted_value(
         context,
         Some(&conversion.target),
     )
+}
+
+/// A number stored in an `unsigned` or a `signed` without a written
+/// conversion: worked out as the number it is, which must fit.
+fn stored_number(
+    expression: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    target: Option<&crate::types::Ty>,
+) -> Option<ProcessValueId> {
+    let span = ast::expr_span(expression);
+    let Some(crate::types::Ty::Array {
+        len: width @ 1..,
+        family: Some(family),
+        ..
+    }) = target
+    else {
+        return None;
+    };
+    if !context.typed.stores_number(span) || context.widening.contains(&span) {
+        return None;
+    }
+    let (1, signed) = crate::types::numeric_rung(context.resolved, *family)? else {
+        return None;
+    };
+    let own = context
+        .typed
+        .expr_type(span)
+        .filter(|ty| matches!(ty, crate::types::Ty::Natural))
+        .cloned()
+        .unwrap_or(crate::types::Ty::Integer);
+    context.widening.insert(span);
+    let number = value_ref_with_type(expression, process, context, Some(&own));
+    context.widening.remove(&span);
+    if crate::ir::overflow::number_fits(context.process_ir, number, *width, signed) {
+        return Some(push_converted(
+            span,
+            target?.clone(),
+            *width,
+            ProcessValueKind::RawResize { operand: number },
+            context,
+        ));
+    }
+    let operation = ProcessUnaryOp::Fits {
+        width: *width,
+        signed,
+    };
+    let kind = ProcessValueKind::Unary {
+        operation,
+        operand: number,
+    };
+    let operand = push_value(span, Some(own), Some(64), kind, context);
+    Some(push_converted(
+        span,
+        target?.clone(),
+        *width,
+        ProcessValueKind::RawResize { operand },
+        context,
+    ))
 }
 
 /// `expression` widened to its promoted type (spec 3.17) through std's
@@ -19745,6 +19805,9 @@ fn value_ref_with_type_shared(
     if let Some(value) = process_converted_value(expression, process, context) {
         return value;
     }
+    if let Some(value) = stored_number(expression, process, context, contextual_type) {
+        return value;
+    }
     if matches!(expression, ast::Expr::Range { .. })
         && matches!(contextual_type, Some(crate::types::Ty::Named(owner, _))
             if context.resolved.lang("range") == Some(*owner))
@@ -22896,6 +22959,7 @@ fn source_value_width(
             | ProcessUnaryOp::NaturalToInteger
             | ProcessUnaryOp::RealToNatural
             | ProcessUnaryOp::NaturalToReal
+            | ProcessUnaryOp::Fits { .. }
             | ProcessUnaryOp::Real(_) => Some(64),
             ProcessUnaryOp::Neg => {
                 let natural = value_width(operand)?;

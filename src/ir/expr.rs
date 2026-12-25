@@ -383,6 +383,13 @@ pub enum UnOp {
     RealToNatural,
     /// `real(n)`: an unsigned natural's value as an f64.
     NaturalToReal,
+    /// The same word (checked only on the Process IR path).
+    Fits {
+        /// The bits it must fit.
+        width: u32,
+        /// Whether the top one is a sign.
+        signed: bool,
+    },
     /// A built-in `real` function (`core::intrinsics::sqrt`).
     Real(RealFunction),
 }

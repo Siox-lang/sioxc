@@ -917,6 +917,14 @@ pub enum ProcessUnaryOp {
     RealToNatural,
     /// `real(n)`: the IEEE-754 real of an unsigned kernel natural.
     NaturalToReal,
+    /// The same kernel number, which must be one an `unsigned` or `signed` of
+    /// `width` bits has: it is stored there without a written conversion.
+    Fits {
+        /// The vector's length.
+        width: u32,
+        /// Whether its top bit is a sign.
+        signed: bool,
+    },
     /// A built-in `real` function (`core::intrinsics::sqrt`).
     Real(super::RealFunction),
 }
@@ -1694,6 +1702,10 @@ impl ProcessIr {
                     UnOp::NaturalToInt => ProcessUnaryOp::NaturalToInteger,
                     UnOp::RealToNatural => ProcessUnaryOp::RealToNatural,
                     UnOp::NaturalToReal => ProcessUnaryOp::NaturalToReal,
+                    UnOp::Fits { width, signed } => ProcessUnaryOp::Fits {
+                        width: *width,
+                        signed: *signed,
+                    },
                     UnOp::Real(function) => ProcessUnaryOp::Real(*function),
                 },
                 operand: self.import_test_fragment(rhs, fallback_span),

@@ -1721,6 +1721,71 @@ fn process_value_built<'ctx>(
                 )?;
                 fit(builder, word, width)?
             }
+            // A number stored in a vector: outside when dropping the bits past
+            // the vector's changes it.
+            ProcessUnaryOp::Fits {
+                width: bits,
+                signed: sign,
+            } => {
+                let word = process_value_at(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *operand,
+                    64,
+                    true,
+                    active,
+                    index_sites,
+                    cache,
+                )?;
+                let natural = matches!(
+                    design.process_ir.values.get(operand.0 as usize)?.ty,
+                    Some(crate::types::Ty::Natural)
+                );
+                let ty = context.i64_type();
+                let failed = if *bits >= 64 {
+                    // Only where one of the two reads the top bit as a sign.
+                    let differs = match natural {
+                        true => *sign && *bits == 64,
+                        false => !*sign,
+                    };
+                    differs.then(|| {
+                        builder.build_int_compare(
+                            IntPredicate::SLT,
+                            word,
+                            ty.const_zero(),
+                            "pv.fits.outside",
+                        )
+                    })
+                } else {
+                    let low = context
+                        .custom_width_int_type(std::num::NonZeroU32::new(*bits)?)
+                        .ok()?;
+                    let low = builder.build_int_truncate(word, low, "pv.fits.low").ok()?;
+                    let same = match sign {
+                        true => builder.build_int_s_extend(low, ty, "pv.fits.same"),
+                        false => builder.build_int_z_extend(low, ty, "pv.fits.same"),
+                    }
+                    .ok()?;
+                    Some(builder.build_int_compare(IntPredicate::NE, same, word, "pv.fits.outside"))
+                };
+                if let Some(failed) = failed {
+                    let failed = failed.ok()?;
+                    let span = design.process_ir.values.get(id.0 as usize)?.span;
+                    let kind = ArithmeticFailure::VectorRange;
+                    cache.check(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        id,
+                        Check::Arithmetic { failed, kind, span },
+                        active,
+                    )?;
+                }
+                fit_signed(builder, word, width)?
+            }
             ProcessUnaryOp::RealToNatural => {
                 let operand = process_value_at(
                     context,

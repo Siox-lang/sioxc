@@ -146,6 +146,7 @@ fn library_facts(program: &str, outside: bool) -> BTreeSet<String> {
     }
     for (table, spans) in [
         ("covered_tuple_matches", &typed.covered_tuple_matches),
+        ("stored_numbers", &typed.stored_numbers),
         ("change_reads", &typed.change_reads),
         ("packed_slices", &typed.packed_slices),
     ] {

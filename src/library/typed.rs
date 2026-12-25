@@ -11,13 +11,13 @@ wire! {
     tables Typed {
         array_families, enum_values, expr_types, literal_elements, type_attr_reads,
         metadata_constants, promotions, conversions, array_from_calls, specialized_calls,
-        covered_tuple_matches, constructor_formats, partial_ranges, change_reads,
+        covered_tuple_matches, stored_numbers, constructor_formats, partial_ranges, change_reads,
         shared_calls, slice_constants, packed_slices, outside,
     }
     tables Outside {
         expr_types, literal_elements, type_attr_reads, metadata_constants, promotions,
         conversions, array_from_calls, specialized_calls, covered_tuple_matches,
-        constructor_formats, partial_ranges, change_reads, slice_constants, packed_slices,
+        stored_numbers, constructor_formats, partial_ranges, change_reads, slice_constants, packed_slices,
     }
     tables EnumValues { values }
     struct Conversion { source, target, function, target_key, source_key }
