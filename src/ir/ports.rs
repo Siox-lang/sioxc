@@ -10,7 +10,8 @@
 //! a copy of another whole signal becomes that signal: every process reads
 //! and is woken by the one that is written, and the copy is gone. Its name
 //! stays, for waveforms, debuggers and the design ABI, which find its value
-//! where [`Design::stored`] says.
+//! where [`Design::stored`] says. `docs/proposals/signal-aliases.md` has what
+//! else is to become one signal.
 //!
 //! A connection that converts, selects a part or computes keeps its process,
 //! as does a port whose own range must be checked. See `wiring` for when
@@ -110,12 +111,14 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
     }
 
     // Each process that is a connection, with what it copies: `(to, from)`. A
-    // vector is shared with its companion of codes or not at all.
+    // vector with a companion of codes is shared with one that has one too.
+    // One without takes the other's: the copy would have brought it the codes,
+    // and its own companion is only decided after this.
     let mut connections: HashMap<usize, (u32, u32)> = HashMap::new();
     for (index, process) in design.process_ir.processes.iter().enumerate() {
         let coded = |signal: u32| design.meta_of.contains_key(&signal);
         let copy = copy(process, &design.process_ir).filter(|&(to, from)| {
-            writes[to as usize] == 1 && alike(design, to, from) && coded(to) == coded(from)
+            writes[to as usize] == 1 && alike(design, to, from) && (coded(from) || !coded(to))
         });
         if let Some(copy) = copy {
             connections.insert(index, copy);
@@ -218,7 +221,7 @@ fn alike(design: &Design, to: u32, from: u32) -> bool {
 
 /// Name the signal that is written wherever one connected to it is named.
 fn redirect(design: &mut Design) {
-    let connected = &design.connected;
+    let (connected, meta_of) = (&design.connected, &design.meta_of);
     let stored = |signal: &mut SignalId| {
         let from = connected.get(&signal.0).copied();
         *signal = SignalId(from.unwrap_or(signal.0));
@@ -247,11 +250,19 @@ fn redirect(design: &mut Design) {
             continue;
         };
         let mut moved = false;
+        // What wakes for a signal wakes for its codes. A port that had none
+        // of its own is now a signal that may.
+        let mut codes = Vec::new();
         for entry in sensitivity.iter_mut() {
             if let ProcessSensitivity::Signal(signal) = entry {
-                moved |= stored(signal);
+                if stored(signal) {
+                    moved = true;
+                    let companion = meta_of.get(&signal.0).copied().map(SignalId);
+                    codes.extend(companion.map(ProcessSensitivity::Signal));
+                }
             }
         }
+        sensitivity.extend(codes);
         if moved {
             let mut seen = Vec::with_capacity(sensitivity.len());
             sensitivity.retain(|entry| {
