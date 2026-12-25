@@ -47,8 +47,8 @@ milliseconds:
 | 400 entities, all used | 1,106 | 1,092 |
 
 What a compiled library saves now is small, 7 to 14 ms, because the frontend became
-fast. The larger parts left are checking `core` and `std` in every build (step 5 and
-the decision below) and machine code (step 7).
+fast. The larger parts left were checking `core` and `std` in every build, which is no
+longer done (see step 4), and are machine code (step 7).
 
 ## What a compiled library holds
 
@@ -218,6 +218,15 @@ Each is its own pull request, with the corpus green in both configurations.
      of its own (`ModuleSource::with_crate_identity`) is a dependency without a file,
      and the library cannot be used yet;
    - a name for a library other than its own (`--extern NAME=`) is one segment.
+   **`core` and `std`** are stored the same way, by the first build that needs them
+   (`src/compiler/standard.rs`): a file for each combination of their modules that
+   programs take, 11 for the 363 programs of siox-tests, in the user's cache directory.
+   The name is a hash of the compiler build, the target, and the text and path of
+   `std`, so nothing has to be kept up to date. A one-line test builds in 42 ms where
+   it took 53, and is checked in 12 where it took 22; the program above that uses 1 of
+   400 compiled entities builds in 69 ms where it took 83. This is the one place that
+   `sioxc` chooses itself (rule 5); `SIOX_CACHE_DIR` sets it, and empty is off. A
+   program that embeds the compiler has none unless it names one.
 5. **Stored constants and logic tables.** *Accepted when* results are equal and
    the one-line test is measurably faster.
 6. **Wafer and the language server.** *Accepted when* a change to one library
@@ -246,5 +255,5 @@ owner says otherwise.
 | May bodies be stored as checked syntax trees? | Yes, no second tree. |
 | Must a file survive a compiler update? | An ordinary one no, it is rebuilt. A protected one cannot be rebuilt by the customer: either the vendor ships one per compiler release, or its small interface part and the runtime contract get a version that outlives releases. To decide when step 8 is taken up. |
 | Where is a custom operator's word reserved? | Only where it is visible (owner, 2026-11-27). |
-| Are core and std compiled ahead too? | Later, once a user library works. |
+| Are core and std compiled ahead too? | Yes, once, by the first build that needs them (owner, 2026-12-25: "compile it once and then reuse"). |
 | Is source text in the file, for messages? | Yes, except in a protected one. |

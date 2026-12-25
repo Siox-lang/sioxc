@@ -407,7 +407,8 @@ fn with_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
 }
 
 /// Write a library: the modules at these places in the program, with every module
-/// of a name together, or all of them. The same input gives the same bytes.
+/// of a name together, or all of them. Every module takes the definitions that are in
+/// none along, such as the built-in types. The same input gives the same bytes.
 pub fn encode(
     program: &Program<'_>,
     modules: Option<&HashSet<usize>>,
@@ -536,12 +537,9 @@ fn encode_sections(
         });
     }
     let (expansion_numbers, own_expansions) = renumber(made.into_iter());
+    let every = chosen.is_none_or(|chosen| chosen.len() == modules.len());
     let (definitions, own_definitions) = renumber(resolved.defs().iter().map(|definition| {
-        chosen.is_none()
-            || definition
-                .module
-                .as_ref()
-                .is_some_and(|module| names.contains(module))
+        (definition.module.as_ref()).map_or(every, |module| names.contains(module))
     }));
     let outside: HashMap<FileId, &Module> = modules
         .iter()
@@ -638,6 +636,11 @@ fn read_head(bytes: &[u8]) -> Result<(Header, &[u8]), LibraryError> {
         hash,
     };
     Ok((header, body))
+}
+
+/// XXH64, the hash the files use.
+pub(crate) fn hash(bytes: &[u8]) -> u64 {
+    xxh64(bytes)
 }
 
 /// What a file says about itself, for a build tool. Checks the head only.

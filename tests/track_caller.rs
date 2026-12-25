@@ -618,28 +618,54 @@ fn a_function_of_a_compiled_library_reports_the_consumer() {
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{arguments:?}: {said}");
     };
+    let names = ["Value", "Body", "Generic", "Inside"];
+    let runs = |library: &[&str]| {
+        let ways = [&[][..], &["-g"]].map(|debug| {
+            sioxc(&[&["main.siox", "--test", "-o", "tests"], library, debug].concat());
+            names.map(|name| run(&dir.join("tests"), name))
+        });
+        ways.concat()
+    };
+    let from_source = runs(&["--module", "base=base.siox"]);
     sioxc(&["base.siox", "--emit", "metadata", "-o", "base.smeta"]);
     std::fs::remove_file(dir.join("base.siox")).unwrap();
+    let compiled = runs(&["--extern", "base=base.smeta"]);
+    assert_eq!(from_source, compiled);
+    for (name, text) in names.iter().cycle().zip(&compiled) {
+        let place = match *name {
+            "Inside" => "base.siox:8:".to_string(),
+            _ => place(source, &format!("entity {name} ")),
+        };
+        assert!(text.contains(&place), "{name}: want {place}{text}");
+    }
+}
+
+/// std is checked once and read from where that is kept.
+#[test]
+fn a_stored_std_reports_the_program() {
+    let dir = directory("stored");
+    let source = "module app;\nuse std::bits::unsigned;\n#[test] entity T {}\n\
+        impl T { process { let a: unsigned<8> = 7; let z: unsigned<8> = 0;\n\
+        print!(\"{}\", 1 + /*!*/a / z); } }\n";
+    std::fs::write(dir.join("main.siox"), source).unwrap();
+    let place = place(source, "entity T ");
     for debug in [&[][..], &["-g"]] {
-        let build = [
-            "main.siox",
-            "--test",
-            "-o",
-            "tests",
-            "--extern",
-            "base=base.smeta",
-        ];
-        sioxc(&[&build[..], debug].concat());
-        for name in ["Value", "Body", "Generic"] {
-            let text = run(&dir.join("tests"), name);
-            let place = place(source, &format!("entity {name} "));
-            assert!(
-                text.contains(&place),
-                "{debug:?} {name}: want {place}{text}"
-            );
+        for stored in [false, true] {
+            let kept = std::fs::read_dir(dir.join("cache")).is_ok_and(|mut kept| kept.next().is_some());
+            assert!(kept || !stored, "nothing was stored");
+            let output = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+                .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+                .args(["main.siox", "--test", "-o", "tests"])
+                .args(debug)
+                .env("SIOX_CACHE_DIR", dir.join("cache"))
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{said}");
+            let text = run(&dir.join("tests"), "T");
+            assert!(text.contains(&place), "{debug:?} {stored}: want {place}{text}");
         }
-        let text = run(&dir.join("tests"), "Inside");
-        assert!(text.contains("base.siox:8:"), "{debug:?}: {text}");
     }
 }
 
