@@ -514,6 +514,13 @@ impl<'a> Checker<'a> {
                             }
                         }
                         target @ (Ty::Integer | Ty::Natural | Ty::Real | Ty::Char) => target,
+                        // `W(1)` of `struct W(unsigned<8>)`, whose operators
+                        // are looked up by it.
+                        target @ Ty::Array {
+                            family: Some(_),
+                            len: 1..,
+                            ..
+                        } if type_args.is_empty() => target,
                         // Resize keeps the argument's element and nominal family.
                         _ if p.segments[0].text == "resize" && self.function_id(p).is_none() => {
                             // A named width too: `resize(v, WIDTH)` (#239).

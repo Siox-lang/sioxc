@@ -13079,6 +13079,15 @@ fn lower_process_raw_resize(
                 };
                 let operand =
                     value_ref_with_type(argument, process, context, operand_type.as_ref());
+                // `W(1)` of `struct W(unsigned<8>)` has the eight bits of its
+                // base too, not the one the literal takes: a selection of it
+                // and a wider `W` was as narrow as it.
+                let written = written.or_else(|| {
+                    declared_target.clone().filter(|ty| {
+                        matches!(ty, crate::types::Ty::Array { len, .. } if *len > 0)
+                            && !matches!(argument, ast::Expr::StrLit { .. })
+                    })
+                });
                 if let Some(target @ crate::types::Ty::Array { len, .. }) = written {
                     return Some(push_converted(
                         *span,
@@ -16359,6 +16368,14 @@ fn selected_function_value(
         .into_iter()
         .chain(arguments.iter().copied())
         .collect::<Vec<_>>();
+    // A shared copy takes and gives value bits alone, and what recurses has no
+    // expansion to fall back on: with a vector, whose elements may be
+    // metavalues, it is a call that the CFG runs.
+    if !recursive.is_empty()
+        && (operands.iter()).any(|operand| holds_a_vector(*operand, process, context))
+    {
+        return None;
+    }
     // Which of the others are worth making is decided on the finished design.
     // One that expands to no more values than a call has never is.
     let expanded = context.process_ir.values.len() - first_value;
@@ -16410,6 +16427,30 @@ fn selected_function_value(
         }
     }
     Some(result)
+}
+
+/// Whether `value` is a packed vector or has one in it.
+fn holds_a_vector(
+    value: ProcessValueId,
+    process: &ProcessCfg,
+    context: &LoweringContext<'_>,
+) -> bool {
+    fn packed(layout: &SourceLayout) -> bool {
+        match &layout.kind {
+            LayoutKind::Packed { .. } => true,
+            LayoutKind::Array { element, .. } => packed(element),
+            LayoutKind::Struct { fields, .. } => fields.iter().any(|field| packed(&field.layout)),
+            _ => false,
+        }
+    }
+    let family = matches!(
+        process_value_type(value, context),
+        Some(crate::types::Ty::Array {
+            family: Some(_),
+            ..
+        })
+    );
+    family || operand_source_layout(value, process, context).is_some_and(|layout| packed(&layout))
 }
 
 /// The calls of `function` itself among the values in `range`: recursion,
