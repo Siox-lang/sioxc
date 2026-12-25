@@ -304,7 +304,17 @@ impl<'a> Reducer<'a> {
                     Known::Range(..) => return None,
                 }
             }
-            Kind::InlineCall { operand, .. } => eval(*operand)?,
+            Kind::InlineCall {
+                operand,
+                given,
+                written,
+                ..
+            } => {
+                for value in given.iter().chain(written) {
+                    eval(*value)?;
+                }
+                eval(*operand)?
+            }
             Kind::CheckedIndex { index, valid, .. } if eval(*valid)? != 0 => eval(*index)?,
             Kind::Unary { operation, operand } => {
                 let operand = eval(*operand)?;
@@ -830,11 +840,20 @@ impl<'a> Reducer<'a> {
             }
             let mut kind = node.kind.clone();
             let mut changed = false;
-            remap_process_value_dependencies(&mut kind, |dependency| {
-                let mapped = done.get(&dependency).copied().unwrap_or(dependency);
-                changed |= mapped != dependency;
-                mapped
-            });
+            let read = |dependency| done.get(&dependency).copied().unwrap_or(dependency);
+            if let Kind::Index { base, index } = kind {
+                kind = Kind::Index {
+                    base: read(base),
+                    index: self.usable_index(base, index, read(index)),
+                };
+                changed = kind != self.ir.values[value.0 as usize].kind;
+            } else {
+                remap_process_value_dependencies(&mut kind, |dependency| {
+                    let mapped = read(dependency);
+                    changed |= mapped != dependency;
+                    mapped
+                });
+            }
             let replaced = if let Kind::CheckedIndex {
                 index,
                 valid,
@@ -888,6 +907,58 @@ impl<'a> Reducer<'a> {
         self.push(node, layout)
     }
 
+    /// The layout of the place `place`: what it has of its own, or that of
+    /// the local it is or is in.
+    fn place_layout(&self, place: ProcessValueId) -> Option<SourceLayout> {
+        if let Some(layout) = self.layout(place) {
+            return Some(layout);
+        }
+        match &self.ir.values[place.0 as usize].kind {
+            Kind::Local { process, local } if *process == self.process.id => {
+                self.process.locals[local.0 as usize].layout.clone()
+            }
+            Kind::Field { base, field } => match self.place_layout(*base)?.kind {
+                LayoutKind::Struct { fields, .. } => (fields.into_iter())
+                    .find(|declared| declared.name == *field)
+                    .map(|declared| declared.layout),
+                _ => None,
+            },
+            Kind::Index { base, .. } => match self.place_layout(*base)?.kind {
+                LayoutKind::Array { element, .. } => Some(*element),
+                LayoutKind::Packed { element, .. } => element.map(|element| *element),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `known`, what `index` of `base` is known to be, or `index` as it was
+    /// where that is a number `base` has no element for. The check of an
+    /// earlier use of it stops the process before this one, which may have
+    /// none for that reason: it never runs, but could not be built either.
+    fn usable_index(
+        &self,
+        base: ProcessValueId,
+        index: ProcessValueId,
+        known: ProcessValueId,
+    ) -> ProcessValueId {
+        if known == index {
+            return known;
+        }
+        let outside = arena_constant_integer(known, &self.ir.values).is_some_and(|number| {
+            let range = self.place_layout(base).and_then(|base| base.index_range());
+            range.is_some_and(|range| {
+                let (left, right) = (i128::from(range.left), i128::from(range.right));
+                !(left.min(right)..=left.max(right)).contains(&number)
+            })
+        });
+        if outside {
+            index
+        } else {
+            known
+        }
+    }
+
     /// The place `target` with its indexes read under `env`. The local it
     /// writes stays a place.
     fn substitute_place(
@@ -901,6 +972,7 @@ impl<'a> Reducer<'a> {
             Kind::Index { base, index } => {
                 let new_base = self.substitute_place(base, env, done);
                 let new_index = self.substitute(index, env, done);
+                let new_index = self.usable_index(base, index, new_index);
                 if (new_base, new_index) == (base, index) {
                     return target;
                 }

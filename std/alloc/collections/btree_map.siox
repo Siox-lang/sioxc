@@ -71,7 +71,7 @@ impl<K, V> BTreeMap<K, V> {
     pub fn remove(key: K) -> Option<V> {
         let at: integer = self.position(key);
         if at >= self.keys.len() or self.keys[at] != key { return None; }
-        let dropped: K = self.keys.remove(at);
+        let _dropped: K = self.keys.remove(at);
         return Some(self.values.remove(at));
     }
 

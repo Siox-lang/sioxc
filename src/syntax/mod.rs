@@ -21,6 +21,7 @@ pub mod pretty;
 pub mod sum;
 pub mod token;
 pub mod try_op;
+pub(crate) mod unused;
 pub(crate) mod visit;
 pub mod walk;
 

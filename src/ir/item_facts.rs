@@ -641,6 +641,11 @@ impl<'a> Walk<'a> {
             }
             self.steps += 1;
             if self.steps > STEPS {
+                // A function that does nothing but call itself has no branch
+                // to come round to.
+                if let Some(call) = self.saved.filter(|_| !state.frames.is_empty()) {
+                    self.recursion.get_or_insert((call, None));
+                }
                 return reached;
             }
             let process = self.process;
