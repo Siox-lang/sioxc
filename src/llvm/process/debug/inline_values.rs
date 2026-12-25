@@ -1305,10 +1305,20 @@ enum ValueInspection<'ctx> {
 /// Temporary entry phis are replaced by formal arguments before verification;
 /// they never execute and introduce no argument buffers or simulation copies.
 pub(in crate::llvm::process) struct ValueArguments<'ctx> {
-    ids: std::collections::HashSet<ProcessValueId>,
-    values: Vec<(ValueFunctionKey, IntValue<'ctx>)>,
+    ids: HashSet<ProcessValueId>,
+    /// Those that can fail. The caller builds one without failing, and the
+    /// body fails with what it is told where it reads the value.
+    failing: HashSet<ProcessValueId>,
+    values: Vec<ValueArgument<'ctx>>,
     /// Consumed compile-time arguments need source calls, but no native payload.
     literals: Vec<ProcessValueId>,
+}
+
+struct ValueArgument<'ctx> {
+    key: ValueFunctionKey,
+    value: IntValue<'ctx>,
+    /// The [`Failure`] of one that can fail.
+    failure: Option<IntValue<'ctx>>,
 }
 
 impl ValueArguments<'_> {
@@ -1317,25 +1327,155 @@ impl ValueArguments<'_> {
         self.ids.contains(&id)
     }
 
-    /// A struct literal's fields are arguments as the literal is: the body
-    /// reads `wrapped.word` as the field's own value.
-    fn new(design: &Design, source: &ProcessValueInline) -> Self {
+    /// The arguments of the call `source`, whose body is `operand`.
+    ///
+    /// One that holds a recursive call the body reads only where it selects it
+    /// (`n == 0 or f(n - 1)`) is built in the body, from the values within it
+    /// that hold none: built by the caller it would never end.
+    /// `sensitive` marks the values that run only where they are selected, for
+    /// the ordinary emitter too.
+    fn new(
+        debug: &DebugInfo<'_, '_>,
+        design: &Design,
+        sensitive: &[bool],
+        operand: ProcessValueId,
+        source: &ProcessValueInline,
+    ) -> Self {
+        let recurses = |id: ProcessValueId| debug.value_recursion.get(id.0 as usize) == Some(&true);
+        let (mut selected, given): (Vec<_>, Vec<_>) = argument_ids(design, source)
+            .into_iter()
+            .partition(|id| recurses(*id) && !always_computes(design, operand, *id));
+        let mut ids: HashSet<_> = given.into_iter().collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = selected.pop() {
+            if !recurses(id) {
+                ids.insert(id);
+            } else if seen.insert(id) {
+                let kind = &design.process_ir.values[id.0 as usize].kind;
+                crate::ir::for_each_process_value_dependency(kind, |id| selected.push(id));
+                // What a call within it is given in turn.
+                if let ProcessValueKind::InlineCall { source, .. } = kind {
+                    selected.extend(argument_ids(design, source));
+                }
+            }
+        }
+        let failing = (ids.iter().copied())
+            .filter(|id| sensitive.get(id.0 as usize) == Some(&true))
+            .collect();
         Self {
-            ids: source
-                .parameters
-                .iter()
-                .flat_map(|parameter| {
-                    let fields = literal_fields(design, parameter).unwrap_or_default();
-                    parameter
-                        .values()
-                        .chain(fields.into_iter().filter_map(|(_, id)| id))
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
+            ids,
+            failing,
             values: Vec::new(),
             literals: Vec::new(),
         }
     }
+}
+
+/// The run-time failures of a value built where it may not be selected, as
+/// one word: `arith_error`, `arith_kind`, `index_error` and `index_value`.
+struct Failure;
+
+impl Failure {
+    const BITS: u32 = 160;
+
+    /// Each global a failed check writes, with its place in the word.
+    fn parts<'ctx>(
+        context: &'ctx Context,
+        module: &Module<'ctx>,
+    ) -> Vec<(PointerValue<'ctx>, inkwell::types::IntType<'ctx>, u32)> {
+        let (word, wide) = (context.i32_type(), context.i64_type());
+        [
+            ("arith_error", word, 0),
+            ("arith_kind", word, 32),
+            ("index_error", word, 64),
+            ("index_value", wide, 96),
+        ]
+        .into_iter()
+        .filter_map(|(name, ty, at)| Some((module.get_global(name)?.as_pointer_value(), ty, at)))
+        .collect()
+    }
+
+    /// Run `emit`, and give the failures it latched instead of leaving them
+    /// latched.
+    fn of<'ctx, T>(
+        context: &'ctx Context,
+        module: &Module<'ctx>,
+        builder: &Builder<'ctx>,
+        emit: impl FnOnce() -> Option<T>,
+    ) -> Option<(T, IntValue<'ctx>)> {
+        let mut held = Vec::new();
+        for (pointer, ty, at) in Self::parts(context, module) {
+            let before = builder.build_load(ty, pointer, "debug.failure.held").ok()?;
+            builder.build_store(pointer, ty.const_zero()).ok()?;
+            held.push((pointer, ty, at, before));
+        }
+        let value = emit()?;
+        let bits = context
+            .custom_width_int_type(std::num::NonZeroU32::new(Self::BITS)?)
+            .ok()?;
+        let mut failure = bits.const_zero();
+        for (pointer, ty, at, before) in held {
+            let part = builder
+                .build_load(ty, pointer, "debug.failure.part")
+                .ok()?
+                .into_int_value();
+            builder.build_store(pointer, before).ok()?;
+            failure = insert_region(builder, failure, part, at, ty.get_bit_width())?;
+        }
+        Some((value, failure))
+    }
+
+    /// Fail with `failure` where `active`, unless a check failed before.
+    fn latch<'ctx>(
+        context: &'ctx Context,
+        module: &Module<'ctx>,
+        builder: &Builder<'ctx>,
+        failure: IntValue<'ctx>,
+        active: Option<IntValue<'ctx>>,
+    ) -> Option<()> {
+        let part = |at, width| extract_region(builder, failure, at, width);
+        let failed = |site: IntValue<'ctx>, name| {
+            builder
+                .build_int_compare(IntPredicate::NE, site, site.get_type().const_zero(), name)
+                .ok()
+        };
+        if module.get_global("arith_error").is_some() {
+            let site = part(0, 32)?;
+            record_arithmetic_failure(
+                context,
+                module,
+                builder,
+                failed(site, "debug.failure.arithmetic")?,
+                [site, part(32, 32)?],
+                active,
+            )?;
+        }
+        if module.get_global("index_error").is_some() {
+            let site = part(64, 32)?;
+            record_index_failure(
+                context,
+                module,
+                builder,
+                failed(site, "debug.failure.index")?,
+                part(96, 64)?,
+                active,
+                site,
+            )?;
+        }
+        Some(())
+    }
+}
+
+/// A struct literal's fields are arguments as the literal is: the body reads
+/// `wrapped.word` as the field's own value.
+fn argument_ids(design: &Design, source: &ProcessValueInline) -> Vec<ProcessValueId> {
+    let mut ids = Vec::new();
+    for parameter in &source.parameters {
+        let fields = literal_fields(design, parameter).unwrap_or_default();
+        ids.extend(parameter.values());
+        ids.extend(fields.into_iter().filter_map(|(_, id)| id));
+    }
+    ids
 }
 
 fn literal_argument(
@@ -1360,10 +1500,12 @@ fn literal_argument(
 }
 
 pub(in crate::llvm::process) fn argument_value<'ctx>(
+    module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
     cache: &mut ProcessValueCache<'ctx, '_>,
     mut key: ValueFunctionKey,
+    active: Option<IntValue<'ctx>>,
 ) -> Option<IntValue<'ctx>> {
     let arguments = cache.debug_arguments.as_mut()?;
     if !arguments.ids.contains(&key.0) || process_string(design, key.0).is_some() {
@@ -1376,36 +1518,45 @@ pub(in crate::llvm::process) fn argument_value<'ctx>(
             key.2 = false;
         }
     }
-    let existing = arguments
-        .values
-        .iter()
-        .find(|(format, _)| *format == key)
-        .map(|(_, value)| *value);
     let context = cache.debug?.context;
-    let value = if let Some(value) = existing {
-        value
-    } else {
-        let entry = builder
-            .get_insert_block()?
-            .get_parent()?
-            .get_first_basic_block()?;
-        let argument_builder = context.create_builder();
-        if let Some(first) = entry.get_first_instruction() {
-            argument_builder.position_before(&first);
-        } else {
-            argument_builder.position_at_end(entry);
+    let position = match (arguments.values.iter()).position(|argument| argument.key == key) {
+        Some(position) => position,
+        None => {
+            let entry = builder
+                .get_insert_block()?
+                .get_parent()?
+                .get_first_basic_block()?;
+            let argument_builder = context.create_builder();
+            if let Some(first) = entry.get_first_instruction() {
+                argument_builder.position_before(&first);
+            } else {
+                argument_builder.position_at_end(entry);
+            }
+            let formal = |width: u32| {
+                let ty = context
+                    .custom_width_int_type(std::num::NonZeroU32::new(width)?)
+                    .ok()?;
+                let formal = argument_builder
+                    .build_phi(ty, "debug.argument.format")
+                    .ok()?;
+                Some(formal.as_basic_value().into_int_value())
+            };
+            let failure = match arguments.failing.contains(&id) {
+                true => Some(formal(Failure::BITS)?),
+                false => None,
+            };
+            arguments.values.push(ValueArgument {
+                value: formal(key.1)?,
+                key,
+                failure,
+            });
+            arguments.values.len() - 1
         }
-        let ty = context
-            .custom_width_int_type(std::num::NonZeroU32::new(key.1)?)
-            .ok()?;
-        let value = argument_builder
-            .build_phi(ty, "debug.argument.format")
-            .ok()?
-            .as_basic_value()
-            .into_int_value();
-        arguments.values.push((key, value));
-        value
     };
+    let ValueArgument { value, failure, .. } = arguments.values[position];
+    if let Some(failure) = failure {
+        Failure::latch(context, module, builder, failure, active)?;
+    }
     if signed && process_value_is_signed(design, id) {
         fit_signed(builder, value, width)
     } else {
@@ -1625,7 +1776,13 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         let mut body_cache = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
-        body_cache.debug_arguments = Some(ValueArguments::new(design, source));
+        body_cache.debug_arguments = Some(ValueArguments::new(
+            debug,
+            design,
+            cache.activity_sensitive,
+            operand,
+            source,
+        ));
         let returned = inline_body(
             module,
             &body_builder,
@@ -1640,9 +1797,12 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         let arguments = body_cache.debug_arguments.take()?;
         let values = arguments.values;
         let literals = arguments.literals;
-        let types = values
-            .iter()
-            .map(|(_, value)| value.get_type().into())
+        // The failures follow the values.
+        let formals = (values.iter().map(|argument| argument.value))
+            .chain(values.iter().filter_map(|argument| argument.failure))
+            .collect::<Vec<_>>();
+        let types = (formals.iter())
+            .map(|formal| formal.get_type().into())
             .collect::<Vec<_>>();
         let name = draft.get_name().to_string_lossy().into_owned();
         draft.as_global_value().set_name(&format!("{name}.draft"));
@@ -1659,7 +1819,7 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
                 .into_pointer_value()
                 .replace_all_uses_with(function.get_first_param()?.into_pointer_value());
         }
-        for (index, (_, placeholder)) in values.iter().enumerate() {
+        for (index, placeholder) in formals.iter().enumerate() {
             placeholder.replace_all_uses_with(
                 function
                     .get_nth_param(index as u32 + ty.parameter_offset())?
@@ -1675,7 +1835,7 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
         unsafe { draft.delete() };
         let formats = values
             .into_iter()
-            .map(|(format, _)| format)
+            .map(|argument| (argument.key, argument.failure.is_some()))
             .collect::<Vec<_>>();
         debug
             .value_functions
@@ -1690,35 +1850,19 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
             literal_value(module, builder, design, literal, index_sites, cache)?;
         }
         let mut arguments = Vec::with_capacity(formats.len());
-        for (value, width, signed, layout) in formats {
-            let argument = if let Some(layout) = layout {
-                process_value_in_layout(
-                    debug.context,
-                    module,
-                    builder,
-                    design,
-                    value,
-                    &layout,
-                    None,
-                    index_sites,
-                    cache,
-                )?
+        let mut failures = Vec::new();
+        for (format, fails) in formats {
+            if fails {
+                let (value, failure) =
+                    failing_argument(module, builder, design, format, index_sites, cache)?;
+                arguments.push(value.into());
+                failures.push(failure.into());
             } else {
-                process_value_at(
-                    debug.context,
-                    module,
-                    builder,
-                    design,
-                    value,
-                    width,
-                    signed,
-                    None,
-                    index_sites,
-                    cache,
-                )?
-            };
-            arguments.push(argument.into());
+                let value = given_argument(module, builder, design, &format, index_sites, cache)?;
+                arguments.push(value.into());
+            }
         }
+        arguments.append(&mut failures);
         call_return(
             debug.context,
             builder,
@@ -1728,6 +1872,66 @@ pub(in crate::llvm::process) fn inline_value<'ctx>(
             Some(debug),
         )
     })
+}
+
+/// A call's argument in the `format` its body reads it in.
+fn given_argument<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    (value, width, signed, layout): &ValueFunctionKey,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    let context = cache.debug?.context;
+    match layout {
+        Some(layout) => process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            *value,
+            layout,
+            None,
+            index_sites,
+            cache,
+        ),
+        None => process_value_at(
+            context,
+            module,
+            builder,
+            design,
+            *value,
+            *width,
+            *signed,
+            None,
+            index_sites,
+            cache,
+        ),
+    }
+}
+
+/// [`given_argument`] of one that can fail, with its [`Failure`]. Built once
+/// for the calls that are given it.
+fn failing_argument<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    format: ValueFunctionKey,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<(IntValue<'ctx>, IntValue<'ctx>)> {
+    if let Some(built) = cache.failing_arguments.get(&format) {
+        return Some(*built);
+    }
+    let held = cache.held_values();
+    let built = Failure::of(cache.debug?.context, module, builder, || {
+        given_argument(module, builder, design, &format, index_sites, cache)
+    })?;
+    // What it built has not failed where it should: only a call may read it.
+    cache.restore_checked(held);
+    cache.failing_arguments.insert(format, built);
+    Some(built)
 }
 
 /// Preserve a consumed constant-string call without evaluating debug bindings.
@@ -1784,7 +1988,13 @@ pub(in crate::llvm::process) fn literal_value<'ctx>(
         let mut body_cache = ProcessValueCache::new(cache.activity_sensitive, cache.meta_free);
         body_cache.debug = Some(debug);
         body_cache.debug_root = cache.debug_root;
-        body_cache.debug_arguments = Some(ValueArguments::new(design, source));
+        body_cache.debug_arguments = Some(ValueArguments::new(
+            debug,
+            design,
+            cache.activity_sensitive,
+            *operand,
+            source,
+        ));
         let mut emitted = false;
         inline_body(
             module,
@@ -2721,7 +2931,10 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
         let mut values = arguments
             .values
             .iter()
-            .map(|((id, _, _, layout), value)| (*id, layout.is_some(), *value))
+            .map(|argument| {
+                let (id, _, _, layout) = &argument.key;
+                (*id, layout.is_some(), argument.value)
+            })
             .collect::<Vec<_>>();
         values.sort_by_key(|(id, plane, value)| {
             (
@@ -2908,13 +3121,19 @@ pub(in crate::llvm::process) fn requires_source_selection(
     let mut visited = std::collections::HashSet::new();
     while let Some(id) = pending.pop() {
         // Native formals refer to caller-owned evaluations. Their original
-        // source calls/checks do not execute again inside this body. Literal
-        // source arguments still have call ranges despite having no payload.
+        // source calls/checks do not execute again inside this body, but one
+        // that failed fails where it is read. Literal source arguments still
+        // have call ranges despite having no payload.
         let captured = cache.parameters.contains_key(&id)
             || cache
                 .debug_arguments
                 .as_ref()
                 .is_some_and(|args| args.ids.contains(&id) && process_string(design, id).is_none());
+        if (cache.debug_arguments.as_ref())
+            .is_some_and(|args| args.failing.contains(&id) && process_string(design, id).is_none())
+        {
+            return true;
+        }
         if captured || !visited.insert(id) || !cache.requires_activity(id) {
             continue;
         }
@@ -3032,26 +3251,102 @@ pub(in crate::llvm::process) fn selected_value<'ctx>(
     Some(result.as_basic_value().into_int_value())
 }
 
-/// Whether evaluating `from` always evaluates `target`: reached through
-/// operators only, never through a select's arms, which run one at a time.
+/// Whether evaluating `from` always evaluates `target`: an operand that is
+/// always read, or one that both arms of a select do.
 fn always_computes(design: &Design, from: ProcessValueId, target: ProcessValueId) -> bool {
     let values = &design.process_ir.values;
+    let mut known = HashMap::from([(target, true)]);
     let mut pending = vec![from];
-    let mut visited = std::collections::HashSet::new();
-    while let Some(id) = pending.pop() {
-        if id == target {
-            return true;
-        }
-        if !visited.insert(id) || visited.len() > 256 {
+    while let Some(id) = pending.last().copied() {
+        if known.contains_key(&id) {
+            pending.pop();
             continue;
         }
-        if let Some(kind @ (ProcessValueKind::Binary { .. } | ProcessValueKind::Unary { .. })) =
-            values.get(id.0 as usize).map(|value| &value.kind)
-        {
-            crate::ir::for_each_process_value_dependency(kind, |id| pending.push(id));
+        // ponytail: a larger body counts as not computing it.
+        if known.len() > 256 {
+            return false;
+        }
+        let mut read = Vec::new();
+        let mut arms = None;
+        match values.get(id.0 as usize).map(|value| &value.kind) {
+            Some(ProcessValueKind::Select {
+                condition,
+                then_value,
+                else_value,
+            }) => {
+                read.push(*condition);
+                arms = Some([*then_value, *else_value]);
+            }
+            Some(ProcessValueKind::Binary {
+                operation,
+                left,
+                right,
+            }) => {
+                read.push(*left);
+                if eager_binary_right(design, operation, *left, *right) {
+                    read.push(*right);
+                }
+            }
+            // The base may be read in part, and an arm or an attribute not
+            // at all: each kind is here, so that a new one is decided too.
+            Some(
+                ProcessValueKind::CheckedIndex { index, .. }
+                | ProcessValueKind::Index { index, .. }
+                | ProcessValueKind::TableLookup { index, .. },
+            ) => read.push(*index),
+            Some(ProcessValueKind::Match { scrutinee, .. }) => read.push(*scrutinee),
+            Some(ProcessValueKind::Format { .. }) => {}
+            Some(
+                kind @ (ProcessValueKind::Unary { .. }
+                | ProcessValueKind::RawResize { .. }
+                | ProcessValueKind::InlineCall { .. }
+                | ProcessValueKind::SharedCall { .. }
+                | ProcessValueKind::Call { .. }
+                | ProcessValueKind::BodyCall { .. }
+                | ProcessValueKind::ForeignCall { .. }
+                | ProcessValueKind::HostCall { .. }
+                | ProcessValueKind::MetaCompare { .. }
+                | ProcessValueKind::Construct { spread: None, .. }
+                | ProcessValueKind::Concat(_)
+                | ProcessValueKind::Array(_)),
+            ) => crate::ir::for_each_process_value_dependency(kind, |id| read.push(id)),
+            Some(
+                ProcessValueKind::Field { .. }
+                | ProcessValueKind::BitSlice { .. }
+                | ProcessValueKind::PackedSlice { .. }
+                | ProcessValueKind::Construct { .. }
+                | ProcessValueKind::Range { .. }
+                | ProcessValueKind::Attribute { .. },
+            ) => {}
+            Some(
+                ProcessValueKind::Number(_)
+                | ProcessValueKind::Suffixed { .. }
+                | ProcessValueKind::BitString { .. }
+                | ProcessValueKind::Char(_)
+                | ProcessValueKind::String(_)
+                | ProcessValueKind::Local { .. }
+                | ProcessValueKind::Storage(_)
+                | ProcessValueKind::StorageState { .. }
+                | ProcessValueKind::Signal { .. }
+                | ProcessValueKind::Definition(_)
+                | ProcessValueKind::Intrinsic(_)
+                | ProcessValueKind::Associated { .. }
+                | ProcessValueKind::Default
+                | ProcessValueKind::Parameter { .. }
+                | ProcessValueKind::Invalid,
+            )
+            | None => {}
+        }
+        let open = pending.len();
+        let operands = read.iter().chain(arms.iter().flatten());
+        pending.extend(operands.filter(|id| !known.contains_key(id)));
+        if pending.len() == open {
+            let computes = read.iter().any(|id| known[id])
+                || arms.is_some_and(|arms| arms.iter().all(|id| known[id]));
+            known.insert(id, computes);
         }
     }
-    false
+    known[&from]
 }
 
 fn value_location<'ctx>(
@@ -3134,8 +3429,9 @@ pub(in crate::llvm::process) fn capture_metadata<'ctx>(
                 .as_ref()?
                 .values
                 .iter()
-                .find_map(|((argument, ..), value)| {
-                    (*argument == id && value.get_type().get_bit_width() == width).then_some(*value)
+                .find_map(|argument| {
+                    (argument.key.0 == id && argument.value.get_type().get_bit_width() == width)
+                        .then_some(argument.value)
                 })
         })
         .or_else(|| {
@@ -3177,8 +3473,9 @@ fn emitted_plane<'ctx>(
     });
     emitted.or_else(|| {
         let arguments = &cache.debug_arguments.as_ref()?.values;
-        arguments.iter().find_map(|((of, at, _, layout), plane)| {
-            (*of == id && *at == width && layout.is_some()).then_some(*plane)
+        arguments.iter().find_map(|argument| {
+            let (of, at, _, layout) = &argument.key;
+            (*of == id && *at == width && layout.is_some()).then_some(argument.value)
         })
     })
 }

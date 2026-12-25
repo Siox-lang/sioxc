@@ -48,9 +48,11 @@ type InlineFrame<'ctx> = (DISubprogram<'ctx>, Option<DILocation<'ctx>>);
 type ParameterLocations<'ctx> = Vec<Vec<ParameterLocation<'ctx>>>;
 pub(super) type ValueFunctionKey = (ProcessValueId, u32, bool, Option<SourceLayout>);
 pub(super) type ValueResults<'ctx> = HashMap<ValueFunctionKey, (IntValue<'ctx>, IntValue<'ctx>)>;
+/// A native debug body, the format of each argument with whether a failure
+/// comes with it, and the constant texts it reads.
 type ValueFunction<'ctx> = (
     FunctionValue<'ctx>,
-    Vec<ValueFunctionKey>,
+    Vec<(ValueFunctionKey, bool)>,
     Vec<ProcessValueId>,
 );
 
@@ -88,6 +90,8 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     value_activity: Vec<bool>,
     /// Effectful expression frames share their caller's execution cache.
     value_effects: Vec<bool>,
+    /// Values holding a recursive call, which run only where they are selected.
+    value_recursion: Vec<bool>,
     /// Only multiply-consumed source calls need readiness across branch joins.
     reused_calls: std::collections::HashSet<ProcessValueId>,
     aggregate_returns: HashMap<ProcessValueId, AggregateReturn>,
@@ -153,6 +157,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         module.set_data_layout(&target.get_data_layout());
         let mut value_activity = Vec::with_capacity(design.process_ir.values.len());
         let mut value_effects = Vec::with_capacity(design.process_ir.values.len());
+        let mut value_recursion = Vec::with_capacity(design.process_ir.values.len());
         let mut uses = vec![0u8; design.process_ir.values.len()];
         for value in &design.process_ir.values {
             let mut activity = matches!(
@@ -163,13 +168,16 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 value.kind,
                 ProcessValueKind::ForeignCall { .. } | ProcessValueKind::HostCall { .. }
             );
+            let mut recursion = super::functions::selected_call(design, &value.kind);
             crate::ir::for_each_process_value_dependency(&value.kind, |id| {
                 if let Some(count) = uses.get_mut(id.0 as usize) {
                     *count = count.saturating_add(1);
                 }
                 activity |= value_activity.get(id.0 as usize).copied().unwrap_or(false);
                 effects |= value_effects.get(id.0 as usize).copied().unwrap_or(false);
+                recursion |= (value_recursion.get(id.0 as usize).copied()).unwrap_or(false);
             });
+            value_recursion.push(recursion);
             value_activity.push(activity);
             value_effects.push(effects);
         }
@@ -214,6 +222,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             refresh: Cell::new(None),
             value_activity,
             value_effects,
+            value_recursion,
             reused_calls,
             aggregate_returns,
             aggregate_members,

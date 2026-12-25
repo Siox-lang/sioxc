@@ -197,10 +197,12 @@ fn process_value_in_layout_built<'ctx>(
         return fit(builder, parameter, width);
     }
     if let Some(parameter) = debug::argument_value(
+        module,
         builder,
         design,
         cache,
         (id, width, false, Some(layout.clone())),
+        active,
     ) {
         debug::capture_plane(builder, design, cache, id, parameter);
         return Some(parameter);
@@ -990,6 +992,7 @@ fn process_value_built<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
     if let Some(parameter) = debug::argument_value(
+        module,
         builder,
         design,
         cache,
@@ -999,6 +1002,7 @@ fn process_value_built<'ctx>(
             false,
             None,
         ),
+        active,
     ) {
         debug::capture_value(builder, design, cache, id, parameter);
         return Some(parameter);

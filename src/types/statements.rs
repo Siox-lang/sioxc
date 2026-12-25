@@ -563,23 +563,6 @@ impl<'a> Checker<'a> {
                 if !self.in_process.get() && !self.in_fn_body.get() {
                     self.type_literals(&Ty::Error, range, LiteralSite::Unknown, sym);
                 }
-                // `for v in ARR` in an entity's body: a hardware loop is
-                // generated over a constant range (#207).
-                if !matches!(range, Expr::Range { .. } | Expr::PartialRange { .. })
-                    && !self.in_testbench.get()
-                    && !self.in_fn_body.get()
-                {
-                    self.error_with_help(
-                        codes::UNSUPPORTED_EXPR,
-                        expr_span(range),
-                        format!(
-                            "a hardware `for` runs over a constant range, not `{}`",
-                            crate::syntax::pretty::expr_string(range)
-                        ),
-                        "loop over its indices and index it: `for k in 0..N - 1 { .. ARR[k] .. }`"
-                            .to_string(),
-                    );
-                }
                 let loop_ty = match range {
                     Expr::Range { lo, hi, .. } => {
                         self.check_index_value(lo, sym, "range bound");
@@ -593,7 +576,7 @@ impl<'a> Checker<'a> {
                     // `check_expr` already reports that a partial range needs
                     // an indexed receiver; do not add a second iterable error.
                     Expr::PartialRange { .. } => Ty::Error,
-                    _ => match runtime_view(&self.type_of(range, sym), self.resolved.lang("vec")) {
+                    _ => match self.loop_iterable(range, sym) {
                         Ty::Array { elem, .. } => *elem,
                         // `for c in s`: a `String`'s characters.
                         string if self.is_string(&string) => Ty::Char,
@@ -1366,6 +1349,49 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// The type a `for` goes over, a `Vec` as the array it is stored as. A
+    /// hardware loop unrolls, so its iterable has a length fixed by its type;
+    /// one that builds a scope per iteration (a generate) goes over constants,
+    /// which became index loops before resolution (`syntax::generate`).
+    fn loop_iterable(&mut self, iterable: &Expr, sym: &HashMap<String, Ty>) -> Ty {
+        let ty = self.type_of(iterable, sym);
+        let view = runtime_view(&ty, self.resolved.lang("vec"));
+        if self.in_testbench.get() || self.in_fn_body.get() || ty == Ty::Error {
+            return view;
+        }
+        let grows = view != ty || self.is_string(&ty) || self.iteration(&ty).is_some();
+        if !grows && (self.in_process.get() || !matches!(view, Ty::Array { .. })) {
+            return view;
+        }
+        let text = crate::syntax::pretty::expr_string(iterable);
+        let (message, help) = if !self.in_process.get() {
+            (
+                format!(
+                    "a hardware `for` outside a process runs over a constant range or array, \
+                     not `{text}`"
+                ),
+                "it builds hardware for each iteration: loop over the indices and use each \
+                 (`for k in 0..N - 1 { .. ARR[k] .. }`), or put the loop in a `process`",
+            )
+        } else {
+            (
+                format!(
+                    "a hardware `for` runs a fixed number of times, and `{text}` (a {}) decides \
+                     its length at run time",
+                    self.ty_display(&ty)
+                ),
+                "loop over an array of fixed length (`[T; N]`) or a constant range",
+            )
+        };
+        self.error_with_help(
+            codes::UNSUPPORTED_EXPR,
+            expr_span(iterable),
+            message,
+            help.to_string(),
+        );
+        Ty::Error
+    }
+
     /// `for x in value` over a non-array `ty`: the iterator it gives
     /// (`into_iter()`'s type, or `ty` itself when it is an `Iterator`) and
     /// the item of the `Option` that iterator's `next()` returns.

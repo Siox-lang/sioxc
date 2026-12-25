@@ -49,6 +49,8 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     pub(super) debug_arguments: Option<debug::ValueArguments<'ctx>>,
     /// Selected source-call results and their SSA availability predicates.
     pub(super) source_results: debug::ValueResults<'ctx>,
+    /// The arguments of debug calls that can fail, each with its failure.
+    pub(super) failing_arguments: debug::ValueResults<'ctx>,
     /// What dominating blocks of the process computed.
     pub(super) inherited: Option<Inherited<'ctx>>,
     /// Memoized [`exact_width`](Self::exact_width) of arena values.
@@ -150,6 +152,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             parameters: HashMap::new(),
             debug_arguments: None,
             source_results: HashMap::new(),
+            failing_arguments: HashMap::new(),
             inherited: None,
             exact_widths: HashMap::new(),
             deferred: None,
@@ -311,6 +314,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         self.signals.clear();
         self.composite_elements.clear();
         self.source_results.clear();
+        self.failing_arguments.clear();
         self.inherited = None;
         self.forget_checks();
     }
@@ -480,9 +484,9 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             .chain(self.evaluated_calls.values())
             .copied()
             .chain(
-                self.source_results
-                    .values()
-                    .flat_map(|(value, ready)| [*value, *ready]),
+                (self.source_results.values())
+                    .chain(self.failing_arguments.values())
+                    .flat_map(|(value, with)| [*value, *with]),
             )
             .collect()
     }
@@ -497,9 +501,55 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             .retain(|_, value| values.contains(value));
         self.evaluated_calls
             .retain(|_, value| values.contains(value));
-        self.source_results
-            .retain(|_, (value, ready)| values.contains(value) && values.contains(ready));
+        for results in [&mut self.source_results, &mut self.failing_arguments] {
+            results.retain(|_, (value, with)| values.contains(value) && values.contains(with));
+        }
     }
+
+    /// What is cached now, for [`Self::restore_checked`].
+    pub(super) fn held_values(&self) -> HeldValues<'ctx> {
+        HeldValues {
+            emitted: self.emitted.clone(),
+            contextual: self.contextual.clone(),
+            metadata: self.metadata.clone(),
+            composite_elements: self.composite_elements.clone(),
+            source_results: self.source_results.clone(),
+        }
+    }
+
+    /// Forget the values that hold a check built since `held`: their failures
+    /// were taken out again, so a reader must build them itself.
+    pub(super) fn restore_checked(&mut self, held: HeldValues<'ctx>) {
+        fn restore<K: Eq + std::hash::Hash, V: PartialEq>(
+            values: &mut HashMap<K, V>,
+            held: &HashMap<K, V>,
+            checked: impl Fn(&K) -> bool,
+        ) {
+            values.retain(|key, value| !checked(key) || held.get(key) == Some(value));
+        }
+        let sensitive = self.activity_sensitive;
+        let checked = |id: ProcessValueId| sensitive.get(id.0 as usize) == Some(&true);
+        restore(&mut self.emitted, &held.emitted, |key| checked(key.0));
+        restore(&mut self.contextual, &held.contextual, |key| checked(key.0));
+        restore(&mut self.metadata, &held.metadata, |key| checked(key.0));
+        restore(
+            &mut self.composite_elements,
+            &held.composite_elements,
+            |key| checked(key.0),
+        );
+        restore(&mut self.source_results, &held.source_results, |key| {
+            checked(key.0)
+        });
+    }
+}
+
+/// What a cache held when [`ProcessValueCache::held_values`] was called.
+pub(super) struct HeldValues<'ctx> {
+    emitted: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, Option<u32>), IntValue<'ctx>>,
+    contextual: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, u32, bool), IntValue<'ctx>>,
+    metadata: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout), IntValue<'ctx>>,
+    composite_elements: HashMap<(ProcessValueId, Option<IntValue<'ctx>>), IntValue<'ctx>>,
+    source_results: debug::ValueResults<'ctx>,
 }
 
 /// Emit an arena value and convert it to the operation's contextual width.
@@ -557,9 +607,14 @@ fn process_value_at_built<'ctx>(
             fit(builder, parameter, width)
         };
     }
-    if let Some(parameter) =
-        debug::argument_value(builder, design, cache, (id, width, signed, None))
-    {
+    if let Some(parameter) = debug::argument_value(
+        module,
+        builder,
+        design,
+        cache,
+        (id, width, signed, None),
+        active,
+    ) {
         debug::capture_value(builder, design, cache, id, parameter);
         return Some(parameter);
     }
