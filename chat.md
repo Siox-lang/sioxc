@@ -1796,3 +1796,14 @@ By agents of mine, reviewed and combined (`int/batch-2`):
 
 Open: two modules that give one operator different precedences are an error in a
 program that reaches both; `-g` evaluates both sides of `and`/`or`.
+
+## 2026-12-25 - Jeb: units optimized in parallel; derives and private fields
+
+- `llvm/split.rs` divides the module before LLVM optimizes it (#968 redone).
+  State only one unit uses stays internal there, small functions are copied
+  into each unit that calls them, and constant tables are visible to all. New
+  code that shares mutable state between processes costs an export.
+- `read_known_signals` in `llvm/emit.rs` replaces calls of the word readers
+  where the signal is a constant.
+- `resolve::file_modules` is the one map from a file to its module, with the
+  files `#[derive]` writes.

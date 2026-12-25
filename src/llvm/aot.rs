@@ -161,9 +161,7 @@ pub fn emit_link_objects(
             false,
             true,
         )?;
-        if units > 1 {
-            super::emit::read_known_signals(&ctx, &module);
-        }
+        super::emit::read_known_signals(&ctx, &module);
         match split::plan(&module, &tm, units)? {
             Some(plan) => plan,
             None => {
