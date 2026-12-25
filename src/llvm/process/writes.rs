@@ -657,6 +657,52 @@ pub(super) fn dynamic_place_offset<'ctx>(
     Some(offset)
 }
 
+/// Store `value` at the bytes of the state `name` it takes, where a place of
+/// several words is whole bytes. `None` where it is not, and nothing is
+/// written: the caller writes the root whole.
+fn store_place_bytes<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    name: &str,
+    place: &DynamicPlace,
+    value: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+) -> Option<()> {
+    // The lowest bit of all of them: what every element's address divides by.
+    let steps = place
+        .indices
+        .iter()
+        .fold(place.width | place.constant_offset, |all, index| {
+            all | index.stride
+        });
+    if place.root_width <= super::super::ABI_WORD_BITS || !steps.is_multiple_of(8) {
+        return None;
+    }
+    let pointer = state_slot(module, builder, name)?.0;
+    let byte = builder
+        .build_right_shift(
+            offset,
+            offset.get_type().const_int(3, false),
+            false,
+            "process.place.byte",
+        )
+        .ok()?;
+    let byte = fit(builder, byte, super::super::ABI_WORD_BITS)?;
+    // SAFETY: an index is brought within its dimension before it is scaled,
+    // so the element lies in the state.
+    let at = unsafe {
+        builder.build_in_bounds_gep(context.i8_type(), pointer, &[byte], "process.place.at")
+    }
+    .ok()?;
+    builder
+        .build_store(at, value)
+        .ok()?
+        .set_alignment((1 << steps.trailing_zeros() >> 3).min(4))
+        .ok()?;
+    Some(())
+}
+
 /// Apply one captured runtime-selected write as a single root
 /// read/modify/write. The caller supplies the already-evaluated value,
 /// metadata, and offset, so this mutation boundary cannot interleave target or
@@ -679,9 +725,11 @@ pub(super) fn write_dynamic_place<'ctx>(
     match place.root {
         StaticPlaceRoot::Local(process, local) => {
             let name = local_state_name(process, local);
-            let current = state_value(context, module, builder, &name, place.root_width)?;
-            let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
-            store_state(module, builder, &name, place.root_width, value)?;
+            if store_place_bytes(context, module, builder, &name, place, value, offset).is_none() {
+                let current = state_value(context, module, builder, &name, place.root_width)?;
+                let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
+                store_state(module, builder, &name, place.root_width, value)?;
+            }
             if let Some(meta_width) = local_meta_width(design, process, local) {
                 let name = local_meta_name(process, local);
                 let current = state_value(context, module, builder, &name, meta_width)?;
@@ -693,6 +741,24 @@ pub(super) fn write_dynamic_place<'ctx>(
         }
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
+            // Nothing reads the whole of a storage that drives no port, keeps
+            // no snapshot and has no companion.
+            let alone = !storage_snapshot(module, storage)
+                && storage_meta_width(design, storage).is_none()
+                && !(design.process_ir.storages.get(storage.0 as usize)?.bindings)
+                    .iter()
+                    .any(|binding| {
+                        matches!(
+                            binding.direction,
+                            LayoutDirection::In | LayoutDirection::InOut
+                        )
+                    });
+            if alone
+                && store_place_bytes(context, module, builder, &name, place, value, offset)
+                    .is_some()
+            {
+                return Some(());
+            }
             let current = state_value(context, module, builder, &name, place.root_width)?;
             let dirty = keep_storage_snapshot(
                 context,

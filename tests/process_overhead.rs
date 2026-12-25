@@ -190,3 +190,21 @@ fn a_checked_value_is_built_once_under_every_selection() {
         "{few} instructions for 4 selections, {many} for 12"
     );
 }
+
+/// A run-time element of an array is stored where it is, not by copying the
+/// array: LLVM removed the copy only where nothing could fail in between,
+/// and a checked product made such a loop eleven times slower.
+#[test]
+fn an_element_is_stored_alone() {
+    let code = process_ir(
+        "element",
+        "module element;\n\
+         #[test] entity T {}\n\
+         impl T { process { let a: [integer; 256]; let t: integer = 1;\n\
+         for r in 1..40 { for i in 0..255 { a[i] = t * i; } t = (t + a[r]) % 1000003; }\n\
+         print!(\"{}\", t); } }\n",
+    )
+    .concat();
+    assert!(code.contains("smul.with.overflow"), "{code}");
+    assert!(!code.contains("load i16384"), "{code}");
+}
