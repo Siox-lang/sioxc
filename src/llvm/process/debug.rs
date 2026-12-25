@@ -839,6 +839,20 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             return;
         }
         match &layout.kind {
+            // The variants of an enum with payloads share the bits after the tag; each
+            // has bytes of its own in the copy.
+            LayoutKind::Struct {
+                fields,
+                overlay: true,
+                ..
+            } => {
+                let shared = *logical + fields[0].layout.packed_width().unwrap();
+                for (index, field) in fields.iter().enumerate() {
+                    let mut at = if index == 0 { *logical } else { shared };
+                    self.copy_fields(builder, buffer, value, &field.layout, &mut at, byte);
+                }
+                *logical += layout.packed_width().unwrap();
+            }
             LayoutKind::Struct { fields, .. } => {
                 for field in fields {
                     self.copy_fields(builder, buffer, value, &field.layout, logical, byte);
