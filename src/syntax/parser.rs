@@ -4880,6 +4880,10 @@ impl<'a> Parser<'a> {
         if self.at(TokenKind::LBracket) {
             return self.type_shape_end(self.pos).is_some();
         }
+        // `Option<(unsigned<8>, integer)>`: a tuple type. `(N)` is a value.
+        if self.at(TokenKind::LParen) {
+            return self.paren_holds_comma() && self.type_shape_end(self.pos).is_some();
+        }
         if !self.at(TokenKind::Ident) {
             return false;
         }
