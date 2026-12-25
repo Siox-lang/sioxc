@@ -2144,6 +2144,29 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.builder.build_return(Some(&value)).unwrap();
         }
 
+        // i32 sx_design_fault(void): not zero once a range, an index or an
+        // arithmetic check has failed. The scheduler asks after every process.
+        let f = self
+            .module
+            .add_function("sx_design_fault", i32.fn_type(&[], false), None);
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(f, "e"));
+        let arith = self
+            .module
+            .get_global("arith_error")
+            .expect("arithmetic failure global")
+            .as_pointer_value();
+        let mut fault = i32.const_zero();
+        for pointer in [self.range_error_ptr(), self.index_error_ptr(), arith] {
+            let one = self
+                .builder
+                .build_load(i32, pointer, "fault")
+                .unwrap()
+                .into_int_value();
+            fault = self.builder.build_or(fault, one, "faults").unwrap();
+        }
+        self.builder.build_return(Some(&fault)).unwrap();
+
         // void sx_set(i32 sig, i64 val): cur[sig] = val  (bounded switch).
         let f = self.module.add_function(
             "sx_set",

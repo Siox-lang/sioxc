@@ -2084,3 +2084,11 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
 - `sx_runtime_run_test` ends initialization with a commit of nothing: what the
   initializers of a test stored has no event and no older value, as an entity's own
   declared values, which are in the reset image, never had.
+
+## 2026-12-25 - Bob: a clocked process wakes for its clock alone (`perf/delta-cost`)
+
+- `ir/sensitivity.rs`: `of_blocks` lists what the blocks read that are reached without an
+  event (`outside_events`, `needs_event`). The callers in `source_processes.rs` are as
+  they were. A process that suspends keeps every read.
+- `sx_design_fault` (`llvm/emit.rs`): one generated test for the scheduler after each
+  process, in place of three calls; `sx_design_failure` in `runtime/process.c` names it.
