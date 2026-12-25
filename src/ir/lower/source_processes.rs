@@ -12965,6 +12965,14 @@ fn lower_process_raw_resize(
         return None;
     }
     let declared = crate::ir::lower_helpers::expr_to_type(callee)?;
+    let declared = match type_args.is_empty() {
+        true => declared,
+        false => ast::Type::Generic {
+            base: Box::new(declared),
+            args: type_args.clone(),
+            span: *span,
+        },
+    };
     let declared_target = process_declared_type(&declared, context);
     let target = declared_target
         .as_ref()
@@ -12994,6 +13002,11 @@ fn lower_process_raw_resize(
         _ => None,
     };
     let argument = spelled.as_ref().unwrap_or(&args[0]);
+    if let Some(value) =
+        lower_newtype_of_another(&declared, argument, *span, process, context, target)
+    {
+        return Some(value);
+    }
     if let (Some(target @ crate::types::Ty::Array { len, .. }), ast::Expr::Path(path)) =
         (&written, callee.as_ref())
     {
@@ -13281,6 +13294,17 @@ fn lower_process_raw_resize(
                 .cloned()
         });
     let operand = value_ref_with_type(argument, process, context, operand_type.as_ref());
+    // `R(k)` of `struct R(integer<0..9>)` holds what that range does.
+    let operand = match &target {
+        crate::types::Ty::Named(..) => {
+            let mut base = newtype_base(&declared, context);
+            while let Some(under) = base.as_ref().and_then(|base| newtype_base(base, context)) {
+                base = Some(under);
+            }
+            ranges::declared(operand, base.as_ref(), process, context)
+        }
+        _ => operand,
+    };
     // A literal as wide as the family already is its value: a raw resize
     // would turn its metavalue companion back into text.
     if let (Some(length), crate::types::Ty::Array { len, .. }) = (literal_length, &target) {
@@ -13335,6 +13359,112 @@ fn lower_process_raw_resize(
     let value = push_converted(*span, target, width, kind, context);
     if let Some(layout) = process_binding_layout(Some(&declared), *span, value, process, context)
         .filter(|layout| layout.packed_width() == Some(width))
+    {
+        context.process_ir.value_layouts[value.0 as usize] = Some(layout);
+    }
+    Some(value)
+}
+
+/// The type under a newtype without fields, `signed<8>` of `struct S(signed<8>);`.
+fn newtype_base(written: &ast::Type, context: &LoweringContext<'_>) -> Option<ast::Type> {
+    let normalized = context.functions.declarations().normalize_type(written)?;
+    let (head, arguments) = match normalized.as_ref() {
+        ast::Type::Generic { base, args, .. } => (base.as_ref(), args.as_slice()),
+        written => (written, &[][..]),
+    };
+    let base = generic_newtype_base(head, arguments, &process_declared_types(context))?;
+    let base = context.functions.declarations().normalize_type(&base)?;
+    Some(base.into_owned())
+}
+
+/// `S(x)` of `struct S(signed<8>)` with an `x` of another type is what the
+/// written conversion `signed<8>(x)` is: the sign, the binary point and the
+/// value go with it, not `x`'s bits.
+fn lower_newtype_of_another(
+    written: &ast::Type,
+    argument: &ast::Expr,
+    span: crate::diag::Span,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    target: Option<&crate::types::Ty>,
+) -> Option<ProcessValueId> {
+    use crate::types::Ty;
+    let constructed = process_declared_type(written, context);
+    let target = constructed.as_ref().or(target)?.clone();
+    let Ty::Array {
+        family: Some(newtype),
+        len,
+        ..
+    } = target
+    else {
+        return None;
+    };
+    // Text is the vector's own elements.
+    if len == 0 || matches!(argument, ast::Expr::StrLit { .. }) {
+        return None;
+    }
+    let base = newtype_base(written, context)?;
+    let base_type = process_declared_type(&base, context)?;
+    let (Ty::Array { family: under, .. }, source) =
+        (&base_type, operand_type(argument, process, context))
+    else {
+        return None;
+    };
+    let same = matches!(&source, Some(Ty::Array { family: Some(family), len: given, .. })
+        if *given == len && (*family == newtype || Some(*family) == *under));
+    let vector = |family: DefId| context.functions.declarations().vector_family(family);
+    if same || !under.is_some_and(vector) {
+        return None;
+    }
+    let callee = match &base {
+        ast::Type::Path(path) => ast::Expr::Path(path.clone()),
+        ast::Type::Indexed { base: head, .. } | ast::Type::Generic { base: head, .. } => {
+            let ast::Type::Path(path) = head.as_ref() else {
+                return None;
+            };
+            let laid = context
+                .functions
+                .declarations()
+                .array_representation(&base)?;
+            let index = match (&base, laid.as_ref()) {
+                (
+                    ast::Type::Indexed {
+                        index: Some(index), ..
+                    },
+                    _,
+                )
+                | (
+                    _,
+                    ast::Type::Indexed {
+                        index: Some(index), ..
+                    },
+                ) => index.clone(),
+                _ => return None,
+            };
+            ast::Expr::Index {
+                base: Box::new(ast::Expr::Path(path.clone())),
+                index,
+                span: path.span,
+            }
+        }
+        _ => return None,
+    };
+    let conversion = ast::Expr::Call {
+        callee: Box::new(callee),
+        type_args: Vec::new(),
+        qualifier: None,
+        args: vec![argument.clone()],
+        bang: false,
+        span,
+    };
+    let base_type = Some(&base_type);
+    let value = lower_process_family_from(&conversion, process, context, base_type)
+        .or_else(|| lower_process_named_conversion(&conversion, process, context, base_type))
+        .or_else(|| lower_process_raw_resize(&conversion, process, context, base_type))?;
+    let kind = ProcessValueKind::RawResize { operand: value };
+    let value = push_converted(span, target, len, kind, context);
+    if let Some(layout) = process_binding_layout(Some(written), span, value, process, context)
+        .filter(|layout| layout.packed_width() == Some(len))
     {
         context.process_ir.value_layouts[value.0 as usize] = Some(layout);
     }
