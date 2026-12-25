@@ -101,27 +101,65 @@ Each step is a pull request of its own, with its measurement and tests.
 
    Expected for the second: the chain in a test as fast as in an entity.
 
-3. **Array elements.** An array signal whose elements are only ever named by a
-   constant index, or as the whole, is kept as one signal per element. A
-   connection to `w[3]` is then a connection to a whole signal, which is
-   shared as any other. An array that is indexed by a value at run time stays
-   one signal. This is a change to how lowering stores arrays, in files that
-   are busy with other work, so it is planned with Jeb and has its own
-   measurements first.
+3. **Array elements.** An array signal that is a bundle of wires is kept as
+   one signal per element. A connection to `w[3]` is then a connection to a
+   whole signal, which is shared as any other. See "Bundles of wires" below.
 
 4. **Outputs a test observes.** Every commit copies every observed output into
    its test variable, changed or not: 1,000 counters are 1,000 copies per
    delta. Either the variable is the output's signal, or only the changed ones
    are copied. Measured first, then chosen.
 
-5. **Fields.** A field of a struct on a port: find out whether each is a whole
-   leaf signal already and only the shape of the connection hides it.
+5. **Fields.** Looked at: a struct signal is a signal per leaf already. The
+   18 connections left are fields of the elements of an array of structs
+   (`let wires: [Bus; 3]`), which is one signal. They are part of step 3.
 
 Not planned:
 
 - **Constants on ports.** They cost nothing once the simulation runs. Folding
   them into the readers is an optimization of its own.
 - **`q = r;`** between two signals. See the open question.
+
+## Bundles of wires
+
+Packed storage (owner, 2026-12-17) keeps an array of vectors or structs as one
+signal, each element in a field with its codes. That is right for a memory: one
+signal, and an index at run time is a shift. It is wrong for
+`let w: [unsigned<8>; 65]` between generated instances, where every element is
+a wire of its own: a change of one element is a change of the whole, wakes
+every reader of any element, and each writer rewrites the whole.
+
+So an array signal is split when the design only ever names it
+
+- by a constant index (`w[3]`, `w[i]` in a generate loop, `w[2].valid`), to
+  read or to write, or
+- whole in a port connection that meets an array port element by element.
+
+It stays one signal when anything else names it: an index computed at run
+time, also inside a function the array is passed to; `for e in w`; `swap`; a
+slice of elements; `w::event` or `w::old` of the whole; the whole assigned or
+compared; an array inside a struct or a payload enum; a test's variable bound
+to it. The decision is made over the whole design after calls are expanded.
+
+In the lowered design an element is `Index { base: Signal(w), index: Number }`
+for reads and writes alike. A pass beside `share_connected_signals`, before it,
+replaces each with the element's signal. No change to lowering itself.
+
+To settle before code:
+
+- **Names.** A waveform shows `w[3]` as it does now, a debugger shows `w` as an
+  array, and the C interface finds `w` by name. The split signals are stored
+  apart, so each of the three has to put them together again.
+- **The array's own signal** has no value left. It is not stored, as an
+  `inout` port's own signal is not.
+- **Codes.** An element keeps its codes in its field today. A signal of its own
+  keeps them in a companion.
+- **What each item writes** (`ProceduralItem::writes` and `parts`) and what
+  wakes each process name the elements after the split.
+- **Order.** The values of a build keep their order; only which exist changes.
+
+Measured first, quietly: the wire array chains above, and a memory with a
+run-time index, which must not change.
 
 ## What each step must keep
 
