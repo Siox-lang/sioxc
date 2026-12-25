@@ -1467,13 +1467,32 @@ pub(super) fn latch_index_failure<'ctx>(
     active: Option<IntValue<'ctx>>,
     site: u32,
 ) -> Option<()> {
+    if active.is_some_and(|active| active.get_zero_extended_constant() == Some(0)) {
+        return Some(());
+    }
+    let invalid = builder.build_not(valid, "pv.index.invalid").ok()?;
+    let site = context.i32_type().const_int(u64::from(site), false);
+    record_index_failure(context, module, builder, invalid, offending, active, site)
+}
+
+/// Record the first index outside its labels: `offending` at `site`, where
+/// `invalid` holds.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_index_failure<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    invalid: IntValue<'ctx>,
+    offending: IntValue<'ctx>,
+    active: Option<IntValue<'ctx>>,
+    site: IntValue<'ctx>,
+) -> Option<()> {
     // Inactive reads cannot latch an error. Avoid even writing the unchanged
     // error state, including read-only debugger inspection of captured places.
     if active.is_some_and(|active| active.get_zero_extended_constant() == Some(0)) {
         return Some(());
     }
     latch_emitted();
-    let invalid = builder.build_not(valid, "pv.index.invalid").ok()?;
     let invalid = match active {
         Some(active) => builder.build_and(active, invalid, "pv.index.active").ok()?,
         None => invalid,
@@ -1494,12 +1513,7 @@ pub(super) fn latch_index_failure<'ctx>(
         .ok()?;
     let record = builder.build_and(empty, invalid, "pv.index.record").ok()?;
     let next = builder
-        .build_select(
-            record,
-            i32.const_int(u64::from(site), false),
-            previous,
-            "pv.index.next",
-        )
+        .build_select(record, site, previous, "pv.index.next")
         .ok()?
         .into_int_value();
     builder.build_store(error, next).ok()?;
