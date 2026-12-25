@@ -2005,3 +2005,42 @@ Open: a constant vector division by zero still folds to 0 (follows).
   (`llvm/process/callers.rs`), the number of the call in `Design::callers`. The
   tables of the sites start with the callers where a body needs them.
 - Every std function that fails on what it is given should have the directive.
+
+## 2026-12-25 - Bob: `--crate-name` names the root module; `--emit object,metadata`
+
+- For Wafer, which compiles each dependency once (`feat/library-names`).
+- `compiler.rs`: `Names` is how a file with other names in this build is read, for the
+  scans (`scanned`) and for the parse (`parsed`). The entry uses it as dependencies do.
+- `CompileRequest::root_name` renames the entry's root; the crate identity alone does not.
+
+## 2026-12-25 - Bob: the logic tables of `std` are kept (`feat/stored-tables`)
+
+- `ir/logic_tables.rs` and `store_codes`: the tables of `Logic` and its like come from
+  `std-<hash>.tables` in the cache directory if all operators of the type are in `std`.
+  An operator that is added to `LOGIC_OPERATORS` is covered; anything else a table comes
+  to depend on must be added to `kept_logic_table`.
+- `lower_with` is `lower_in` with those tables.
+
+## 2026-12-25 - Bob: compiled libraries for the language server (`feat/library-readers`)
+
+- A compiler's build number (`build.rs`) is a hash of its sources without the features,
+  and a library's target is `ToolchainInfo::host`, not LLVM's triple: siox-lsp is built
+  without LLVM and reads what `sioxc` wrote. When libraries get machine code, that needs
+  a key of its own.
+- `cache_directory` moved from the driver to `siox::compiler`.
+
+## 2026-12-25 - Bob: narrow elements are stored alone (`perf/element-writes`)
+
+- `store_place_alone` (`llvm/process/writes.rs`) now takes elements that are no whole
+  bytes too: `words::store_window` changes the one or two words in memory that hold them,
+  by the same `changed_words` as `write_window` does in a register.
+- Measured against the build before strict numbers: `Logic` arrays 15.5 ms then, 26 with
+  the checks, 7 now. Recursive functions lost 5%, not the 20% that an earlier table said:
+  that was measured on a busy machine.
+
+## 2026-12-25 - Bob: chosen literals take the operand's type (`fix/operand-literals`)
+
+- `type_chosen_operands` and `record_chosen` (`types/operators.rs`): an operand that an
+  `if` or `match` chooses among character or text literals is recorded with the type of
+  the other operand, so lowering needs no rule of its own. `is_contextual_literal` is now
+  also true for such an `if` or `match`.

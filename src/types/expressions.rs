@@ -381,6 +381,7 @@ impl<'a> Checker<'a> {
                     }
                     _ => self.check_expr(rhs, sym),
                 }
+                self.type_chosen_operands(lhs, rhs, sym);
                 // A literal takes the type of the operand beside it.
                 let (left, right) = (self.type_of(lhs, sym), self.type_of(rhs, sym));
                 for (operand, ty) in [(lhs, right), (rhs, left)] {

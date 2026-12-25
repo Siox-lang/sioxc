@@ -6,12 +6,13 @@
 //! file is never out of date, only unused. A file that cannot be read or written costs
 //! nothing but the time it would have saved.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{libraries, CheckedUnits, Compilation};
 use crate::diag::{DiagnosticSink, FileId};
+use crate::ir::logic_tables::LogicTables;
 use crate::library::{self, Header, LibraryError, Program, Unit, Written};
 use crate::resolve::CrateIdentity;
 use crate::syntax::lexer::Lexer;
@@ -19,7 +20,24 @@ use crate::syntax::parser::FileOperators;
 
 /// How many files stay when one is written: those used last. The others are mostly of
 /// compilers and libraries that were replaced.
-const KEPT: usize = 32;
+const KEPT: usize = 64;
+
+/// Where this user's builds keep what they can share: `SIOX_CACHE_DIR`, which may be
+/// empty for nowhere, or the system's place for such files.
+pub fn cache_directory() -> Option<PathBuf> {
+    if let Some(directory) = std::env::var_os("SIOX_CACHE_DIR") {
+        return (!directory.is_empty()).then(|| directory.into());
+    }
+    let variable = |name| std::env::var_os(name).map(PathBuf::from);
+    let caches = if cfg!(windows) {
+        variable("LOCALAPPDATA")
+    } else {
+        // The XDG specification has a relative path ignored.
+        let given = variable("XDG_CACHE_HOME").filter(|path| path.is_absolute());
+        given.or_else(|| Some(variable("HOME")?.join(".cache")))
+    };
+    Some(caches.filter(|path| path.is_absolute())?.join("siox"))
+}
 
 /// What a build does for `core` and `std`.
 pub(super) enum Standard {
@@ -170,6 +188,16 @@ pub(super) fn read(path: &Path) -> Option<Stored> {
     })
 }
 
+impl Standard {
+    /// The file it is in, or will be.
+    pub(super) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Checked(path) => path.as_deref(),
+            Self::Stored(stored) => Some(&stored.path),
+        }
+    }
+}
+
 impl Stored {
     /// Make these the units that are checked, before any other.
     pub(super) fn load(
@@ -214,6 +242,35 @@ pub(super) fn write(
         return;
     };
     replace(path, &bytes);
+}
+
+/// The file of the logic tables of the `core` and `std` that are stored at `path`.
+fn tables_path(path: &Path) -> PathBuf {
+    path.with_extension("tables")
+}
+
+/// The logic tables that go with the `core` and `std` at `path`, for the files that are
+/// theirs in this build.
+pub(super) fn read_tables(path: &Path, files: HashSet<FileId>) -> LogicTables {
+    let path = tables_path(path);
+    let known = (std::fs::read(&path).ok()).and_then(|bytes| library::decode_tables(&bytes));
+    if known.is_some() {
+        mark_used(&path);
+    }
+    LogicTables {
+        files,
+        known: known.unwrap_or_default(),
+        added: false,
+    }
+}
+
+/// Keep the tables if this build computed one.
+pub(super) fn write_tables(path: &Path, tables: &LogicTables) {
+    if tables.added {
+        if let Some(bytes) = library::encode_tables(&tables.known) {
+            replace(&tables_path(path), &bytes);
+        }
+    }
 }
 
 /// Write a file that other builds may read or write now: it appears whole.

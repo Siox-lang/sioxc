@@ -83,6 +83,16 @@ impl<'a> Checker<'a> {
         ty
     }
 
+    /// The type an expression has for what is around it, instead of its own.
+    pub(super) fn record_type(&self, e: &Expr, ty: Ty, sym: &HashMap<String, Ty>) {
+        let key = (
+            e as *const Expr as usize,
+            sym as *const HashMap<String, Ty> as usize,
+        );
+        self.type_cache.borrow_mut().insert(key, ty.clone());
+        self.expr_types.borrow_mut().insert(expr_span(e), ty);
+    }
+
     /// Infer an expression's type without reporting; [`Self::check_expr`] reports.
     pub(super) fn infer_type_of(&self, e: &Expr, sym: &HashMap<String, Ty>) -> Ty {
         match e {
@@ -159,6 +169,7 @@ impl<'a> Checker<'a> {
                     .map_or(Ty::Error, |(_, _, ty)| ty),
             },
             Expr::Binary { op, lhs, rhs, .. } => {
+                self.type_chosen_operands(lhs, rhs, sym);
                 if is_comparison(op) {
                     return self.bool_ty();
                 }

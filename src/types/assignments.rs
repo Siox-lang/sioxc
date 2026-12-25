@@ -786,6 +786,7 @@ impl<'a> Checker<'a> {
                         actual.same_known_type(expected)
                     };
                     if matches {
+                        self.record_chosen(expected, argument, sym);
                         continue;
                     }
                     self.error_with_help(
@@ -1042,7 +1043,7 @@ impl<'a> Checker<'a> {
         let mut reported = false;
         for part in parts {
             // A literal takes its bits from context.
-            if Self::is_contextual_literal(part) {
+            if Self::is_literal(part) {
                 continue;
             }
             let ty = self.type_of(part, sym);
@@ -1064,7 +1065,22 @@ impl<'a> Checker<'a> {
         reported
     }
 
+    /// Whether the expression takes its type from what is beside it: a literal, or an
+    /// `if` or `match` with nothing else for its value.
     pub(super) fn is_contextual_literal(expression: &Expr) -> bool {
+        match expression {
+            Expr::IfExpr { then, els, .. } => {
+                Self::is_contextual_literal(then) && Self::is_contextual_literal(els)
+            }
+            Expr::Match { arms, .. } => {
+                let mut values = arms.iter().filter_map(MatchArm::value_expr).peekable();
+                values.peek().is_some() && values.all(Self::is_contextual_literal)
+            }
+            literal => Self::is_literal(literal),
+        }
+    }
+
+    fn is_literal(expression: &Expr) -> bool {
         matches!(
             expression,
             Expr::Int { text, .. } if !text.contains('.')

@@ -401,9 +401,45 @@ pub(super) fn read_window<'ctx>(
     fit(builder, window, width)
 }
 
+/// The words that change when bits `offset..offset + width` of `words` become `part`,
+/// `width` at most one word: the one that holds them and, when they can straddle, the
+/// next. To be stored in this order: past the last word the next is the low one again,
+/// whose own change replaces it. `offset` lies inside `words`.
+fn changed_words<'ctx>(
+    builder: &Builder<'ctx>,
+    words: &Words<'ctx>,
+    part: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    width: u32,
+    straddle: bool,
+) -> Option<Vec<(IntValue<'ctx>, IntValue<'ctx>)>> {
+    let i64 = part.get_type().get_context().i64_type();
+    let ones = low_ones(i64, width);
+    let part = fit(builder, part, WORD_BITS)?;
+    let part = builder.build_and(part, ones, "pv.word.part").ok()?;
+    let offset = fit(builder, offset, WORD_BITS)?;
+    let (index, bit) = position(builder, offset)?;
+    let changed = |word: IntValue<'ctx>, mask: IntValue<'ctx>, placed: IntValue<'ctx>| {
+        let keep = builder.build_not(mask, "pv.word.keep").ok()?;
+        let kept = builder.build_and(word, keep, "pv.word.kept").ok()?;
+        builder.build_or(kept, placed, "pv.word.changed").ok()
+    };
+    let mut found = Vec::new();
+    if straddle {
+        let (next, _) = next_word(builder, index, words.count())?;
+        let mask = carried_up(builder, ones, bit)?;
+        let placed = carried_up(builder, part, bit)?;
+        found.push((next, changed(words.word(builder, next)?, mask, placed)?));
+    }
+    let mask = builder.build_left_shift(ones, bit, "pv.word.mask").ok()?;
+    let placed = builder.build_left_shift(part, bit, "pv.word.place").ok()?;
+    found.push((index, changed(words.word(builder, index)?, mask, placed)?));
+    Some(found)
+}
+
 /// `base` with its bits `offset..offset + width` replaced by `part`, as
-/// [`insert_dynamic_region`] does, changing only the word that holds them and,
-/// when they can straddle, the next. `offset` lies inside `base`.
+/// [`insert_dynamic_region`] does, changing only the words that hold them.
+/// `offset` lies inside `base`.
 pub(super) fn write_window<'ctx>(
     builder: &Builder<'ctx>,
     base: IntValue<'ctx>,
@@ -412,42 +448,39 @@ pub(super) fn write_window<'ctx>(
     width: u32,
     straddle: bool,
 ) -> Option<IntValue<'ctx>> {
-    let i64 = base.get_type().get_context().i64_type();
-    let total = base.get_type().get_bit_width();
-    let ones = low_ones(i64, width);
-    let part = fit(builder, part, WORD_BITS)?;
-    let part = builder.build_and(part, ones, "pv.word.part").ok()?;
-    let offset = fit(builder, offset, WORD_BITS)?;
-    let (index, bit) = position(builder, offset)?;
-    let original = lanes(builder, base)?;
-    let words = Words::Lanes(original);
-    let count = words.count();
-    let mut lanes = original;
-    let changed = |word: IntValue<'ctx>, mask: IntValue<'ctx>, placed: IntValue<'ctx>| {
-        let keep = builder.build_not(mask, "pv.word.keep").ok()?;
-        let kept = builder.build_and(word, keep, "pv.word.kept").ok()?;
-        builder.build_or(kept, placed, "pv.word.changed").ok()
-    };
-    if straddle {
-        // Placed first: past the last word this is the low word again, and
-        // the low word's own change below replaces it.
-        let (next, _) = next_word(builder, index, count)?;
-        let mask = carried_up(builder, ones, bit)?;
-        let placed = carried_up(builder, part, bit)?;
-        let word = changed(words.word(builder, next)?, mask, placed)?;
-        let lane = lane(builder, next, count)?;
+    let mut lanes = lanes(builder, base)?;
+    let words = Words::Lanes(lanes);
+    for (index, word) in changed_words(builder, &words, part, offset, width, straddle)? {
+        let lane = lane(builder, index, words.count())?;
         lanes = builder
             .build_insert_element(lanes, word, lane, "pv.word.insert")
             .ok()?;
     }
-    let mask = builder.build_left_shift(ones, bit, "pv.word.mask").ok()?;
-    let placed = builder.build_left_shift(part, bit, "pv.word.place").ok()?;
-    let word = changed(words.word(builder, index)?, mask, placed)?;
-    let lane = lane(builder, index, count)?;
-    lanes = builder
-        .build_insert_element(lanes, word, lane, "pv.word.insert")
-        .ok()?;
-    from_lanes(builder, lanes, total)
+    from_lanes(builder, lanes, base.get_type().get_bit_width())
+}
+
+/// [`write_window`] on the state of `total` bits at `pointer`, of which only the words
+/// that change are stored.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn store_window<'ctx>(
+    builder: &Builder<'ctx>,
+    pointer: PointerValue<'ctx>,
+    total: u32,
+    part: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    width: u32,
+    straddle: bool,
+) -> Option<()> {
+    let i64 = part.get_type().get_context().i64_type();
+    let count = super::super::words_for(total);
+    let words = Words::Memory { pointer, count };
+    for (index, word) in changed_words(builder, &words, part, offset, width, straddle)? {
+        // SAFETY: `offset` lies inside the state, and so do its words.
+        let at = unsafe { builder.build_in_bounds_gep(i64, pointer, &[index], "pv.word.at") };
+        let store = builder.build_store(at.ok()?, word).ok()?;
+        store.set_alignment(4).ok()?;
+    }
+    Some(())
 }
 
 /// The words of `id` read at `width` bits when they are a signal's, or a
