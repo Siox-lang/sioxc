@@ -2078,3 +2078,9 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
 - `replace` copies a signal between planes for a whole shape. `load` cuts to the width of
   the signal that stands for the shape: not for copying.
 - Process sets in `runtime/process.c` have a summary word level.
+
+## 2026-12-25 - Bob: a declared value is no event (`fix/initial-value-events`)
+
+- `sx_runtime_run_test` ends initialization with a commit of nothing: what the
+  initializers of a test stored has no event and no older value, as an entity's own
+  declared values, which are in the reset image, never had.

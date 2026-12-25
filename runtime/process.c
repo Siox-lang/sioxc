@@ -2847,6 +2847,15 @@ int sx_runtime_run_test(uint32_t test) {
             }
             if (initializer != UINT32_MAX) continue;
             initializing = 0;
+            /* What the initializers stored are the values the signals start
+             * with, as VHDL's initial values: no event, and no old value
+             * before them. A commit of nothing leaves the last one behind;
+             * a clock declared high had a rising edge at time zero. */
+            (void)sx_process_commit();
+            if (sx_design_failed()) {
+                result = 1;
+                goto done;
+            }
             // Bootstrap nested hardware for every reset root as before, but
             // only now, after all source initializer CFGs have completed.
             for (uint32_t process = 0; process < sx_process_count; ++process) {
