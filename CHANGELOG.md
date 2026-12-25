@@ -19,6 +19,9 @@ assertions, and VCD export — predates this changelog. See
   the library's root module, so two versions of a library can be in one program.
   `--emit object,metadata` writes the library beside the object in one run. A program
   with a module of its own that has the name of a library uses its own.
+- **Faster writes to arrays of small elements.** `a[i] = '1'` in an array of `Logic`,
+  `Bool` or an enum stores the word the element is in, where it copied the whole
+  array: a loop that fills 256 of them takes 7 ms where it took 26.
 - **`core` and `std` are checked once.** The first build stores them as checked in
   the user's cache directory (`~/.cache/siox`; `SIOX_CACHE_DIR` sets another, empty is
   off), and later builds read them: a one-line test builds about 20% faster, and
