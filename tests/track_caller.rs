@@ -154,6 +154,16 @@ fn kept(x: integer) -> integer { return 7 / x + x * 3 - x * x + 5 * x; }
     if n == 0 { error!("reached 0"); }
     return count(n - 1) + t;
 }
+#[track_caller] fn deep(n: integer) -> integer {
+    let t: integer = 0;
+    for i in 0..1 { t = t + i; }
+    if n < 3 { t = t + inverse(n); }
+    return deep(n - 1) + t;
+}
+#[track_caller] fn deeper(n: integer) -> integer {
+    if n < 3 { return deeper(n - 1 + inverse(n) * 0); }
+    return deeper(n - 1);
+}
 fn between(n: integer) -> integer { let r: integer = /*!*/around(n - 1); return r + 1; }
 #[track_caller] fn around(n: integer) -> integer {
     let t: integer = 0;
@@ -254,6 +264,7 @@ fn operators_and_methods_are_called_where_they_are_written() {
             ("Shared", "let c: Counter = { .n = 0 };\n let k: integer = c\n  ./*!*/share(4); print!(\"{}\", k);", "division by zero"),
             ("Made", "let c: Counter = /*!*/Counter::new(0); print!(\"{}\", c.n);", "no counter"),
             ("Time", "let t: time = 5ns; let z: integer = 0; let u: time = /*!*/t / z; print!(\"{}\", integer(u));", "division by zero"),
+            ("LongTime", "let t: time = 9000s; let u: time = /*!*/t + t; print!(\"{}\", integer(u));", "does not fit in 64 bits"),
             ("Ratio", "let t: time = 5ns; let z: time = 0ns; print!(\"{}\", /*!*/t / z);", "division by zero"),
         ],
     );
@@ -291,6 +302,8 @@ fn a_tracked_caller_passes_its_own_caller_on() {
                 "let n: integer = 3; print!(\"{}\", /*!*/count(n));",
                 "reached 0",
             ),
+            ("Deep", "let n: integer = 4; print!(\"{}\", /*!*/deep(n));", "division by zero"),
+            ("Sunk", "let n: integer = 9; print!(\"{}\", /*!*/deeper(n));", "division by zero"),
             (
                 "Around",
                 "let n: integer = 0; print!(\"{}\", /*!*/around(n));",
@@ -339,6 +352,28 @@ fn recursion_through_an_untracked_function_ends_the_chain() {
             "{way:?} {place}{text}"
         );
     }
+}
+
+/// What fails in an argument is the caller's own, also where a function that
+/// is tracked is given it; what fails in the function on it is the call's.
+#[test]
+fn an_argument_that_fails_is_reported_itself() {
+    let declared = format!(
+        "{FAILING}#[track_caller] fn lazy(u: integer, a: integer) -> integer {{\n\
+         if u == 0 {{ return 1; }} return 7 / a; }}\n\
+         #[track_caller] fn hands(u: integer, a: integer) -> integer {{ return lazy(u, 7 / a) + 1; }}\n"
+    );
+    check(
+        "arguments",
+        &declared,
+        &[
+            ("Given", "let u: integer = 1; let z: integer = 0; print!(\"{}\", lazy(u, /*!*/8 / z));", "division by zero"),
+            ("Read", "let u: integer = 1; let z: integer = 0; print!(\"{}\", lazy(z, z)); print!(\"{}\", /*!*/lazy(u, z * 8));", "division by zero"),
+            ("Handed", "let u: integer = 1; let z: integer = 0; print!(\"{}\", /*!*/hands(u, z));", "division by zero"),
+            ("Wrapped", "let u: integer = 1; let z: integer = 0; print!(\"{}\", lazy(u, /*!*/inverse(z)));", "division by zero"),
+            ("Overflown", "let m: integer = 9223372036854775807; let u: integer = 1; print!(\"{}\", lazy(u, /*!*/m + u));", "does not fit in 64 bits"),
+        ],
+    );
 }
 
 /// core's and std's own.

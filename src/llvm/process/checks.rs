@@ -135,6 +135,18 @@ impl<'ctx> State<'ctx> {
         outer: Option<IntValue<'ctx>>,
         inner: Option<IntValue<'ctx>>,
     ) -> Option<Vec<IntValue<'ctx>>> {
+        // Every branch known not to run has one activity, the constant 0, so
+        // it does not say which branch: under it nothing is related, and into
+        // it no activity carries.
+        let never = |active: Option<IntValue<'ctx>>| {
+            active.filter(|active| active.get_zero_extended_constant() == Some(0))
+        };
+        if never(outer).is_some() {
+            return None;
+        }
+        if let Some(inner) = never(inner) {
+            return Some(vec![inner]);
+        }
         let mut conditions = Vec::new();
         let mut current = inner;
         loop {
@@ -454,7 +466,10 @@ fn narrow<'ctx>(
         None => condition,
     };
     state.narrowed.insert((outer, condition), narrowed);
-    state.origin.entry(narrowed).or_insert((outer, condition));
+    // `outer and true` is `outer`, which is not made from itself.
+    if outer != Some(narrowed) {
+        (state.origin.entry(narrowed)).or_insert((outer, condition));
+    }
     Some(narrowed)
 }
 

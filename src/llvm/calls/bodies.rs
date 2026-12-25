@@ -53,6 +53,7 @@ pub(super) fn choose_bodies(design: &mut Design, calls: Calls) {
     // A copy knows more of what it is given than a body all calls share.
     if !changed.is_empty() {
         crate::ir::mark_known_locals(design);
+        crate::ir::overflow::mark_counter_ranges(design);
     }
 }
 

@@ -1467,13 +1467,32 @@ pub(super) fn latch_index_failure<'ctx>(
     active: Option<IntValue<'ctx>>,
     site: IntValue<'ctx>,
 ) -> Option<()> {
+    if active.is_some_and(|active| active.get_zero_extended_constant() == Some(0)) {
+        return Some(());
+    }
+    let invalid = builder.build_not(valid, "pv.index.invalid").ok()?;
+    let site = context.i32_type().const_int(u64::from(site), false);
+    record_index_failure(context, module, builder, invalid, offending, active, site)
+}
+
+/// Record the first index outside its labels: `offending` at `site`, where
+/// `invalid` holds.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_index_failure<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    invalid: IntValue<'ctx>,
+    offending: IntValue<'ctx>,
+    active: Option<IntValue<'ctx>>,
+    site: IntValue<'ctx>,
+) -> Option<()> {
     // Inactive reads cannot latch an error. Avoid even writing the unchanged
     // error state, including read-only debugger inspection of captured places.
     if active.is_some_and(|active| active.get_zero_extended_constant() == Some(0)) {
         return Some(());
     }
     latch_emitted();
-    let invalid = builder.build_not(valid, "pv.index.invalid").ok()?;
     let invalid = match active {
         Some(active) => builder.build_and(active, invalid, "pv.index.active").ok()?,
         None => invalid,
@@ -1567,34 +1586,69 @@ pub(super) fn record_arithmetic_failure<'ctx>(
         Some(active) => builder.build_and(active, failed, "pv.arith.active").ok()?,
         None => failed,
     };
+    let [site, kind] = failure;
+    builder
+        .build_call(
+            failure_recorder(context, module)?,
+            &[failed.into(), site.into(), kind.into()],
+            "",
+        )
+        .ok()?;
+    Some(())
+}
+
+/// `sx.arith.check(failed, site, kind)`: a check is one line of the code that
+/// makes it, and reads and writes memory only when it fails.
+fn failure_recorder<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+) -> Option<FunctionValue<'ctx>> {
+    const NAME: &str = "sx.arith.check";
+    if let Some(function) = module.get_function(NAME) {
+        return Some(function);
+    }
     let i32 = context.i32_type();
+    let function = module.add_function(
+        NAME,
+        context
+            .void_type()
+            .fn_type(&[context.bool_type().into(), i32.into(), i32.into()], false),
+        Some(inkwell::module::Linkage::Internal),
+    );
+    add_function_attributes(context, function, &["alwaysinline", "nounwind"]);
+    let [failed, site, kind] = [0, 1, 2].map(|index| {
+        function
+            .get_nth_param(index)
+            .map(|value| value.into_int_value())
+    });
+    let [entry, first, record, done] = ["entry", "failed", "record", "done"]
+        .map(|name| context.append_basic_block(function, name));
     let error = module.get_global("arith_error")?.as_pointer_value();
-    let previous = builder
-        .build_load(i32, error, "pv.arith.previous")
-        .ok()?
-        .into_int_value();
+    let builder = context.create_builder();
+    builder.position_at_end(entry);
+    let branch = builder
+        .build_conditional_branch(failed?, first, done)
+        .ok()?;
+    expect_taken(context, branch, false);
+    builder.position_at_end(first);
+    let previous = builder.build_load(i32, error, "previous").ok()?;
     let empty = builder
         .build_int_compare(
             IntPredicate::EQ,
-            previous,
+            previous.into_int_value(),
             i32.const_zero(),
-            "pv.arith.empty",
+            "empty",
         )
         .ok()?;
-    let record = builder.build_and(empty, failed, "pv.arith.record").ok()?;
-    for (name, value) in ["arith_error", "arith_kind"].into_iter().zip(failure) {
-        let pointer = module.get_global(name)?.as_pointer_value();
-        let old = builder
-            .build_load(i32, pointer, "pv.arith.old")
-            .ok()?
-            .into_int_value();
-        let next = builder
-            .build_select(record, value, old, "pv.arith.next")
-            .ok()?
-            .into_int_value();
-        builder.build_store(pointer, next).ok()?;
-    }
-    Some(())
+    builder.build_conditional_branch(empty, record, done).ok()?;
+    builder.position_at_end(record);
+    builder.build_store(error, site?).ok()?;
+    let kinds = module.get_global("arith_kind")?.as_pointer_value();
+    builder.build_store(kinds, kind?).ok()?;
+    builder.build_unconditional_branch(done).ok()?;
+    builder.position_at_end(done);
+    builder.build_return(None).ok()?;
+    Some(function)
 }
 
 /// The number `value` is for the range check of `signal`. Bits no wider than
@@ -1678,13 +1732,18 @@ fn index_never_fails(design: &Design, index: ProcessValueId, low: i64, high: i64
 /// divisor, and a `real` converted to an `integer` can lie beyond it.
 /// `real` arithmetic is IEEE-754, as VHDL's: infinity and NaN are values.
 ///
-/// Keying `integer` `+ - *` by activity made std's float `sqrt` (chains of
-/// significand arithmetic through selects) exceed 3 GB to lower; when their
-/// overflow is checked, compute each check's activity once over the value
-/// graph rather than keying emission by it.
-pub(in crate::llvm) fn arithmetic_can_fail(design: &Design, kind: &ProcessValueKind) -> bool {
+/// `integer` and `natural` `+ - *` fail where the result leaves 64 bits.
+pub(in crate::llvm) fn arithmetic_can_fail(
+    design: &Design,
+    value: &siox::ir::ProcessValue,
+) -> bool {
     use siox::ir::ProcessBinaryOp as B;
-    let (operation, left, right) = match kind {
+    if crate::ir::overflow::integer_can_overflow(&design.process_ir, value)
+        || crate::ir::overflow::quotient_can_overflow(&design.process_ir, value)
+    {
+        return true;
+    }
+    let (operation, left, right) = match &value.kind {
         ProcessValueKind::Binary {
             operation,
             left,
@@ -1756,7 +1815,7 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             | ProcessValueKind::BodyCall { .. }
             | ProcessValueKind::Format { .. } => true,
             ProcessValueKind::Parameter { .. } => false,
-            kind if arithmetic_can_fail(design, kind) => true,
+            _ if arithmetic_can_fail(design, value) => true,
             ProcessValueKind::Field { base, .. }
             | ProcessValueKind::BitSlice { base, .. }
             | ProcessValueKind::PackedSlice { base, .. }

@@ -150,7 +150,7 @@ pub(super) fn shared_call<'ctx>(
                 arguments.push(value.into());
             }
             if takes_caller(shared) {
-                arguments.push(passed_caller(context, builder, design, *caller).into());
+                arguments.push(passed_caller(context, builder, design, *caller)?.into());
             }
             // One made only where it is selected, as a recursive one is,
             // latches its failure itself.

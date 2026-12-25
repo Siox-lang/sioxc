@@ -755,7 +755,7 @@ fn typed_aliases_do_not_recompute_arithmetic_at_each_consumers_width() {
         if line.starts_with("define ") {
             additions = 0;
         }
-        if line.contains(" = add i") && line.contains("pv.add") {
+        if line.contains("@llvm.sadd.with.overflow.") && line.contains("pv.checked") {
             additions += 1;
         }
         if line == "}" {

@@ -184,7 +184,7 @@ pub(super) fn emit_host_read_check<'ctx>(
     builder
         .build_call(
             note,
-            &source_place(context, builder, design, span).map(Into::into),
+            &source_place(context, builder, design, span)?.map(Into::into),
             "",
         )
         .ok()?;

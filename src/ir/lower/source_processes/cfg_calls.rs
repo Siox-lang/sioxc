@@ -705,6 +705,7 @@ fn result_local(
         ty: node.ty.clone(),
         layout: layout.clone(),
         known: false,
+        range: None,
     });
     let result = push_value(
         node.span,

@@ -310,7 +310,7 @@ pub(super) fn body_call<'ctx>(
         }
     }
     if takes_caller(body) {
-        passed.push(passed_caller(context, builder, design, *caller).into());
+        passed.push(passed_caller(context, builder, design, *caller)?.into());
     }
     // The body never runs on the stand-in of an argument that failed.
     stop_on_failure(context, module, builder, design, cache)?;

@@ -351,8 +351,9 @@ fn mark_failing(design: &mut Design) {
                 if !seen.insert(value) {
                     continue;
                 }
-                let kind = &design.process_ir.values[value.0 as usize].kind;
-                if failing_call(design, kind) || arithmetic_can_fail(design, kind) {
+                let node = &design.process_ir.values[value.0 as usize];
+                let kind = &node.kind;
+                if failing_call(design, kind) || arithmetic_can_fail(design, node) {
                     found.push(function.id);
                     break;
                 }

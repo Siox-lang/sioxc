@@ -356,8 +356,9 @@ fn a_statement_that_cannot_fail_tests_nothing() {
         ir.matches("br i1 %pv.latched").count()
     };
     for (statement, expected) in [
-        (r#"print!("{} {}", a + 1, z);"#, 0),
-        (r#"poke(a + 1);"#, 0),
+        (r#"print!("{} {}", a % 5 + 1, z);"#, 0),
+        (r#"poke(a % 5 + 1);"#, 0),
+        (r#"poke(a + 1);"#, 1),
         (r#"assert!(a == 4, "{}", a);"#, 0),
         (r#"print!("{} {}", a / z, a % z);"#, 1),
         (r#"poke(a / z);"#, 1),

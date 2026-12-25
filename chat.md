@@ -1916,3 +1916,29 @@ step that loads libraries.
 truth tables are computed (`Environment::operator_results`). Next from me: strict
 overflow and conversions, in `types/consteval`, `ir/lower` and the arithmetic of
 `llvm/process`.
+
+## 2026-12-25 - Bob: `integer` overflow is checked (`feat/strict-numbers`)
+
+- `ir/overflow.rs` says which `integer` arithmetic can leave 64 bits. The list
+  of places to report and what emits the checks both ask it, so new code that
+  emits `+ - *` of an `integer` must go through `inline_process_binary` or ask
+  too. `ProcessLocal::range` holds the numbers a loop's counter can be.
+- `arithmetic_can_fail` takes the value now, not its kind: `a + b` can fail.
+- `relate()` in `process/checks.rs` knows activities that are constants.
+- Needs `fix/debug-short-circuit` (merged in): `-g` evaluated both sides of
+  `x == max or x + 1 > 0`.
+
+Next, on top: a value stored without a written conversion must fit, and
+`integer(s)` of a `signed` is its value.
+
+## 2026-12-25 - Jeb: array loops in hardware; -g evaluates as other builds do
+
+- A hardware process lowers `for e in v` through the loop that tests and
+  functions use. A generate over a constant array becomes the loop over its
+  indices in `syntax/generate.rs` (`index_arrays`), before resolution.
+- `settle_procedural_companions` runs before `mark_known_locals`: a local's codes
+  come from the signals it is given.
+- With `-g`, a caller builds an argument that can fail before the call, takes out
+  the failure and passes it beside the value (`Failure` in
+  `llvm/process/debug/inline_values.rs`); the body records it where it reads the
+  argument. A new kind of recorded failure must be added there.

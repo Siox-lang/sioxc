@@ -2110,10 +2110,12 @@ impl<'a> Procedures<'a> {
         }
         design.process_ir = process_ir;
         crate::ir::share_connected_signals(design);
+        crate::ir::companions::settle_procedural_companions(design);
+        // Needs every companion: what a local is given has codes by its signals'.
         if !self.keep_calls {
             crate::ir::mark_known_locals(design);
+            crate::ir::overflow::mark_counter_ranges(design);
         }
-        crate::ir::companions::settle_procedural_companions(design);
     }
 }
 
@@ -6382,6 +6384,7 @@ fn capture_into_local(
         ty: node.ty.clone(),
         layout: layout.clone(),
         known: false,
+        range: None,
     });
     process.blocks[block.0 as usize]
         .instructions
@@ -9420,6 +9423,7 @@ fn lower_tuple_assign(
         ty: Some(ty.clone()),
         layout: Some(layout),
         known: false,
+        range: None,
     });
     process.blocks[block.0 as usize]
         .instructions
@@ -10370,45 +10374,6 @@ fn lower_for(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> Option<ProcessBlockId> {
-    // `for b in v` over a packed vector's elements: one body per label, each
-    // reading `b` as `v[label]`, as hardware lowers it. The native loop
-    // iterates ranges and arrays only, so this left the process unlowered.
-    // ponytail: the iterable is re-read per element; a stored `v` written by
-    // the body would be seen mid-loop.
-    if !matches!(iterable, ast::Expr::Range { .. }) && crate::ir::expr_path(iterable).is_some() {
-        let first_value = context.process_ir.values.len();
-        let value = value_ref(iterable, process, context);
-        let range = match process_value_source_layout(value, context.process_ir).map(|l| &l.kind) {
-            Some(LayoutKind::Packed {
-                range: Some(range),
-                family,
-                ..
-            }) if !family.is_empty() => Some(*range),
-            _ => None,
-        };
-        truncate_process_values(context, first_value);
-        if let Some(range) = range {
-            let statements: Vec<Stmt> = crate::ir::loop_range(range.left, range.right)
-                .into_iter()
-                .flat_map(|label| {
-                    let element = ast::Expr::Index {
-                        base: Box::new(iterable.clone()),
-                        index: Box::new(ast::Expr::Int {
-                            text: label.to_string(),
-                            span: variable.span,
-                        }),
-                        span: variable.span,
-                    };
-                    let map = std::collections::HashMap::from([(variable.text.clone(), element)]);
-                    body.stmts
-                        .iter()
-                        .map(|statement| crate::ir::subst_stmt_paths(statement, &map))
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            return lower_statements(&statements, context, process, block);
-        }
-    }
     // `for x in q` through `IntoIterator`/`Iterator`: the checker recorded
     // the iterator's type at the loop and the item's at `x`.
     if let (Some(iterator), Some(item)) = (
@@ -10419,16 +10384,31 @@ fn lower_for(
             variable, iterable, iterator, item, body, span, context, process, block,
         );
     }
-    // `for b in f()`, `v[3..0]`, `(v and m)`: a packed iterable that is not a
-    // name is evaluated once into a hidden local, and `b` is a local given
-    // each element in turn. It left the process unlowered (#483).
+    // `for b in v`, `f()`, `v[3..0]`, `(v and m)`: a packed iterable is
+    // evaluated once into a hidden local, and `b` is a local given each
+    // element in turn (#483). As over an array, a body that writes `v` does
+    // not change what the loop goes over.
     if !matches!(iterable, ast::Expr::Range { .. }) {
-        if let Some(
-            ty @ crate::types::Ty::Array {
-                family: Some(_), ..
-            },
-        ) = context.typed.expr_type(ast::expr_span(iterable)).cloned()
-        {
+        let packed = |ty: &crate::types::Ty| {
+            matches!(
+                ty,
+                crate::types::Ty::Array {
+                    family: Some(_),
+                    ..
+                }
+            )
+        };
+        let typed = context.typed.expr_type(ast::expr_span(iterable)).cloned();
+        let ty = typed.filter(packed).or_else(|| {
+            // A generic body's name has its type once it is lowered.
+            crate::ir::expr_path(iterable)?;
+            let first_value = context.process_ir.values.len();
+            let value = value_ref(iterable, process, context);
+            let ty = process_value_type(value, context);
+            truncate_process_values(context, first_value);
+            ty.filter(packed)
+        });
+        if let Some(ty) = ty {
             return lower_packed_for(variable, iterable, ty, body, span, context, process, block);
         }
     }
@@ -10450,6 +10430,7 @@ fn lower_for(
         ty,
         layout: None,
         known: false,
+        range: None,
     });
     if let (ast::Expr::Range { lo, hi, .. }, false) = (iterable, context.frames.is_empty()) {
         return lower_framed_range_for(local, lo, hi, body, span, context, process, block);
@@ -10479,10 +10460,12 @@ fn lower_for(
             process.locals[local.0 as usize].ty = Some(*elem);
         }
     }
-    if let Some(element) =
-        process_value_source_layout(iterable, context.process_ir).and_then(array_element_layout)
-    {
-        process.locals[local.0 as usize].layout = Some(element);
+    // An open length (`[T; N]` of a generic entity) is in the layout alone.
+    if let Some(layout) = operand_source_layout(iterable, process, context) {
+        if let Some(element) = array_element_layout(&layout) {
+            process.locals[local.0 as usize].layout = Some(element);
+        }
+        context.process_ir.value_layouts[iterable.0 as usize].get_or_insert(layout);
     }
     // Keep the loop control on a dedicated header. Reusing `block` here makes
     // the body back-edge replay every instruction that appeared before the
@@ -10611,6 +10594,7 @@ fn lower_iterator_for(
             ty,
             layout,
             known: false,
+            range: None,
         });
         id
     };
@@ -10790,14 +10774,17 @@ fn lower_packed_for(
     };
     let value = value_ref(iterable, process, context);
     let (mut block, value) = cfg_calls::lower_loop_iterable(value, block, process, context);
-    let layout = context.process_ir.value_layouts[value.0 as usize].clone();
-    let range = match process_value_source_layout(value, context.process_ir).map(|l| &l.kind) {
+    let layout = operand_source_layout(value, process, context);
+    let range = match layout.as_ref().map(|layout| &layout.kind) {
         Some(LayoutKind::Packed {
             range: Some(range), ..
         }) => *range,
         _ => typed_range,
     };
-    let width = context.process_ir.values[value.0 as usize].bit_width;
+    // In a generic body only the layout has the width.
+    let width = (context.process_ir.values[value.0 as usize].bit_width)
+        .filter(|width| *width > 0)
+        .or_else(|| layout.as_ref()?.packed_width());
     let mut local = |name: String, source, ty, layout| {
         let id = ProcessLocalId(process.locals.len() as u32);
         process.locals.push(ProcessLocal {
@@ -10809,6 +10796,7 @@ fn lower_packed_for(
             ty,
             layout,
             known: false,
+            range: None,
         });
         id
     };
@@ -10908,6 +10896,7 @@ fn lower_framed_range_for(
             ty,
             layout: None,
             known: false,
+            range: None,
         });
         id
     };
@@ -11806,6 +11795,7 @@ fn push_local(
         ty,
         layout,
         known: false,
+        range: None,
     });
     id
 }

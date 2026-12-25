@@ -73,7 +73,7 @@ impl Design {
     }
 
     /// The arithmetic whose result can leave what its mathematical type
-    /// holds: `integer` `/ %`, `natural` `+ - * / %`, and conversions between
+    /// holds: `integer` and `natural` `+ - * / %`, and conversions between
     /// `integer`, `natural` and `real`. (`real` arithmetic is IEEE-754, as
     /// VHDL's.) Unsigned operations are listed whatever their type, since a
     /// hardware `natural` is known only by its layout. Each source site
@@ -109,7 +109,7 @@ impl Design {
                         ..
                     } => true,
                     _ => false,
-                };
+                } || crate::ir::overflow::integer_can_overflow(ir, value);
                 if checked {
                     sites.push(value.span);
                 }

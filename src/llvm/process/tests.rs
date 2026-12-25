@@ -627,6 +627,11 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
         }],
         ..Design::default()
     };
+    // Where the overflow of the negation and the addition is recorded.
+    for name in ["arith_error", "arith_kind"] {
+        let global = module.add_global(context.i32_type(), None, name);
+        global.set_initializer(&context.i32_type().const_zero());
+    }
     let debug = DebugInfo::new(&context, &module, &sources, &design).unwrap();
     let function = module.add_function(
         "probe",
@@ -712,7 +717,7 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
     );
     assert_eq!(
         llvm.lines()
-            .filter(|line| line.contains(" = add i64 "))
+            .filter(|line| line.contains(" = call { i64, i1 } @llvm.sadd.with.overflow.i64("))
             .count(),
         1,
         "{llvm}"
