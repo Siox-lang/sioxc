@@ -31,6 +31,7 @@ pub(super) struct BodyCall<'a> {
     pub(super) call: ProcessValueId,
     pub(super) callee: ProcessValueId,
     pub(super) receiver: Option<ProcessValueId>,
+    pub(super) caller: Option<Caller>,
 }
 
 /// A body, and what a call of it does with what it returns.
@@ -193,6 +194,7 @@ pub(super) fn call_body<'a>(
     let run = ProcessValueKind::BodyCall {
         body,
         arguments: arguments.clone(),
+        caller: called.caller,
     };
     let run = like(returned, run, context);
     let local = ProcessLocalId(process.locals.len() as u32);
@@ -465,6 +467,7 @@ fn build_body<'a>(
             parameters: parameters.iter().map(|local| local.id).collect(),
             // Known once it is expanded.
             result: ProcessLocalId(0),
+            tracked: called.function.track_caller,
         },
         region: ProcessRegion::Procedural,
         entry: ProcessBlockId(0),

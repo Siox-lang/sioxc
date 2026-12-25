@@ -58,7 +58,7 @@ wire! {
     }
     struct ImplBlock { label, items, span }
     struct ProcessDecl { label, body => Bodies, span }
-    struct FnDecl { is_pub, name, generics, params, ret, body => Bodies, span, inline, is_static }
+    struct FnDecl { is_pub, name, generics, params, ret, body => Bodies, span, inline, track_caller, is_static }
     enum Inline { Auto, Hint, Always, Never }
     struct FnParam { is_self, name, ty, span }
     struct LetDecl { attrs, name, ty, value, span, is_static }

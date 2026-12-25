@@ -99,6 +99,7 @@ fn function_head(function: &FnDecl) -> FnDecl {
         }),
         span: function.span,
         inline: function.inline,
+        track_caller: function.track_caller,
         is_static: function.is_static,
     }
 }

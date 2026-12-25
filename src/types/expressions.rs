@@ -1220,7 +1220,25 @@ impl<'a> Checker<'a> {
                     );
                 }
                 match self.suffix_types.get(&suffix.text).map(|v| v.as_slice()) {
-                    Some([_]) => {} // one `impl Suffix` fn defines it
+                    // One `impl Suffix` fn defines it.
+                    Some([implementation]) => {
+                        if self.time_overflows(text, implementation) {
+                            // Its number alone, or only once it is scaled.
+                            let past = match text.replace('_', "").parse::<u64>() {
+                                Err(_) => "does not fit",
+                                Ok(_) => "exceeds",
+                            };
+                            self.error_with_help(
+                                codes::TYPE_MISMATCH,
+                                *span,
+                                format!(
+                                    "`{text}{}` {past} the native 64-bit femtosecond timeline",
+                                    suffix.text
+                                ),
+                                "count a longer time in an `integer` of a larger unit".to_string(),
+                            );
+                        }
+                    }
                     Some(tys) => {
                         let list = tys
                             .iter()
@@ -1413,6 +1431,24 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+    }
+
+    /// Whether the literal `text` of `implementation`'s suffix is a `time`
+    /// that its number cannot hold: lowering reads one as a constant.
+    fn time_overflows(&self, text: &str, implementation: &ImplDecl) -> bool {
+        let target = self.declarations.scalar_type_id(&implementation.target);
+        if target.is_none() || target != self.resolved.lang("time") || text.contains('.') {
+            return false;
+        }
+        let source = consteval::Source::new(&self.declarations).on_timeline();
+        let mut functions = implementation.items.iter().filter_map(|item| match item {
+            ImplItem::Fn(function) if function.name.text == "suffix" => Some(function),
+            _ => None,
+        });
+        functions.next().is_some_and(|function| {
+            let span = function.name.span;
+            consteval::evaluate_suffix(text, function, implementation, &source, span).is_err()
+        })
     }
 
     /// Read the input domain from the selected declaration, not a second suffix registry.

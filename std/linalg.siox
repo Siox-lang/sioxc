@@ -97,6 +97,7 @@ impl<T> BinaryOperator<"cross", Vector<T, 7>, Vector<T, 7>> for Vector<T, 7> {
 }
 
 impl<T, N: integer> Index<integer, T> for Vector<T, N> {
+    #[track_caller]
     fn index(index: integer) -> T { return self.0[index]; }
 }
 
@@ -168,6 +169,7 @@ impl<T, R: integer, C: integer> Matrix<T, R, C> {
 
 // `m[r]` is row `r`, so `m[r][c]` is an element.
 impl<T, R: integer, C: integer> Index<integer, [T; C]> for Matrix<T, R, C> {
+    #[track_caller]
     fn index(index: integer) -> [T; C] { return self.0[index]; }
 }
 
@@ -262,6 +264,7 @@ impl<T, P: integer, R: integer, C: integer> Tensor<T, P, R, C> {
 
 // `t[p]` is plane `p`, so `t[p][r][c]` is an element.
 impl<T, P: integer, R: integer, C: integer> Index<integer, [[T; C]; R]> for Tensor<T, P, R, C> {
+    #[track_caller]
     fn index(index: integer) -> [[T; C]; R] { return self.0[index]; }
 }
 

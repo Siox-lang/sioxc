@@ -539,7 +539,7 @@ pub(super) fn process_entry<'ctx>(
                             design,
                             root,
                             checked,
-                            range_sites.get(span).copied().unwrap_or(0),
+                            range_site(context, &builder, design, *span, range_sites),
                         )?;
                     }
                     Some(())
@@ -1531,12 +1531,7 @@ pub(super) fn process_entry_table<'ctx>(
     debug: Option<&DebugInfo<'ctx, '_>>,
 ) {
     let pointer = context.ptr_type(AddressSpace::default());
-    let index_sites = design
-        .index_sites()
-        .into_iter()
-        .enumerate()
-        .map(|(index, site)| (site, index as u32 + 1))
-        .collect::<HashMap<_, _>>();
+    let index_sites = design.index_site_numbers();
     let range_sites = design
         .range_sites()
         .into_iter()

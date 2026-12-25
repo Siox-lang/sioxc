@@ -12,6 +12,13 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **`#[track_caller]`**, as in Rust: a failure in the function is reported at the
+  line that calls it, however the call is run and also from a compiled library.
+  A tracked function called by a tracked one reports that one's caller. std has
+  it on `unwrap`, `expect` and their `_err` forms, `from_str_radix`, `/` and `%`
+  of the vectors, `/` of fixed point, `math::rem` and `mod`, the arithmetic and
+  literals of `time`, `Vec`'s `insert`, `remove`, `swap_remove` and `swap`, an
+  array's `swap`, and an index into a `linalg` type.
 - **Compiled libraries.** `sioxc lib.siox --emit metadata -o lib.smeta` writes a
   checked library, and `--extern lib=lib.smeta` builds with it: its source is not
   read, and may be gone. `-L dependency=DIR` says where the libraries of a library
@@ -313,6 +320,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- A `time` literal past its 64 bits (`99999s`) is an error at the literal; it had
+  "no native lowering".
 - **An operator runs its own body, whatever is in it.** One that checks, prints,
   loops or assigns a local was replaced by the built-in operation, without a
   word, unless its operand was a struct. Only the operator's own body still
