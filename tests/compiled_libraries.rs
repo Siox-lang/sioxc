@@ -312,12 +312,12 @@ fn what_does_not_belong_together_is_refused() {
         "--extern",
         "b=deps/other.smeta",
     ];
-    project.refused(&build(&two), "both declare module `base`");
+    project.refused(&build(&two), "both hold module `base`");
     // A module of the program that has the library's name.
     let own = ["base.siox", "--emit", "metadata", "-o", "x.smeta"];
     project.refused(
         &[&own[..], &["--extern", "base=deps/other.smeta"]].concat(),
-        "module `base` is compiled with library",
+        "module `base` is given as source, and is in library",
     );
     // Not a library at all.
     project.refused(&build(&["--extern", "base=app.siox"]), "library app.siox: ");
@@ -407,5 +407,46 @@ fn a_library_has_a_name_and_a_version() {
     project.refused(
         &["app.siox", "-C", "metadata=1", "--emit", "tree"],
         "-C metadata needs --crate-name",
+    );
+}
+
+/// A library compiled with another one's source holds it, and a build has one copy.
+#[test]
+fn a_module_compiled_into_a_library_comes_from_there() {
+    let library = |name: &str| {
+        format!("module {name}; use part::f; pub fn {name}_f() -> integer {{ return f(); }}")
+    };
+    let (one, two) = (library("one"), library("two"));
+    let part = "module part; pub fn f() -> integer { return 1; }";
+    let app = "module app;
+use one::one_f;
+use part::f;
+#[test] entity Tb {}
+impl Tb { process { print!(\"{} {}\", one_f(), f()); } }
+";
+    let project = Project::new(
+        "bundled",
+        &[
+            ("one.siox", &one),
+            ("two.siox", &two),
+            ("app.siox", app),
+            ("sources/part.siox", part),
+        ],
+    );
+    let with_part = ["--module", "part=sources/part.siox"];
+    project.library("one", &with_part);
+    project.library("two", &with_part);
+    let (printed, _) = project.runs(&["--extern", "one=deps/one.smeta"]);
+    assert!(printed.contains("1 1\n"), "{printed}");
+    let start = ["app.siox", "--test", "-o", "app.bin"];
+    let one = ["--extern", "one=deps/one.smeta"];
+    let two = ["--extern", "two=deps/two.smeta"];
+    project.refused(
+        &[&start[..], &one, &with_part].concat(),
+        "module `part` is given as source, and is in library",
+    );
+    project.refused(
+        &[&start[..], &one, &two].concat(),
+        "both hold module `part`",
     );
 }

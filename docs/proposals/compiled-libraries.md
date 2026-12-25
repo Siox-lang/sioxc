@@ -210,10 +210,13 @@ Each is its own pull request, with the corpus green in both configurations.
    rewrite bodies, and an outline of them as they were parsed for the passes before
    resolution. Every program of siox-tests is the same when its `std` is checked
    apart, and when it is a compiled library that another program runs. Left open:
-   - a file that a library reads while compiling (`std::fs::read`) is still read from
-     beside the library's source by each build that uses it, until step 5;
-   - a library built with crates given as source (`--module`) cannot be used, since
-     no file has them;
+   - a file that a library's hardware is initialized with (`let rom: T =
+     read<T>("rom.bin");`) is read by each build that uses the entity, from beside
+     the library's source, until step 5;
+   - crates given as source (`--module`) become part of the library, so two libraries
+     cannot each be compiled with the source of a third; one that is given an identity
+     of its own (`ModuleSource::with_crate_identity`) is a dependency without a file,
+     and the library cannot be used yet;
    - a name for a library other than its own (`--extern NAME=`) is one segment.
 5. **Stored constants and logic tables.** *Accepted when* results are equal and
    the one-line test is measurably faster.

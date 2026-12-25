@@ -35,10 +35,17 @@ pub(super) struct Found {
 }
 
 impl Found {
-    /// The module of its entry file: every module of it is this one or below.
+    /// The module of its entry file.
     pub(super) fn root(&self) -> &str {
         let entry = self.header.interface.modules.first();
         entry.map_or("", |module| module.name.as_str())
+    }
+
+    /// Whether `module` is this library's: its root, one below, or one it was compiled
+    /// with (`--module`, or a file beside its entry file).
+    pub(super) fn holds(&self, module: &str) -> bool {
+        let modules = &self.header.interface.modules;
+        super::is_below(module, self.root()) || modules.iter().any(|head| head.name == module)
     }
 
     fn dependency(&self) -> Dependency {
@@ -107,19 +114,20 @@ pub(super) fn find(
         }
         next += 1;
     }
-    let mut roots: HashMap<String, &Found> = HashMap::new();
-    for found in &waiting {
-        let Some(other) = roots.insert(found.root().to_string(), found) else {
-            continue;
-        };
-        return Err(invalid(format!(
-            "libraries {} and {} both declare module `{}`",
-            other.path.display(),
-            found.path.display(),
-            found.root()
-        )));
+    for (index, found) in waiting.iter().enumerate() {
+        for other in &waiting[..index] {
+            let mut modules = found.header.interface.modules.iter();
+            if let Some(module) = modules.find(|module| other.holds(&module.name)) {
+                return Err(invalid(format!(
+                    "libraries {} and {} both hold module `{}`; compile it as a library that \
+                     both use",
+                    other.path.display(),
+                    found.path.display(),
+                    module.name
+                )));
+            }
+        }
     }
-    drop(roots);
     // What a library needs has a hash that is in its own, so there is no circle.
     let mut ordered: Vec<Found> = Vec::new();
     while !waiting.is_empty() {

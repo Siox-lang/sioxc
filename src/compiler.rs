@@ -770,21 +770,22 @@ impl Compiler {
             .map(|segment| segment.text.as_str())
             .collect::<Vec<_>>()
             .join("::");
-        let taken = |module: &str| {
-            libraries
+        // What the build gives as source cannot also come from a library.
+        let given = request.module_sources.iter().map(|source| &source.module);
+        for module in std::iter::once(&entry_module).chain(given) {
+            if let Some(found) = libraries
                 .iter()
-                .find(|found| is_below(module, found.root()))
-        };
-        if let Some(found) = taken(&entry_module) {
-            result.failure = Some(CompileFailure::new(
-                FailureKind::Input,
-                format!(
-                    "module `{entry_module}` is compiled with library {}, which declares `{}`",
-                    found.path.display(),
-                    found.root()
-                ),
-            ));
-            return result;
+                .find(|found| found.holds(module) || found.names.contains(module))
+            {
+                result.failure = Some(CompileFailure::new(
+                    FailureKind::Input,
+                    format!(
+                        "module `{module}` is given as source, and is in library {}",
+                        found.path.display()
+                    ),
+                ));
+                return result;
+            }
         }
         let mut module_crates = HashMap::new();
         let mut source_module_names = HashMap::new();
@@ -1861,7 +1862,7 @@ fn discover_dependencies(
         }
         files.insert(module.clone(), None);
         let name = module.join("::");
-        if let Some(found) = libraries.iter().find(|found| is_below(&name, found.root())) {
+        if let Some(found) = libraries.iter().find(|found| found.holds(&name)) {
             if found.names.is_empty() {
                 sink.emit(
                     Diagnostic::error(format!(
