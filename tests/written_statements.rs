@@ -299,3 +299,40 @@ impl U { process {
         assert!(!text.contains("let d: integer"), "{text}");
     }
 }
+
+/// A `let` evaluated ahead of a call is a local that the rest reads: this one
+/// was built five times, once ahead and once in each block that read it.
+#[test]
+fn a_let_before_a_call_is_built_once() {
+    let source = process(
+        "fn count(n: integer) -> integer {
+    let k: integer = 0;
+    while k * k < n { k = k + 1; }
+    return k;
+}
+fn f(x: integer, y: integer) -> integer {
+    if x == 1 { return 0; }
+    let q: integer = x / y;
+    if x == 2 { return 1; }
+    if x == 3 { return count(q + 1) + q; }
+    return count(q) + q;
+}",
+        "    print!(\"{}\", f(z + 40, z + 2));",
+    );
+    let Some((passed, text)) = run("once", &source) else {
+        return;
+    };
+    assert!(passed && text.lines().any(|line| line == "25"), "{text}");
+    let dir = directory("once_ir");
+    let file = dir.join("app.siox");
+    std::fs::write(&file, &source).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+        .args(["--test", "--emit", "llvm-ir"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let ir = String::from_utf8_lossy(&built.stdout);
+    assert_eq!(ir.matches(" sdiv ").count(), 1, "{ir}");
+}
