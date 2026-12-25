@@ -36,6 +36,7 @@ impl<T> Option<T> {
     }
 
     // Its value; `None` stops the test, as Rust's `unwrap` panics.
+    #[track_caller]
     pub fn unwrap() -> T {
         match self {
             Option::Some(value) => { return value; }
@@ -45,6 +46,7 @@ impl<T> Option<T> {
     }
 
     // Its value; `None` stops the test with `message`.
+    #[track_caller]
     pub fn expect(message: [Char]) -> T {
         match self {
             Option::Some(value) => { return value; }

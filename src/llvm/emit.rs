@@ -89,6 +89,7 @@ mod bitpack_tests {
             source_layouts: Default::default(),
             type_layouts: Default::default(),
             arithmetic_sites: Default::default(),
+            callers: Default::default(),
         };
         let llvm = emit_module_ir(&design).unwrap();
         assert!(

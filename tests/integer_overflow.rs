@@ -108,15 +108,16 @@ fn a_result_outside_64_bits_stops_the_test() {
     }
 }
 
-/// The operator is std's, so the line is too.
+/// The operator is std's, and `#[track_caller]`: the line is the program's.
 #[test]
 fn time_overflows_as_an_integer() {
-    let source = "module app;\n#[test] entity T {}\nimpl T { process { let a: time = 9000s; a = a + a; print!(\"AFTER\"); } }\n";
+    let source = "module app;\n#[test] entity T {}\nimpl T { process { let a: time = 9000s; a = a + a;\nprint!(\"AFTER\"); } }\n";
     let Some((passed, text)) = run("time", source, &[]) else {
         return;
     };
     assert!(!passed && !text.contains("AFTER"), "{text}");
     assert!(text.contains("does not fit in 64 bits"), "{text}");
+    assert!(text.contains("app.siox:3:45\n"), "{text}");
 }
 
 #[test]
