@@ -299,6 +299,9 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **`float<128, 112>(1)`**: a number converts to a float format wider than 64 bits
+  again, and one of 64 bits or more converts to any format; both stopped the test
+  with an `integer` overflow.
 - A check in a branch known not to run could stop the test in the place of
   another such branch's: all of them had the constant 0 for a condition.
 - **`-g` builds evaluate what other builds do.** The right operand of `and`/`or`,
