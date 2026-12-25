@@ -251,6 +251,18 @@ fn known_range(
             matches!(operand.ty, Some(Ty::Array { .. }))
                 .then(|| (-(1i128 << (width - 1)), (1i128 << width) - 1))
         }
+        ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::WordToNumber { width, signed },
+            ..
+        } => Some(vector_range(*width, *signed)),
+        ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::Fits { width, signed },
+            operand,
+        } => {
+            let (low, high) = vector_range(*width, *signed);
+            let number = of(*operand);
+            Some((number.0.max(low), number.1.min(high)))
+        }
         ProcessValueKind::Select {
             then_value,
             else_value,

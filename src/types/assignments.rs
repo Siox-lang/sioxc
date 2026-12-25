@@ -545,7 +545,7 @@ impl<'a> Checker<'a> {
         match (lhs, value) {
             (
                 Ty::Array {
-                    family: Some(_),
+                    family: Some(family),
                     len,
                     ..
                 },
@@ -559,7 +559,7 @@ impl<'a> Checker<'a> {
                     .map(i128::from)
                     .or_else(|| Self::fit_literal(value))
                 {
-                    self.check_fits_width(constant, *len, expr_span(value));
+                    self.check_vector_number(constant, lhs, *family, *len, value);
                 }
             }
             // Each element of an array literal, too: `[1, 20]` into

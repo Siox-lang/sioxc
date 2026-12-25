@@ -85,6 +85,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A number stored in a vector of `len` elements must be one it has: 200 is
+    /// no `signed<8>` and -1 no `unsigned<8>`. One written in hexadecimal,
+    /// octal or binary is a bit pattern: `0xFF` is -1 in a `signed<8>`.
+    pub(super) fn check_vector_number(
+        &mut self,
+        v: i128,
+        lhs: &Ty,
+        family: DefId,
+        len: u32,
+        value: &Expr,
+    ) {
+        let pattern = matches!(value, Expr::Int { text, .. }
+            if text.starts_with("0x") || text.starts_with("0b") || text.starts_with("0o"));
+        let Some((1, signed)) = numeric_rung(self.resolved, family).filter(|_| !pattern) else {
+            return self.check_fits_width(v, len, expr_span(value));
+        };
+        if !(1..=127).contains(&len) {
+            return;
+        }
+        let (low, high) = match signed {
+            true => (-(1i128 << (len - 1)), (1i128 << (len - 1)) - 1),
+            false => (0, i128::MAX >> (127 - len)),
+        };
+        if v < low || v > high {
+            let ty = self.ty_display(lhs);
+            self.error_with_help(
+                codes::TYPE_MISMATCH,
+                expr_span(value),
+                format!("`{v}` does not fit in {ty}, which holds {low} to {high}"),
+                "a hexadecimal or binary literal is a bit pattern, and a written conversion \
+                 of a variable keeps the low bits"
+                    .to_string(),
+            );
+        }
+    }
+
     /// A literal's value for a width check: as [`Self::const_literal`], or
     /// an integer literal from `2^63` to `u64::MAX`, which no `i64` holds
     /// (#410).

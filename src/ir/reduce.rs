@@ -1661,6 +1661,7 @@ fn own_flags(node: &ProcessValue, process: ProcessId) -> u8 {
             | ProcessUnaryOp::IntegerToNatural
             | ProcessUnaryOp::NaturalToInteger
             | ProcessUnaryOp::Fits { .. }
+            | ProcessUnaryOp::WordToNumber { .. }
             | ProcessUnaryOp::RealToNatural => flag::FAIL,
             ProcessUnaryOp::Neg if number => flag::FAIL,
             _ => 0,

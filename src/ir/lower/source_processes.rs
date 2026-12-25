@@ -7985,6 +7985,7 @@ fn process_display_kind_from_value(
                 ProcessUnaryOp::Neg
                 | ProcessUnaryOp::RealToInteger
                 | ProcessUnaryOp::Fits { .. }
+                | ProcessUnaryOp::WordToNumber { .. }
                 | ProcessUnaryOp::NaturalToInteger => Some(ProcessDisplayKind::Signed),
                 ProcessUnaryOp::IntegerToReal
                 | ProcessUnaryOp::NaturalToReal
@@ -8240,6 +8241,16 @@ fn process_converted_value(
     )
 }
 
+/// Whether `expression` is arithmetic on written numbers, `1 << 199` too.
+fn literals_only(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Int { .. } => true,
+        ast::Expr::Unary { rhs, .. } => literals_only(rhs),
+        ast::Expr::Binary { lhs, rhs, .. } => literals_only(lhs) && literals_only(rhs),
+        _ => false,
+    }
+}
+
 /// A number stored in an `unsigned` or a `signed` without a written
 /// conversion: worked out as the number it is, which must fit.
 fn stored_number(
@@ -8258,6 +8269,10 @@ fn stored_number(
         return None;
     };
     if !context.typed.stores_number(span) || context.widening.contains(&span) {
+        return None;
+    }
+    // Literals are exact in the vector they fill.
+    if literals_only(expression) {
         return None;
     }
     let (1, signed) = crate::types::numeric_rung(context.resolved, *family)? else {
@@ -12426,7 +12441,37 @@ fn lower_process_kernel_conversion(
     let natural_operand = matches!(operand_type, Some(crate::types::Ty::Natural));
     let integer_operand = matches!(operand_type, Some(crate::types::Ty::Integer));
     let checked = |operation| ProcessValueKind::Unary { operation, operand };
-    let kind = if name == "natural" && operand_is_real {
+    // The number an `unsigned` or `signed` holds: below 63 bits an `unsigned`
+    // is read as it is.
+    // A parameter of no written length (`x: signed`) is as long as its value.
+    let word = [operand_type.clone(), process_value_type(operand, context)]
+        .into_iter()
+        .flatten()
+        .filter_map(|ty| match ty {
+            crate::types::Ty::Array {
+                len,
+                family: Some(family),
+                ..
+            } => match crate::types::numeric_rung(context.resolved, family)? {
+                (1, signed) => Some((len, signed)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .max()
+        .and_then(|(len, signed)| match len {
+            0 => {
+                let held = process_value_source_layout(operand, context.process_ir)
+                    .and_then(SourceLayout::packed_width)
+                    .or(context.process_ir.values[operand.0 as usize].bit_width)?;
+                Some((held, signed))
+            }
+            len => Some((len, signed)),
+        })
+        .filter(|(width, signed)| *signed || *width >= if name == "natural" { 65 } else { 64 });
+    let kind = if let (Some((width, signed)), "integer" | "natural") = (word, name.as_str()) {
+        checked(ProcessUnaryOp::WordToNumber { width, signed })
+    } else if name == "natural" && operand_is_real {
         checked(ProcessUnaryOp::RealToNatural)
     } else if name == "natural" && integer_operand {
         checked(ProcessUnaryOp::IntegerToNatural)
@@ -22960,6 +23005,7 @@ fn source_value_width(
             | ProcessUnaryOp::RealToNatural
             | ProcessUnaryOp::NaturalToReal
             | ProcessUnaryOp::Fits { .. }
+            | ProcessUnaryOp::WordToNumber { .. }
             | ProcessUnaryOp::Real(_) => Some(64),
             ProcessUnaryOp::Neg => {
                 let natural = value_width(operand)?;

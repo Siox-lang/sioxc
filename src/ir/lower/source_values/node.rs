@@ -60,6 +60,10 @@ pub(super) fn digital_node(
                     width: *width,
                     signed: *signed,
                 },
+                ProcessUnaryOp::WordToNumber { width, signed } => UnOp::WordToNumber {
+                    width: *width,
+                    signed: *signed,
+                },
                 ProcessUnaryOp::Real(function) => UnOp::Real(*function),
             },
             rhs: recurse(*operand)?,

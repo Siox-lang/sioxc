@@ -45,6 +45,10 @@ pub(in crate::llvm) fn meta_free_process_values(design: &Design) -> Vec<bool> {
             {
                 true
             }
+            ProcessValueKind::Unary {
+                operation: ProcessUnaryOp::WordToNumber { .. } | ProcessUnaryOp::Fits { .. },
+                ..
+            } => true,
             ProcessValueKind::Unary { operand, .. }
             | ProcessValueKind::RawResize { operand }
             | ProcessValueKind::InlineCall { operand, .. }
@@ -366,6 +370,7 @@ fn process_packed_meta_uncached<'ctx>(
             | ProcessUnaryOp::RealToNatural
             | ProcessUnaryOp::NaturalToReal
             | ProcessUnaryOp::Fits { .. }
+            | ProcessUnaryOp::WordToNumber { .. }
             | ProcessUnaryOp::Real(_) => None,
         },
         ProcessValueKind::Binary {

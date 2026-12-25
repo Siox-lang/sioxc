@@ -1756,6 +1756,7 @@ pub(in crate::llvm) fn arithmetic_can_fail(
                 | siox::ir::ProcessUnaryOp::IntegerToNatural
                 | siox::ir::ProcessUnaryOp::NaturalToInteger
                 | siox::ir::ProcessUnaryOp::Fits { .. }
+                | siox::ir::ProcessUnaryOp::WordToNumber { .. }
                 | siox::ir::ProcessUnaryOp::RealToNatural,
             ..
         } => return true,
