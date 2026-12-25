@@ -524,7 +524,7 @@ fn literals_default_to_their_core_types() {
         let m = crate::syntax::parse_module(FileId(0), src, &mut sink);
         let mut modules = with_core(vec![m], &mut sink);
         let r = crate::resolve::resolve(&mut modules, &mut sink);
-        let c = Checker::new(&mut sink, &r, &modules);
+        let c = Checker::new(&mut sink, &r, &modules, crate::types::Typed::default());
         c.type_of(&value_expr(&modules[0]), &HashMap::new())
     };
     // helper: the value in `impl E { y = <value>; }`

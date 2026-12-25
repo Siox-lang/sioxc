@@ -98,7 +98,8 @@ enum Target {
 /// Attach resolved bindings to their targets, then call [`fold_reads`].
 pub fn attach(modules: &mut [Module], resolved: &Resolved, sink: &mut DiagnosticSink) {
     let declared = declarations(modules, resolved);
-    for module in modules.iter_mut() {
+    let own = |module: &&mut Module| !resolved.is_imported(module);
+    for module in modules.iter_mut().filter(own) {
         bind_module(module, &declared, resolved, sink);
     }
 }
@@ -112,7 +113,8 @@ pub fn fold_reads(modules: &mut [Module], resolved: &Resolved, sink: &mut Diagno
         entity_attrs: &entity_attrs,
         resolved,
     };
-    for module in modules {
+    let own = |module: &&mut Module| !resolved.is_imported(module);
+    for module in modules.iter_mut().filter(own) {
         reads.fold_module(module, sink);
     }
 }

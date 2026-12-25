@@ -279,7 +279,12 @@ fn generic_type_bindings_select_parameter_identity_not_its_spelling() {
         assert_ne!(first, second);
         let first_type = functions[0].params[0].ty.as_ref().unwrap();
         let second_type = functions[1].params[0].ty.as_ref().unwrap();
-        let checker = Checker::new(&mut sink, &resolved, &modules);
+        let checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         let plain_root = checker.push_generic_scope(&Params::default());
         assert!(!plain_root);
         assert!(!checker.in_generic_scope.get());
@@ -411,7 +416,12 @@ fn missing_generic_binder_identity_disables_caching_not_other_body_checks() {
         panic!("fixture must begin with the generic function");
     };
     function.generics.params[0].name.span = Span::new(FileId(99), 0..1);
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     checker.check_item(&modules[0].items[1]);
     assert!(checker.instantiated.borrow().is_empty());

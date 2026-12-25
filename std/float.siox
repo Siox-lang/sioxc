@@ -625,18 +625,40 @@ impl From<real> for float {
 // format cannot hold it: integer arithmetic, so it lowers to hardware.
 impl From<integer> for float {
     static fn from(value: integer) -> float {
+        if Self::high - Self::low + 1 > 64 {
+            let sign: integer = if value < 0 { 1 } else { 0 };
+            // -2^63 has no positive integer: one is added after the change of sign.
+            let magnitude: unsigned<256> = if value < 0 {
+                unsigned<256>(0 - (value + 1)) + 1
+            } else {
+                unsigned<256>(value)
+            };
+            return unsigned<Self::length>(
+                wencode_number(sign, magnitude, 0, Self::high, 0 - Self::low)
+            );
+        }
         return fixed_to_float(value, 0, Self::high, 0 - Self::low);
     }
 }
 
 impl From<unsigned> for float {
     static fn from(value: unsigned) -> float {
+        if Self::high - Self::low + 1 > 64 or value::length > 63 {
+            return unsigned<Self::length>(
+                wfixed_to_float(value, false, 0, Self::high, 0 - Self::low)
+            );
+        }
         return fixed_to_float(fixed_word(value, false), 0, Self::high, 0 - Self::low);
     }
 }
 
 impl From<signed> for float {
     static fn from(value: signed) -> float {
+        if Self::high - Self::low + 1 > 64 or value::length > 63 {
+            return unsigned<Self::length>(
+                wfixed_to_float(value, true, 0, Self::high, 0 - Self::low)
+            );
+        }
         return fixed_to_float(fixed_word(value, true), 0, Self::high, 0 - Self::low);
     }
 }
@@ -693,12 +715,22 @@ fn refloat(a: integer, ea: integer, fa: integer, e: integer, f: integer, mode: i
 // `float<32, 23>(x)` from a fixed-point number: rounded to nearest even.
 impl From<ufixed> for float {
     static fn from(value: ufixed) -> float {
+        if Self::high - Self::low + 1 > 64 or value::length > 63 {
+            return unsigned<Self::length>(
+                wfixed_to_float(value, false, 0 - value::low, Self::high, 0 - Self::low)
+            );
+        }
         return fixed_to_float(fixed_word(value, false), 0 - value::low, Self::high, 0 - Self::low);
     }
 }
 
 impl From<sfixed> for float {
     static fn from(value: sfixed) -> float {
+        if Self::high - Self::low + 1 > 64 or value::length > 63 {
+            return unsigned<Self::length>(
+                wfixed_to_float(value, true, 0 - value::low, Self::high, 0 - Self::low)
+            );
+        }
         return fixed_to_float(fixed_word(value, true), 0 - value::low, Self::high, 0 - Self::low);
     }
 }
@@ -1004,6 +1036,21 @@ fn wencode_styled(
         return wpack(sign, (1 << e) - 2, (unsigned<256>(1) << f) - 1, e, f);
     }
     return wpack(sign, biased, significand - (unsigned<256>(1) << f), e, f);
+}
+
+// `fixed_to_float` where the value or the format is past the kernel word.
+fn wfixed_to_float<T>(value: T, is_signed: Bool, fraction: integer, e: integer, f: integer) -> unsigned<128> {
+    let bits: unsigned<value::length> = unsigned(value);
+    let raw: unsigned<256> = unsigned<256>(bits);
+    if is_signed and wbits(raw, value::length - 1, 1) == 1 {
+        return wencode_number(1, (unsigned<256>(1) << value::length) - raw, fraction, e, f);
+    }
+    return wencode_number(0, raw, fraction, e, f);
+}
+
+// The number `magnitude / 2^fraction`, negative for a `sign` of 1; zero is positive.
+fn wencode_number(sign: integer, magnitude: unsigned<256>, fraction: integer, e: integer, f: integer) -> unsigned<128> {
+    return wencode(sign, (1 << (e - 1)) - 1, magnitude, fraction, e, f);
 }
 
 // `refloat` where either format is past 64 bits: the word `a` with `ea`

@@ -12,6 +12,10 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Compiled libraries.** `sioxc lib.siox --emit metadata -o lib.smeta` writes a
+  checked library, and `--extern lib=lib.smeta` builds with it: its source is not
+  read, and may be gone. `-L dependency=DIR` says where the libraries of a library
+  are; `--crate-name` and `-C metadata=TEXT` name one.
 - **`for e in v` in hardware**, over any array of fixed length: in a process, and
   as a generate over a constant array, one copy per element.
 - **Parallel code generation** for native test executables, as rustc's
@@ -311,8 +315,12 @@ assertions, and VCD export — predates this changelog. See
 - A check in an arm of a `match` on logic vectors counts only where the arm is
   chosen: `match z { 0 => vv[1], _ => vv[i] }` stopped at `i`.
 - **`-g` builds:** a call that returns an array of logic vectors keeps its
-  metavalues, a generic result narrower than its arguments builds, and a payload
-  enum no longer crashes the compiler.
+  metavalues, and a generic result narrower than its arguments builds.
+- **`-g` with an enum with payloads** no longer stops the compiler when a function
+  or method takes one, and the debugger shows its active variant.
+- **`float<128, 112>(1)`**: a number converts to a float format wider than 64 bits
+  again, and one of 64 bits or more converts to any format; both stopped the test
+  with an `integer` overflow.
 - A check in a branch known not to run could stop the test in the place of
   another such branch's: all of them had the constant 0 for a condition.
 - **`-g` builds evaluate what other builds do.** The right operand of `and`/`or`,

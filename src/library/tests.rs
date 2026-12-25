@@ -53,7 +53,9 @@ fn checked(source: &str) -> Compilation {
         top: Some("no such entity".into()),
     };
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(SourceInput::memory("/demo.siox", source), nothing).with_tests(true),
+        CompileRequest::new(SourceInput::memory("/demo.siox", source), nothing)
+            .with_tests(true)
+            .with_written(true),
     );
     assert!(
         !compilation.diagnostics.has_errors(),
@@ -70,6 +72,7 @@ fn program(compilation: &Compilation) -> Program<'_> {
         resolved: compilation.resolved.as_ref().unwrap(),
         typed: compilation.typed.as_ref().unwrap(),
         expansions: &compilation.macro_expansions,
+        written: &compilation.written,
     }
 }
 
@@ -109,7 +112,7 @@ fn hashes_are_those_of_xxhsum() {
 /// The hash finds every change and every cut of the file itself.
 #[test]
 fn a_damaged_file_is_refused() {
-    let file = assemble(&unit(), sections()).unwrap();
+    let file = assemble(&unit(), Interface::default(), sections()).unwrap();
     read(&file).unwrap();
     for length in (0..file.len()).step_by(file.len() / 500) {
         assert!(read(&file[..length]).is_err(), "cut at {length}");
@@ -136,7 +139,7 @@ fn a_reader_survives_any_bytes() {
     let mut count = |result: Result<Library, LibraryError>| match result {
         Ok(_) => values += 1,
         Err(LibraryError::Damaged(_) | LibraryError::MissingDefinition(_)) => errors += 1,
-        Err(LibraryError::MissingFile(_)) => errors += 1,
+        Err(LibraryError::MissingFile(_) | LibraryError::MissingExpansion(_)) => errors += 1,
         Err(other) => panic!("{other}"),
     };
     let mut damaged = sections.clone();
@@ -155,18 +158,24 @@ fn a_reader_survives_any_bytes() {
                 1 => damaged[index][place].wrapping_add(1),
                 _ => random.below(256) as u8,
             };
-            count(read(&assemble(&unit(), damaged.clone()).unwrap()));
+            count(read(
+                &assemble(&unit(), Interface::default(), damaged.clone()).unwrap(),
+            ));
             damaged[index][place] = sections[index][place];
         }
         for _ in 0..150 {
             let length = random.below(sections[index].len());
             damaged[index].truncate(length);
-            count(read(&assemble(&unit(), damaged.clone()).unwrap()));
+            count(read(
+                &assemble(&unit(), Interface::default(), damaged.clone()).unwrap(),
+            ));
             damaged[index].clone_from(&sections[index]);
         }
         // Nothing but noise.
         damaged[index] = (0..5000).map(|_| random.below(256) as u8).collect();
-        count(read(&assemble(&unit(), damaged.clone()).unwrap()));
+        count(read(
+            &assemble(&unit(), Interface::default(), damaged.clone()).unwrap(),
+        ));
         damaged[index].clone_from(&sections[index]);
     }
     println!("{errors} errors, {values} values");
@@ -175,7 +184,7 @@ fn a_reader_survives_any_bytes() {
 
 #[test]
 fn the_head_says_what_the_file_is_for() {
-    let file = assemble(&unit(), sections()).unwrap();
+    let file = assemble(&unit(), Interface::default(), sections()).unwrap();
     let head = header(&file).unwrap();
     assert_eq!(head.unit.cfg, ["a", "b"]);
     assert_eq!(
@@ -227,7 +236,7 @@ fn the_head_says_what_the_file_is_for() {
         identity: another.clone(),
         hash: 1,
     });
-    let depending = assemble(&depending, sections()).unwrap();
+    let depending = assemble(&depending, Interface::default(), sections()).unwrap();
     assert_eq!(
         refuse(&expected(), &depending),
         "the library was compiled with `demo` (2), which this build does not have"
@@ -251,11 +260,12 @@ fn the_head_says_what_the_file_is_for() {
 #[test]
 fn a_section_can_be_left_out_or_stored_otherwise() {
     let sections = sections();
-    let file = assemble(&unit(), sections.clone()).unwrap();
+    let file = assemble(&unit(), Interface::default(), sections.clone()).unwrap();
     let write = |change: &dyn Fn(&mut Contents), section: Section| {
         let mut contents = header(&file).unwrap().contents;
         change(&mut contents[section as usize]);
         let mut written = encode_head(&Head {
+            interface: Interface::default(),
             unit: unit(),
             kind: 0,
             contents: contents.clone(),
@@ -315,7 +325,7 @@ fn depth_is_limited() {
         // One statement, `-` of `-` of `-` ..., in the first process.
         sections[Section::Bodies as usize] = [vec![1, 7], [11, 0].repeat(200_000)].concat();
         assert_eq!(
-            read(&assemble(&unit(), sections).unwrap()).unwrap_err(),
+            read(&assemble(&unit(), Interface::default(), sections).unwrap()).unwrap_err(),
             LibraryError::Damaged(Damage::Depth)
         );
     });

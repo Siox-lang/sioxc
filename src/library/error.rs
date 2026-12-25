@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use super::{compiler_build, OutsideFile, Section};
+use crate::diag::Span;
 use crate::resolve::{CrateIdentity, DefId, DefinitionPath, PersistentDefId};
 
 /// What is wrong with a file that is not as it was written.
@@ -92,6 +93,8 @@ pub enum LibraryError {
     MissingDefinition(Box<PersistentDefId>),
     /// It uses a source file that the session does not have, or has twice.
     MissingFile(OutsideFile),
+    /// It uses a macro expansion that the session does not have: this call's.
+    MissingExpansion(Span),
     /// The session changed since the library was read for it.
     OtherSession,
 
@@ -101,8 +104,8 @@ pub enum LibraryError {
     NoIdentity(DefId),
     /// Writing: a place is in a file that belongs to no module.
     UnknownFile,
-    /// Writing: a place is in a macro expansion of another library.
-    OutsideExpansion,
+    /// Writing: a place is in a macro expansion that was not recorded.
+    UnknownExpansion,
     /// Writing: a path is not text.
     PathText(PathBuf),
 }
@@ -215,6 +218,12 @@ impl fmt::Display for LibraryError {
                 "the library was compiled with another source of module `{}`",
                 file.module
             ),
+            Self::MissingExpansion(_) => {
+                write!(
+                    f,
+                    "the library was compiled with other macro calls in its libraries"
+                )
+            }
             Self::OtherSession => write!(f, "the library was read for another session"),
             Self::TooDeep => write!(f, "an expression or block nests too deep for a library"),
             Self::NoIdentity(id) => write!(
@@ -223,9 +232,7 @@ impl fmt::Display for LibraryError {
                 id.0
             ),
             Self::UnknownFile => write!(f, "a source file belongs to no module"),
-            Self::OutsideExpansion => {
-                write!(f, "code of a macro expansion in another library is used")
-            }
+            Self::UnknownExpansion => write!(f, "a macro expansion was not recorded"),
             Self::PathText(path) => write!(f, "the path {} is not text", path.display()),
         }
     }
@@ -241,6 +248,7 @@ impl Section {
             Self::Bodies => "bodies",
             Self::Sources => "sources",
             Self::Macros => "macros",
+            Self::Written => "modules as written",
             Self::Private => "private declarations",
             Self::Constants => "constants",
             Self::Code => "machine code",

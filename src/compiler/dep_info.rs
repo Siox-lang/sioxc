@@ -3,6 +3,7 @@
 use super::{
     Compilation, CompileFailure, CompileRequest, Emit, FailureKind, FileArtifact, SourceInput,
 };
+use crate::diag::FileId;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -90,7 +91,11 @@ pub(super) fn write(compilation: &Compilation, output: &Output) -> Result<(), Co
     let mut sources: BTreeSet<_> = compilation
         .sources
         .iter()
-        .filter_map(|source| source.path.as_deref())
+        .zip(0..)
+        // A library was read, not what it was compiled from.
+        .filter(|(_, file)| !compilation.library_files.contains(&FileId(*file)))
+        .filter_map(|(source, _)| source.path.as_deref())
+        .chain(compilation.libraries.iter().map(PathBuf::as_path))
         .map(|path| {
             std::path::absolute(path).map_err(|error| {
                 failure(format!(

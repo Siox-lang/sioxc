@@ -46,6 +46,7 @@ mod layout_cycles;
 mod layouts;
 #[path = "../library/typed.rs"]
 mod library;
+pub(crate) use library::Elsewhere;
 mod literals;
 mod members;
 mod operators;
@@ -316,6 +317,11 @@ pub struct Typed {
     /// Each sliced range in a chain whose array is a packed vector (`v[5..2]`
     /// of `unsigned<8>`), by the range's span: its index 0 is its right end.
     packed_slices: HashSet<Span>,
+    /// The functions each function calls, and those that do what only a testbench
+    /// can, with the operation: a call in hardware must reach none of them.
+    fn_callees: HashMap<DefId, Vec<DefId>>,
+    instantiated_callees: HashMap<DefId, Vec<DefId>>,
+    testbench_only_fns: HashMap<DefId, String>,
     /// What the tables above held before instantiations of generic bodies
     /// changed them. See [`Typed::outside_instantiations`].
     outside: Box<Outside>,
@@ -507,14 +513,26 @@ pub fn check<'a>(
     resolved: &'a Resolved,
     sink: &'a mut DiagnosticSink,
 ) -> Typed {
-    let mut checker = Checker::new(sink, resolved, modules);
+    check_unit(modules, resolved, sink, Typed::default())
+}
+
+/// [`check`] on top of `base`, what is known of the modules that
+/// [`Resolved::is_imported`]: their bodies are checked only where this unit
+/// instantiates them.
+pub(crate) fn check_unit<'a>(
+    modules: &'a [Module],
+    resolved: &'a Resolved,
+    sink: &'a mut DiagnosticSink,
+    base: Typed,
+) -> Typed {
+    let mut checker = Checker::new(sink, resolved, modules, base);
     checker.collect(modules);
     checker.check_struct_field_cycles();
     checker.check_source_layouts(modules);
     checker.check_type_constants(modules);
     checker.check_type_attr_cycles();
     checker.collect_aggregate_extern_fns(modules);
-    for m in modules {
+    for m in modules.iter().filter(|m| !resolved.is_imported(m)) {
         for item in &m.items {
             checker.check_item(item);
         }
@@ -742,6 +760,8 @@ struct Checker<'a> {
     testbench_only_fns: std::cell::RefCell<HashMap<DefId, String>>,
     /// The functions each function body calls.
     fn_callees: std::cell::RefCell<HashMap<DefId, Vec<DefId>>>,
+    /// The same, for what instantiations of a generic function call.
+    instantiated_callees: std::cell::RefCell<HashMap<DefId, Vec<DefId>>>,
     /// Calls from hardware to functions, checked once every body has been
     /// seen against `testbench_only_fns`, and whether each is in a signal
     /// initializer, which elaboration runs.

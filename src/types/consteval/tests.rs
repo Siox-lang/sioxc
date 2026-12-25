@@ -205,7 +205,7 @@ fn extreme_analysis_ranges_do_not_overflow_or_fabricate_native_labels() {
 
     let mut sink = DiagnosticSink::default();
     let resolved = crate::resolve::resolve(&mut [], &mut sink);
-    let checker = Checker::new(&mut sink, &resolved, &[]);
+    let checker = Checker::new(&mut sink, &resolved, &[], crate::types::Typed::default());
     for text in [
         "(-170141183460469231731687303715884105728)..170141183460469231731687303715884105727",
         "170141183460469231731687303715884105727..170141183460469231731687303715884105727",
@@ -317,7 +317,12 @@ fn checker_keeps_qualified_constants_and_parameter_shadowing() {
     .collect();
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     let Item::Const(total) = &modules[2].items[0] else {
         panic!("expected constant")

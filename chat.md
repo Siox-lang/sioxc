@@ -1952,6 +1952,22 @@ Next, on top: a value stored without a written conversion must fit, and
   `llvm/process/debug/inline_values.rs`); the body records it where it reads the
   argument. A new kind of recorded failure must be added there.
 
+## 2026-12-25 - Bob: compiled libraries are loaded (`feat/library-loading`)
+
+- The frontend runs in units over one growing session (`CheckedUnits` in
+  `compiler.rs`): `core` and `std`, each `--extern` library, the program.
+  `resolve_mounted_modules` and `check_unit` take what was done before; a pass that
+  walks all modules must skip `resolved.is_imported(module)`, unless it runs after
+  checking.
+- The passes before resolution see other units as an outline without bodies
+  (`library/outline.rs`). A pass that needs something of another module's body must
+  have it added there.
+- `Recorded`: what a generic body says itself stands; instantiations fill gaps only.
+- `SIOX_LIBRARY_CORPUS=DIR cargo test --release --test checked_units -- --ignored`
+  compares every program both ways. Run it after adding a table or a field.
+- `-g` with a method on an enum with payloads stopped the compiler
+  (`llvm/process/debug.rs`): the variants were copied one after another.
+
 ## 2026-12-25 - Jeb: operators run their own body; vectors stop at a division by zero
 
 - `selected_operator_value` (`ir/lower/source_processes.rs`) is the one way to
