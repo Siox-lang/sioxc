@@ -241,6 +241,7 @@ impl Section {
             Self::Bodies => "bodies",
             Self::Sources => "sources",
             Self::Macros => "macros",
+            Self::Written => "modules as written",
             Self::Private => "private declarations",
             Self::Constants => "constants",
             Self::Code => "machine code",

@@ -16,9 +16,11 @@ use siox::compiler::{
 };
 use siox::diag::{DiagnosticSink, SourceMap};
 use siox::library::{
-    decode, encode, Expansion, Expected, Library, LibraryError, Offsets, Outside, Program, Unit,
+    decode, encode, Expansion, Expected, Library, LibraryError, Offsets, Operator, Outside,
+    Program, Unit, Written,
 };
 use siox::resolve::{CrateIdentity, DefId, Resolved};
+use siox::syntax::ast::Item;
 use siox::syntax::macros::MacroExpansion;
 use siox::syntax::Module;
 use siox::types::Typed;
@@ -32,7 +34,9 @@ fn request(input: SourceInput) -> CompileRequest {
     let nothing = Emit::Object {
         top: Some("no such entity".into()),
     };
-    CompileRequest::new(input, nothing).with_tests(true)
+    CompileRequest::new(input, nothing)
+        .with_tests(true)
+        .with_written(true)
 }
 
 fn checked(source: &str) -> Compilation {
@@ -67,6 +71,7 @@ struct Session {
     resolved: Resolved,
     typed: Typed,
     expansions: Vec<MacroExpansion>,
+    written: Vec<Written>,
 }
 
 impl Session {
@@ -77,6 +82,7 @@ impl Session {
             resolved: compilation.resolved.expect("resolved"),
             typed: compilation.typed.expect("checked"),
             expansions: compilation.macro_expansions,
+            written: compilation.written,
         }
     }
 
@@ -87,6 +93,7 @@ impl Session {
             resolved: &self.resolved,
             typed: &self.typed,
             expansions: &self.expansions,
+            written: &self.written,
         }
     }
 
@@ -102,7 +109,8 @@ impl Session {
         Outside::of(&self.sources, &self.modules, &self.resolved)
     }
 
-    fn add(&mut self, library: Library) {
+    fn add(&mut self, mut library: Library) {
+        self.written.append(&mut library.written);
         let added = library
             .append_to(
                 &mut self.sources,
@@ -135,6 +143,7 @@ impl Session {
             resolved,
             typed,
             expansions,
+            written: _,
         } = self;
         for MacroExpansion { call, name, .. } in expansions {
             sink.record_expansion(*call, name.as_str());
@@ -183,6 +192,12 @@ fn described(session: &Session) -> String {
         let mut calls: Vec<_> = std::mem::take(&mut module.macro_args).into_iter().collect();
         calls.sort_by_key(|(span, _)| (span.file.0, span.expansion, span.start, span.end));
         text += &format!("{module:#?}{calls:?}");
+    }
+    for written in &session.written {
+        let mut written = written.clone();
+        let mut calls: Vec<_> = written.module.macro_args.drain().collect();
+        calls.sort_by_key(|(span, _)| (span.file.0, span.start, span.end));
+        text += &format!("{written:#?}{calls:?}");
     }
     let Session { resolved, .. } = session;
     text += &format!("{:?}", resolved.defs());
@@ -380,6 +395,11 @@ use std::bits::unsigned;
 #[derive(Eq)]
 pub struct Pair { pub low: unsigned<4>, pub high: unsigned<4> }
 macro add($a: expr, $b: expr) { $a + $b }
+pub enum Step { By(integer), Stop }
+impl BinaryOperator<\"plus3\", unsigned<8>, unsigned<8>> for unsigned<8> {
+    attr precedence = 55;
+    fn apply(rhs: unsigned<8>) -> unsigned<8> { return self + rhs + 3; }
+}
 fn next(value: unsigned<8>) -> unsigned<8> { return add!(value, 1); }
 pub entity Counter { clk: Logic in, q: unsigned<8> out, pair: Pair out }
 impl Counter {
@@ -424,6 +444,21 @@ impl Counter {
     let base = session.base();
     let library = read(&bytes, base, &session.outside()).unwrap();
     let added = library.modules.len();
+    // As parsed, it still has what the passes before resolution take from it.
+    let [written] = &library.written[..] else {
+        panic!("{:?}", library.written)
+    };
+    let kept = |find: fn(&Item) -> bool| written.module.items.iter().any(find);
+    assert!(kept(|item| matches!(item, Item::Macro(_))));
+    assert!(kept(
+        |item| matches!(item, Item::Enum(e) if e.variants[0].payload.is_some())
+    ));
+    let symbols = |operators: &[Operator]| -> Vec<String> {
+        (operators.iter().map(|operator| operator.symbol.clone())).collect()
+    };
+    assert_eq!(symbols(&written.declares), ["plus3"]);
+    assert_eq!(written.declares[0].precedence, 55);
+    assert!(written.sees.len() > 1 && symbols(&written.sees).contains(&"plus3".into()));
     session.add(library);
 
     // Written again from the other session it is the same file.

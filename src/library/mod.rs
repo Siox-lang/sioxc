@@ -68,6 +68,8 @@ pub enum Section {
     Sources,
     /// Macros, and calls as they were written.
     Macros,
+    /// The modules as they were parsed.
+    Written,
     /// Reserved: declarations that are not public.
     Private,
     /// Reserved: computed constants and logic tables.
@@ -77,17 +79,18 @@ pub enum Section {
 }
 
 impl Section {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Declarations,
         Self::Bodies,
         Self::Sources,
         Self::Macros,
+        Self::Written,
         Self::Private,
         Self::Constants,
         Self::Code,
     ];
     /// How many of them, from the first, this compiler writes and reads.
-    const USED: usize = 4;
+    const USED: usize = 5;
 }
 
 /// One section in the table of contents.
@@ -148,13 +151,15 @@ struct Head {
 }
 
 wire! {
-    enum Section { Declarations, Bodies, Sources, Macros, Private, Constants, Code }
+    enum Section { Declarations, Bodies, Sources, Macros, Written, Private, Constants, Code }
     struct Contents { section, storage, parameters, length, hash }
     struct Dependency { identity, hash }
     struct Unit { identity, target, cfg, dependencies }
     struct Head { unit, kind, contents }
     struct OutsideFile { module, hash }
     struct Expansion { name, call }
+    struct Written { module, declares, sees }
+    struct Operator { symbol, precedence }
 }
 
 /// What a reader insists on.
@@ -201,6 +206,29 @@ pub struct Expansion {
     pub call: Span,
 }
 
+/// A custom operator, by the key it has in expressions.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Operator {
+    /// Its word or punctuation.
+    pub symbol: String,
+    /// How tightly it binds.
+    pub precedence: u8,
+}
+
+/// A module as it was parsed. The passes before resolution work on a whole program
+/// and take from other modules what those have lost afterwards: macros, enums with
+/// payloads, associated types, the methods of entities.
+#[derive(Clone, Debug)]
+pub struct Written {
+    /// Its tree, before anything was expanded.
+    pub module: Module,
+    /// The custom operators its file declares, sorted.
+    pub declares: Vec<Operator>,
+    /// Those and the ones it imports, sorted: what its expressions, and the bodies
+    /// of its macros, are read with.
+    pub sees: Vec<Operator>,
+}
+
 /// A checked program, as a [`Compilation`](crate::compiler::Compilation) has it
 /// before elaboration.
 #[derive(Clone, Copy)]
@@ -215,6 +243,8 @@ pub struct Program<'a> {
     pub typed: &'a Typed,
     /// Every macro expansion, in order.
     pub expansions: &'a [MacroExpansion],
+    /// The modules as parsed, if the compilation kept them.
+    pub written: &'a [Written],
 }
 
 /// A library that was read, numbered for the session it was read for.
@@ -225,6 +255,8 @@ pub struct Library {
     pub sources: Vec<SourceFile>,
     /// Its modules.
     pub modules: Vec<Module>,
+    /// Its modules as they were parsed.
+    pub written: Vec<Written>,
     /// The macro expansions in it.
     pub expansions: Vec<Expansion>,
     resolved: Resolved,
@@ -408,6 +440,7 @@ fn encode_sections(
         resolved,
         typed,
         expansions,
+        written,
     } = *program;
     let own_module = |index: usize| chosen.is_none_or(|chosen| chosen.contains(&index));
     let own_modules = || {
@@ -473,6 +506,12 @@ fn encode_sections(
     own_modules().for_each(|module| module.write(&mut w));
     resolved.write_own(&mut w);
     w.within(Section::Bodies, |w| typed.write_own(w));
+    w.within(Section::Written, |w| {
+        let own =
+            |written: &&Written| own_number(&numbers.files, written.module.span.file.0).is_some();
+        written.iter().filter(own).count().write(w);
+        (written.iter().filter(own)).for_each(|written| written.write(w));
+    });
     w.finish()
 }
 
@@ -616,10 +655,11 @@ pub fn decode(
     with_stack(|| {
         let mut r = Reader::new(&sections, base, outside);
         match decode_sections(&mut r) {
-            Ok((sources, expansions, modules, resolved, typed)) => Ok(Library {
+            Ok((sources, expansions, modules, resolved, typed, written)) => Ok(Library {
                 header,
                 sources,
                 modules,
+                written,
                 expansions,
                 resolved,
                 typed,
@@ -636,6 +676,7 @@ type Parts = (
     Vec<Module>,
     Resolved,
     Typed,
+    Vec<Written>,
 );
 
 fn decode_sections(r: &mut Reader<'_>) -> Result<Parts, Damage> {
@@ -652,6 +693,7 @@ fn decode_sections(r: &mut Reader<'_>) -> Result<Parts, Damage> {
         return Err(Damage::Length);
     }
     let typed = r.within(Section::Bodies, Typed::read_own)?;
+    let written = r.within(Section::Written, Wire::read)?;
     r.finish()?;
-    Ok((sources, expansions, modules, resolved, typed))
+    Ok((sources, expansions, modules, resolved, typed, written))
 }

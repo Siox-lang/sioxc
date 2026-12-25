@@ -53,7 +53,9 @@ fn checked(source: &str) -> Compilation {
         top: Some("no such entity".into()),
     };
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
-        CompileRequest::new(SourceInput::memory("/demo.siox", source), nothing).with_tests(true),
+        CompileRequest::new(SourceInput::memory("/demo.siox", source), nothing)
+            .with_tests(true)
+            .with_written(true),
     );
     assert!(
         !compilation.diagnostics.has_errors(),
@@ -70,6 +72,7 @@ fn program(compilation: &Compilation) -> Program<'_> {
         resolved: compilation.resolved.as_ref().unwrap(),
         typed: compilation.typed.as_ref().unwrap(),
         expansions: &compilation.macro_expansions,
+        written: &compilation.written,
     }
 }
 

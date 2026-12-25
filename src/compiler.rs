@@ -188,6 +188,8 @@ pub struct CompileRequest {
     pub tests: bool,
     /// Which functions native code calls and which it runs in place.
     pub calls: crate::ir::Calls,
+    /// Keep every module as it was parsed, for a compiled library.
+    pub keep_written: bool,
 }
 
 impl CompileRequest {
@@ -210,6 +212,7 @@ impl CompileRequest {
             codegen_units: None,
             tests: false,
             calls: Default::default(),
+            keep_written: false,
         }
     }
 
@@ -229,6 +232,12 @@ impl CompileRequest {
     /// Build the design a test executable runs, whatever is emitted.
     pub fn with_tests(mut self, tests: bool) -> Self {
         self.tests = tests;
+        self
+    }
+
+    /// Keep [`Compilation::written`].
+    pub fn with_written(mut self, keep: bool) -> Self {
+        self.keep_written = keep;
         self
     }
 
@@ -444,6 +453,8 @@ pub struct Compilation {
     /// Every macro call expanded, in expansion order, for editor views that
     /// tell generated code from handwritten source.
     pub macro_expansions: Vec<crate::syntax::macros::MacroExpansion>,
+    /// Every module as it was parsed, if the request keeps them.
+    pub written: Vec<crate::library::Written>,
 }
 
 impl Compilation {
@@ -467,6 +478,7 @@ impl Compilation {
             native_link_inputs: Vec::new(),
             stats: CompilationStats::default(),
             macro_expansions: Vec::new(),
+            written: Vec::new(),
         }
     }
 
@@ -669,7 +681,7 @@ impl Compiler {
             return result;
         }
 
-        let (visible, dependencies) = match discover_dependencies(
+        let (visible, own_operators, dependencies) = match discover_dependencies(
             &source,
             &result.entry_tokens,
             &path,
@@ -685,6 +697,7 @@ impl Compiler {
             }
         };
         let mut operators = parser::FileOperators::from([(file, visible)]);
+        let mut declared_operators = HashMap::from([(file, own_operators)]);
         let entry = parser::Parser::new(
             &source,
             std::mem::take(&mut result.entry_tokens),
@@ -736,6 +749,7 @@ impl Compiler {
                 )
             };
             operators.insert(file, dependency.operators);
+            declared_operators.insert(file, dependency.declares);
             let tokens = Lexer::new(file, &dependency.source).tokenize(&mut result.diagnostics);
             let (tokens, renamed) = match &dependency.rename {
                 Some((declared, alias)) => {
@@ -806,6 +820,18 @@ impl Compiler {
 
         for mismatch in mismatches {
             result.diagnostics.emit(mismatch);
+        }
+        if request.keep_written {
+            result.written = (result.modules.iter())
+                .map(|module| {
+                    let file = module.span.file;
+                    crate::library::Written {
+                        module: module.clone(),
+                        declares: listed_operators(&declared_operators[&file]),
+                        sees: listed_operators(&operators[&file]),
+                    }
+                })
+                .collect();
         }
         let (macro_warnings, expansions) = crate::syntax::macros::expand_logged(
             &mut result.modules,
@@ -1500,6 +1526,8 @@ fn select_top(
 /// One file reached through the import graph, kept with its text so the
 /// pre-parse operator scan does not have to read it twice.
 struct DependencySource {
+    /// The custom operators the file declares.
+    declares: HashMap<String, u8>,
     /// The custom operators the file sees.
     operators: parser::VisibleOperators,
     /// Path the dependency was read from.
@@ -1534,7 +1562,14 @@ fn discover_dependencies(
     std_root: &Path,
     module_sources: &HashMap<Vec<String>, &SourceInput>,
     sink: &mut DiagnosticSink,
-) -> Result<(parser::VisibleOperators, Vec<DependencySource>), CompileFailure> {
+) -> Result<
+    (
+        parser::VisibleOperators,
+        HashMap<String, u8>,
+        Vec<DependencySource>,
+    ),
+    CompileFailure,
+> {
     let load_key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Files are numbered in load order, the entry first.
     let mut loaded = HashMap::from([(load_key(entry_path), 0)]);
@@ -1674,6 +1709,7 @@ fn discover_dependencies(
         queue.extend(imported.iter().cloned());
         imports.push(imported);
         dependencies.push(DependencySource {
+            declares: HashMap::new(),
             operators: Rc::default(),
             path,
             module,
@@ -1692,10 +1728,25 @@ fn discover_dependencies(
         .collect();
     let mut visible = visible_operators(&declared, &imports).into_iter();
     let entry = visible.next().unwrap_or_default();
-    for (dependency, operators) in dependencies.iter_mut().zip(visible) {
+    let mut declared = declared.into_iter();
+    let own = declared.next().unwrap_or_default();
+    for (dependency, (operators, declares)) in dependencies.iter_mut().zip(visible.zip(declared)) {
         dependency.operators = operators;
+        dependency.declares = declares;
     }
-    Ok((entry, dependencies))
+    Ok((entry, own, dependencies))
+}
+
+/// A table of operators as a compiled library holds it.
+fn listed_operators(operators: &HashMap<String, u8>) -> Vec<crate::library::Operator> {
+    let mut listed: Vec<_> = (operators.iter())
+        .map(|(symbol, &precedence)| crate::library::Operator {
+            symbol: symbol.clone(),
+            precedence,
+        })
+        .collect();
+    listed.sort();
+    listed
 }
 
 /// The custom operators each file sees: its own and those of every file it

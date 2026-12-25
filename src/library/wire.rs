@@ -165,7 +165,8 @@ impl<'a> Writer<'a> {
 
     pub(crate) fn within(&mut self, section: Section, write: impl FnOnce(&mut Self)) {
         let outer = self.current;
-        if section == outer {
+        // A module as written is whole in its own section.
+        if section == outer || outer == Section::Written {
             return write(self);
         }
         self.turn(section);
@@ -382,7 +383,8 @@ impl<'a> Reader<'a> {
         read: impl FnOnce(&mut Self) -> Result<T, Damage>,
     ) -> Result<T, Damage> {
         let outer = self.current;
-        if section == outer {
+        // A module as written is whole in its own section.
+        if section == outer || outer == Section::Written {
             return read(self);
         }
         self.turn(section);
