@@ -1584,34 +1584,69 @@ pub(super) fn record_arithmetic_failure<'ctx>(
         Some(active) => builder.build_and(active, failed, "pv.arith.active").ok()?,
         None => failed,
     };
+    let [site, kind] = failure;
+    builder
+        .build_call(
+            failure_recorder(context, module)?,
+            &[failed.into(), site.into(), kind.into()],
+            "",
+        )
+        .ok()?;
+    Some(())
+}
+
+/// `sx.arith.check(failed, site, kind)`: a check is one line of the code that
+/// makes it, and reads and writes memory only when it fails.
+fn failure_recorder<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+) -> Option<FunctionValue<'ctx>> {
+    const NAME: &str = "sx.arith.check";
+    if let Some(function) = module.get_function(NAME) {
+        return Some(function);
+    }
     let i32 = context.i32_type();
+    let function = module.add_function(
+        NAME,
+        context
+            .void_type()
+            .fn_type(&[context.bool_type().into(), i32.into(), i32.into()], false),
+        Some(inkwell::module::Linkage::Internal),
+    );
+    add_function_attributes(context, function, &["alwaysinline", "nounwind"]);
+    let [failed, site, kind] = [0, 1, 2].map(|index| {
+        function
+            .get_nth_param(index)
+            .map(|value| value.into_int_value())
+    });
+    let [entry, first, record, done] = ["entry", "failed", "record", "done"]
+        .map(|name| context.append_basic_block(function, name));
     let error = module.get_global("arith_error")?.as_pointer_value();
-    let previous = builder
-        .build_load(i32, error, "pv.arith.previous")
-        .ok()?
-        .into_int_value();
+    let builder = context.create_builder();
+    builder.position_at_end(entry);
+    let branch = builder
+        .build_conditional_branch(failed?, first, done)
+        .ok()?;
+    expect_taken(context, branch, false);
+    builder.position_at_end(first);
+    let previous = builder.build_load(i32, error, "previous").ok()?;
     let empty = builder
         .build_int_compare(
             IntPredicate::EQ,
-            previous,
+            previous.into_int_value(),
             i32.const_zero(),
-            "pv.arith.empty",
+            "empty",
         )
         .ok()?;
-    let record = builder.build_and(empty, failed, "pv.arith.record").ok()?;
-    for (name, value) in ["arith_error", "arith_kind"].into_iter().zip(failure) {
-        let pointer = module.get_global(name)?.as_pointer_value();
-        let old = builder
-            .build_load(i32, pointer, "pv.arith.old")
-            .ok()?
-            .into_int_value();
-        let next = builder
-            .build_select(record, value, old, "pv.arith.next")
-            .ok()?
-            .into_int_value();
-        builder.build_store(pointer, next).ok()?;
-    }
-    Some(())
+    builder.build_conditional_branch(empty, record, done).ok()?;
+    builder.position_at_end(record);
+    builder.build_store(error, site?).ok()?;
+    let kinds = module.get_global("arith_kind")?.as_pointer_value();
+    builder.build_store(kinds, kind?).ok()?;
+    builder.build_unconditional_branch(done).ok()?;
+    builder.position_at_end(done);
+    builder.build_return(None).ok()?;
+    Some(function)
 }
 
 /// The number `value` is for the range check of `signal`. Bits no wider than

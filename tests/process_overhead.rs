@@ -179,8 +179,8 @@ fn a_checked_value_is_built_once_under_every_selection() {
         // Once at each width it is read at: `r < 0` and `r >> 1` read it wider.
         assert!(ir.matches(" srem ").count() <= 2, "{ir}");
         assert_eq!(
-            ir.matches(" srem ").count() * 2,
-            ir.matches("store i32 %pv.arith.next").count(),
+            ir.matches(" srem ").count(),
+            ir.matches("call void @sx.arith.check(").count(),
             "one latch per remainder:\n{ir}"
         );
     }
