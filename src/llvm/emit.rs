@@ -8,6 +8,10 @@ use inkwell::context::Context;
 use inkwell::module::{Linkage, Module};
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::TargetMachine;
+#[cfg(not(feature = "bitpack"))]
+use inkwell::types::{AnyTypeEnum, BasicTypeEnum};
+#[cfg(not(feature = "bitpack"))]
+use inkwell::values::{AnyValueEnum, BasicValue};
 use inkwell::values::{FunctionValue, IntValue, PointerValue};
 use inkwell::IntPredicate;
 
@@ -283,6 +287,107 @@ pub(crate) fn build_module_guarded<'ctx>(
     }
     drop(debug_info);
     Ok(cg.module)
+}
+
+/// Read a word of a signal known here where the signal lies, as
+/// [`Codegen::read_word_accessor`]'s case for its shape does. LLVM does not
+/// inline that reader: it finds the shape in a table, which its cost estimate
+/// does not look into. In a whole module it still hoists the call out of a
+/// loop, knowing that nothing there writes the internal `@cur`; in a codegen
+/// unit, which shares `@cur`, each turn of the loop made the call.
+#[cfg(not(feature = "bitpack"))]
+pub(super) fn read_known_signals(context: &Context, module: &Module<'_>) {
+    let builder = context.create_builder();
+    for (reader, plane) in [
+        ("sx_read_word", "cur"),
+        ("sx.process.read.old", "old"),
+        ("sx.process.read.event", "event"),
+    ] {
+        let (Some(reader), Some(plane)) = (module.get_function(reader), module.get_global(plane))
+        else {
+            continue;
+        };
+        let mut calls = Vec::new();
+        let mut used = reader.as_global_value().as_pointer_value().get_first_use();
+        while let Some(at) = used {
+            if let AnyValueEnum::IntValue(call) = at.get_user() {
+                calls.push(call);
+            }
+            used = at.get_next_use();
+        }
+        for call in calls {
+            if let Some(value) = read_known_signal(&builder, plane, call) {
+                call.replace_all_uses_with(value);
+                call.as_instruction()
+                    .expect("a call is an instruction")
+                    .erase_from_basic_block();
+            }
+        }
+    }
+}
+
+/// The `bitpack` layout's word reader is small enough for LLVM to inline.
+#[cfg(feature = "bitpack")]
+pub(super) fn read_known_signals(_: &Context, _: &Module<'_>) {}
+
+/// The word that `call`, of a word reader of `plane`, gives, read in place
+/// before it; `None` when the signal is known only at run time.
+#[cfg(not(feature = "bitpack"))]
+fn read_known_signal<'ctx>(
+    builder: &Builder<'ctx>,
+    plane: inkwell::values::GlobalValue<'ctx>,
+    call: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let instruction = call.as_instruction()?;
+    let argument = |index| Some(instruction.get_operand(index)?.value()?.into_int_value());
+    let signal = argument(0)?.get_zero_extended_constant()?;
+    let word = argument(1)?;
+    let AnyTypeEnum::StructType(state) = plane.get_value_type() else {
+        return None;
+    };
+    let signal = u32::try_from(signal).ok()?;
+    let BasicTypeEnum::IntType(held) = state.get_field_type_at_index(signal)? else {
+        return None;
+    };
+    builder.position_before(&instruction);
+    let slot = builder
+        .build_struct_gep(state, plane.as_pointer_value(), signal, "slot")
+        .ok()?;
+    let value = builder.build_load(held, slot, "v").ok()?.into_int_value();
+    // Packed fields need not have their integer type's alignment.
+    value.as_instruction()?.set_alignment(1).ok()?;
+    let i64 = call.get_type();
+    let words = super::words_for(held.get_bit_width());
+    if words == 1 {
+        let value = builder
+            .build_int_z_extend_or_bit_cast(value, i64, "zx")
+            .ok()?;
+        let first = builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                word,
+                word.get_type().const_zero(),
+                "first",
+            )
+            .ok()?;
+        let read = builder.build_select(first, value, i64.const_zero(), "word");
+        return Some(read.ok()?.into_int_value());
+    }
+    let whole = std::num::NonZeroU32::new(words * super::ABI_WORD_BITS)?;
+    let whole = value
+        .get_type()
+        .get_context()
+        .custom_width_int_type(whole)
+        .ok()?;
+    let value = builder
+        .build_int_z_extend_or_bit_cast(value, whole, "zx")
+        .ok()?;
+    let lanes = builder
+        .build_bit_cast(value, i64.vec_type(words), "words")
+        .ok()?;
+    let lane = super::word_lane(builder, word, words)?;
+    let read = builder.build_extract_element(lanes.into_vector_value(), lane, "word");
+    Some(read.ok()?.into_int_value())
 }
 
 /// Delete internal functions nothing calls, until none is left: helpers
