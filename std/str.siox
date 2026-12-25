@@ -40,7 +40,7 @@ impl integer {
             // Whether `n * radix - digit` is still in the range; the second
             // part is read only where `n * radix` is.
             let fits: Bool = n >= min / radix;
-            if fits { fits = n * radix - min >= digit; }
+            if fits { fits = min - n * radix <= -digit; }
             if not fits {
                 if minus { return Err(malformed(IntErrorKind::NegOverflow)); }
                 return Err(malformed(IntErrorKind::PosOverflow));

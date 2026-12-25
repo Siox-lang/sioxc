@@ -1527,10 +1527,14 @@ pub(crate) fn arena_constant_integer_with_layouts(
                 | ProcessBinaryOp::Resolve
                 | ProcessBinaryOp::Custom(_) => None,
             }?;
-            // A `natural` result outside 0..2^64 is an error, not a value:
-            // leave it to the run-time check rather than fold its wrap.
-            let natural = matches!(value.ty, Some(crate::types::Ty::Natural));
-            (!natural || u64::try_from(result).is_ok()).then_some(result)
+            // An `integer` or `natural` result outside its 64 bits is an error,
+            // not a value: leave it to the run-time check.
+            let fits = match value.ty {
+                Some(crate::types::Ty::Natural) => u64::try_from(result).is_ok(),
+                Some(crate::types::Ty::Integer) => i64::try_from(result).is_ok(),
+                _ => true,
+            };
+            fits.then_some(result)
         }
         ProcessValueKind::Select {
             condition,

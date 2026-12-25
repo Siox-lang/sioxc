@@ -1696,13 +1696,16 @@ fn index_never_fails(design: &Design, index: ProcessValueId, low: i64, high: i64
 /// divisor, and a `real` converted to an `integer` can lie beyond it.
 /// `real` arithmetic is IEEE-754, as VHDL's: infinity and NaN are values.
 ///
-/// Keying `integer` `+ - *` by activity made std's float `sqrt` (chains of
-/// significand arithmetic through selects) exceed 3 GB to lower; when their
-/// overflow is checked, compute each check's activity once over the value
-/// graph rather than keying emission by it.
-pub(in crate::llvm) fn arithmetic_can_fail(design: &Design, kind: &ProcessValueKind) -> bool {
+/// `integer` and `natural` `+ - *` fail where the result leaves 64 bits.
+pub(in crate::llvm) fn arithmetic_can_fail(
+    design: &Design,
+    value: &siox::ir::ProcessValue,
+) -> bool {
     use siox::ir::ProcessBinaryOp as B;
-    let (operation, left, right) = match kind {
+    if crate::ir::overflow::integer_can_overflow(&design.process_ir.values, value) {
+        return true;
+    }
+    let (operation, left, right) = match &value.kind {
         ProcessValueKind::Binary {
             operation,
             left,
@@ -1774,7 +1777,7 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             | ProcessValueKind::BodyCall { .. }
             | ProcessValueKind::Format { .. } => true,
             ProcessValueKind::Parameter { .. } => false,
-            kind if arithmetic_can_fail(design, kind) => true,
+            _ if arithmetic_can_fail(design, value) => true,
             ProcessValueKind::Field { base, .. }
             | ProcessValueKind::BitSlice { base, .. }
             | ProcessValueKind::PackedSlice { base, .. }

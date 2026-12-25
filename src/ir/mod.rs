@@ -35,6 +35,9 @@ pub(crate) mod layout;
 pub(crate) mod logic_planes;
 mod lower;
 mod lower_helpers;
+// Asked by code generation, which only the `llvm` feature has.
+#[cfg_attr(not(feature = "llvm"), allow(dead_code))]
+pub(crate) mod overflow;
 mod passes;
 mod ports;
 pub(crate) mod process;

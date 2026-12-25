@@ -1572,6 +1572,30 @@ fn process_value_built<'ctx>(
                         .into_int_value();
                     fit(builder, bits, width)?
                 } else {
+                    let node = design.process_ir.values.get(id.0 as usize)?;
+                    if crate::ir::overflow::integer_can_overflow(&design.process_ir.values, node) {
+                        let ty = operand.get_type();
+                        let sign = ty.const_int(u64::from(ty.get_bit_width() - 1), false);
+                        let least = builder
+                            .build_left_shift(ty.const_int(1, false), sign, "pv.neg.least")
+                            .ok()?;
+                        let failed = builder
+                            .build_int_compare(IntPredicate::EQ, operand, least, "pv.neg.outside")
+                            .ok()?;
+                        cache.check(
+                            context,
+                            module,
+                            builder,
+                            design,
+                            id,
+                            Check::Arithmetic {
+                                failed,
+                                kind: ArithmeticFailure::Overflow,
+                                span: node.span,
+                            },
+                            active,
+                        )?;
+                    }
                     builder.build_int_neg(operand, "pv.neg").ok()?
                 }
             }
