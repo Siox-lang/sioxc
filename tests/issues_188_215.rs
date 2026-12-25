@@ -540,14 +540,14 @@ entity Top {
 }
 
 impl Top {
-    const ARR: [unsigned<8>; 3] = [10, 20, 30];
+    let ARR: [unsigned<8>; 3] = [10, 20, 30];
 
     for v in ARR {
         y = v;
     }
 }
 "#,
-            r#"a hardware `for` runs over a constant range"#,
+            r#"a hardware `for` outside a process runs over a constant range or array"#,
             false,
         ),
         (

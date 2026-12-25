@@ -4,11 +4,11 @@
 //! the resolution of an item's writes ask of each signal an item writes:
 //! which bits, on every activation or only on some, under a clock edge or
 //! not, and from which signals. An item is a CFG, so this walks it with what
-//! is constant known: a `for` over a constant range runs once a value, a
-//! branch on a constant takes its side, and an index that folds names its
-//! element. What does not fold is the whole of what it could be: a write
-//! through a run-time index may write any element, and writes none of them
-//! for certain.
+//! is constant known: a `for` over a constant range runs once a value and
+//! one over an array once an element, a branch on a constant takes its side,
+//! and an index that folds names its element. What does not fold is the whole
+//! of what it could be: a write through a run-time index may write any
+//! element, and writes none of them for certain.
 //!
 //! The walk follows the structure the CFG was built from: the arms of a
 //! branch run to the block they join at, a loop's body back to its head, and
@@ -838,9 +838,21 @@ impl<'a> Walk<'a> {
             let state = join_some(left.remove(&at), Some(state));
             left.extend(state.map(|state| (at, state)));
         };
-        if let (Some((Some(first), Some(last))), false) = (range, self.coarse) {
-            // Once a value, in the order the range is written.
-            let count = first.abs_diff(last).saturating_add(1);
+        // Once a value, in the order the range is written, or once an element
+        // of an array, whose length is its type's.
+        let count = match range {
+            Some((Some(first), Some(last))) => Some(first.abs_diff(last).saturating_add(1)),
+            Some(_) => None,
+            None => self.elements(iterable),
+        };
+        // The elements of an array as they are when the loop starts.
+        let elements: Vec<Known> = match self.literal(iterable) {
+            Some(elements) => (elements.iter())
+                .map(|element| self.known(*element, &state))
+                .collect(),
+            None => Vec::new(),
+        };
+        if let (Some(count), false) = (count, self.coarse) {
             let mut next = Some(state);
             let mut broke: Option<State> = None;
             for step in 0..count {
@@ -850,15 +862,26 @@ impl<'a> Walk<'a> {
                 if self.steps > STEPS {
                     return (None, left);
                 }
-                let value = if first <= last {
-                    first.wrapping_add(step as i64)
-                } else {
-                    first.wrapping_sub(step as i64)
-                };
-                let bound = Known {
-                    value: Some(value),
-                    reads: Reads::default(),
-                    fixed: false,
+                let bound = match range {
+                    Some((Some(first), Some(last))) => Known {
+                        value: Some(if first <= last {
+                            first.wrapping_add(step as i64)
+                        } else {
+                            first.wrapping_sub(step as i64)
+                        }),
+                        reads: Reads::default(),
+                        fixed: false,
+                    },
+                    _ => {
+                        let element = elements.get(step as usize);
+                        Known {
+                            value: element.and_then(|element| element.value),
+                            reads: element
+                                .map_or(&known.reads, |element| &element.reads)
+                                .clone(),
+                            fixed: false,
+                        }
+                    }
                 };
                 state.locals.insert(local, bound);
                 self.moving.clear();
@@ -878,7 +901,7 @@ impl<'a> Walk<'a> {
             self.moving.clear();
             return (join_some(next, broke), left);
         }
-        // Not a constant range: the body once, for any value, with what it
+        // Not of a constant length: the body once, for any value, with what it
         // writes of the locals unknown before it. A range with a bound that
         // is not constant may be empty, and has no RTL form.
         let may_skip = range.is_some();
@@ -953,6 +976,48 @@ impl<'a> Walk<'a> {
             after
         });
         (after, left)
+    }
+
+    /// How many elements a loop over the array `iterable` visits.
+    fn elements(&self, iterable: ProcessValueId) -> Option<u64> {
+        match &self.layout(iterable)?.kind {
+            LayoutKind::Array { range, .. } | LayoutKind::Packed { range, .. } => {
+                range.as_ref()?.len().filter(|length| *length > 0)
+            }
+            _ => None,
+        }
+    }
+
+    /// The elements of an array written out: a literal, a constant, or an
+    /// array that is an element of one at indices known here.
+    fn literal(&self, array: ProcessValueId) -> Option<&'a [ProcessValueId]> {
+        match &self.ir.values[array.0 as usize].kind {
+            ProcessValueKind::Array(elements) => Some(elements),
+            ProcessValueKind::Index { base, index } => {
+                self.literal(self.literal_element(*base, *index)?)
+            }
+            _ => None,
+        }
+    }
+
+    fn literal_element(
+        &self,
+        base: ProcessValueId,
+        index: ProcessValueId,
+    ) -> Option<ProcessValueId> {
+        let elements = self.literal(base)?;
+        let range = match &self.layout(base)?.kind {
+            LayoutKind::Array { range, .. } | LayoutKind::Packed { range, .. } => {
+                *range.as_ref()?
+            }
+            _ => return None,
+        };
+        let index = self.get(index).value?;
+        let position = match range.ascending() {
+            true => index.checked_sub(range.left),
+            false => range.left.checked_sub(index),
+        };
+        elements.get(usize::try_from(position?).ok()?).copied()
     }
 
     /// The locals written from `body` on, before the loop's `head` or its
@@ -1674,6 +1739,16 @@ impl<'a> Walk<'a> {
             reads
         };
         let fits = |result: Option<i64>| fits(result, value.bit_width);
+        if let ProcessValueKind::Index { base, index } = &value.kind {
+            if let Some(element) = self.literal_element(*base, *index) {
+                let element = self.get(element);
+                return Known {
+                    value: element.value,
+                    reads: union(&element.reads, &self.index_reads(id, state)),
+                    fixed,
+                };
+            }
+        }
         match &value.kind {
             ProcessValueKind::Number(ProcessNumber::Integer(words)) => Known {
                 value: match words.as_slice() {

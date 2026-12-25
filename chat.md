@@ -1939,3 +1939,15 @@ Next, on top: a value stored without a written conversion must fit, and
   Both are new operations: a `match` over `ProcessUnaryOp` needs them, and they
   can fail (`ArithmeticFailure::VectorRange`, case 4 in `runtime/process.c`).
 - std must write a conversion where it drops bits on purpose.
+
+## 2026-12-25 - Jeb: array loops in hardware; -g evaluates as other builds do
+
+- A hardware process lowers `for e in v` through the loop that tests and
+  functions use. A generate over a constant array becomes the loop over its
+  indices in `syntax/generate.rs` (`index_arrays`), before resolution.
+- `settle_procedural_companions` runs before `mark_known_locals`: a local's codes
+  come from the signals it is given.
+- With `-g`, a caller builds an argument that can fail before the call, takes out
+  the failure and passes it beside the value (`Failure` in
+  `llvm/process/debug/inline_values.rs`); the body records it where it reads the
+  argument. A new kind of recorded failure must be added there.
