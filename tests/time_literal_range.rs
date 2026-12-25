@@ -17,13 +17,17 @@ fn diagnostics(literal: &str) -> String {
 
 #[test]
 fn a_time_literal_past_64_bits_is_an_error() {
-    for (statement, literal) in [
-        ("let u: time = 99999s;", "99999s"),
-        ("await 99999999999999999999ns;", "99999999999999999999ns"),
-        ("let u: time = 1ns + 40000s;", "40000s"),
+    for (statement, literal, past) in [
+        ("let u: time = 99999s;", "99999s", "exceeds"),
+        (
+            "await 99999999999999999999ns;",
+            "99999999999999999999ns",
+            "does not fit",
+        ),
+        ("let u: time = 1ns + 40000s;", "40000s", "exceeds"),
     ] {
         let said = diagnostics(statement);
-        let message = format!("`{literal}` exceeds the native 64-bit femtosecond timeline");
+        let message = format!("`{literal}` {past} the native 64-bit femtosecond timeline");
         assert_eq!(said.matches(&message).count(), 1, "{statement}: {said}");
         assert_eq!(said.matches("error").count(), 1, "{statement}: {said}");
         assert!(said.contains("app.siox:5:"), "{statement}: {said}");

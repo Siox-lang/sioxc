@@ -1215,11 +1215,16 @@ impl<'a> Checker<'a> {
                     // One `impl Suffix` fn defines it.
                     Some([implementation]) => {
                         if self.time_overflows(text, implementation) {
+                            // Its number alone, or only once it is scaled.
+                            let past = match text.replace('_', "").parse::<u64>() {
+                                Err(_) => "does not fit",
+                                Ok(_) => "exceeds",
+                            };
                             self.error_with_help(
                                 codes::TYPE_MISMATCH,
                                 *span,
                                 format!(
-                                    "`{text}{}` exceeds the native 64-bit femtosecond timeline",
+                                    "`{text}{}` {past} the native 64-bit femtosecond timeline",
                                     suffix.text
                                 ),
                                 "count a longer time in an `integer` of a larger unit".to_string(),
