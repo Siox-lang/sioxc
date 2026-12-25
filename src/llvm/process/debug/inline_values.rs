@@ -19,6 +19,9 @@ pub(in crate::llvm::process) enum SourceReturn<'ctx> {
     Register {
         native: BasicTypeEnum<'ctx>,
         layout: SourceLayout,
+        /// Where the canonical bits are left for the caller when the inspected
+        /// leaves in the registers are not all of them.
+        payload: Option<PointerValue<'ctx>>,
     },
     Memory {
         storage: StructType<'ctx>,
@@ -84,11 +87,17 @@ impl<'ctx> SourceReturn<'ctx> {
         function: FunctionValue<'ctx>,
         debug: Option<&DebugInfo<'ctx, '_>>,
     ) {
-        if let (Self::Register { layout, .. }, Some(debug)) = (self, debug) {
+        if let (
+            Self::Register {
+                layout, payload, ..
+            },
+            Some(debug),
+        ) = (self, debug)
+        {
             debug
                 .register_returns
                 .borrow_mut()
-                .insert(function, layout.clone());
+                .insert(function, (layout.clone(), *payload));
         }
         if let Self::Memory { storage, .. } = self {
             function.add_attribute(
@@ -112,7 +121,12 @@ impl<'ctx> SourceReturn<'ctx> {
                 let returned = return_value(builder, value)?;
                 builder.build_return(Some(&returned)).ok()?;
             }
-            Self::Register { layout, .. } => {
+            Self::Register {
+                layout, payload, ..
+            } => {
+                if let Some(payload) = payload {
+                    builder.build_store(*payload, value).ok()?;
+                }
                 let value = register_bits(builder, value, layout, true)?;
                 let returned = return_value(builder, value)?;
                 builder.build_return(Some(&returned)).ok()?;
@@ -225,12 +239,17 @@ pub(in crate::llvm::process) fn call_return<'ctx>(
             .try_as_basic_value()
             .basic()
             .and_then(|value| return_bits(builder, value))?;
-        if let Some(layout) =
-            debug.and_then(|debug| debug.register_returns.borrow().get(&function).cloned())
-        {
-            register_bits(builder, value, &layout, false)
-        } else {
-            Some(value)
+        let register =
+            debug.and_then(|debug| debug.register_returns.borrow().get(&function).cloned());
+        match register {
+            Some((layout, Some(payload))) => {
+                let width = std::num::NonZeroU32::new(layout_width(&layout)?)?;
+                let bits = context.custom_width_int_type(width).ok()?;
+                let value = builder.build_load(bits, payload, name).ok()?;
+                Some(value.into_int_value())
+            }
+            Some((layout, None)) => register_bits(builder, value, &layout, false),
+            None => Some(value),
         }
     }
 }
@@ -844,6 +863,7 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
                 return Some(SourceReturn::Register {
                     native: debug.context.i8_type().into(),
                     layout: layout.clone(),
+                    payload: None,
                 });
             }
             // ponytail: SysV integer/double slots and memory classes;
@@ -884,12 +904,16 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
                                 .ok()?
                                 .into()
                         };
-                        return Some(if !needs_mirror(layout) {
+                        let payload = (!leaves_fill(layout))
+                            .then(|| debug.return_payload(module, width))
+                            .flatten();
+                        return Some(if !needs_mirror(layout) && payload.is_none() {
                             SourceReturn::Direct(native)
                         } else {
                             SourceReturn::Register {
                                 native,
                                 layout: layout.clone(),
+                                payload,
                             }
                         });
                     }
@@ -902,6 +926,33 @@ pub(in crate::llvm::process) fn source_return_type<'ctx>(
             .ok()
             .map(|ty| SourceReturn::Direct(ty.into()))
     }
+}
+
+/// Whether `layout`'s leaves are all its bits. An array of logic vectors
+/// keeps its elements' codes beside them, which the registers holding the
+/// inspected leaves lose.
+fn leaves_fill(layout: &SourceLayout) -> bool {
+    fn bits(layout: &SourceLayout) -> Option<u32> {
+        if let Some((elements, element)) = shared_elements(layout) {
+            return elements.count().checked_mul(bits(&element)?);
+        }
+        match &layout.kind {
+            LayoutKind::Struct { fields, .. } if layout.is_overlay() => {
+                let (tag, variants) = fields.split_first()?;
+                let variants = (variants.iter())
+                    .map(|variant| bits(&variant.layout))
+                    .collect::<Option<Vec<_>>>()?;
+                bits(&tag.layout)?.checked_add(variants.into_iter().max().unwrap_or(0))
+            }
+            LayoutKind::Struct { fields, .. } => (fields.iter())
+                .try_fold(0u32, |total, field| total.checked_add(bits(&field.layout)?)),
+            LayoutKind::Array { range, element } => u32::try_from(range.as_ref()?.len()?)
+                .ok()?
+                .checked_mul(bits(element)?),
+            _ => layout_width(layout),
+        }
+    }
+    bits(layout).is_some_and(|bits| layout_width(layout) == Some(bits))
 }
 
 /// The natural alignment GDB assigns to our byte-normalized source types.
@@ -1598,7 +1649,22 @@ fn argument_boundary_width(design: &Design, id: ProcessValueId) -> Option<u32> {
     }
 }
 
-impl DebugInfo<'_, '_> {
+impl<'ctx> DebugInfo<'ctx, '_> {
+    /// The global a body leaves its `width`-bit result in just before it
+    /// returns, for its caller to read first of all.
+    fn return_payload(&self, module: &Module<'ctx>, width: u32) -> Option<PointerValue<'ctx>> {
+        let name = format!("sx.debug.return.payload.{width}");
+        let global = module.get_global(&name).or_else(|| {
+            let width = std::num::NonZeroU32::new(width)?;
+            let bits = self.context.custom_width_int_type(width).ok()?;
+            let global = module.add_global(bits, None, &name);
+            global.set_initializer(&bits.const_zero());
+            global.set_linkage(Linkage::Internal);
+            Some(global)
+        })?;
+        Some(global.as_pointer_value())
+    }
+
     pub(in crate::llvm::process) fn value_requires_activity(&self, id: ProcessValueId) -> bool {
         self.value_activity
             .get(id.0 as usize)
@@ -2418,7 +2484,12 @@ pub(in crate::llvm::process) fn inline_body<'ctx>(
                 return false;
             };
             if is_aggregate(layout) {
-                bits <= 128 && return_alignment(layout).is_none()
+                // An integer return as wide as the inspected leaves is their
+                // registers; another is a consumer's narrower layout.
+                let payload = (function.get_type().get_return_type())
+                    .filter(|ty| ty.is_int_type())
+                    .is_some_and(|ty| u64::from(ty.into_int_type().get_bit_width()) != bits);
+                payload || bits <= 128 && return_alignment(layout).is_none()
             } else {
                 bits > 64 || wide_native || return_alignment(layout).is_none()
             }

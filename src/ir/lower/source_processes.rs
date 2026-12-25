@@ -186,7 +186,8 @@ struct LoweringContext<'a> {
     inline_return_types: Vec<Option<crate::types::Ty>>,
     /// Procedure returns resume the enclosing caller, not the whole process.
     inline_return_blocks: Vec<(ProcessBlockId, Option<ProcessValueId>)>,
-    inline_functions: std::collections::HashSet<InlineFunctionKey>,
+    /// The functions being expanded, innermost last.
+    inline_functions: Vec<InlineFunctionKey>,
     /// Current canonical source call instance while expanding a CFG body.
     inline_scope: Option<u32>,
     inline_value_locals: Vec<Vec<crate::ir::ProcessValueBinding>>,
@@ -259,7 +260,25 @@ impl LoweringContext<'_> {
     }
 
     fn enter_function(&mut self, key: InlineFunctionKey) -> bool {
-        !self.active_function(key) && self.inline_functions.insert(key)
+        let entered = !self.active_function(key);
+        if entered {
+            self.inline_functions.push(key);
+        }
+        entered
+    }
+
+    fn leave_function(&mut self, key: InlineFunctionKey) {
+        if let Some(at) = self.inline_functions.iter().rposition(|k| *k == key) {
+            self.inline_functions.truncate(at);
+        }
+    }
+
+    /// Whether what is lowered now is written in the body of `selected`
+    /// itself, where its symbol is the kernel's operation: `self + rhs` in
+    /// std's `Add` for `unsigned`.
+    fn own_operator(&self, selected: crate::ir::SelectedOperator<'_>) -> bool {
+        let key = FunctionInstance::operator(selected).key();
+        (self.inline_functions.last()).is_some_and(|active| active.conflicts(key))
     }
 }
 
@@ -1536,7 +1555,7 @@ impl<'a> Procedures<'a> {
             inline_self_values: Vec::new(),
             inline_return_types: Vec::new(),
             inline_return_blocks: Vec::new(),
-            inline_functions: std::collections::HashSet::new(),
+            inline_functions: Vec::new(),
             inline_scope: None,
             inline_value_locals: Vec::new(),
             inline_value_branches: Vec::new(),
@@ -5604,7 +5623,7 @@ fn inline_process_procedure_call(
     context.inline_return_types.pop();
     context.inline_self_values.pop();
     context.value_bindings.pop();
-    context.inline_functions.remove(&key);
+    context.leave_function(key);
 
     // A recursive/unknown statement call anywhere in this inline must fail
     // before its entry captures or earlier callee effects can run. Restore
@@ -6643,7 +6662,7 @@ fn lower_format_display(
     }
     context.value_bindings.pop();
     context.inline_self_values.pop();
-    context.inline_functions.remove(&key);
+    context.leave_function(key);
     expanded
 }
 
@@ -9879,15 +9898,13 @@ fn compare_values(
         if let Some(selected) = context
             .functions
             .select_binary_operator(symbol, owner, input.as_ref())
-            .filter(|selected| {
-                !context.active_function(FunctionInstance::operator(*selected).key())
-            })
+            .filter(|selected| !context.own_operator(*selected))
         {
             let result = bool_type(context.resolved);
-            if let Some(value) = inline_selected_function(
-                FunctionInstance::operator(selected),
+            if let Some(value) = selected_operator_value(
+                selected,
                 span,
-                Some(left),
+                left,
                 &[right],
                 process,
                 context,
@@ -13565,10 +13582,13 @@ fn custom_index_value(
     };
     let argument = value_ref_with_type(index, process, context, argument_type.as_ref());
     let result = context.typed.expr_type(span).cloned();
-    inline_selected_function(
-        FunctionInstance::operator(selected),
+    if context.own_operator(selected) {
+        return None;
+    }
+    selected_operator_value(
+        selected,
         span,
-        Some(receiver),
+        receiver,
         &[argument],
         process,
         context,
@@ -16917,7 +16937,7 @@ fn expand_process_function(
     context.inline_self_values.pop();
     context.value_bindings.pop();
     context.generic_arguments.pop();
-    context.inline_functions.remove(&key);
+    context.leave_function(key);
     // ...and that argument's format: `abs(x)` on a `ufixed<8, 4>` is one.
     let (result, result_span) = result?;
     let bound: Vec<ProcessValueId> = (locals.iter())
@@ -17736,10 +17756,10 @@ fn process_array_operator_values(
                 process,
                 context,
             )?,
-            Some(selected) => inline_selected_function(
-                FunctionInstance::operator(selected),
+            Some(selected) => selected_operator_value(
+                selected,
                 span,
-                Some(at[0]),
+                at[0],
                 &at[1..],
                 process,
                 context,
@@ -17940,10 +17960,109 @@ fn process_array_operator_table(
     Some(result)
 }
 
-/// Inline a binary operator's selected source trait-method body. Symbols remain
-/// frontend metadata only: a successful inline leaves ordinary Process value
-/// nodes, while a recursion guard deliberately falls through to the primitive
-/// node used inside std wrappers such as `unsigned + unsigned`.
+/// Whether `left >> right` is `signed`'s shift, which the kernel has: it
+/// copies the leftmost element, metavalue and all. std writes it for
+/// constants, in steps that are no value.
+fn is_word_shift(
+    left: &crate::types::Ty,
+    right: Option<&crate::types::Ty>,
+    context: &LoweringContext<'_>,
+) -> bool {
+    let word = |ty: &crate::types::Ty| match ty {
+        crate::types::Ty::Array {
+            family: Some(family),
+            ..
+        } => crate::types::numeric_rung(context.resolved, *family).filter(|(rung, _)| *rung == 1),
+        _ => None,
+    };
+    word(left).is_some_and(|(_, signed)| signed)
+        && right.is_none_or(|ty| {
+            word(ty).is_some()
+                || matches!(ty, crate::types::Ty::Integer | crate::types::Ty::Natural)
+        })
+}
+
+/// `selected` over lowered operands: its body inlined, or, where the body is
+/// no value (it checks, prints, loops), a call of it, which the CFG expands
+/// or runs. `None` only when it has no body.
+fn selected_operator_value<'a>(
+    selected: crate::ir::SelectedOperator<'a>,
+    span: crate::diag::Span,
+    receiver: ProcessValueId,
+    arguments: &[ProcessValueId],
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'a>,
+    return_type: Option<&crate::types::Ty>,
+) -> Option<ProcessValueId> {
+    let instance = FunctionInstance::operator(selected);
+    let first_value = context.process_ir.values.len();
+    let inlined = inline_selected_function(
+        instance,
+        span,
+        Some(receiver),
+        arguments,
+        process,
+        context,
+        return_type,
+    );
+    if inlined.is_some() {
+        return inlined;
+    }
+    truncate_process_values(context, first_value);
+    let function = selected.function;
+    function.body.as_ref()?;
+    let callee = push_value(
+        span,
+        None,
+        None,
+        ProcessValueKind::Field {
+            base: receiver,
+            field: function.name.text.clone(),
+        },
+        context,
+    );
+    // `-> signed` on an `x: signed` parameter is a word of `x`'s length.
+    let receiver_type = process_value_type(receiver, context);
+    let own = receiver_type
+        .as_ref()
+        .and_then(|ty| process_type_owner(ty, context))
+        .is_some_and(|owner| context.functions.returns_owner(function, owner));
+    let sized = return_type.filter(|ty| {
+        !matches!(ty, crate::types::Ty::Array { len: 0, .. }) && is_concrete_type(ty, context)
+    });
+    let (ty, layout) = match sized {
+        None if own => (
+            receiver_type,
+            operand_source_layout(receiver, process, context),
+        ),
+        _ => (
+            return_type.cloned(),
+            return_type.and_then(|ty| process_aggregate_layout_for_type(ty, span, context)),
+        ),
+    };
+    let width = layout.as_ref().and_then(SourceLayout::field_width);
+    let call = push_value(
+        span,
+        ty,
+        width,
+        ProcessValueKind::Call {
+            callee,
+            type_arguments: Vec::new(),
+            arguments: arguments.to_vec(),
+            bang: false,
+        },
+        context,
+    );
+    if layout.is_some() {
+        context.process_ir.value_layouts[call.0 as usize] = layout;
+    }
+    context.selected_operator_calls.push((call, instance));
+    Some(call)
+}
+
+/// Lower a binary operator as its selected source trait method
+/// ([`selected_operator_value`]). Inside that method its symbol is the
+/// kernel's operation, as in std wrappers such as `unsigned + unsigned`.
 fn inline_process_binary_operator(
     operator: &ast::BinOp,
     lhs: &ast::Expr,
@@ -18049,6 +18168,12 @@ fn inline_process_binary_operator(
     let selected = context
         .functions
         .select_binary_operator(symbol, owner, input.as_ref())?;
+    if context.own_operator(selected)
+        || matches!(operator, ast::BinOp::Shr)
+            && is_word_shift(&left_type, right_type.as_ref(), context)
+    {
+        return None;
+    }
     let function = selected.function;
 
     let first_value = context.process_ir.values.len();
@@ -18096,7 +18221,6 @@ fn inline_process_binary_operator(
         right_type.as_ref().or(Some(&left_type))
     };
     let right = value_ref_with_type(rhs, process, context, right_context);
-    let operands_end = context.process_ir.values.len();
     // An operator declared to return its own type (`-> float`, `-> Self`)
     // returns the left operand's, also where the checker recorded none (an
     // argument of a conversion): `float`'s bodies compute in kernel words,
@@ -18104,57 +18228,16 @@ fn inline_process_binary_operator(
     let own_type = process_type_owner(&left_type, context)
         .is_some_and(|owner| context.functions.returns_owner(function, owner));
     let return_type = return_type.or(own_type.then_some(&left_type));
-    let instance = FunctionInstance::operator(selected);
-    let result = inline_selected_function(
-        instance,
+    let result = selected_operator_value(
+        selected,
         ast::expr_span(lhs),
-        Some(left),
+        left,
         &[right],
         process,
         context,
         return_type,
     );
     if result.is_none() {
-        // A statement-bodied aggregate overload is an ordinary source call.
-        // A fallback primitive would multiply or add the packed representation
-        // instead. Numeric wrappers still fall through to kernel operations.
-        if function.body.is_some()
-            && operand_source_layout(left, process, context)
-                .is_some_and(|layout| matches!(layout.kind, LayoutKind::Struct { .. }))
-        {
-            truncate_process_values(context, operands_end);
-            let span = ast::expr_span(lhs).to(ast::expr_span(rhs));
-            let callee = push_value(
-                span,
-                None,
-                None,
-                ProcessValueKind::Field {
-                    base: left,
-                    field: function.name.text.clone(),
-                },
-                context,
-            );
-            let layout =
-                return_type.and_then(|ty| process_aggregate_layout_for_type(ty, span, context));
-            let width = layout.as_ref().and_then(SourceLayout::field_width);
-            let call = push_value(
-                span,
-                return_type.cloned(),
-                width,
-                ProcessValueKind::Call {
-                    callee,
-                    type_arguments: Vec::new(),
-                    arguments: vec![right],
-                    bang: false,
-                },
-                context,
-            );
-            if layout.is_some() {
-                context.process_ir.value_layouts[call.0 as usize] = layout;
-            }
-            context.selected_operator_calls.push((call, instance));
-            return Some(call);
-        }
         truncate_process_values(context, first_value);
     }
     result.map(|result| {
@@ -18424,20 +18507,16 @@ fn compare_values_eq(
         }
         crate::types::Ty::Named(..) => {
             if let Some(owner) = process_impl_owner(ty, context) {
-                if let Some(function) = context
-                    .functions
-                    .select_binary_operator(
-                        "==",
-                        owner,
-                        process_operator_input(ty, context).as_ref(),
-                    )
-                    .map(|selected| selected.function)
-                {
-                    if !context.active_function(InlineFunctionKey::plain(function)) {
-                        if let Some(inlined) = inline_process_function(
-                            function,
+                if let Some(selected) = context.functions.select_binary_operator(
+                    "==",
+                    owner,
+                    process_operator_input(ty, context).as_ref(),
+                ) {
+                    if !context.own_operator(selected) {
+                        if let Some(inlined) = selected_operator_value(
+                            selected,
                             span,
-                            Some(left),
+                            left,
                             &[right],
                             process,
                             context,
@@ -18523,7 +18602,7 @@ fn inline_process_comparison(
         .functions
         .select_binary_operator(symbol, owner, input.as_ref())?;
     let store = runtime_array_element(Some(left_type)).is_some();
-    if !store && context.active_function(FunctionInstance::operator(selected).key()) {
+    if !store && context.own_operator(selected) {
         return None;
     }
     let first_value = context.process_ir.values.len();
@@ -18551,15 +18630,15 @@ fn inline_process_comparison(
     // wraps to the type first, as the built-in comparison would.
     let left = narrow_to_type(left, Some(left_type), context);
     let right = narrow_to_type(right, right_context, context);
-    let result = inline_selected_function(
-        FunctionInstance::operator(selected),
-        ast::expr_span(lhs),
-        Some(left),
-        &[right],
-        process,
-        context,
-        bool_type(context.resolved).as_ref(),
-    );
+    let (span, truth) = (ast::expr_span(lhs), bool_type(context.resolved));
+    let truth = truth.as_ref();
+    let result = if store {
+        let instance = FunctionInstance::operator(selected);
+        let (left, right) = (Some(left), &[right]);
+        inline_selected_function(instance, span, left, right, process, context, truth)
+    } else {
+        selected_operator_value(selected, span, left, &[right], process, context, truth)
+    };
     if result.is_none() {
         truncate_process_values(context, first_value);
         // A runtime array's comparison (std's `Vec` `eq`) loops, so it is no
@@ -18588,9 +18667,14 @@ fn inline_process_comparison(
     // (`signed`'s sign test), whose wrapped form had no lowering.
     // ponytail: user functions don't get the rule either; marking only
     // operator bodies needs to know which inline frame is an impl's.
-    // Only the design's own comparisons, in the process's file: std's
-    // operator bodies (a sign test, a float's fields) compare kernel words.
-    let own = ast::expr_span(lhs).file == process.span.file;
+    // Only comparisons in the file of the statement being lowered, the
+    // design's or that of the function expanded here: std's operator bodies
+    // inlined into it (a sign test, a float's fields) compare kernel words.
+    // A body called instead has the function's file as its process's.
+    let written = context.inline_scope.map_or(process.span, |scope| {
+        process.inline_calls[scope as usize].function
+    });
+    let own = ast::expr_span(lhs).file == written.file;
     // ponytail: an operand holding a call with an unsized result (`s.
     // saturating_sub(100)`, `-> signed`) keeps the plain comparison: the
     // CFG expands that call once, for the inner comparison, and the rule's
@@ -18911,13 +18995,16 @@ fn inline_process_unary_operator(
     }
     let owner = process_impl_owner(&operand_type, context)?;
     let selected = context.functions.select_unary_operator(symbol, owner)?;
+    if context.own_operator(selected) {
+        return None;
+    }
 
     let first_value = context.process_ir.values.len();
     let operand = value_ref_with_type(rhs, process, context, Some(&operand_type));
-    let result = inline_selected_function(
-        FunctionInstance::operator(selected),
+    let result = selected_operator_value(
+        selected,
         ast::expr_span(rhs),
-        Some(operand),
+        operand,
         &[],
         process,
         context,
@@ -18973,12 +19060,21 @@ fn inline_value_statements(
                 .and_then(|ty| with_known_lengths(ty, process, context));
             let written = sized.as_ref().or(declaration.ty.as_ref());
             let declared = written.and_then(|ty| process_declared_type(ty, context));
+            let first_value = context.process_ir.values.len();
             let value = value_ref_with_type(
                 declaration.value.as_ref()?,
                 process,
                 context,
                 declared.as_ref(),
             );
+            // An operator left as a call runs once, where it is written: the
+            // CFG form takes it into the local. Held in the value, every
+            // selection reading the local became blocks of its own.
+            if (context.selected_operator_calls.last())
+                .is_some_and(|(call, _)| call.0 as usize >= first_value)
+            {
+                return None;
+            }
             // A vector literal holding metavalues (`"0UX1"`) stays a string
             // until a local's layout gives it its companion; as a bare value
             // it had none and the call's block did not lower (#629). The CFG

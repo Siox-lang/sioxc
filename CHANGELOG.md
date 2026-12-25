@@ -194,6 +194,11 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A division by zero stops the test on every whole and fixed-point type.** `/`
+  and `%` on `unsigned` and `signed`, and `/` on `ufixed` and `sfixed`, gave 0.
+  The check is in std (`error!`), as Rust's panic. A divider whose divisor
+  starts at 0 stops at time zero: give the signal a value or guard it,
+  `if b == 0 { 0 } else { a / b }`. `real` and `float` stay IEEE-754.
 - **`integer` overflow stops the test**, as VHDL's does: `+ - *`, a negation,
   the least `integer` divided by -1, and `time`, which is counted in one. They
   wrapped before. `unsigned` and `signed` wrap as they did. The check is left
@@ -308,6 +313,14 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **An operator runs its own body, whatever is in it.** One that checks, prints,
+  loops or assigns a local was replaced by the built-in operation, without a
+  word, unless its operand was a struct. Only the operator's own body still
+  means the built-in one by its symbol.
+- A check in an arm of a `match` on logic vectors counts only where the arm is
+  chosen: `match z { 0 => vv[1], _ => vv[i] }` stopped at `i`.
+- **`-g` builds:** a call that returns an array of logic vectors keeps its
+  metavalues, and a generic result narrower than its arguments builds.
 - **`-g` with an enum with payloads** no longer stops the compiler when a function
   or method takes one, and the debugger shows its active variant.
 - **`float<128, 112>(1)`**: a number converts to a float format wider than 64 bits
