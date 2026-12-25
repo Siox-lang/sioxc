@@ -412,18 +412,11 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                 *logical += width;
             }
             LayoutKind::Struct { fields, .. } => {
-                for field in fields {
+                each_field(fields, layout.is_overlay(), logical, |field, logical| {
                     self.emit_logic_fields(
-                        builder,
-                        design,
-                        buffer,
-                        value,
-                        metadata,
-                        &field.layout,
-                        logical,
-                        byte,
+                        builder, design, buffer, value, metadata, field, logical, byte,
                     );
-                }
+                });
             }
             LayoutKind::Array {
                 range: Some(range),

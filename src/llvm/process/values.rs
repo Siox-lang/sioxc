@@ -894,7 +894,7 @@ fn inline_operand_in_layout<'ctx>(
         .and_then(|_| packed_operand_layout(design, layout, operand))
         .filter(|own| own != layout);
     let Some(own) = own else {
-        return process_value_in_layout(
+        let value = process_value_in_layout(
             context,
             module,
             builder,
@@ -904,7 +904,8 @@ fn inline_operand_in_layout<'ctx>(
             active,
             index_sites,
             cache,
-        );
+        )?;
+        return fit(builder, value, width);
     };
     let plane = process_value_in_layout(
         context,
