@@ -89,7 +89,7 @@ impl<T> Vec<T> {
                 self[position] = self[position + 1];
             }
         }
-        let dropped: T = self.pop().unwrap();
+        let _dropped: T = self.pop().unwrap();
         return removed;
     }
 

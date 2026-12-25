@@ -545,7 +545,7 @@ fn alternating(x: unsigned, k: integer) -> unsigned {
     let m: unsigned<x::length> = 1;
     m = (m << k) - 1;
     let span: integer = 2 * k;
-    for step in 0..clog2(x::length) {
+    for _ in 0..clog2(x::length) {
         if span < x::length {
             m = m or (m << span);
             span = 2 * span;
@@ -561,7 +561,7 @@ fn alternating(x: unsigned, k: integer) -> unsigned {
 fn ones_in(x: unsigned) -> integer {
     let s: unsigned<x::length> = x;
     let k: integer = 1;
-    for step in 0..clog2(x::length) {
+    for _ in 0..clog2(x::length) {
         if k < x::length and (1 << k) <= x::length {
             let m: unsigned<x::length> = alternating(x, k);
             if k == 1 {
@@ -578,7 +578,7 @@ fn ones_in(x: unsigned) -> integer {
     }
     let field: unsigned<x::length> = 1;
     field = (field << k) - 1;
-    for step in 0..clog2(x::length) {
+    for _ in 0..clog2(x::length) {
         if k < x::length {
             s = s + (s >> k);
             k = 2 * k;
@@ -591,7 +591,7 @@ fn ones_in(x: unsigned) -> integer {
 fn filled_down(x: unsigned) -> unsigned {
     let s: unsigned<x::length> = x;
     let k: integer = 1;
-    for step in 0..clog2(x::length) {
+    for _ in 0..clog2(x::length) {
         if k < x::length {
             s = s or (s >> k);
             k = 2 * k;
@@ -655,7 +655,7 @@ impl unsigned {
         let result: unsigned = self;
         result = 1;
         if exp == 0 { return result; }
-        for k in 1..exp { result = result * self; }
+        for _ in 1..exp { result = result * self; }
         return result;
     }
 
@@ -914,7 +914,7 @@ impl signed {
         let result: signed = self;
         result = 1;
         if exp == 0 { return result; }
-        for k in 1..exp { result = result * self; }
+        for _ in 1..exp { result = result * self; }
         return result;
     }
 

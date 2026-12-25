@@ -27,7 +27,7 @@ impl<T> BinaryHeap<T> {
     pub fn push(value: T) {
         self.data.push(value);
         let child: integer = self.data.len() - 1;
-        for step in 0 .. self.data.len() {
+        for _ in 0 .. self.data.len() {
             if child == 0 {
                 return;
             }
@@ -58,7 +58,7 @@ impl<T> BinaryHeap<T> {
         }
         self.data[0] = last;
         let parent: integer = 0;
-        for step in 0 .. count {
+        for _ in 0 .. count {
             let left: integer = parent * 2 + 1;
             if left >= count {
                 return Some(top);

@@ -539,6 +539,7 @@ pub(crate) fn check_unit<'a>(
     }
     checker.check_hardware_fn_calls();
     checker.report_oversized_literals();
+    checker.sink.release_held();
     checker.finish()
 }
 

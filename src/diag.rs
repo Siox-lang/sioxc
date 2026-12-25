@@ -473,6 +473,8 @@ pub struct DiagnosticSink {
     expansions: Vec<(Span, String)>,
     /// Files whose diagnostics were reported before. See [`Self::silence`].
     silenced: std::collections::HashSet<FileId>,
+    /// Warnings of code that is not checked yet. See [`Self::hold`].
+    held: Vec<Diagnostic>,
 }
 
 impl DiagnosticSink {
@@ -542,6 +544,39 @@ impl DiagnosticSink {
     /// before: passes run again over modules that were compiled already.
     pub(crate) fn silence(&mut self, files: impl IntoIterator<Item = FileId>) {
         self.silenced = files.into_iter().collect();
+    }
+
+    /// Whether what is emitted about `file` is dropped.
+    pub(crate) fn is_silenced(&self, file: FileId) -> bool {
+        self.silenced.contains(&file)
+    }
+
+    /// Keep a warning until the code it is about is checked: next to an error
+    /// (a misspelled read, say) it would not help, as in rustc.
+    pub(crate) fn hold(&mut self, warning: Diagnostic) {
+        self.held.push(warning);
+    }
+
+    /// Emit the held warnings, or drop them if there is an error. A denied
+    /// lint is none: the code is sound.
+    pub(crate) fn release_held(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        let is_error = |d: &Diagnostic| {
+            d.severity == Severity::Error
+                && d.code.is_none_or(|code| lints::lint_of(code).is_none())
+        };
+        if !self.diagnostics.iter().any(is_error) {
+            for warning in held {
+                self.emit(warning);
+            }
+        }
+    }
+
+    /// Whether the variable declared at `span` is reported as unused, so that
+    /// another lint need not say what follows from it.
+    pub(crate) fn is_unused_variable(&self, span: Span) -> bool {
+        (self.held.iter().chain(&self.diagnostics))
+            .any(|d| d.code == Some(codes::UNUSED_VARIABLE) && d.primary == Some(span))
     }
 
     /// Drop every warning so far.
@@ -854,6 +889,9 @@ pub mod codes {
     /// Retired: vector bounds in square brackets now produce E-P042.
     /// Kept so the `deprecated_syntax` lint name still parses.
     pub const DEPRECATED_SYNTAX: &str = "W-P022";
+    /// A variable nothing reads: a `let` of a function or process, a value
+    /// parameter, a name a pattern binds or a loop variable.
+    pub const UNUSED_VARIABLE: &str = "W-P023";
     }
 }
 

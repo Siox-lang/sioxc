@@ -27,6 +27,15 @@ impl<'a> Checker<'a> {
                 Stmt::Assign { target, span, .. } => {
                     let key = crate::syntax::pretty::expr_string(target);
                     if let Some(prev) = seen.insert(key.clone(), *span) {
+                        // Nothing reads it at all, which is said already.
+                        let declared = match target {
+                            Expr::Path(path) => self.resolved.resolved(path.span),
+                            _ => None,
+                        }
+                        .and_then(|id| self.resolved.def(id)?.span);
+                        if declared.is_some_and(|at| self.sink.is_unused_variable(at)) {
+                            continue;
+                        }
                         self.sink.emit(
                             Diagnostic::warning(format!(
                                 "`{key}` is assigned again here; the earlier \

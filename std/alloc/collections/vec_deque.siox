@@ -110,8 +110,8 @@ impl<T> VecDeque<T> {
     // `Vec<T>` local had no layout to lower, so copy out once one does.
     pub fn to_vec() -> Vec<T> {
         if self.head > 0 {
-            for k in 1 .. self.head {
-                let dropped: T = self.buf.remove(0);
+            for _ in 1 .. self.head {
+                let _dropped: T = self.buf.remove(0);
             }
             self.head = 0;
         }
