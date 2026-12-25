@@ -78,6 +78,7 @@ extern uint32_t sx_index_error(void);
 extern int64_t sx_index_value(void);
 extern uint32_t sx_range_error(void);
 extern uint32_t sx_arith_error(void);
+extern uint32_t sx_design_fault(void);
 extern uint32_t sx_arith_kind(void);
 extern const uint32_t sx_arith_site_count;
 extern const char *const sx_arith_site_locations[];
@@ -2121,10 +2122,8 @@ void sx_runtime_suspend_condition_for_signed(uint32_t process,
                                      delay);
 }
 
-static int sx_design_failed(void) {
-    /* A commit runs conversions in connections, which can fail as a process
-     * does. */
-    if (sx_error) return 1;
+/* Say which check of the design failed: `sx_design_fault` is not zero. */
+static int sx_design_failure(void) {
     uint32_t index = sx_index_error();
     if (index) {
         uint32_t site = index - 1;
@@ -2185,6 +2184,13 @@ static int sx_design_failed(void) {
         return 1;
     }
     return 0;
+}
+
+/* Whether the design has failed: a check in a process, or a conversion in a
+ * connection, which a commit runs. */
+static inline int sx_design_failed(void) {
+    if (sx_error) return 1;
+    return sx_design_fault() ? sx_design_failure() : 0;
 }
 
 /* A set of processes, visited in the order of their ids. After its words comes

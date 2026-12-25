@@ -31,6 +31,11 @@ assertions, and VCD export — predates this changelog. See
   comparison was always false; `and` and other operators refused them, and `unsigned`
   beside `if c { "10" } else { "00" }` counted wrong. They take the other operand's type,
   as a literal alone does, also in tuples, arrays and generic arguments.
+- **A clocked process wakes for its clock alone.** What a process reads only under an
+  event (`d` and `q` of `if clk.rising() { q = q + d; }`) is sampled at that event and no
+  longer wakes it, as VHDL's `process (clk)`; a reset tested outside the edge still does.
+  A counter ran three times for each clock cycle and now runs twice. With the scheduler's
+  failure check reduced to one test, a design of 1000 counters simulates 26% faster.
 - **Fixed: a declared value was an event at time zero.** A testbench's
   `let clk: Bit = '1';` gave the hardware a rising edge before the test began, and a
   register took its input then. The value a signal is declared with is the one it starts

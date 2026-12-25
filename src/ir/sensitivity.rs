@@ -1,15 +1,18 @@
 //! Which changes wake a process: those of what it reads.
 //!
 //! A reactive process reads the same whenever it runs, so what it is
-//! sensitive to is a list of its own. A process waiting for a condition is
-//! sensitive to what that condition reads, as VHDL's `wait until` is.
+//! sensitive to is a list of its own. What it reads only under an event, as
+//! `d` of `if clk.rising() { q = d; }`, is sampled when that event occurs and
+//! wakes nothing: the process is VHDL's `process (clk)`. A process waiting for
+//! a condition is sensitive to what that condition reads, as VHDL's
+//! `wait until` is.
 
 use std::collections::HashMap;
 
 use super::process::{
     process_value_dependencies, successors, ProcessBlock, ProcessBlockId, ProcessCfg,
-    ProcessInstruction, ProcessIr, ProcessSensitivity, ProcessTerminator, ProcessValueId,
-    ProcessValueKind,
+    ProcessInstruction, ProcessIr, ProcessNumber, ProcessSensitivity, ProcessSignalState,
+    ProcessTerminator, ProcessValueId, ProcessValueKind,
 };
 use super::SignalId;
 
@@ -21,7 +24,81 @@ pub(crate) fn of_blocks<'a>(
     ir: &ProcessIr,
     companions: &HashMap<u32, u32>,
 ) -> Vec<ProcessSensitivity> {
-    of_values(block_reads(blocks, ir), ir, companions)
+    let blocks: Vec<&ProcessBlock> = blocks.into_iter().collect();
+    of_values(block_reads(outside_events(&blocks, ir), ir), ir, companions)
+}
+
+/// The blocks of a process that run without an event: those reached from the
+/// first one other than through a branch taken only under one. All of them
+/// where the process suspends, and so does not start at its first block.
+fn outside_events<'a>(blocks: &[&'a ProcessBlock], ir: &ProcessIr) -> Vec<&'a ProcessBlock> {
+    let numbered = (blocks.iter().enumerate()).all(|(index, block)| block.id.0 as usize == index);
+    let suspends =
+        (blocks.iter()).any(|block| matches!(block.terminator, ProcessTerminator::Suspend { .. }));
+    if !numbered || suspends {
+        return blocks.to_vec();
+    }
+    let mut reached = vec![false; blocks.len()];
+    let mut pending = vec![ProcessBlockId(0)];
+    while let Some(block) = pending.pop() {
+        let Some(seen) = reached.get_mut(block.0 as usize) else {
+            return blocks.to_vec();
+        };
+        if std::mem::replace(seen, true) {
+            continue;
+        }
+        match &blocks[block.0 as usize].terminator {
+            ProcessTerminator::Branch {
+                condition,
+                else_block,
+                ..
+            } if needs_event(*condition, ir) => pending.push(*else_block),
+            terminator => pending.extend(successors(terminator)),
+        }
+    }
+    (blocks.iter().zip(reached))
+        .filter(|(_, reached)| *reached)
+        .map(|(block, _)| *block)
+        .collect()
+}
+
+/// Whether `condition` holds only in a delta cycle in which something it
+/// reads changed: `clk::event and clk == '1'`, and so `clk.rising()`.
+fn needs_event(condition: ProcessValueId, ir: &ProcessIr) -> bool {
+    let Some(value) = ir.values.get(condition.0 as usize) else {
+        return false;
+    };
+    match &value.kind {
+        ProcessValueKind::Signal {
+            state: ProcessSignalState::Event,
+            ..
+        }
+        | ProcessValueKind::StorageState {
+            state: ProcessSignalState::Event,
+            ..
+        } => true,
+        ProcessValueKind::InlineCall { operand, .. } => needs_event(*operand, ir),
+        // `a and b` is `if a { b } else { false }`, `a or b` is
+        // `if a { true } else { b }`.
+        ProcessValueKind::Select {
+            condition,
+            then_value,
+            else_value,
+        } => {
+            (never(*then_value, ir) || needs_event(*condition, ir) || needs_event(*then_value, ir))
+                && (never(*else_value, ir) || needs_event(*else_value, ir))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `value` is the constant `false`.
+fn never(value: ProcessValueId, ir: &ProcessIr) -> bool {
+    matches!(
+        ir.values.get(value.0 as usize).map(|value| &value.kind),
+        Some(ProcessValueKind::Number(ProcessNumber::Integer(words)))
+            if words.iter().all(|word| *word == 0)
+    )
 }
 
 /// What the condition tested from `check` on reads, up to the next
