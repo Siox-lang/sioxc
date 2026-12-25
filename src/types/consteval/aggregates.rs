@@ -1836,7 +1836,7 @@ impl<'a> Interpreter<'a> {
             .ok_or_else(fail)?;
         let digits = text.replace('_', "");
         if input == source.primitive_id("real").ok_or_else(fail)? {
-            let value = digits.parse::<f64>().map_err(|_| fail())?;
+            let value = super::real_literal(&digits).ok_or_else(fail)?;
             return self.invoke_selected(selected, vec![Value::Real(value)], depth + 1, span);
         }
         let Some((whole, fraction)) = digits.split_once('.') else {

@@ -1854,6 +1854,12 @@ impl<'a> Walk<'a> {
                     ProcessUnaryOp::IntegerToNatural | ProcessUnaryOp::NaturalToInteger => {
                         operand.value
                     }
+                    ProcessUnaryOp::Fits { width, signed } => {
+                        let (low, high) = super::overflow::vector_range(*width, *signed);
+                        operand
+                            .value
+                            .filter(|value| (low..=high).contains(&i128::from(*value)))
+                    }
                     _ => None,
                 };
                 Known {
@@ -1962,6 +1968,10 @@ impl<'a> Walk<'a> {
                         operand.map(|value| i64::from(value == 0))
                     }
                     ProcessUnaryOp::IntegerToNatural | ProcessUnaryOp::NaturalToInteger => operand,
+                    ProcessUnaryOp::Fits { width, signed } => {
+                        let (low, high) = super::overflow::vector_range(*width, *signed);
+                        operand.filter(|value| (low..=high).contains(&i128::from(*value)))
+                    }
                     _ => None,
                 }
             }

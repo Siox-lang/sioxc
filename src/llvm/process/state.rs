@@ -1542,6 +1542,8 @@ pub(super) enum ArithmeticFailure {
     DivisionByZero = 2,
     /// The result does not fit `natural` (negative, or 2^64 and beyond).
     NaturalRange = 3,
+    /// A number does not fit the vector it is stored in.
+    VectorRange = 4,
 }
 
 /// Record the first active arithmetic failure: `failed` at the arithmetic
@@ -1767,6 +1769,8 @@ pub(in crate::llvm) fn arithmetic_can_fail(
                 siox::ir::ProcessUnaryOp::RealToInteger
                 | siox::ir::ProcessUnaryOp::IntegerToNatural
                 | siox::ir::ProcessUnaryOp::NaturalToInteger
+                | siox::ir::ProcessUnaryOp::Fits { .. }
+                | siox::ir::ProcessUnaryOp::WordToNumber { .. }
                 | siox::ir::ProcessUnaryOp::RealToNatural,
             ..
         } => return true,

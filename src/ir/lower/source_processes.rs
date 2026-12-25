@@ -7985,6 +7985,8 @@ fn process_display_kind_from_value(
             .or(match operation {
                 ProcessUnaryOp::Neg
                 | ProcessUnaryOp::RealToInteger
+                | ProcessUnaryOp::Fits { .. }
+                | ProcessUnaryOp::WordToNumber { .. }
                 | ProcessUnaryOp::NaturalToInteger => Some(ProcessDisplayKind::Signed),
                 ProcessUnaryOp::IntegerToReal
                 | ProcessUnaryOp::NaturalToReal
@@ -8238,6 +8240,79 @@ fn process_converted_value(
         context,
         Some(&conversion.target),
     )
+}
+
+/// Whether `expression` is arithmetic on written numbers, `1 << 199` too.
+fn literals_only(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Int { .. } => true,
+        ast::Expr::Unary { rhs, .. } => literals_only(rhs),
+        ast::Expr::Binary { lhs, rhs, .. } => literals_only(lhs) && literals_only(rhs),
+        _ => false,
+    }
+}
+
+/// A number stored in an `unsigned` or a `signed` without a written
+/// conversion: worked out as the number it is, which must fit.
+fn stored_number(
+    expression: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    target: Option<&crate::types::Ty>,
+) -> Option<ProcessValueId> {
+    let span = ast::expr_span(expression);
+    let Some(crate::types::Ty::Array {
+        len: width @ 1..,
+        family: Some(family),
+        ..
+    }) = target
+    else {
+        return None;
+    };
+    if !context.typed.stores_number(span) || context.widening.contains(&span) {
+        return None;
+    }
+    // Literals are exact in the vector they fill.
+    if literals_only(expression) {
+        return None;
+    }
+    let (1, signed) = crate::types::numeric_rung(context.resolved, *family)? else {
+        return None;
+    };
+    let own = context
+        .typed
+        .expr_type(span)
+        .filter(|ty| matches!(ty, crate::types::Ty::Natural))
+        .cloned()
+        .unwrap_or(crate::types::Ty::Integer);
+    context.widening.insert(span);
+    let number = value_ref_with_type(expression, process, context, Some(&own));
+    context.widening.remove(&span);
+    if crate::ir::overflow::number_fits(context.process_ir, number, *width, signed) {
+        return Some(push_converted(
+            span,
+            target?.clone(),
+            *width,
+            ProcessValueKind::RawResize { operand: number },
+            context,
+        ));
+    }
+    let operation = ProcessUnaryOp::Fits {
+        width: *width,
+        signed,
+    };
+    let kind = ProcessValueKind::Unary {
+        operation,
+        operand: number,
+    };
+    let operand = push_value(span, Some(own), Some(64), kind, context);
+    Some(push_converted(
+        span,
+        target?.clone(),
+        *width,
+        ProcessValueKind::RawResize { operand },
+        context,
+    ))
 }
 
 /// `expression` widened to its promoted type (spec 3.17) through std's
@@ -12348,7 +12423,37 @@ fn lower_process_kernel_conversion(
     let natural_operand = matches!(operand_type, Some(crate::types::Ty::Natural));
     let integer_operand = matches!(operand_type, Some(crate::types::Ty::Integer));
     let checked = |operation| ProcessValueKind::Unary { operation, operand };
-    let kind = if name == "natural" && operand_is_real {
+    // The number an `unsigned` or `signed` holds: below 63 bits an `unsigned`
+    // is read as it is.
+    // A parameter of no written length (`x: signed`) is as long as its value.
+    let word = [operand_type.clone(), process_value_type(operand, context)]
+        .into_iter()
+        .flatten()
+        .filter_map(|ty| match ty {
+            crate::types::Ty::Array {
+                len,
+                family: Some(family),
+                ..
+            } => match crate::types::numeric_rung(context.resolved, family)? {
+                (1, signed) => Some((len, signed)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .max()
+        .and_then(|(len, signed)| match len {
+            0 => {
+                let held = process_value_source_layout(operand, context.process_ir)
+                    .and_then(SourceLayout::packed_width)
+                    .or(context.process_ir.values[operand.0 as usize].bit_width)?;
+                Some((held, signed))
+            }
+            len => Some((len, signed)),
+        })
+        .filter(|(width, signed)| *signed || *width >= if name == "natural" { 65 } else { 64 });
+    let kind = if let (Some((width, signed)), "integer" | "natural") = (word, name.as_str()) {
+        checked(ProcessUnaryOp::WordToNumber { width, signed })
+    } else if name == "natural" && operand_is_real {
         checked(ProcessUnaryOp::RealToNatural)
     } else if name == "natural" && integer_operand {
         checked(ProcessUnaryOp::IntegerToNatural)
@@ -14408,6 +14513,19 @@ fn lower_process_host_call(
         | ProcessHostValueOp::ArrayText
         | ProcessHostValueOp::StringFrom => return None,
     });
+    // A bound only a `natural` has (`randint(0, 18446744073709551615)`) makes
+    // the draw one, whatever it is stored in.
+    let past_integer = |argument: &ast::Expr| {
+        matches!(argument, ast::Expr::Int { .. })
+            && literal_arithmetic(argument).is_some()
+            && literal_i64(argument).is_none()
+    };
+    let ty = match ty {
+        Some(crate::types::Ty::Integer) if args.iter().any(past_integer) => {
+            Some(crate::types::Ty::Natural)
+        }
+        ty => ty,
+    };
     // The runtime draws between unsigned bounds. A signed `integer` range
     // (`randint(-5, 5)`) crossed zero and drew from `[5, 2^64 - 5]` (#422):
     // flipping the sign bit maps signed order onto unsigned order, and is
@@ -19727,6 +19845,9 @@ fn value_ref_with_type_shared(
     if let Some(value) = process_converted_value(expression, process, context) {
         return value;
     }
+    if let Some(value) = stored_number(expression, process, context, contextual_type) {
+        return value;
+    }
     if matches!(expression, ast::Expr::Range { .. })
         && matches!(contextual_type, Some(crate::types::Ty::Named(owner, _))
             if context.resolved.lang("range") == Some(*owner))
@@ -22878,6 +22999,8 @@ fn source_value_width(
             | ProcessUnaryOp::NaturalToInteger
             | ProcessUnaryOp::RealToNatural
             | ProcessUnaryOp::NaturalToReal
+            | ProcessUnaryOp::Fits { .. }
+            | ProcessUnaryOp::WordToNumber { .. }
             | ProcessUnaryOp::Real(_) => Some(64),
             ProcessUnaryOp::Neg => {
                 let natural = value_width(operand)?;
@@ -23110,7 +23233,11 @@ fn signal_reference(
 fn parse_number(text: &str, ty: Option<&crate::types::Ty>) -> ProcessNumber {
     let normalized = text.trim().replace('_', "");
     if normalized.contains('.') || matches!(ty, Some(crate::types::Ty::Real)) {
-        return ProcessNumber::Real(normalized.parse::<f64>().unwrap_or(0.0).to_bits());
+        return ProcessNumber::Real(
+            crate::types::consteval::real_literal(&normalized)
+                .unwrap_or(0.0)
+                .to_bits(),
+        );
     }
     let (digits, radix) = if let Some(digits) = normalized
         .strip_prefix("0x")

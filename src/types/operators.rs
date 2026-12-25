@@ -781,12 +781,67 @@ impl<'a> Checker<'a> {
         Some(true)
     }
 
+    /// Whether `value` may be stored in a `lhs`: assigned, passed, returned or
+    /// given to a field.
     pub(super) fn site_assignable(
         &mut self,
         lhs: &Ty,
         value: &Expr,
         sym: &HashMap<String, Ty>,
     ) -> bool {
+        let accepted = self.site_accepts(lhs, value, sym);
+        if accepted {
+            self.note_stored_numbers(lhs, value, sym);
+        }
+        accepted
+    }
+
+    /// Note each number in `value` that a vector in `lhs` takes as it is.
+    fn note_stored_numbers(&mut self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) {
+        match (lhs, value) {
+            (_, Expr::IfExpr { then, els, .. }) => {
+                self.note_stored_numbers(lhs, then, sym);
+                self.note_stored_numbers(lhs, els, sym);
+            }
+            (_, Expr::Match { arms, .. }) => {
+                for value in arms.iter().filter_map(MatchArm::value_expr) {
+                    self.note_stored_numbers(lhs, value, sym);
+                }
+            }
+            (
+                Ty::Array {
+                    elem, family: None, ..
+                },
+                Expr::Array { elems, .. },
+            ) => {
+                for value in elems {
+                    self.note_stored_numbers(elem, value, sym);
+                }
+            }
+            (Ty::Tuple(types), Expr::Tuple { elems, .. }) => {
+                for (ty, value) in types.iter().zip(elems) {
+                    self.note_stored_numbers(ty, value, sym);
+                }
+            }
+            (
+                Ty::Array {
+                    family: Some(family),
+                    ..
+                },
+                _,
+            ) if numeric_rung(self.resolved, *family).is_some_and(|(rung, _)| rung == 1) => {
+                // A literal is checked where it is written.
+                if Self::fit_literal(value).is_none()
+                    && matches!(self.type_of(value, sym), Ty::Integer | Ty::Natural)
+                {
+                    self.stored_numbers.insert(expr_span(value), ());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn site_accepts(&mut self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) -> bool {
         if let Some(ok) = self.check_generic_constructor_call(lhs, value, sym) {
             return ok;
         }

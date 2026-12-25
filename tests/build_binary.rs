@@ -76,10 +76,10 @@ fn native_random_services_are_reproducible_across_builds() {
            #[test] entity RandomRuntime {}
            impl RandomRuntime {
                seed(7);
-               let first: unsigned<64> = rand();
-               let second: unsigned<64> = rand();
+               let first: unsigned<64> = unsigned<64>(rand());
+               let second: unsigned<64> = unsigned<64>(rand());
                seed(7);
-               let repeated: unsigned<64> = rand();
+               let repeated: unsigned<64> = unsigned<64>(rand());
                assert!(first == repeated, "seed reproduces a draw");
                assert!(first != second, "random state advances");
 
@@ -88,9 +88,9 @@ fn native_random_services_are_reproducible_across_builds() {
                assert!(bounded <= 20, "descending range upper bound");
 
                seed(9);
-               let full: unsigned<64> = randint(0, 18446744073709551615);
+               let full: unsigned<64> = unsigned<64>(randint(0, 18446744073709551615));
                seed(9);
-               let raw: unsigned<64> = rand();
+               let raw: unsigned<64> = unsigned<64>(rand());
                assert!(full == raw, "full-u64 range is one raw draw");
 
                let unit: real = uniform();
@@ -204,7 +204,7 @@ fn direct_process_runtime_links_without_generated_design_c() {
                let pattern: [Bit; 3..0] = "1010";
                let source: unsigned<8> = 200;
                let widened: unsigned<16>;
-               let signed_source: signed<8> = 240;
+               let signed_source: signed<8> = -16;
                let real_source: real = 3.75;
                let signed_widened: signed<16>;
                let signed_shifted: signed<8>;
@@ -368,7 +368,7 @@ fn constrained_integer_equality_sign_extends_without_changing_packed_equality() 
                let a: integer<-16..15> = -8;
                let b: integer<-16..15> = 3;
                let quotient: integer<-16..15>;
-               let packed: signed<16> = 65520;
+               let packed: signed<16> = 0xFFF0;
                let dut: Divider = { .a = a, .b = b, .quotient = quotient };
 
                await 1ns;
@@ -930,7 +930,7 @@ fn direct_runtime_formats_typed_process_values() {
            #[test] entity DirectFormat {}
            impl DirectFormat {
                let wide: unsigned<128> = 18446744073709551616;
-               let negative: signed<8> = 240;
+               let negative: signed<8> = -16;
                let measured: real = 3.5;
                let sample: Sample = { .value = 2.5 };
                let character: Char = 'é';
@@ -1006,7 +1006,7 @@ fn direct_runtime_dispatches_normalized_match_patterns() {
                let ranged: integer = 0;
                let state: State = State::Run;
                let selected: integer = 0;
-               let negative: signed<8> = 240;
+               let negative: signed<8> = -16;
                let branch: signed<8> = 0;
                let pair: Pair = Pair { .left = 0, .right = 0 };
                match opcode { x"A?" => class = 1, _ => class = 2, }

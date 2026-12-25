@@ -292,6 +292,9 @@ pub struct Typed {
     /// combination of a tuple, every value of a number), by the match's
     /// span: its last arm needs no condition.
     covered_tuple_matches: HashSet<Span>,
+    /// Each number stored in an `unsigned` or a `signed` without a written
+    /// conversion, by its span: it must fit.
+    stored_numbers: HashSet<Span>,
     /// Each unsized family constructor (`ufixed(x)`) whose declared target
     /// names its format (`let f: ufixed<8, 4> = ufixed(x);`), by the
     /// call's span, to the target's index. See
@@ -331,6 +334,7 @@ struct Outside {
     array_from_calls: HashMap<Span, Option<ArrayFromCall>>,
     specialized_calls: HashMap<Span, Option<DefId>>,
     covered_tuple_matches: HashMap<Span, Option<()>>,
+    stored_numbers: HashMap<Span, Option<()>>,
     constructor_formats: HashMap<Span, Option<Expr>>,
     partial_ranges: HashMap<Span, Option<(i64, i64)>>,
     change_reads: HashMap<Span, Option<()>>,
@@ -399,6 +403,7 @@ impl Typed {
             &mut typed.covered_tuple_matches,
             &outside.covered_tuple_matches,
         );
+        set(&mut typed.stored_numbers, &outside.stored_numbers);
         set(&mut typed.change_reads, &outside.change_reads);
         set(&mut typed.packed_slices, &outside.packed_slices);
         typed
@@ -417,6 +422,12 @@ impl Typed {
     /// or every combination of a tuple.
     pub fn covers_match(&self, span: Span) -> bool {
         self.covered_tuple_matches.contains(&span)
+    }
+
+    /// Whether the number at `span` is stored in a vector without a written
+    /// conversion, and so must fit it.
+    pub fn stores_number(&self, span: Span) -> bool {
+        self.stored_numbers.contains(&span)
     }
 
     /// The type an operand widens to in a mixed numeric operation.
@@ -774,6 +785,8 @@ struct Checker<'a> {
     type_cache: std::cell::RefCell<HashMap<(usize, usize), Ty>>,
     /// Tuple matches proven covered; handed on in [`Typed`].
     covered_tuple_matches: Recorded<()>,
+    /// Numbers stored in vectors; handed on in [`Typed`].
+    stored_numbers: Recorded<()>,
     /// Struct literals are reached both from their contextual consumer and
     /// from the ordinary expression walk. Keep structural/privacy diagnostics
     /// single-shot while still checking the consumer's expected type on every
