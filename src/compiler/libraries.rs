@@ -193,53 +193,51 @@ pub(super) fn add(
     done: &mut CheckedUnits,
     operators: &mut FileOperators,
 ) -> Result<(), LibraryError> {
-    {
-        let base = Offsets {
-            files: result.sources.iter().len() as u32,
-            definitions: done.resolved.defs().len() as u32,
-            expansions: result.macro_expansions.len() as u32,
-        };
-        let outside = Outside::of(&Program {
-            sources: &result.sources,
-            modules: &done.modules,
-            resolved: &done.resolved,
-            typed: &done.typed,
-            expansions: &result.macro_expansions,
-            written: &[],
+    let base = Offsets {
+        files: result.sources.iter().len() as u32,
+        definitions: done.resolved.defs().len() as u32,
+        expansions: result.macro_expansions.len() as u32,
+    };
+    let outside = Outside::of(&Program {
+        sources: &result.sources,
+        modules: &done.modules,
+        resolved: &done.resolved,
+        typed: &done.typed,
+        expansions: &result.macro_expansions,
+        written: &[],
+    });
+    let expected = Expected {
+        target: &target(),
+        cfg: None,
+        identity: None,
+        dependencies: known,
+    };
+    let mut library = library::decode(bytes, &expected, base, &outside)?;
+    for written in std::mem::take(&mut library.written) {
+        let words = written.operators.into_iter();
+        operators.insert(
+            written.module.span.file,
+            Rc::new(words.map(|word| (word.symbol, word.precedence)).collect()),
+        );
+        done.written.push(written.module);
+    }
+    let expansions = library.append_to(
+        &mut result.sources,
+        &mut done.modules,
+        &mut done.resolved,
+        &mut done.typed,
+    )?;
+    for Expansion { name, call } in expansions {
+        let word = name.rsplit("::").next().unwrap_or(&name).to_string();
+        result.diagnostics.record_expansion(call, word);
+        result.macro_expansions.push(MacroExpansion {
+            name,
+            definition: call,
+            call,
+            parent: None,
+            depth: 0,
+            text: String::new(),
         });
-        let expected = Expected {
-            target: &target(),
-            cfg: None,
-            identity: None,
-            dependencies: known,
-        };
-        let mut library = library::decode(bytes, &expected, base, &outside)?;
-        for written in std::mem::take(&mut library.written) {
-            let words = written.operators.into_iter();
-            operators.insert(
-                written.module.span.file,
-                Rc::new(words.map(|word| (word.symbol, word.precedence)).collect()),
-            );
-            done.written.push(written.module);
-        }
-        let expansions = library.append_to(
-            &mut result.sources,
-            &mut done.modules,
-            &mut done.resolved,
-            &mut done.typed,
-        )?;
-        for Expansion { name, call } in expansions {
-            let word = name.rsplit("::").next().unwrap_or(&name).to_string();
-            result.diagnostics.record_expansion(call, word);
-            result.macro_expansions.push(MacroExpansion {
-                name,
-                definition: call,
-                call,
-                parent: None,
-                depth: 0,
-                text: String::new(),
-            });
-        }
     }
     Ok(())
 }
