@@ -570,6 +570,12 @@ fn process_packed_meta_uncached<'ctx>(
             )?;
             let mut result = None;
             for (arm, eligible) in arms.iter().zip(eligible).rev() {
+                // An arm's checks count where it is chosen, as its value's do.
+                let arm_active = if cache.requires_activity(arm.value) {
+                    Some(cache.narrow(builder, active, eligible, "pv.meta.match.arm.active")?)
+                } else {
+                    active
+                };
                 let value = process_packed_meta_in_layout(
                     context,
                     module,
@@ -577,7 +583,7 @@ fn process_packed_meta_uncached<'ctx>(
                     design,
                     arm.value,
                     layout,
-                    active,
+                    arm_active,
                     index_sites,
                     cache,
                 )?;
