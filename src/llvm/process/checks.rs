@@ -229,10 +229,15 @@ impl<'ctx> ProcessValueCache<'ctx, '_> {
         active: Option<IntValue<'ctx>>,
     ) -> Option<IntValue<'ctx>> {
         if self.deferring(id) {
-            None
-        } else {
-            active
+            return None;
         }
+        // Built already under an activity this one was narrowed from.
+        let outer = self.deferred.as_ref().and_then(|deferred| {
+            let state = deferred.state.borrow();
+            (self.given.iter())
+                .find(|(given, outer)| *given == id && state.relate(*outer, active).is_some())
+        });
+        outer.map_or(active, |(_, outer)| *outer)
     }
 
     /// `outer and condition`: the activity of an operand selected where

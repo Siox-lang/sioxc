@@ -171,12 +171,14 @@ impl<'a> Checker<'a> {
             return;
         }
         let Some(value) = &l.value else { return };
-        if l.ty
-            .as_ref()
-            .is_some_and(|ty| self.ast_ty(ty) == Ty::Integer)
-        {
-            self.check_folds(value, constants::Use::Initial);
-        }
+        let number = (l.ty.as_ref()).is_some_and(|ty| self.ast_ty(ty) == Ty::Integer);
+        self.check_folds(
+            value,
+            match number {
+                true => constants::Use::Initial,
+                false => constants::Use::InitialWord,
+            },
+        );
         // An instance's connection block, a struct/array literal and a
         // constant expression are all fine; anything that reads a signal is
         // not, because there is no time at which a reset value could sample it.

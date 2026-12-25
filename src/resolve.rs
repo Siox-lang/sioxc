@@ -1322,6 +1322,7 @@ impl<'a> Resolver<'a> {
             "library",
             "name",
             "precedence",
+            "short_circuit",
             "allow",
             "warn",
             "deny",
@@ -1329,7 +1330,10 @@ impl<'a> Resolver<'a> {
         ] {
             let id = self.add_def(name.to_string(), DefKind::Builtin, true, None, None);
             self.out.builtin_attrs.insert(name.to_string(), id);
-            if matches!(name, "keep" | "library" | "name" | "precedence") {
+            if matches!(
+                name,
+                "keep" | "library" | "name" | "precedence" | "short_circuit"
+            ) {
                 self.seed_lang(&format!("metadata_{name}"), id);
             }
             if is_test_directive(name) {
@@ -1932,6 +1936,31 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Every method of `trait_` without a body must be in `implementation`.
+    fn check_required_methods(
+        trait_: &TraitDecl,
+        implementation: &ImplDecl,
+        sink: &mut DiagnosticSink,
+    ) {
+        let provided = |name: &str| {
+            (implementation.items.iter())
+                .any(|item| matches!(item, ImplItem::Fn(function) if function.name.text == name))
+        };
+        for declared in trait_.items.iter().filter(|d| d.body.is_none()) {
+            if !provided(&declared.name.text) {
+                sink.emit(
+                    Diagnostic::error(format!(
+                        "missing `{}`, which trait `{}` requires",
+                        declared.name.text, trait_.name.text
+                    ))
+                    .with_code(codes::TYPE_MISMATCH)
+                    .at(implementation.span)
+                    .label(declared.name.span, "declared here"),
+                );
+            }
+        }
+    }
+
     /// An `impl Trait for T` must provide the trait's methods as declared: a
     /// method the trait lacks, a receiver or parameter count that differs, or
     /// a required method left out was accepted, and a generic call through
@@ -1944,12 +1973,18 @@ impl<'a> Resolver<'a> {
         for m in modules {
             for item in &m.items {
                 let Item::Impl(im) = item else { continue };
-                let Some(trait_) = im
-                    .trait_
-                    .as_ref()
-                    .and_then(|path| self.out.resolved(path.span))
-                    .and_then(|id| declarations.trait_decl(id))
+                let Some(id) = (im.trait_.as_ref()).and_then(|path| self.out.resolved(path.span))
                 else {
+                    continue;
+                };
+                let Some(trait_) = declarations.trait_decl(id) else {
+                    // `And`, which no `use` names here, is the compiler's own
+                    // name for `core`'s: what it requires must be there, or
+                    // the operator is not. The rest is not checked.
+                    let own = self.out.canonical_lang_item(id);
+                    if let Some(trait_) = declarations.trait_decl(own) {
+                        Self::check_required_methods(trait_, im, self.sink);
+                    }
                     continue;
                 };
                 let name = &trait_.name.text;
@@ -2050,19 +2085,7 @@ impl<'a> Resolver<'a> {
                         );
                     }
                 }
-                for declared in trait_.items.iter().filter(|d| d.body.is_none()) {
-                    if !provided.iter().any(|f| f.name.text == declared.name.text) {
-                        self.sink.emit(
-                            Diagnostic::error(format!(
-                                "missing `{}`, which trait `{name}` requires",
-                                declared.name.text
-                            ))
-                            .with_code(codes::TYPE_MISMATCH)
-                            .at(im.span)
-                            .label(declared.name.span, "declared here"),
-                        );
-                    }
-                }
+                Self::check_required_methods(trait_, im, self.sink);
             }
         }
     }

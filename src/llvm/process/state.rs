@@ -1738,59 +1738,16 @@ pub(in crate::llvm) fn arithmetic_can_fail(
     design: &Design,
     value: &siox::ir::ProcessValue,
 ) -> bool {
-    use siox::ir::ProcessBinaryOp as B;
-    if crate::ir::overflow::integer_can_overflow(&design.process_ir, value)
-        || crate::ir::overflow::quotient_can_overflow(&design.process_ir, value)
-    {
-        return true;
-    }
-    let (operation, left, right) = match &value.kind {
-        ProcessValueKind::Binary {
-            operation,
-            left,
-            right,
-        } => (operation, *left, *right),
-        ProcessValueKind::Unary {
-            operation:
-                siox::ir::ProcessUnaryOp::RealToInteger
-                | siox::ir::ProcessUnaryOp::IntegerToNatural
-                | siox::ir::ProcessUnaryOp::NaturalToInteger
-                | siox::ir::ProcessUnaryOp::Fits { .. }
-                | siox::ir::ProcessUnaryOp::WordToNumber { .. }
-                | siox::ir::ProcessUnaryOp::RealToNatural,
-            ..
-        } => return true,
-        _ => return false,
-    };
-    let constant = |id: ProcessValueId| {
-        siox::ir::process::arena_constant_integer(id, &design.process_ir.values)
-    };
-    // A `natural` operand (typed, or laid out as one in hardware).
-    let natural = |id: ProcessValueId| {
-        design
-            .process_ir
-            .values
-            .get(id.0 as usize)
-            .is_some_and(|value| matches!(value.ty, Some(siox::types::Ty::Natural)))
-            || matches!(
-                super::value_types::process_value_layout(design, id).map(|layout| &layout.kind),
-                Some(LayoutKind::Scalar {
-                    domain: siox::ir::ScalarDomain::Natural,
-                    ..
-                })
-            )
-    };
-    if matches!(operation, B::Add | B::Sub | B::Mul | B::Div | B::Rem)
-        && (natural(left) || natural(right))
-    {
-        return true;
-    }
-    match operation {
-        B::SignedDiv | B::SignedRem => {
-            !constant(right).is_some_and(|value| value != 0 && value != -1)
-        }
-        _ => false,
-    }
+    // A hardware `natural` is known by its layout.
+    crate::ir::overflow::arithmetic_can_fail(&design.process_ir, value, |id| {
+        matches!(
+            super::value_types::process_value_layout(design, id).map(|layout| &layout.kind),
+            Some(LayoutKind::Scalar {
+                domain: siox::ir::ScalarDomain::Natural,
+                ..
+            })
+        )
+    })
 }
 
 /// Compute which arena nodes need their source activity predicate: checked
@@ -1824,8 +1781,15 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
             | ProcessValueKind::PackedSlice { base, .. }
             | ProcessValueKind::TableLookup { index: base, .. }
             | ProcessValueKind::Unary { operand: base, .. }
-            | ProcessValueKind::RawResize { operand: base }
-            | ProcessValueKind::InlineCall { operand: base, .. } => has(&checked, *base),
+            | ProcessValueKind::RawResize { operand: base } => has(&checked, *base),
+            ProcessValueKind::InlineCall {
+                operand,
+                given,
+                written,
+                ..
+            } => (given.iter().chain(written))
+                .chain(std::iter::once(operand))
+                .any(|value| has(&checked, *value)),
             ProcessValueKind::Index { base, index }
             | ProcessValueKind::Binary {
                 left: base,
@@ -1889,6 +1853,174 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
         checked.push(contains);
     }
     checked
+}
+
+/// Keep of what each call evaluates beside its result (`given`, `written`)
+/// what needs it. Lowering listed all that may fail; here the ranges are
+/// known. What is read before anything else can fail, by what follows it, is
+/// evaluated there and needs no place of its own.
+pub(in crate::llvm) fn settle_given(design: &mut Design) {
+    let beside = |value: &siox::ir::ProcessValue| match &value.kind {
+        ProcessValueKind::InlineCall { given, written, .. } => given.len() + written.len(),
+        _ => 0,
+    };
+    let calls: Vec<usize> = (design.process_ir.values.iter().enumerate())
+        .filter(|(_, value)| beside(value) != 0)
+        .map(|(index, _)| index)
+        .collect();
+    if calls.is_empty() {
+        return;
+    }
+    let own: Vec<bool> = (design.process_ir.values.iter())
+        .map(|value| match &value.kind {
+            ProcessValueKind::CheckedIndex {
+                index, left, right, ..
+            } => !index_never_fails(design, *index, (*left).min(*right), (*left).max(*right)),
+            kind => {
+                super::functions::selected_call(design, kind) || arithmetic_can_fail(design, value)
+            }
+        })
+        .collect();
+    // Operands come first.
+    let mut holds = own.clone();
+    for id in 0..holds.len() {
+        holds[id] |= crate::ir::any_process_value_dependency(
+            &design.process_ir.values[id].kind,
+            |operand| holds[operand.0 as usize],
+        );
+    }
+    for call in calls {
+        let ProcessValueKind::InlineCall {
+            operand,
+            given,
+            written,
+            ..
+        } = &design.process_ir.values[call].kind
+        else {
+            continue;
+        };
+        // What follows the value in question, and what is kept of it.
+        let mut rest = std::collections::VecDeque::from([*operand]);
+        let mut keep = |list: &[ProcessValueId]| {
+            let mut kept = Vec::new();
+            for value in list.iter().rev().copied() {
+                if !holds[value.0 as usize] {
+                    continue;
+                }
+                let first = (rest.iter())
+                    .map(|next| first_check(design, *next, value, &own, &holds))
+                    .find(|first| *first != First::Nothing);
+                if first != Some(First::Value) {
+                    rest.push_front(value);
+                    kept.insert(0, value);
+                }
+            }
+            kept
+        };
+        let kept_written = keep(written);
+        let kept_given = keep(given);
+        if let ProcessValueKind::InlineCall { given, written, .. } =
+            &mut design.process_ir.values[call].kind
+        {
+            (*given, *written) = (kept_given, kept_written);
+        }
+    }
+}
+
+/// What evaluating a value comes to first.
+#[derive(Clone, Copy, PartialEq)]
+enum First {
+    /// The value asked for.
+    Value,
+    /// A check outside it, or what cannot be told.
+    Check,
+    /// Neither.
+    Nothing,
+}
+
+/// Whether evaluating `from` comes to `value` before any check outside it, on
+/// every path. `own` are the operations that can fail, `holds` what holds one.
+fn first_check(
+    design: &Design,
+    from: ProcessValueId,
+    value: ProcessValueId,
+    own: &[bool],
+    holds: &[bool],
+) -> First {
+    // ponytail: a larger value is not told apart.
+    const NODES: usize = 256;
+    let mut known = HashMap::from([(value, First::Value)]);
+    let mut pending = vec![from];
+    while let Some(id) = pending.last().copied() {
+        if known.contains_key(&id) {
+            pending.pop();
+            continue;
+        }
+        if known.len() > NODES {
+            return First::Check;
+        }
+        // `value` holds a check, so what holds none does not read it.
+        if !holds[id.0 as usize] {
+            known.insert(id, First::Nothing);
+            continue;
+        }
+        let kind = &design.process_ir.values[id.0 as usize].kind;
+        let operands = crate::ir::process_value_dependencies(kind);
+        let open = pending.len();
+        pending.extend((operands.iter().copied()).filter(|id| !known.contains_key(id)));
+        if pending.len() != open {
+            continue;
+        }
+        let of = |id: &ProcessValueId| known[id];
+        // What is read on some path only is known when it holds nothing.
+        let sometimes = |ids: &[ProcessValueId]| match ids.iter().all(|id| of(id) == First::Nothing)
+        {
+            true => First::Nothing,
+            false => First::Check,
+        };
+        let then = |first: First, next: &dyn Fn() -> First| match first {
+            First::Nothing => next(),
+            first => first,
+        };
+        let read = match kind {
+            ProcessValueKind::Select {
+                condition,
+                then_value,
+                else_value,
+            } => then(of(condition), &|| match (of(then_value), of(else_value)) {
+                (left, right) if left == right => left,
+                _ => First::Check,
+            }),
+            ProcessValueKind::Match { scrutinee, arms } => then(of(scrutinee), &|| {
+                sometimes(&arms.iter().map(|arm| arm.value).collect::<Vec<_>>())
+            }),
+            // The right side of a one-bit `and` or `or` may be skipped.
+            ProcessValueKind::Binary {
+                operation: ProcessBinaryOp::And | ProcessBinaryOp::Or,
+                left,
+                right,
+            } => then(of(left), &|| sometimes(&[*right])),
+            // Parts of these need not be read.
+            ProcessValueKind::Field { .. }
+            | ProcessValueKind::Index { .. }
+            | ProcessValueKind::BitSlice { .. }
+            | ProcessValueKind::PackedSlice { .. }
+            | ProcessValueKind::Attribute { .. }
+            | ProcessValueKind::Construct {
+                spread: Some(_), ..
+            } => sometimes(&operands),
+            _ => (operands.iter().map(of))
+                .find(|first| *first != First::Nothing)
+                .unwrap_or(First::Nothing),
+        };
+        let checks = || match own[id.0 as usize] {
+            true => First::Check,
+            false => First::Nothing,
+        };
+        let first = then(read, &checks);
+        known.insert(id, first);
+    }
+    known[&from]
 }
 
 /// The arena nodes that hold an effect: a host or foreign call, a format or

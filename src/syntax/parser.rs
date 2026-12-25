@@ -3032,11 +3032,11 @@ impl<'a> Parser<'a> {
                     segments: vec![ident],
                     span: start,
                 });
-                let mut args = vec![self.parse_expr(false)];
+                let mut args = vec![self.parse_delay()];
                 // `await <condition> for <time>;`: VHDL's `wait until … for …`,
                 // a second argument.
                 if self.eat(TokenKind::For) {
-                    args.push(self.parse_expr(false));
+                    args.push(self.parse_delay());
                 }
                 self.expect(TokenKind::Semi, "after a timing primitive");
                 let span = self.cover_span(start, self.prev_span());
@@ -3053,6 +3053,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The operand of `await`, `for` or `after`. A time literal written there
+    /// may be longer than a `time` holds, one in parentheses may not: its span
+    /// has them, which nothing else in the tree says.
+    fn parse_delay(&mut self) -> Expr {
+        let start = self.span();
+        let mut delay = self.parse_expr(false);
+        if let Expr::SuffixLit { span, .. } = &mut delay {
+            *span = self.cover_span(start, self.prev_span());
+        }
+        delay
+    }
+
     /// Parse a statement that begins with an expression: either an assignment or
     /// a bare expression statement.
     fn parse_expr_or_assign_stmt(&mut self) -> Stmt {
@@ -3063,7 +3075,7 @@ impl<'a> Parser<'a> {
             // Optional VHDL-style delay: `clk = !clk after 5ns;`.
             let after = if self.at(TokenKind::Ident) && self.cur_text() == "after" {
                 self.bump();
-                Some(self.parse_expr(false))
+                Some(self.parse_delay())
             } else {
                 None
             };

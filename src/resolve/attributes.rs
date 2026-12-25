@@ -132,6 +132,7 @@ fn declarations(modules: &[Module], resolved: &Resolved) -> HashMap<DefId, Decla
         ("library", &["entity"][..]),
         ("name", &["entity"][..]),
         ("precedence", &["impl"][..]),
+        ("short_circuit", &["impl"][..]),
     ] {
         let Some(id) = resolved.builtin_attribute(name) else {
             continue;
@@ -185,6 +186,7 @@ fn bind_module(
     resolved: &Resolved,
     sink: &mut DiagnosticSink,
 ) {
+    let library = super::is_library_module(&path_text(&module.path));
     let mut plan: Vec<(Target, Attr, Option<Ident>)> = Vec::new();
     for (index, item) in module.items.iter().enumerate() {
         match item {
@@ -281,6 +283,15 @@ fn bind_module(
         };
         let name = attr_name(&attr);
         let id = resolved.resolved(attr.name.span);
+        if !library && id.and_then(|id| resolved.lang_of(id)) == Some("metadata_short_circuit") {
+            sink.emit(
+                Diagnostic::error(format!("`{name}` is reserved to `core` and `std`"))
+                    .with_code(codes::LANG_ITEM)
+                    .at(attr.span)
+                    .help("an operator evaluates both its operands"),
+            );
+            continue;
+        }
         if let Some(previous) = attrs
             .iter()
             .find(|a| id.is_some() && resolved.resolved(a.name.span) == id)

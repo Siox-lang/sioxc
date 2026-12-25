@@ -1,6 +1,7 @@
 //! Design collection, entity traversal, and testbench layout persistence.
 
 use super::*;
+use crate::types::consteval::Reason;
 
 impl<'a> Lowering<'a> {
     /// Record which children of the instance at `path`, and of those in it,
@@ -268,6 +269,20 @@ impl<'a> Lowering<'a> {
         found
     }
 
+    /// Whether a constant that `value` names fails itself.
+    fn reads_a_failed_constant(&self, value: &ast::Expr, scope: &HashMap<String, i64>) -> bool {
+        let mut found = false;
+        crate::syntax::visit::read::expr(value, &mut |_| {}, &mut |e| {
+            if let ast::Expr::Path(path) = e {
+                found |= (self.free_fns.resolved().resolved(path.span))
+                    .and_then(|id| self.free_fns.declarations().constant(id))
+                    .and_then(|named| declared_const_failure(named, scope, &self.free_fns))
+                    .is_some_and(|reason| reason.failure().is_some());
+            }
+        });
+        found
+    }
+
     /// A constant computed by a call that never folded (a recursion that
     /// does not end, past the evaluator's depth) was dropped in silence: a
     /// width read from it was "unresolved", a read of it "no value named",
@@ -286,7 +301,8 @@ impl<'a> Lowering<'a> {
         }
         // `const FAR: integer = 1 << 64`: a kernel number errors on
         // overflow (language.md, "mathematical numbers"), never wraps.
-        if declared_const_overflows(constant, scope, &self.free_fns) {
+        let reason = declared_const_failure(constant, scope, &self.free_fns);
+        if matches!(reason, Some(Reason::Overflow | Reason::InvalidShift)) {
             if self.unfolded_constants.insert(constant.name.span) {
                 self.sink.emit(
                     crate::diag::Diagnostic::error(format!(
@@ -301,6 +317,22 @@ impl<'a> Lowering<'a> {
                          its range, or a shift by its width or more, is an error. A \
                          packed word wraps at its width",
                     ),
+                );
+            }
+            return;
+        }
+        if let Some(failure) = reason.and_then(Reason::failure) {
+            // Not again for a constant computed from it.
+            if !self.reads_a_failed_constant(&constant.value, scope)
+                && self.unfolded_constants.insert(constant.name.span)
+            {
+                self.sink.emit(
+                    crate::diag::Diagnostic::error(format!(
+                        "the value of `{}` could not be computed when the design is built: {}",
+                        constant.name.text, failure
+                    ))
+                    .with_code(crate::diag::codes::NON_CONSTANT_INITIALIZER)
+                    .at(ast::expr_span(&constant.value)),
                 );
             }
             return;

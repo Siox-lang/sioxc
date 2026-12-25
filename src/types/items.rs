@@ -12,7 +12,7 @@ impl<'a> Checker<'a> {
         match item {
             Item::Const(c) => {
                 self.check_const_not_entity(c);
-                self.check_expr(&c.value, sym);
+                self.check_constant_value(c, sym);
                 // A constant is checked against its declared type, as a `let`
                 // initializer is; `const X: integer = "hello";` passed (#487).
                 self.check_init(Some(&c.ty), &c.value, sym);

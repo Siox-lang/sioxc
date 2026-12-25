@@ -78,6 +78,7 @@ extern uint32_t sx_index_error(void);
 extern int64_t sx_index_value(void);
 extern uint32_t sx_range_error(void);
 extern uint32_t sx_arith_error(void);
+extern uint32_t sx_design_fault(void);
 extern uint32_t sx_arith_kind(void);
 extern const uint32_t sx_arith_site_count;
 extern const char *const sx_arith_site_locations[];
@@ -2121,10 +2122,9 @@ void sx_runtime_suspend_condition_for_signed(uint32_t process,
                                      delay);
 }
 
-static int sx_design_failed(void) {
-    /* A commit runs conversions in connections, which can fail as a process
-     * does. */
-    if (sx_error) return 1;
+/* Say which check of the design failed: `sx_design_fault` is not zero. Kept
+ * out of line, or every test of the scheduler pays for its registers. */
+__attribute__((noinline, cold)) static int sx_design_failure(void) {
     uint32_t index = sx_index_error();
     if (index) {
         uint32_t site = index - 1;
@@ -2187,19 +2187,34 @@ static int sx_design_failed(void) {
     return 0;
 }
 
-/* A set of processes, visited in the order of their ids. */
+/* Whether the design has failed: a check in a process, or a conversion in a
+ * connection, which a commit runs. */
+__attribute__((always_inline)) static inline int sx_design_failed(void) {
+    if (__builtin_expect(sx_error != 0, 0)) return 1;
+    return __builtin_expect(sx_design_fault() != 0, 0) ? sx_design_failure() : 0;
+}
+
+/* A set of processes, visited in the order of their ids. After its words comes
+ * a bit for each of them that is not zero: a visit costs what is in the set,
+ * not how many processes the design has. */
 static size_t sx_set_words(void) { return (size_t)sx_process_count / 64 + 1; }
 
 static uint64_t *sx_set_new(void) {
-    return calloc(sx_set_words(), sizeof(uint64_t));
+    size_t words = sx_set_words();
+    return calloc(words + words / 64 + 1, sizeof(uint64_t));
 }
 
 static void sx_set_add(uint64_t *set, uint32_t process) {
-    set[process / 64] |= UINT64_C(1) << (process % 64);
+    size_t word = process / 64;
+    set[word] |= UINT64_C(1) << (process % 64);
+    set[sx_set_words() + word / 64] |= UINT64_C(1) << (word % 64);
 }
 
 static void sx_set_remove(uint64_t *set, uint32_t process) {
-    set[process / 64] &= ~(UINT64_C(1) << (process % 64));
+    size_t word = process / 64;
+    set[word] &= ~(UINT64_C(1) << (process % 64));
+    if (!set[word])
+        set[sx_set_words() + word / 64] &= ~(UINT64_C(1) << (word % 64));
 }
 
 static int sx_set_has(const uint64_t *set, uint32_t process) {
@@ -2211,11 +2226,30 @@ static uint32_t sx_set_next(const uint64_t *set, uint32_t process) {
     if (process >= sx_process_count) return sx_process_count;
     size_t word = process / 64;
     uint64_t bits = set[word] >> (process % 64) << (process % 64);
-    while (!bits) {
-        if (++word == sx_set_words()) return sx_process_count;
+    if (!bits) {
+        size_t words = sx_set_words();
+        if (++word == words) return sx_process_count;
+        const uint64_t *filled = set + words;
+        size_t group = word / 64;
+        uint64_t left = filled[group] >> (word % 64) << (word % 64);
+        while (!left) {
+            if (++group > (words - 1) / 64) return sx_process_count;
+            left = filled[group];
+        }
+        word = group * 64 + (size_t)__builtin_ctzll(left);
         bits = set[word];
     }
     return (uint32_t)(word * 64) + (uint32_t)__builtin_ctzll(bits);
+}
+
+static void sx_set_clear(uint64_t *set) {
+    size_t words = sx_set_words();
+    for (size_t group = 0; group <= (words - 1) / 64; ++group) {
+        uint64_t left = set[words + group];
+        for (; left; left &= left - 1)
+            set[group * 64 + (size_t)__builtin_ctzll(left)] = 0;
+        set[words + group] = 0;
+    }
 }
 
 /* What a test knows of each process. */
@@ -2294,9 +2328,15 @@ static int sx_fail_delta_limit(const uint64_t *ready) {
     sx_set_error("the design did not settle: %llu delta cycles at %llu fs",
                  (unsigned long long)sx_delta_limit,
                  (unsigned long long)sx_now);
-    for (uint32_t change = 0; change < sx_process_change_count; ++change) {
-        uint32_t id = sx_process_changes[change];
-        if (id >= sx_process_signal_count) continue;
+    /* In the order of the signals, not that in which processes wrote them. */
+    for (uint32_t from = 0; from < sx_process_signal_count;) {
+        uint32_t id = sx_process_signal_count;
+        for (uint32_t change = 0; change < sx_process_change_count; ++change) {
+            uint32_t other = sx_process_changes[change];
+            if (other >= from && other < id) id = other;
+        }
+        if (id == sx_process_signal_count) break;
+        from = id + 1;
         uint32_t end = sx_process_waiter_offsets[id + 1];
         uint32_t item = sx_process_waiter_offsets[id];
         while (item < end && !sx_set_has(ready, sx_process_waiters[item])) ++item;
@@ -2784,7 +2824,7 @@ int sx_runtime_run_test(uint32_t test) {
                 sx_wake(&schedule, schedule.next, !foreground_started);
             schedule.ready = schedule.next;
             schedule.next = ready;
-            memset(schedule.next, 0, sx_set_words() * sizeof(uint64_t));
+            sx_set_clear(schedule.next);
             if (sx_delta_limit && ++deltas > sx_delta_limit) {
                 result = sx_fail_delta_limit(schedule.ready);
                 goto done;
@@ -2814,6 +2854,15 @@ int sx_runtime_run_test(uint32_t test) {
             }
             if (initializer != UINT32_MAX) continue;
             initializing = 0;
+            /* What the initializers stored are the values the signals start
+             * with, as VHDL's initial values: no event, and no old value
+             * before them. A commit of nothing leaves the last one behind;
+             * a clock declared high had a rising edge at time zero. */
+            (void)sx_process_commit();
+            if (sx_design_failed()) {
+                result = 1;
+                goto done;
+            }
             // Bootstrap nested hardware for every reset root as before, but
             // only now, after all source initializer CFGs have completed.
             for (uint32_t process = 0; process < sx_process_count; ++process) {

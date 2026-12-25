@@ -364,7 +364,11 @@ impl Diagnostic {
         }
         for label in &self.labels {
             let (line, column) = sources.line_col(label.span.file, label.span.start);
-            let _ = writeln!(out, "   = {} (at {line}:{column})", label.message);
+            // In another file than the primary place, its name too.
+            let file = (sources.get(label.span.file))
+                .filter(|_| self.primary.is_some_and(|at| at.file != label.span.file))
+                .map_or(String::new(), |source| format!("{}:", source.name));
+            let _ = writeln!(out, "   = {} (at {file}{line}:{column})", label.message);
         }
         for note in &self.notes {
             let _ = writeln!(out, "   = note: {note}");

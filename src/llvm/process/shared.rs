@@ -515,18 +515,27 @@ impl<'d> Node<'d> {
         let mut kind = match &value.kind {
             // What a debugger shows of the call, which a build that shares
             // bodies has none of.
-            ProcessValueKind::InlineCall { operand, source } => ProcessValueKind::InlineCall {
+            ProcessValueKind::InlineCall {
+                operand,
+                given,
+                written,
+                source,
+            } => ProcessValueKind::InlineCall {
                 operand: *operand,
-                source: Box::new(ProcessValueInline {
-                    name: source.name.clone(),
-                    function: source.function,
-                    call: NOWHERE,
-                    result_span: NOWHERE,
-                    result_layout: source.result_layout.clone(),
-                    aggregate: None,
-                    branches: Vec::new(),
-                    parameters: Vec::new(),
-                    locals: Vec::new(),
+                given: given.clone(),
+                written: written.clone(),
+                source: source.as_ref().map(|source| {
+                    Box::new(ProcessValueInline {
+                        name: source.name.clone(),
+                        function: source.function,
+                        call: NOWHERE,
+                        result_span: NOWHERE,
+                        result_layout: source.result_layout.clone(),
+                        aggregate: None,
+                        branches: Vec::new(),
+                        parameters: Vec::new(),
+                        locals: Vec::new(),
+                    })
                 }),
             },
             kind => kind.clone(),

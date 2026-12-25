@@ -143,7 +143,7 @@ impl T {{
     let edge = "clk = '1'; await 1ns; assert_eq!(q, 3); clk = '0'; b = 0; await 1ns; clk = '1';";
     for (name, ports, body, stimulus) in [
         ("connected", "unsigned<8>", "q = a / b;", zero),
-        ("wide", "unsigned<130>", "q = a % b;", zero),
+        ("wide_connected", "unsigned<130>", "q = a % b;", zero),
         ("signed", "signed<8>", "q = a / b;", zero),
         ("combinational", "signed<8>", "process { q = a % b; }", zero),
         (
@@ -253,7 +253,7 @@ impl T {
 #[test]
 fn wide_quotients_and_remainders_are_exact() {
     let text = passes(
-        "wide",
+        "wide_exact",
         &processes(&["
         let a: signed<100> = 1; a = (a << 80) + 7; let b: signed<100> = 12345;
         print!(\"{} {}\", a / b, a % b); print!(\"{} {}\", -a / b, -a % b);

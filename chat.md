@@ -2044,3 +2044,51 @@ Open: a constant vector division by zero still folds to 0 (follows).
   `if` or `match` chooses among character or text literals is recorded with the type of
   the other operand, so lowering needs no rule of its own. `is_contextual_literal` is now
   also true for such an `if` or `match`.
+
+## 2026-12-25 - Jeb: arguments and lets always run; newtypes convert; unused_variable
+
+- A call run in place lists what must be evaluated before its body: `given`
+  (arguments) and `written` (`let`s) on `ProcessValueKind::InlineCall`, whose
+  `source` is an `Option` now (`None`: the rest of a body after its `let`s). The
+  backend drops what cannot fail; `ir::overflow::arithmetic_can_fail` decides.
+- `attr short_circuit = true;` on an impl (core and std only, read by lang role)
+  marks the operators that skip their right operand.
+- `lower_newtype_of_another` (`ir/lower/source_processes.rs`): a newtype's
+  constructor, and a conversion of its value, go through the base's conversion.
+- A constant that fails has a `Reason` with a `failure()`; constants, generate
+  conditions, widths and initial values report it once, at the user's constant.
+- `syntax/unused.rs` is the `unused_variable` lint, run at the end of macro
+  expansion; `DiagnosticSink::hold`/`release_held` keep its warnings back until
+  checking ends and drop them when there is an error.
+- `usable_index` (`ir/reduce.rs`): an index known to be out of range keeps its
+  value where it is used a second time.
+- A `time` literal is checked against the signed range where it is written
+  (`types/expressions.rs`); only the whole delay of `await`/`after` is unsigned.
+
+Open: a pattern that names an imported variant (`Some(Idle)`) still binds a new
+name; a failure at compile time in a `#[track_caller]` function names the library.
+
+## 2026-12-25 - Bob: a commit visits what changed (`perf/commit-changes`)
+
+- `mark_staged` (`llvm/emit.rs`) lists a signal at its first pending write; the commit goes
+  over that list, in the order of the writes. Of several range failures in one commit the
+  lowest signal is still the one reported (`Publish::Staged`).
+- `old` and `event` are put back at the start of a commit for what `sx_process_changes`
+  still names from the last one. Whatever changes `cur` must therefore record it there.
+- `replace` copies a signal between planes for a whole shape. `load` cuts to the width of
+  the signal that stands for the shape: not for copying.
+- Process sets in `runtime/process.c` have a summary word level.
+
+## 2026-12-25 - Bob: a declared value is no event (`fix/initial-value-events`)
+
+- `sx_runtime_run_test` ends initialization with a commit of nothing: what the
+  initializers of a test stored has no event and no older value, as an entity's own
+  declared values, which are in the reset image, never had.
+
+## 2026-12-25 - Bob: a clocked process wakes for its clock alone (`perf/delta-cost`)
+
+- `ir/sensitivity.rs`: `of_blocks` lists what the blocks read that are reached without an
+  event (`outside_events`, `needs_event`). The callers in `source_processes.rs` are as
+  they were. A process that suspends keeps every read.
+- `sx_design_fault` (`llvm/emit.rs`): one generated test for the scheduler after each
+  process, in place of three calls; `sx_design_failure` in `runtime/process.c` names it.

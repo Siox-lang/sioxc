@@ -56,12 +56,15 @@ pub(crate) enum Reason {
     InvalidShift,
     RecursionLimit,
     ArityMismatch,
+    /// A check in it fails (`error!("..")`), with its message.
+    Stopped(&'static str),
 }
 
 impl Reason {
     /// Why a value is not constant, as the end of a sentence about it.
-    pub(crate) fn problem(self) -> &'static str {
-        match self {
+    pub(crate) fn problem(self) -> std::borrow::Cow<'static, str> {
+        let problem = match self {
+            Self::Stopped(message) => return format!("stops: {message}").into(),
             Self::Overflow => "leaves the range of its number",
             Self::DivisionByZero => "divides by zero",
             Self::InvalidShift => "shifts by its number's width or more",
@@ -69,7 +72,40 @@ impl Reason {
             Self::Unsupported | Self::UnknownConstant | Self::ArityMismatch => {
                 "is known only when the design runs"
             }
+        };
+        problem.into()
+    }
+
+    /// What stops the test that computes the value, where that is why it has
+    /// none.
+    pub(crate) fn failure(self) -> Option<&'static str> {
+        match self {
+            Self::DivisionByZero => Some("division by zero"),
+            Self::Stopped(message) => Some(message),
+            _ => None,
         }
+    }
+
+    /// The failure of `assert(condition, message, ..)`. A reason is copied
+    /// about while values are tried, so each message of the source is kept,
+    /// once.
+    fn stopped(arguments: &[Expr]) -> Self {
+        thread_local! {
+            static MESSAGES: std::cell::RefCell<std::collections::HashSet<&'static str>> =
+                std::cell::RefCell::default();
+        }
+        let message = match arguments {
+            [_, Expr::StrLit { text, .. }] => text.as_str(),
+            _ => "a check fails",
+        };
+        Self::Stopped(MESSAGES.with_borrow_mut(|known| match known.get(message) {
+            Some(known) => known,
+            None => {
+                let kept: &'static str = Box::leak(message.into());
+                known.insert(kept);
+                kept
+            }
+        }))
     }
 }
 
@@ -516,6 +552,19 @@ pub(crate) fn evaluate_value(
     .expression(expression, expected_enum, depth)
 }
 
+/// Evaluate a packed word written anywhere (`unsigned<8>(0)`), at its format.
+pub(crate) fn evaluate_word(
+    expression: &Expr,
+    environment: &dyn Environment,
+) -> Result<Value, NotConstant> {
+    Interpreter {
+        environment,
+        locals: Vec::new(),
+        operators: Vec::new(),
+    }
+    .word_expression(expression, 0)
+}
+
 /// Evaluate a constant at its declared type boundary, before physical projection.
 pub(crate) fn evaluate_constant(
     declaration: &ConstDecl,
@@ -636,6 +685,28 @@ pub(crate) fn evaluate_suffix(
         operators: Vec::new(),
     }
     .selected_suffix(text, selected, 0, span)
+}
+
+/// The least `time`, where `literal` is the number of it without its minus:
+/// one more than the greatest, as `9223372036854775808` is to an `integer`.
+pub(crate) fn least_time(literal: &Expr, environment: &dyn Environment) -> Option<Value> {
+    let Expr::SuffixLit { text, suffix, span } = literal else {
+        return None;
+    };
+    let source = environment.source()?.on_timeline();
+    let selected = source.suffix_function(&suffix.text)?;
+    let implementation = selected.implementation?;
+    let value = evaluate_suffix(text, selected.function, implementation, &source, *span).ok()?;
+    let Value::Record { owner, fields } = value else {
+        return None;
+    };
+    let least = i128::from(i64::MIN);
+    (source.resolved().lang_of(owner) == Some("time")
+        && matches!(fields.as_ref(), [Value::Integer(count)] if *count == -least))
+    .then(|| Value::Record {
+        owner,
+        fields: Arc::from([Value::Integer(least)]),
+    })
 }
 
 /// Execute a selected source implementation, retaining Self and trait arguments.
@@ -811,6 +882,9 @@ impl<'a> Interpreter<'a> {
                 {
                     return Ok(Value::Integer(i128::from(i64::MIN)));
                 }
+                if let (UnOp::Neg, Some(least)) = (op, least_time(rhs, environment)) {
+                    return Ok(least);
+                }
                 let value = self.expression(rhs, None, depth + 1)?;
                 if let Some(function) = environment.operator_function(expression, &value, None) {
                     if self.active_operator(&function) {
@@ -851,7 +925,19 @@ impl<'a> Interpreter<'a> {
                     (self.contextual_expression(lhs, &right, depth + 1)?, right)
                 } else {
                     let left = self.expression(lhs, None, depth + 1)?;
-                    let right = self.contextual_expression(rhs, &left, depth + 1)?;
+                    let right = match self.contextual_expression(rhs, &left, depth + 1) {
+                        // `Z != 0 and 4 / Z > 1` does not divide by a zero `Z`.
+                        Err(error)
+                            if error.reason.failure().is_some()
+                                && matches!(op, BinOp::And | BinOp::Or)
+                                && (environment.source())
+                                    .and_then(|source| source.boolean(matches!(op, BinOp::Or)))
+                                    .is_some_and(|decides| decides == left) =>
+                        {
+                            return Ok(left)
+                        }
+                        right => right?,
+                    };
                     (left, right)
                 };
                 self.binary(expression, op, left, right, depth)?
@@ -875,6 +961,20 @@ impl<'a> Interpreter<'a> {
                     expected_enum,
                     depth + 1,
                 )?
+            }
+            // `assert!` and `error!`, which is one of `false`.
+            Expr::Call {
+                callee,
+                args,
+                bang: true,
+                ..
+            } if matches!(callee.as_ref(), Expr::Path(path) if path.is_name("assert")) => {
+                let condition = args.first().ok_or_else(|| fail(Reason::ArityMismatch))?;
+                let value = self.expression(condition, None, depth + 1)?;
+                if !self.condition(value.clone(), depth + 1, expr_span(condition))? {
+                    return Err(fail(Reason::stopped(args)));
+                }
+                value
             }
             Expr::Call {
                 callee,
