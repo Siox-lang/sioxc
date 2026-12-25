@@ -315,7 +315,7 @@ fn called(z: integer) -> integer { return pick(z + 1, 7 / z); }"#;
             "division by zero",
         ),
         (
-            "nested",
+            "nested_argument",
             "pick(z + 1, pick(z + 2, a[i]))",
             "index 9 is outside declared range 0..3",
         ),
