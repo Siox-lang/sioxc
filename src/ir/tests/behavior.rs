@@ -1089,6 +1089,7 @@ fn process_assignment_snapshot_requires_capturable_operands() {
     assert!(ir.validate(0).is_empty(), "{:#?}", ir.validate(0));
 
     ir.processes[0].inline_calls.push(ProcessInlineCall {
+        caller: None,
         parent: None,
         name: "test::callee".into(),
         function: span,

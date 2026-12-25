@@ -1,0 +1,451 @@
+//! `#[track_caller]`: a failure in the function is reported where it was
+//! called, however the call is run, as Rust's `Location::caller()` has it.
+#![cfg(feature = "llvm")]
+
+use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+use siox::ir::Calls;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn directory(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("siox_track_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Stands before what a failure is reported at.
+const HERE: &str = "/*!*/";
+
+/// Each way of running a call: chosen, never expanded, always, for a debugger.
+const WAYS: [(Calls, bool); 4] = [
+    (Calls::Chosen, false),
+    (Calls::Called, false),
+    (Calls::InPlace, false),
+    (Calls::Chosen, true),
+];
+
+/// Build the tests of `source`, `main.siox`, in `dir`.
+fn build(dir: &Path, source: &str, (calls, debug): (Calls, bool)) -> PathBuf {
+    let binary = dir.join("tests");
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("main.siox"), source),
+            Emit::TestExecutable,
+        )
+        .with_tests(true)
+        .with_debug(debug)
+        .with_calls(calls)
+        .with_output(&binary),
+    );
+    let said = compilation.render_diagnostics();
+    assert!(compilation.succeeded(), "{calls:?} {debug}: {said}");
+    binary
+}
+
+/// What the test `name` of `binary` prints.
+fn run(binary: &Path, name: &str) -> String {
+    let output = Command::new(binary).arg(name).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).to_string() + &String::from_utf8_lossy(&output.stderr)
+}
+
+/// How the first [`HERE`] after `from` in `source` is reported.
+fn place(source: &str, from: &str) -> String {
+    let start = source.find(from).unwrap();
+    let at = start + source[start..].find(HERE).unwrap() + HERE.len();
+    let line = source[..at].matches('\n').count() + 1;
+    let column = at - source[..at].rfind('\n').unwrap();
+    format!("main.siox:{line}:{column}\n")
+}
+
+/// Build `declared` and a test entity for each `(name, statements, message)`,
+/// and run each: it says the message and names the first [`HERE`] after its
+/// `entity` line, in every one of [`WAYS`]. No name may be part of another.
+fn check(program: &str, declared: &str, tests: &[(&str, &str, &str)]) {
+    check_ways(program, declared, tests, &WAYS);
+}
+
+fn check_ways(program: &str, declared: &str, tests: &[(&str, &str, &str)], ways: &[(Calls, bool)]) {
+    let mut source =
+        format!("module {program};\nuse std::sim::*;\nuse std::bits::*;\n{declared}\n");
+    for (name, statements, _) in tests {
+        source += &format!(
+            "#[test] entity {name} {{}}\nimpl {name} {{ process {{\n{statements}\n}} }}\n"
+        );
+    }
+    let dir = directory(program);
+    let mut wrong = String::new();
+    for &way in ways {
+        let binary = build(&dir, &source, way);
+        for (name, _, message) in tests {
+            let text = run(&binary, name);
+            let place = place(&source, &format!("entity {name} "));
+            if !text.contains(message) || !text.contains(&place) {
+                wrong += &format!("{way:?} {name}: want {message} at {place}{text}\n");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Functions that fail in each way, tracked and not.
+const FAILING: &str = r#"
+pub struct Meters(integer);
+impl Div<Meters, integer> for Meters {
+    #[track_caller]
+    fn div(rhs: Meters) -> integer { return integer(self) / integer(rhs); }
+}
+impl Neg<Meters> for Meters {
+    #[track_caller]
+    fn neg() -> Meters { return Meters(1 / integer(self)); }
+}
+struct Ring { pub n: integer }
+impl Rem<Ring, integer> for Ring {
+    #[track_caller]
+    fn rem(rhs: Ring) -> integer {
+        if rhs.n == 0 { error!("no remainder"); }
+        return n % rhs.n;
+    }
+}
+struct Counter { pub n: integer }
+impl Counter {
+    #[track_caller]
+    pub fn step(by: integer) { if by == 0 { error!("no step"); } n = n + by; }
+    #[track_caller]
+    pub fn share(of: integer) -> integer { return of / n; }
+    #[track_caller]
+    pub static fn new(n: integer) -> Counter { assert!(n > 0, "no counter"); return { .n = n }; }
+}
+#[track_caller] fn inverse(x: integer) -> integer { return 7 / x; }
+#[track_caller] #[inline(never)]
+fn kept(x: integer) -> integer { return 7 / x + x * 3 - x * x + 5 * x; }
+#[track_caller] fn looped(x: integer) -> integer {
+    let n: integer = 0;
+    for i in 0..2 { n = n + i; if n > 90 { return n; } }
+    return n + 7 / x;
+}
+#[track_caller] fn picked(i: integer) -> integer {
+    let a: [integer; 3] = [1, 2, 3];
+    let n: integer = 0;
+    for k in 0..2 { n = n + k; if n > 90 { return n; } }
+    return n + a[i];
+}
+#[track_caller] fn ranged(i: integer) -> integer {
+    let d: integer<0..9> = 0;
+    let n: integer = 0;
+    for k in 0..2 { n = n + k; if n > 90 { return n; } }
+    d = i;
+    return n + d;
+}
+#[track_caller] fn digit(i: integer) -> integer<0..9> { return i; }
+#[track_caller] fn whole(x: real) -> integer { return integer(x * x * x); }
+#[track_caller] fn equal(a: integer, b: integer) -> integer { assert_eq!(a, b); return a; }
+#[track_caller] fn never(x: integer) -> integer { if x == 0 { unreachable!(); } return x; }
+#[track_caller] fn later(x: integer) -> integer { if x == 0 { todo!(); } return x; }
+#[track_caller] fn warned(x: integer) -> integer { warn!(x != 0, "careful"); return x; }
+#[track_caller] fn same<T: Eq<T>>(a: T, b: T) -> integer { if a != b { error!("not the same"); } return 1; }
+#[track_caller] fn outer(x: integer) -> integer { return inverse(x) + 1; }
+#[track_caller] fn outermost(x: integer) -> integer { let y: integer = looped(x); return outer(y - y); }
+#[track_caller] fn first(v: Vec<integer>) -> integer { return v.first().unwrap(); }
+#[track_caller] fn down(n: integer) -> integer { if n == 0 { return 1 / n; } return down(n - 1) + 1; }
+#[track_caller] fn count(n: integer) -> integer {
+    let t: integer = 0;
+    for i in 0..1 { t = t + i; }
+    if n == 0 { error!("reached 0"); }
+    return count(n - 1) + t;
+}
+fn between(n: integer) -> integer { let r: integer = /*!*/around(n - 1); return r + 1; }
+#[track_caller] fn around(n: integer) -> integer {
+    let t: integer = 0;
+    for i in 0..1 { t = t + i; }
+    if n == 0 { error!("came round"); }
+    return between(n) + t;
+}
+"#;
+
+const Z: &str = "let z: integer = 0;";
+
+#[test]
+fn a_failure_is_reported_at_the_call() {
+    let tests = [
+        (
+            "Inverse",
+            "print!(\"{}\", /*!*/inverse(z));",
+            "division by zero",
+        ),
+        (
+            "Kept",
+            "print!(\"{} {}\", kept(1), 1 + /*!*/kept(z));",
+            "division by zero",
+        ),
+        (
+            "Looped",
+            "print!(\"{}\", looped(1)); print!(\"{}\", /*!*/looped(z));",
+            "division by zero",
+        ),
+        (
+            "Picked",
+            "print!(\"{}\", picked(1)); print!(\"{}\", /*!*/picked(z + 5));",
+            "index 5 is outside declared range 0..2",
+        ),
+        (
+            "Ranged",
+            "print!(\"{}\", ranged(1)); print!(\"{}\", /*!*/ranged(z + 12));",
+            "`d` left its range 0..9 (it was 12)",
+        ),
+        (
+            "Digit",
+            "print!(\"{}\", /*!*/digit(z + 12));",
+            "value 12 is outside declared range 0..9",
+        ),
+        (
+            "Whole",
+            "let x: real = 1000000000000.0; print!(\"{}\", /*!*/whole(x));",
+            "does not fit in 64 bits",
+        ),
+        (
+            "Equal",
+            "print!(\"{}\", equal(0, z)); print!(\"{}\", /*!*/equal(1, z));",
+            "left: 1, right: 0",
+        ),
+        (
+            "Never",
+            "print!(\"{}\", /*!*/never(z));",
+            "entered unreachable code",
+        ),
+        (
+            "Later",
+            "print!(\"{}\", /*!*/later(z));",
+            "not yet implemented",
+        ),
+        ("Warned", "print!(\"{}\", /*!*/warned(z));", "careful"),
+        (
+            "SameInteger",
+            "print!(\"{}\", same(z, 0)); print!(\"{}\", /*!*/same(z, 1));",
+            "not the same",
+        ),
+        (
+            "SameVector",
+            "let u: unsigned<8> = 3; let w: unsigned<8> = 4; print!(\"{}\", /*!*/same(u, w));",
+            "not the same",
+        ),
+    ]
+    .map(|(name, body, message)| (name, format!("{Z} {body}"), message));
+    let tests: Vec<_> = (tests.iter())
+        .map(|(name, body, message)| (*name, body.as_str(), *message))
+        .collect();
+    check("places", FAILING, &tests);
+}
+
+/// An operator's call is where the kernel's own operator fails: at its left
+/// operand. A method's is its name, which may be lines below its receiver.
+#[test]
+fn operators_and_methods_are_called_where_they_are_written() {
+    check(
+        "operators",
+        FAILING,
+        &[
+            ("Kernel", "let z: integer = 0; let k: integer = 1 + /*!*/7 / z; print!(\"{}\", k);", "division by zero"),
+            ("Quotient", "let m: Meters = Meters(7); let z: Meters = Meters(0); let k: integer = 1 + /*!*/m / z; print!(\"{}\", k);", "division by zero"),
+            ("Bracketed", "let m: Meters = Meters(1); let z: Meters = Meters(0); let k: integer = 1 + /*!*/(-m) / z; print!(\"{}\", k);", "division by zero"),
+            ("Remainder", "let m: Ring = { .n = 7 }; let z: Ring = { .n = 0 }; let k: integer = 1 + /*!*/m % z; print!(\"{}\", k);", "no remainder"),
+            ("Negated", "let z: Meters = Meters(0); let k: Meters = /*!*/-z; print!(\"{}\", integer(k));", "division by zero"),
+            ("Stepped", "let c: Counter = { .n = 1 }; c.step(2); c.\n  /*!*/step(0);", "no step"),
+            ("Shared", "let c: Counter = { .n = 0 };\n let k: integer = c\n  ./*!*/share(4); print!(\"{}\", k);", "division by zero"),
+            ("Made", "let c: Counter = /*!*/Counter::new(0); print!(\"{}\", c.n);", "no counter"),
+            ("Time", "let t: time = 5ns; let z: integer = 0; let u: time = /*!*/t / z; print!(\"{}\", integer(u));", "division by zero"),
+            ("Ratio", "let t: time = 5ns; let z: time = 0ns; print!(\"{}\", /*!*/t / z);", "division by zero"),
+        ],
+    );
+}
+
+/// The caller of a function called by a tracked one is that one's caller.
+#[test]
+fn a_tracked_caller_passes_its_own_caller_on() {
+    check(
+        "chains",
+        FAILING,
+        &[
+            (
+                "Outer",
+                "let z: integer = 0; print!(\"{}\", outer(1)); print!(\"{}\", /*!*/outer(z));",
+                "division by zero",
+            ),
+            (
+                "Most",
+                "let o: integer = 1; print!(\"{}\", /*!*/outermost(o));",
+                "division by zero",
+            ),
+            (
+                "First",
+                "let v: Vec<integer>; print!(\"{}\", /*!*/first(v));",
+                "called `unwrap` on `None`",
+            ),
+            (
+                "Down",
+                "let n: integer = 3; print!(\"{}\", /*!*/down(n));",
+                "division by zero",
+            ),
+            (
+                "Count",
+                "let n: integer = 3; print!(\"{}\", /*!*/count(n));",
+                "reached 0",
+            ),
+            (
+                "Around",
+                "let n: integer = 0; print!(\"{}\", /*!*/around(n));",
+                "came round",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_function_without_the_directive_is_reported_itself() {
+    let dir = directory("plain");
+    let source = "module plain;\n\
+        #[track_caller] fn inverse(x: integer) -> integer { return 7 / x; }\n\
+        #[inline(never)] fn bare(x: integer) -> integer { return 7 / x; }\n\
+        fn plain(x: integer) -> integer { return inverse(x); }\n\
+        #[track_caller] fn through(x: integer) -> integer { return plain(x) + 1; }\n\
+        #[track_caller] fn over(x: integer) -> integer { return bare(x) + 1; }\n\
+        #[test] entity Through {}\n\
+        impl Through { process { let z: integer = 0; print!(\"{}\", through(z)); } }\n\
+        #[test] entity Over {}\n\
+        impl Over { process { let z: integer = 0; print!(\"{}\", over(z)); } }\n";
+    for way in WAYS {
+        let binary = build(&dir, source, way);
+        for (name, place) in [("Through", "main.siox:4:42"), ("Over", "main.siox:3:58")] {
+            let text = run(&binary, name);
+            assert!(text.contains(place), "{way:?} {name}: {text}");
+        }
+    }
+}
+
+/// One body, or frame, is called from two places: by the test and by a function
+/// it calls that is not tracked.
+#[test]
+fn recursion_through_an_untracked_function_ends_the_chain() {
+    let source = format!(
+        "module mutual;\n{FAILING}#[test] entity T {{}}\nimpl T {{ process {{ \
+         let n: integer = 2; print!(\"{{}}\", around(n)); }} }}\n"
+    );
+    let dir = directory("mutual");
+    for way in WAYS {
+        let text = run(&build(&dir, &source, way), "T");
+        let place = place(&source, "fn between(");
+        assert!(
+            text.contains("came round") && text.contains(&place),
+            "{way:?} {place}{text}"
+        );
+    }
+}
+
+/// core's and std's own.
+#[test]
+fn the_library_reports_the_line_that_misuses_it() {
+    check(
+        "library",
+        "",
+        &[
+            ("OptionUnwrap", "let o: Option<integer>;\n let k: integer = o./*!*/unwrap(); print!(\"{}\", k);", "called `unwrap` on `None`"),
+            ("OptionExpect", "let o: Option<integer>;\n let k: integer = o./*!*/expect(\"a number\"); print!(\"{}\", k);", "a number"),
+        ],
+    );
+    // A debug build cannot show a `Result` with a `String` yet.
+    check_ways(
+        "library_results",
+        "",
+        &[
+            ("OkUnwrap", "let r: Result<integer, integer> = Err(4);\n let k: integer = r./*!*/unwrap(); print!(\"{}\", k);", "called `unwrap` on an `Err`"),
+            ("OkExpect", "let r: Result<integer, integer> = Err(4);\n let k: integer = r./*!*/expect(\"fine\"); print!(\"{}\", k);", "fine: 4"),
+            ("ErrUnwrap", "let r: Result<integer, integer> = Ok(4);\n let k: integer = r./*!*/unwrap_err(); print!(\"{}\", k);", "called `unwrap_err` on an `Ok`"),
+            ("ErrExpect", "let r: Result<integer, integer> = Ok(4);\n let k: integer = r./*!*/expect_err(\"bad\"); print!(\"{}\", k);", "bad: 4"),
+            ("RadixInteger", "let s: String = \"12\"; let r: integer = 99;\n let k: integer = /*!*/integer::from_str_radix(s, r).unwrap(); print!(\"{}\", k);", "radix must lie in the range 2..36"),
+            ("RadixUnsigned", "let s: String = \"12\"; let r: integer = 99;\n let k: unsigned<8> = /*!*/unsigned<8>::from_str_radix(s, r).unwrap(); print!(\"{}\", k);", "radix must lie in the range 2..36"),
+            ("RadixSigned", "let s: String = \"12\"; let r: integer = 99;\n let k: signed<8> = /*!*/signed<8>::from_str_radix(s, r).unwrap(); print!(\"{}\", k);", "radix must lie in the range 2..36"),
+        ],
+        &WAYS[..3],
+    );
+}
+
+/// In a design: a process, an assignment and a function either calls.
+#[test]
+fn a_design_reports_its_own_line() {
+    let declared = r#"
+#[track_caller] fn inverse(x: integer) -> integer { return 7 / x; }
+#[track_caller] #[inline(never)]
+fn kept(x: integer) -> integer { return 7 / x + x * 3 - x * x + 5 * x; }
+entity Assigned { x: integer in, y: integer out }
+impl Assigned { y = 1 + /*!*/inverse(x); }
+entity Processed { x: integer in, y: integer out }
+impl Processed { process { if x == 5 { y = kept(6); } else { y = 1 + /*!*/kept(x); } } }
+entity Indexed { x: integer in, y: integer out }
+impl Indexed { let a: [integer; 3] = [1, 2, 3]; process { y = /*!*/entry(a, x); } }
+#[track_caller] fn entry(a: [integer; 3], i: integer) -> integer { return a[i]; }
+"#;
+    let source = |entity: &str, bad: i32| {
+        format!(
+            "module design;\nuse std::sim::*;\n{declared}\n#[test] entity T {{}}\nimpl T {{\n\
+             let x: integer = 1; let y: integer;\n\
+             let dut: {entity} = {{ .x = x, .y = y }};\n\
+             process {{ await 1ns; x = {bad}; await 1ns; }} }}\n"
+        )
+    };
+    let dir = directory("design");
+    for (entity, bad, message) in [
+        ("Assigned", 0, "division by zero"),
+        ("Processed", 0, "division by zero"),
+        ("Indexed", 3, "index 3 is outside declared range 0..2"),
+    ] {
+        let source = source(entity, bad);
+        let place = place(&source, &format!("impl {entity} "));
+        for way in WAYS {
+            let text = run(&build(&dir, &source, way), "T");
+            assert!(
+                text.contains(message) && text.contains(&place),
+                "{entity} {way:?}: want {place}{text}"
+            );
+        }
+    }
+}
+
+fn diagnostics(source: &str) -> String {
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(SourceInput::memory("main.siox", source), Emit::Ast),
+    );
+    compilation.render_diagnostics().to_string()
+}
+
+#[test]
+fn the_directive_is_checked_like_inline() {
+    for (source, message) in [
+        (
+            "module m;\n#[track_caller] struct S { x: integer }\n",
+            "`#[track_caller]` applies to functions",
+        ),
+        (
+            "module m;\n#[track_caller] entity E {}\n",
+            "`#[track_caller]` applies to functions",
+        ),
+        (
+            "module m;\nentity E {}\nimpl E { #[track_caller] let x: integer = 0; }\n",
+            "`#[track_caller]` applies to functions",
+        ),
+        (
+            "module m;\n#[track_caller(always)] fn f() -> integer { return 1; }\n",
+            "`#[track_caller]` takes no arguments",
+        ),
+        (
+            "module m;\n#[track_caller] #[track_caller] fn f() -> integer { return 1; }\n",
+            "a function takes one `#[track_caller]` directive",
+        ),
+    ] {
+        let said = diagnostics(source);
+        assert!(said.contains(message), "{source}: {said}");
+    }
+    let said = diagnostics(
+        "module m;\n#[track_caller] #[inline(never)] pub fn f() -> integer { return 1; }\n",
+    );
+    assert!(!said.contains("error"), "{said}");
+}

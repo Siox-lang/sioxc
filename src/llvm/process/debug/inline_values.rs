@@ -3778,6 +3778,7 @@ mod demand_tests {
         assert!(!joint_aggregate_demand(&design, &fields));
         design.process_ir.values.pop();
         design.process_ir.functions.push(siox::ir::ProcessFunction {
+            tracked: false,
             id: siox::ir::ProcessFunctionId(0),
             name: "independent".into(),
             span,

@@ -219,6 +219,9 @@ pub struct Design {
     /// [`Design::arithmetic_sites`], computed once the design is final.
     pub(crate) arithmetic_sites:
         std::sync::OnceLock<(Vec<crate::diag::Span>, HashMap<crate::diag::Span, u32>)>,
+    /// [`Design::callers`], computed once the design is final.
+    pub(crate) callers:
+        std::sync::OnceLock<(Vec<crate::diag::Span>, HashMap<crate::diag::Span, u32>)>,
 }
 
 /// Elaborated semantics for one multi-valued logic enum, over the codes its

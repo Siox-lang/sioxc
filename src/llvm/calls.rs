@@ -451,6 +451,7 @@ fn keep(design: &mut Design, read: Read, made: &[bool], recursive: &[bool]) {
             ir.values[call.value.0 as usize].kind = ProcessValueKind::SharedCall {
                 function: call.function,
                 arguments: call.arguments,
+                caller: call.caller,
             };
         }
     }

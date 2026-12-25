@@ -918,6 +918,7 @@ signed main(void) {
             },
         ];
         let process_ir = ProcessIr {
+            tracked: Default::default(),
             functions: Vec::new(),
             calls: Vec::new(),
             storages: vec![ProcessStorage {

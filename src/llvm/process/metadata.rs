@@ -546,6 +546,15 @@ pub(super) fn emit_source_locations<'ctx>(
                 }
             }
         }
+        let mut given = false;
+        let mut insert = |span| match design.process_ir.tracked.reported(span) {
+            None => given = true,
+            Some(span) => {
+                if let Some(location) = sources.location(span) {
+                    locations.insert((span.file.0, span.start), location);
+                }
+            }
+        };
         for value in &design.process_ir.values {
             if matches!(
                 value.kind,
@@ -570,20 +579,21 @@ pub(super) fn emit_source_locations<'ctx>(
                     ..
                 }
             ) {
-                if let Some(location) = sources.location(value.span) {
-                    locations.insert((value.span.file.0, value.span.start), location);
-                }
+                insert(value.span);
             }
         }
         for process in &design.process_ir.processes {
             for block in &process.blocks {
                 for instruction in &block.instructions {
                     if let ProcessInstruction::Runtime { span, .. } = instruction {
-                        if let Some(location) = sources.location(*span) {
-                            locations.insert((span.file.0, span.start), location);
-                        }
+                        insert(*span);
                     }
                 }
+            }
+        }
+        for (caller, number) in design.callers().iter().zip(1..).filter(|_| given) {
+            if let Some(location) = sources.location(*caller) {
+                locations.insert((GIVEN_FILE, number), location);
             }
         }
     }

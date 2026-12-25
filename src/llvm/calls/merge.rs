@@ -11,7 +11,9 @@ use std::collections::HashMap;
 
 use super::super::process::arithmetic_can_fail;
 use siox::diag::{FileId, Span};
-use siox::ir::process::{for_each_process_value_dependency, remap_process_value_dependencies};
+use siox::ir::process::{
+    for_each_process_value_dependency, remap_process_value_dependencies, Caller,
+};
 use siox::ir::{
     Design, LayoutKind, ProcessFunction, ProcessFunctionId, ProcessValueId, ProcessValueKind,
     ScalarDomain, SourceLayout,
@@ -37,7 +39,11 @@ enum Form {
     InlineCall(ProcessValueId),
     /// A call of a function that calls itself: of the function it is in, or
     /// of the one all like it became.
-    Recursion(Option<ProcessFunctionId>, Vec<ProcessValueId>),
+    Recursion(
+        Option<ProcessFunctionId>,
+        Vec<ProcessValueId>,
+        Option<Caller>,
+    ),
 }
 
 /// Let every call of functions with equal bodies name one of them.
@@ -93,6 +99,7 @@ fn equal_functions(
                     node.form = Form::Recursion(
                         (!own).then(|| merged[call.function.0 as usize]),
                         call.arguments.iter().map(|value| numbers[value]).collect(),
+                        call.caller,
                     );
                 }
                 let next = ProcessValueId(nodes.len() as u32);

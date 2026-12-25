@@ -133,12 +133,7 @@ pub(super) fn emit_state_helpers<'ctx>(
     let byte = context.i8_type();
     let storage_count = u32::try_from(design.process_ir.storages.len())
         .expect("ProcessStorageId is a u32 ABI index");
-    let index_sites = design
-        .index_sites()
-        .into_iter()
-        .enumerate()
-        .map(|(index, site)| (site, index as u32 + 1))
-        .collect::<HashMap<_, _>>();
+    let index_sites = design.index_site_numbers();
     let range_sites = design
         .range_sites()
         .into_iter()

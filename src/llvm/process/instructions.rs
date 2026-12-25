@@ -816,11 +816,12 @@ pub(super) fn emit_runtime_instruction<'ctx>(
     let i8 = context.i8_type();
     let i32 = context.i32_type();
     // The check failed: the runtime reports it.
+    let [file, offset] = source_place(context, builder, design, span);
     let arguments = &[
         i8.const_zero().into(),
         message.into(),
-        i32.const_int(u64::from(span.file.0), false).into(),
-        i32.const_int(u64::from(span.start), false).into(),
+        file.into(),
+        offset.into(),
     ];
     let parameters = [
         i8.into(),

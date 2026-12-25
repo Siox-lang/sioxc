@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::Sizes;
 use crate::ir::process::{
     process_instruction_values, process_terminator_values, remap_process_value_bindings,
-    remap_process_value_dependencies, remap_process_values,
+    remap_process_value_dependencies, remap_process_values, Caller,
 };
 use siox::ir::{
     Calls, Design, ProcessActivation, ProcessBlock, ProcessBlockId, ProcessCall, ProcessCfg,
@@ -135,24 +135,25 @@ fn expand(
         let (body, arguments) = ir
             .body_call(&block.instructions[site])
             .expect("found above");
+        let caller = ir.caller(&block.instructions[site]);
         let (body, arguments) = (&processes[body.0 as usize], arguments.to_vec());
-        place(process, at, site, body, &arguments, ir);
+        place(process, (at, site), body, &arguments, caller, ir);
         changed = true;
     }
     changed
 }
 
-/// Put `body`, called with `arguments`, in place of instruction `site` of
-/// block `at`.
+/// Put `body`, called by `caller` with `arguments`, in place of instruction
+/// `site` of block `at`.
 fn place(
     process: &mut ProcessCfg,
-    at: usize,
-    site: usize,
+    (at, site): (usize, usize),
     body: &ProcessCfg,
     arguments: &[ProcessValueId],
+    caller: Option<Caller>,
     ir: &mut ProcessIr,
 ) {
-    let copies = copy_values(body, process, ir);
+    let copies = copy_values(body, process, caller, ir);
     let copied = |value: ProcessValueId| copies.get(&value).copied().unwrap_or(value);
     let first_local = process.locals.len() as u32;
     let first_block = process.blocks.len() as u32;
@@ -189,6 +190,8 @@ fn place(
     for mut block in copy.blocks {
         block.id.0 += first_block;
         for instruction in &mut block.instructions {
+            let at = instruction.span_mut();
+            *at = ir.tracked.placed(*at, caller);
             if let ProcessInstruction::Declare { local, .. } = instruction {
                 local.0 += first_local;
             }
@@ -217,10 +220,12 @@ fn place(
     });
 }
 
-/// Copy the values `body` computes, its locals those `process` gets for it.
+/// Copy the values `body` computes, its locals those `process` gets for it and
+/// its caller, where it has one, `caller`.
 fn copy_values(
     body: &ProcessCfg,
     process: &ProcessCfg,
+    caller: Option<Caller>,
     ir: &mut ProcessIr,
 ) -> HashMap<ProcessValueId, ProcessValueId> {
     let mut reached = std::collections::BTreeSet::new();
@@ -241,6 +246,10 @@ fn copy_values(
     }
     // In their order, each comes after its operands.
     let mut copies = HashMap::new();
+    let given = |own| match own {
+        Some(Caller::Given) => caller,
+        own => own,
+    };
     let first_local = process.locals.len() as u32;
     for value in reached.into_iter().map(ProcessValueId) {
         let mut node = ir.values[value.0 as usize].clone();
@@ -249,6 +258,12 @@ fn copy_values(
         if let ProcessValueKind::Local { process: of, local } = &mut node.kind {
             *of = process.id;
             local.0 += first_local;
+        }
+        node.span = ir.tracked.placed(node.span, caller);
+        match &mut node.kind {
+            ProcessValueKind::CheckedIndex { span, .. } => *span = ir.tracked.placed(*span, caller),
+            ProcessValueKind::BodyCall { caller: own, .. } => *own = given(*own),
+            _ => {}
         }
         copies.insert(value, ProcessValueId(ir.values.len() as u32));
         ir.values.push(node);
@@ -263,6 +278,7 @@ fn copy_values(
                 arguments: (call.arguments.iter())
                     .map(|argument| copies.get(argument).copied())
                     .collect::<Option<_>>()?,
+                caller: given(call.caller),
             })
         })
         .collect();

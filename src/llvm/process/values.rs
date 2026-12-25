@@ -1394,12 +1394,13 @@ fn process_value_built<'ctx>(
                 cache,
             )?;
             let valid = as_condition(builder, valid)?;
-            let site = index_sites.get(&IndexSite {
+            let checked = IndexSite {
                 span: *span,
                 left: *left,
                 right: *right,
                 value: *of_value,
-            })?;
+            };
+            let site = index_site(context, builder, design, checked, index_sites)?;
             let offending = if process_value_is_signed(design, *index) {
                 fit_signed(builder, index_value, 64)?
             } else {
@@ -1414,7 +1415,7 @@ fn process_value_built<'ctx>(
                 Check::Index {
                     valid,
                     offending,
-                    site: *site,
+                    site,
                 },
                 active,
             )?;
@@ -2385,6 +2386,7 @@ fn host_call_value<'ctx>(
                 width,
                 runtime_name,
                 capacity,
+                design,
                 value.span,
             )
             .map(|value| (value, true));
@@ -2454,7 +2456,7 @@ fn host_call_value<'ctx>(
                     emit_frame_words(context, module, builder, meta)?;
                 }
             }
-            emit_host_read_check(context, module, builder, value.span)?;
+            emit_host_read_check(context, module, builder, design, value.span)?;
             return fit(builder, context.i64_type().const_zero(), width).map(|value| (value, true));
         }
         ProcessHostValueOp::FrameRestore => {
@@ -2480,7 +2482,7 @@ fn host_call_value<'ctx>(
                 local_width,
                 restored,
             )?;
-            emit_host_read_check(context, module, builder, value.span)?;
+            emit_host_read_check(context, module, builder, design, value.span)?;
             return fit(builder, restored, width).map(|value| (value, true));
         }
         ProcessHostValueOp::ArrayStore => {
@@ -2526,7 +2528,7 @@ fn host_call_value<'ctx>(
             };
             stop_on_failure(context, module, builder, design, cache)?;
             emit_array_store(context, module, builder, handle, index, bits)?;
-            emit_host_read_check(context, module, builder, value.span)?;
+            emit_host_read_check(context, module, builder, design, value.span)?;
             return fit(builder, context.i64_type().const_zero(), width).map(|value| (value, true));
         }
         ProcessHostValueOp::ReadSymbols => {
@@ -2626,7 +2628,7 @@ fn host_call_value<'ctx>(
             };
             stop_on_failure(context, module, builder, design, cache)?;
             let appended = emit_array_push(context, module, builder, handle, bits)?;
-            emit_host_read_check(context, module, builder, value.span)?;
+            emit_host_read_check(context, module, builder, design, value.span)?;
             return fit(builder, appended, width).map(|value| (value, true));
         }
         ProcessHostValueOp::StringFrom => {
@@ -2690,7 +2692,7 @@ fn host_call_value<'ctx>(
             let count = scalar_argument(*count, cache)?.into_int_value();
             let element_width = scalar_argument(*element_width, cache)?.into_int_value();
             let made = emit_array_from(context, module, builder, bits, count, element_width)?;
-            emit_host_read_check(context, module, builder, value.span)?;
+            emit_host_read_check(context, module, builder, design, value.span)?;
             return fit(builder, made, width).map(|value| (value, true));
         }
         ProcessHostValueOp::ArrayCopy => {
@@ -2766,7 +2768,7 @@ fn host_call_value<'ctx>(
         ),
         ProcessHostValueOp::FramePop => {
             let restored = emit_frame_pop(context, module, builder, width)?;
-            emit_host_read_check(context, module, builder, value.span)?;
+            emit_host_read_check(context, module, builder, design, value.span)?;
             return Some((restored, true));
         }
         ProcessHostValueOp::StringLength => {
@@ -2790,7 +2792,7 @@ fn host_call_value<'ctx>(
                 stop_on_failure(context, module, builder, design, cache)?;
                 let element =
                     emit_wide_handle_element(context, module, builder, handle, index, width)?;
-                emit_host_read_check(context, module, builder, value.span)?;
+                emit_host_read_check(context, module, builder, design, value.span)?;
                 return Some((element, true));
             }
             (
@@ -2869,7 +2871,7 @@ fn host_call_value<'ctx>(
             | ProcessHostValueOp::ArrayWalk
             | ProcessHostValueOp::ArrayResize
     ) {
-        emit_host_read_check(context, module, builder, value.span)?;
+        emit_host_read_check(context, module, builder, design, value.span)?;
     }
     Some((fit(builder, returned, width)?, false))
 }
@@ -3344,6 +3346,7 @@ fn read_into_fields<'ctx>(
         spread,
         runtime_name,
         spread.div_ceil(8),
+        design,
         span,
     )?;
     let ty = context

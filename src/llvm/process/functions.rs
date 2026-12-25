@@ -89,6 +89,7 @@ pub(super) fn shared_call<'ctx>(
     let ProcessValueKind::SharedCall {
         function: called,
         arguments: passed,
+        caller,
     } = &design.process_ir.values.get(id.0 as usize)?.kind
     else {
         return None;
@@ -148,6 +149,9 @@ pub(super) fn shared_call<'ctx>(
                 )?;
                 arguments.push(value.into());
             }
+            if takes_caller(shared) {
+                arguments.push(passed_caller(context, builder, design, *caller).into());
+            }
             // One made only where it is selected, as a recursive one is,
             // latches its failure itself.
             let failure = (shared.fails && !shared.recursive && active.is_some())
@@ -171,7 +175,7 @@ pub(super) fn shared_call<'ctx>(
             // failure block, and the check is a no-op.
             if shared.recursive {
                 let span = design.process_ir.values.get(id.0 as usize)?.span;
-                emit_host_read_check(context, module, builder, span)?;
+                emit_host_read_check(context, module, builder, design, span)?;
             }
             Some(returned)
         },
@@ -269,6 +273,11 @@ pub(super) fn frame_room<'ctx>(
         .ok()
 }
 
+/// Whether `shared` reports its failures at the call it is given.
+fn takes_caller(shared: &siox::ir::ProcessFunction) -> bool {
+    shared.tracked && shared.fails
+}
+
 fn shared_function<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -287,11 +296,14 @@ fn shared_function<'ctx>(
             .custom_width_int_type(std::num::NonZeroU32::new(width)?)
             .ok()
     };
-    let parameters = shared
+    let mut parameters = shared
         .parameters
         .iter()
         .map(|parameter| int(*parameter).map(BasicMetadataTypeEnum::from))
         .collect::<Option<Vec<_>>>()?;
+    if takes_caller(shared) {
+        parameters.push(context.i32_type().into());
+    }
     let result = if let (Some(debug), ProcessValueKind::InlineCall { operand, source }) = (
         cache.debug,
         &design.process_ir.values[shared.result.0 as usize].kind,
@@ -313,6 +325,9 @@ fn shared_function<'ctx>(
         result.fn_type(context, &parameters),
         Some(Linkage::Internal),
     );
+    if takes_caller(shared) {
+        name_caller(function);
+    }
     result.declare(context, function, cache.debug);
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(function, "entry"));

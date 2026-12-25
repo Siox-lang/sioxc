@@ -1465,7 +1465,7 @@ pub(super) fn latch_index_failure<'ctx>(
     valid: IntValue<'ctx>,
     offending: IntValue<'ctx>,
     active: Option<IntValue<'ctx>>,
-    site: u32,
+    site: IntValue<'ctx>,
 ) -> Option<()> {
     // Inactive reads cannot latch an error. Avoid even writing the unchanged
     // error state, including read-only debugger inspection of captured places.
@@ -1494,12 +1494,7 @@ pub(super) fn latch_index_failure<'ctx>(
         .ok()?;
     let record = builder.build_and(empty, invalid, "pv.index.record").ok()?;
     let next = builder
-        .build_select(
-            record,
-            i32.const_int(u64::from(site), false),
-            previous,
-            "pv.index.next",
-        )
+        .build_select(record, site, previous, "pv.index.next")
         .ok()?
         .into_int_value();
     builder.build_store(error, next).ok()?;
@@ -1547,21 +1542,11 @@ pub(super) fn latch_arithmetic_failure<'ctx>(
     if active.is_some_and(|active| active.get_zero_extended_constant() == Some(0)) {
         return Some(());
     }
-    let Some(site) = design.arithmetic_site(span) else {
+    let Some(site) = arithmetic_site(context, builder, design, span) else {
         return Some(());
     };
-    let i32 = context.i32_type();
-    record_arithmetic_failure(
-        context,
-        module,
-        builder,
-        failed,
-        [
-            i32.const_int(u64::from(site), false),
-            i32.const_int(kind as u64, false),
-        ],
-        active,
-    )
+    let kind = context.i32_type().const_int(kind as u64, false);
+    record_arithmetic_failure(context, module, builder, failed, [site, kind], active)
 }
 
 /// Record the failure at the site and of the kind `failure`, unless one is
@@ -1645,7 +1630,7 @@ pub(super) fn latch_range_failure<'ctx>(
 ) -> Option<()> {
     design.signals.get(signal.0 as usize)?.range?;
     let value = fit_signed(builder, value, 64)?;
-    let site_id = range_sites.get(&span).copied().unwrap_or(0);
+    let site = range_site(context, builder, design, span, range_sites);
     let stage = module.get_function("sx.process.stage.range")?;
     builder
         .build_call(
@@ -1653,10 +1638,7 @@ pub(super) fn latch_range_failure<'ctx>(
             &[
                 signal_operand(builder, signal).into(),
                 value.into(),
-                context
-                    .i32_type()
-                    .const_int(u64::from(site_id), false)
-                    .into(),
+                site.into(),
             ],
             "",
         )

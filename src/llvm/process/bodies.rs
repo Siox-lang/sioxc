@@ -76,6 +76,11 @@ fn parameters(body: &ProcessCfg) -> &[ProcessLocalId] {
     }
 }
 
+/// Whether `body` reports its failures at the call it is given.
+fn takes_caller(body: &ProcessCfg) -> bool {
+    matches!(body.activation, ProcessActivation::Called { tracked, .. } if tracked)
+}
+
 fn widths(design: &Design, body: &ProcessCfg, local: ProcessLocalId) -> Option<Widths> {
     let width = local_width(design, body.id, local)?;
     Some((width, local_meta_width(design, body.id, local)))
@@ -118,6 +123,9 @@ pub(super) fn body_function<'ctx>(
             takes.push(int(codes)?.into());
         }
     }
+    if takes_caller(body) {
+        takes.push(context.i32_type().into());
+    }
     let (width, codes) = result_widths(design, body)?;
     let ty = match codes {
         Some(codes) => context
@@ -125,7 +133,11 @@ pub(super) fn body_function<'ctx>(
             .fn_type(&takes, false),
         None => int(width)?.fn_type(&takes, false),
     };
-    Some(module.add_function(&name, ty, Some(Linkage::Internal)))
+    let function = module.add_function(&name, ty, Some(Linkage::Internal));
+    if takes_caller(body) {
+        name_caller(function);
+    }
+    Some(function)
 }
 
 /// Give the parameters of `body` what it was called with. One that calls
@@ -242,8 +254,11 @@ pub(super) fn body_call<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<(IntValue<'ctx>, Option<IntValue<'ctx>>)> {
-    let ProcessValueKind::BodyCall { body, arguments } =
-        &design.process_ir.values.get(call.0 as usize)?.kind
+    let ProcessValueKind::BodyCall {
+        body,
+        arguments,
+        caller,
+    } = &design.process_ir.values.get(call.0 as usize)?.kind
     else {
         return None;
     };
@@ -293,6 +308,9 @@ pub(super) fn body_call<'ctx>(
             )?;
             passed.push(fit(builder, beside, codes)?.into());
         }
+    }
+    if takes_caller(body) {
+        passed.push(passed_caller(context, builder, design, *caller).into());
     }
     // The body never runs on the stand-in of an argument that failed.
     stop_on_failure(context, module, builder, design, cache)?;
