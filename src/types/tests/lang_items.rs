@@ -89,7 +89,12 @@ fn radix_prefix_results_follow_borrowed_registered_contracts() {
                 })
             );
             let mut borrow_sink = DiagnosticSink::new();
-            let mut checker = Checker::new(&mut borrow_sink, &resolved, &modules);
+            let mut checker = Checker::new(
+                &mut borrow_sink,
+                &resolved,
+                &modules,
+                crate::types::Typed::default(),
+            );
             checker.collect(&modules);
             let [original] = checker.prefix_types["x"].as_slice() else {
                 panic!("one registered provider");

@@ -185,7 +185,12 @@ fn entity_port_and_test_facts_are_keyed_by_defid() {
     .collect();
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     for (module, expected, test) in [
         (&modules[0], Ty::Integer, true),

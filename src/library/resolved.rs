@@ -2,14 +2,15 @@
 //! tables are private to it.
 
 use super::*;
-use crate::library::wire::{wire, Table};
+use crate::library::wire::{wire, Reader, Table, Writer};
+use crate::library::Damage;
 
 wire! {
     tables Resolved {
         persistent, scope_ids, body_bindings, defs, qualified, uses, variant_owner_overrides,
         enum_variants, builtins, declarations, parameter_kinds, definition_parameters,
         view_groups, ports, lang, lang_of, builtin_attrs, entity_aliases, implicit_fields,
-        attribute_accesses, tuple_structs,
+        attribute_accesses, tuple_structs, imported,
     }
     struct DefInfo { name, module, kind, is_pub, span, parent }
     enum DefKind {
@@ -26,6 +27,14 @@ wire! {
         Named { module, namespace, name, parent, backing }, GenericParameter { owner, index },
     }
     enum DefinitionNamespace { Type, Value, Attribute, Builtin }
+}
+
+impl Table for ImportedFiles {
+    fn write_own(&self, _: &mut Writer<'_>) {}
+    fn read_own(_: &mut Reader<'_>) -> Result<Self, Damage> {
+        Ok(Self::default())
+    }
+    fn append(&mut self, _: Self) {}
 }
 
 impl Resolved {

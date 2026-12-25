@@ -10,7 +10,10 @@ impl<'a> Checker<'a> {
         sink: &'a mut DiagnosticSink,
         resolved: &'a Resolved,
         modules: &'a [Module],
+        base: Typed,
     ) -> Self {
+        let own = *base.outside;
+        let marks = |marks: HashSet<Span>| marks.into_iter().map(|span| (span, ())).collect();
         // Seed the std::attrs targets so the standard attributes validate while
         // `std/` is still empty (mirrors the builtins seeded in siox-resolve).
         let mut attr_targets = HashMap::new();
@@ -92,8 +95,9 @@ impl<'a> Checker<'a> {
             aggregate_extern_fns: HashSet::new(),
             runtime_fns: HashSet::new(),
             current_fn: std::cell::Cell::new(None),
-            testbench_only_fns: Default::default(),
-            fn_callees: Default::default(),
+            testbench_only_fns: base.testbench_only_fns.into(),
+            fn_callees: base.fn_callees.into(),
+            instantiated_callees: base.instantiated_callees.into(),
             hardware_fn_calls: Default::default(),
             suffix_types: HashMap::new(),
             prefix_types: HashMap::new(),
@@ -101,10 +105,13 @@ impl<'a> Checker<'a> {
             array_methods: HashSet::new(),
             method_overloads: HashMap::new(),
             private_entity_members: HashMap::new(),
-            expr_types: Default::default(),
+            expr_types: Recorded::from_parts(base.expr_types, own.expr_types).into(),
             type_cache: std::cell::RefCell::new(HashMap::new()),
-            covered_tuple_matches: Default::default(),
-            stored_numbers: Default::default(),
+            covered_tuple_matches: Recorded::from_parts(
+                marks(base.covered_tuple_matches),
+                own.covered_tuple_matches,
+            ),
+            stored_numbers: Recorded::from_parts(marks(base.stored_numbers), own.stored_numbers),
             checked_struct_literals: std::cell::RefCell::new(HashSet::new()),
             current_self_ty: std::cell::RefCell::new(None),
             current_impl_owner: std::cell::RefCell::new(None),
@@ -112,20 +119,34 @@ impl<'a> Checker<'a> {
             in_entity_impl: std::cell::Cell::new(false),
             file_modules,
             type_attrs: HashMap::new(),
-            type_attr_reads: Default::default(),
-            metadata_constants: Default::default(),
-            constructor_formats: Default::default(),
-            partial_ranges: Default::default(),
-            change_reads: Default::default(),
-            slice_constants: Default::default(),
-            packed_slices: Default::default(),
-            literal_elements: Default::default(),
+            type_attr_reads: Recorded::from_parts(base.type_attr_reads, own.type_attr_reads),
+            metadata_constants: Recorded::from_parts(
+                base.metadata_constants,
+                own.metadata_constants,
+            ),
+            constructor_formats: Recorded::from_parts(
+                base.constructor_formats,
+                own.constructor_formats,
+            ),
+            partial_ranges: Recorded::from_parts(base.partial_ranges, own.partial_ranges),
+            change_reads: Recorded::from_parts(marks(base.change_reads), own.change_reads),
+            slice_constants: Recorded::from_parts(base.slice_constants, own.slice_constants),
+            packed_slices: Recorded::from_parts(marks(base.packed_slices), own.packed_slices),
+            literal_elements: Recorded::from_parts(
+                (base.literal_elements.into_iter())
+                    .map(|(span, element)| (span, Some(element)))
+                    .collect(),
+                (own.literal_elements.into_iter())
+                    .map(|(span, element)| (span, element.map(Some)))
+                    .collect(),
+            )
+            .into(),
             oversized_literals: HashMap::new(),
-            promotions: Default::default(),
+            promotions: Recorded::from_parts(base.promotions, own.promotions),
             into_sigs: HashMap::new(),
-            conversions: Default::default(),
-            array_from_calls: Default::default(),
-            specialized_calls: Default::default(),
+            conversions: Recorded::from_parts(base.conversions, own.conversions),
+            array_from_calls: Recorded::from_parts(base.array_from_calls, own.array_from_calls),
+            specialized_calls: Recorded::from_parts(base.specialized_calls, own.specialized_calls),
         }
     }
 
@@ -164,6 +185,9 @@ impl<'a> Checker<'a> {
                 .filter_map(|id| Some((id, self.resolved.persistent_id(id)?.clone())))
                 .collect(),
             enum_values: std::sync::Arc::new(self.enum_values),
+            fn_callees: self.fn_callees.into_inner(),
+            instantiated_callees: self.instantiated_callees.into_inner(),
+            testbench_only_fns: self.testbench_only_fns.into_inner(),
             expr_types,
             type_attr_reads,
             metadata_constants,

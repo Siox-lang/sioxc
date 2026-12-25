@@ -57,7 +57,12 @@ fn into_contracts_bind_source_arguments_before_checking_the_target() {
     );
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     let probe = modules
         .iter()
@@ -127,7 +132,12 @@ fn operator_signatures_keep_original_ids_and_complete_input_output_shapes() {
     );
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     let probe = modules
         .iter()
@@ -247,7 +257,12 @@ fn sized_receiver_families_preserve_original_argument_ids_and_values() {
     );
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     let function = modules
         .iter()
@@ -465,7 +480,12 @@ fn method_contract_queries_restore_impl_trait_and_unknown_caller_bindings() {
     );
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     let function = modules
         .iter()
@@ -631,7 +651,12 @@ fn signature_self_queries_restore_caller_bindings_and_arity_priority() {
     );
     let resolved = crate::resolve::resolve(&mut modules, &mut sink);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-    let mut checker = Checker::new(&mut sink, &resolved, &modules);
+    let mut checker = Checker::new(
+        &mut sink,
+        &resolved,
+        &modules,
+        crate::types::Typed::default(),
+    );
     checker.collect(&modules);
     let owners = modules
         .iter()

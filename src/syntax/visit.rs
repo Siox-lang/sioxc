@@ -11,6 +11,11 @@ macro_rules! walk {
             use super::*;
 
             pub(crate) fn modules(modules: & $($mutable)? [Module], types: &mut impl FnMut(& $($mutable)? Type), expressions: &mut impl FnMut(& $($mutable)? Expr)) {
+                each(modules, types, expressions);
+            }
+
+            /// Some of the modules of a program.
+            pub(crate) fn each<'a>(modules: impl IntoIterator<Item = &'a $($mutable)? Module>, types: &mut impl FnMut(& $($mutable)? Type), expressions: &mut impl FnMut(& $($mutable)? Expr)) {
                 for module in modules {
                     for item in & $($mutable)? module.items { self::item(item, types, expressions); }
                 }

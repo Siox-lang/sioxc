@@ -411,6 +411,27 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                 }
                 *logical += width;
             }
+            LayoutKind::Struct {
+                fields,
+                overlay: true,
+                ..
+            } => {
+                let shared = *logical + fields[0].layout.packed_width().unwrap();
+                for (index, field) in fields.iter().enumerate() {
+                    let mut at = if index == 0 { *logical } else { shared };
+                    self.emit_logic_fields(
+                        builder,
+                        design,
+                        buffer,
+                        value,
+                        metadata,
+                        &field.layout,
+                        &mut at,
+                        byte,
+                    );
+                }
+                *logical += layout.packed_width().unwrap();
+            }
             LayoutKind::Struct { fields, .. } => {
                 for field in fields {
                     self.emit_logic_fields(

@@ -455,7 +455,12 @@ mod tests {
             .collect();
         let resolved =
             resolve_with_crate(&mut modules, &mut sink, &CrateIdentity::new("probe", "v1"));
-        let mut checker = super::super::Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = super::super::Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         let parameter = modules
             .iter()

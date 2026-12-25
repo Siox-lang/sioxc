@@ -68,6 +68,8 @@ pub(crate) struct Numbers<'a> {
     pub(super) own_definitions: Vec<u32>,
     pub(super) identity: &'a dyn Fn(DefId) -> Option<PersistentDefId>,
     pub(super) outside_file: &'a dyn Fn(FileId) -> Option<OutsideFile>,
+    /// The call that a macro expansion was made for.
+    pub(super) call: &'a dyn Fn(u32) -> Option<Span>,
 }
 
 /// Number the own ones from zero, and list their old numbers.
@@ -101,6 +103,7 @@ struct Out {
     types: HashMap<Vec<u8>, u32>,
     files: HashMap<FileId, u32>,
     definitions: HashMap<DefId, u32>,
+    expansions: HashMap<u32, u32>,
     last: Span,
 }
 
@@ -120,6 +123,7 @@ impl Out {
             types: HashMap::new(),
             files: HashMap::new(),
             definitions: HashMap::new(),
+            expansions: HashMap::new(),
             last: NOWHERE,
         }
     }
@@ -165,7 +169,8 @@ impl<'a> Writer<'a> {
 
     pub(crate) fn within(&mut self, section: Section, write: impl FnOnce(&mut Self)) {
         let outer = self.current;
-        if section == outer {
+        // A module as written is whole in its own section.
+        if section == outer || outer == Section::Written {
             return write(self);
         }
         self.turn(section);
@@ -280,16 +285,29 @@ impl<'a> Writer<'a> {
         self.signed(distance << 1 | i64::from(moved));
         if moved {
             self.file(span.file);
-            match span.expansion {
-                0 => self.byte(0),
-                made => match own_number(&self.numbers.expansions, made - 1) {
-                    Some(own) => self.number(u64::from(own) + 1),
-                    None => self.fail(LibraryError::OutsideExpansion),
-                },
-            }
+            self.expansion(span.expansion);
         }
         self.number(u64::from(span.end.wrapping_sub(span.start)));
         self.out.last = span;
+    }
+
+    /// None is 0, own ones are odd, and one of another library is named by its call.
+    fn expansion(&mut self, made: u32) {
+        if made == 0 {
+            return self.byte(0);
+        }
+        if let Some(own) = own_number(&self.numbers.expansions, made - 1) {
+            return self.number(u64::from(own) << 1 | 1);
+        }
+        let next = self.out.expansions.len() as u32;
+        let known = *self.out.expansions.entry(made).or_insert(next);
+        self.number((u64::from(known) + 1) << 1);
+        if known == next {
+            match (self.numbers.call)(made) {
+                Some(call) => self.deeper(|w| w.span(call)),
+                None => self.fail(LibraryError::UnknownExpansion),
+            }
+        }
     }
 }
 
@@ -300,6 +318,8 @@ struct In<'a> {
     types: Vec<Ty>,
     files: Vec<FileId>,
     definitions: Vec<DefId>,
+    /// `None` while the call that names it is read.
+    expansions: Vec<Option<u32>>,
     last: Span,
 }
 
@@ -311,6 +331,7 @@ impl<'a> In<'a> {
             types: Vec::new(),
             files: Vec::new(),
             definitions: Vec::new(),
+            expansions: Vec::new(),
             last: NOWHERE,
         }
     }
@@ -382,7 +403,8 @@ impl<'a> Reader<'a> {
         read: impl FnOnce(&mut Self) -> Result<T, Damage>,
     ) -> Result<T, Damage> {
         let outer = self.current;
-        if section == outer {
+        // A module as written is whole in its own section.
+        if section == outer || outer == Section::Written {
             return read(self);
         }
         self.turn(section);
@@ -552,17 +574,42 @@ impl<'a> Reader<'a> {
             u32::try_from(i64::from(span.start) + (head >> 1)).map_err(|_| Damage::Number)?;
         if head & 1 == 1 {
             span.file = self.file()?;
-            span.expansion = match self.small()? {
-                0 => 0,
-                own if own <= self.count.expansions => self.base.expansions + own,
-                _ => return Err(Damage::Expansion),
-            };
+            span.expansion = self.expansion()?;
         } else if span.file == NOWHERE.file {
             return Err(Damage::File);
         }
         span.end = span.start.wrapping_add(self.small()?);
         self.input.last = span;
         Ok(span)
+    }
+
+    fn expansion(&mut self) -> Result<u32, Damage> {
+        let number = self.small()?;
+        if number == 0 {
+            return Ok(0);
+        }
+        if number & 1 == 1 {
+            let own = number >> 1;
+            if own >= self.count.expansions {
+                return Err(Damage::Expansion);
+            }
+            return Ok(self.base.expansions + own + 1);
+        }
+        let number = (number >> 1) as usize - 1;
+        if let Some(known) = self.input.expansions.get(number) {
+            return known.ok_or(Damage::Expansion);
+        }
+        if number > self.input.expansions.len() {
+            return Err(Damage::Expansion);
+        }
+        self.input.expansions.push(None);
+        let call = self.deeper(Self::span)?;
+        let Some(made) = self.outside.expansions.get(&call).copied() else {
+            self.missing = Some(LibraryError::MissingExpansion(call));
+            return Err(Damage::Outside);
+        };
+        self.input.expansions[number] = Some(made);
+        Ok(made)
     }
 }
 

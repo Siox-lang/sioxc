@@ -12,6 +12,10 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Compiled libraries.** `sioxc lib.siox --emit metadata -o lib.smeta` writes a
+  checked library, and `--extern lib=lib.smeta` builds with it: its source is not
+  read, and may be gone. `-L dependency=DIR` says where the libraries of a library
+  are; `--crate-name` and `-C metadata=TEXT` name one.
 - **`for e in v` in hardware**, over any array of fixed length: in a process, and
   as a generate over a constant array, one copy per element.
 - **Parallel code generation** for native test executables, as rustc's
@@ -299,6 +303,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **`-g` with an enum with payloads** no longer stops the compiler when a function
+  or method takes one, and the debugger shows its active variant.
 - **`float<128, 112>(1)`**: a number converts to a float format wider than 64 bits
   again, and one of 64 bits or more converts to any format; both stopped the test
   with an `integer` overflow.

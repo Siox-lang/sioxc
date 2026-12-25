@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use siox::compiler::{
-    Artifact, CompileRequest, Compiler, Emit, FileArtifact, ModuleSource, SourceInput,
+    Artifact, CompileRequest, Compiler, Emit, Extern, FileArtifact, ModuleSource, SourceInput,
     ToolchainInfo,
 };
 use siox::diag::lints::Level;
@@ -76,6 +76,19 @@ struct Cli {
     /// Exact dependency source module (repeatable NAME=PATH, not a package manifest).
     #[arg(long = "module", value_name = "NAME=PATH", value_parser = module_source)]
     modules: Vec<ModuleSource>,
+    /// A compiled library, made with `--emit metadata`, and what this program calls it
+    /// (repeatable).
+    #[arg(long = "extern", value_name = "NAME=PATH", value_parser = extern_library)]
+    libraries: Vec<Extern>,
+    /// Where the libraries of libraries are (repeatable: `-L dependency=DIR`).
+    #[arg(short = 'L', value_name = "dependency=DIR", value_parser = library_directory)]
+    library_directories: Vec<PathBuf>,
+    /// The name a compiled library has to others (default: of its module).
+    #[arg(long, value_name = "NAME")]
+    crate_name: Option<String>,
+    /// `metadata=TEXT` tells libraries of one name apart, such as two versions.
+    #[arg(short = 'C', value_name = "metadata=TEXT", value_parser = metadata)]
+    metadata: Option<String>,
     /// Limit canonical test roots to declarations owned by this source (repeatable).
     #[arg(long = "test-source", value_name = "PATH")]
     test_sources: Vec<PathBuf>,
@@ -119,6 +132,30 @@ fn module_source(value: &str) -> Result<ModuleSource, String> {
         return Err("expected nonempty NAME=PATH".into());
     }
     Ok(ModuleSource::new(module, SourceInput::path(path)))
+}
+
+fn extern_library(value: &str) -> Result<Extern, String> {
+    match value.split_once('=') {
+        Some((name, path)) if !name.is_empty() && !path.is_empty() => Ok(Extern {
+            name: name.into(),
+            path: path.into(),
+        }),
+        _ => Err("expected NAME=PATH".into()),
+    }
+}
+
+fn library_directory(value: &str) -> Result<PathBuf, String> {
+    let directory = value.strip_prefix("dependency=");
+    let directory = directory.filter(|directory| !directory.is_empty());
+    directory
+        .map(PathBuf::from)
+        .ok_or("expected dependency=DIR".into())
+}
+
+fn metadata(value: &str) -> Result<String, String> {
+    let text = value.strip_prefix("metadata=");
+    text.map(str::to_string)
+        .ok_or("expected metadata=TEXT".into())
 }
 
 /// The `-A`/`-W`/`-D`/`-F` levels in the order they were written, which is
@@ -362,6 +399,14 @@ pub fn run() -> ExitCode {
     }
     if !cli.test_sources.is_empty() {
         request = request.with_test_sources(cli.test_sources);
+    }
+    request = request.with_libraries(cli.libraries, cli.library_directories);
+    if cli.metadata.is_some() && cli.crate_name.is_none() {
+        return cli.error_format.error("-C metadata needs --crate-name");
+    }
+    if let Some(name) = &cli.crate_name {
+        let metadata = cli.metadata.as_deref().unwrap_or_default();
+        request = request.with_crate_identity(siox::resolve::CrateIdentity::new(name, metadata));
     }
     let output = cli.out.clone();
     if let Some(output) = cli.out {
