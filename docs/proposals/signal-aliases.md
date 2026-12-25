@@ -1,6 +1,7 @@
 # Signal aliases
 
-Status: **in progress** (owner, 2026-12-25). Step 1 is being implemented.
+Status: **in progress** (owner, 2026-12-25). Step 1 and the first half of step 2
+are implemented.
 
 Two names that always hold the same value at the same moment are one signal. The
 simulator keeps one copy, commits it once and wakes its readers once. Whatever
@@ -80,19 +81,25 @@ square of the length.
 
 Each step is a pull request of its own, with its measurement and tests.
 
-1. **Codes.** A port without a companion that copies a signal with one is that
-   signal, companion included. Where the port has one and the source has none,
-   the port stays as it is. Expected: adders in an entity at or below the 17 ns
-   of the test case. Touches `src/ir/ports.rs` only.
+1. **Codes.** Done. A port without a companion that copies a signal with one
+   is that signal, companion included. Where the port has one and the source
+   has none, the port stays as it is. One input to 100 adders in an entity:
+   29.7 to 14.5 ns per adder; to 1,000: 36.2 to 18.0. The chain of 16 in an
+   entity: 343 to 283 ns.
 
 2. **Test variables.**
-   - The input ports one variable drives, with the same part of it, the same
-     type and no range of their own, are one signal. The variable is bound to
-     it once.
-   - A variable that an output drives and inputs read, and that no process of
-     the test writes: the inputs are the output. The variable only observes.
+   - Done. The input ports one variable drives, with the same part of it and
+     the same type and range, are one signal. The variable is bound to it
+     once. 100 counters in a test: 49.5 to 44.2 ns per counter; 100 adders:
+     17.1 to 14.6. Both are now as fast as in an entity.
+   - A variable that an output drives and inputs read: the inputs are the
+     output, and the variable only observes. Only where no process of the test
+     writes the variable. A test that writes it puts its value on the inputs
+     until the output next changes, and that must stay. Every way a test can
+     write a variable has to be found first: an assignment, a call that writes
+     its argument back, a foreign call.
 
-   Expected: the chain and the counters in a test as fast as in an entity.
+   Expected for the second: the chain in a test as fast as in an entity.
 
 3. **Array elements.** An array signal whose elements are only ever named by a
    constant index, or as the whole, is kept as one signal per element. A

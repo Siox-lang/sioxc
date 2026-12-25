@@ -125,13 +125,21 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
         }
     }
 
+    // The inputs one variable of a test drives are bound to it once.
+    let bound = bound_together(design, &writes);
+    let extra: HashSet<u32> = bound.iter().map(|&(to, _)| to).collect();
+    for storage in &mut design.process_ir.storages {
+        (storage.bindings).retain(|binding| !extra.contains(&binding.signal.0));
+    }
+
     // An `inout` port shares its net from the start; its own signal is unused.
     let mut nets = std::mem::take(&mut design.connected);
     nets.retain(|&port, net| alike(design, port, *net));
-    let copies: HashMap<u32, u32> = connections.values().copied().collect();
+    let mut copies: HashMap<u32, u32> = connections.values().copied().collect();
+    copies.extend(bound.iter().copied());
     connections.retain(|_, (to, _)| source(&copies, *to).is_some());
     let mut connected = HashMap::new();
-    for &(to, _) in connections.values() {
+    for &(to, _) in connections.values().chain(&bound) {
         let from = source(&copies, to).expect("a connection that comes back is not shared");
         connected.insert(to, from);
         if let (Some(&to), Some(&from)) = (design.meta_of.get(&to), design.meta_of.get(&from)) {
@@ -149,6 +157,33 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
     let gone: HashSet<usize> = connections.into_keys().collect();
     redirect(design);
     remove_processes(&mut design.process_ir, &gone);
+}
+
+/// The input ports that a variable of a test drives as it drives an earlier
+/// one, each with that one: `(to, from)`. They get the same part of the
+/// variable in the same write, have the same type and check, and nothing else
+/// writes them, so they never differ.
+fn bound_together(design: &Design, writes: &[u32]) -> Vec<(u32, u32)> {
+    let coded = |signal: u32| design.meta_of.contains_key(&signal);
+    let same = |one: u32, other: u32| {
+        alike(design, one, other) && alike(design, other, one) && coded(one) == coded(other)
+    };
+    let mut together = Vec::new();
+    for storage in &design.process_ir.storages {
+        let mut firsts: HashMap<&str, Vec<u32>> = HashMap::new();
+        for binding in &storage.bindings {
+            let signal = binding.signal.0;
+            if binding.direction != LayoutDirection::In || writes[signal as usize] != 1 {
+                continue;
+            }
+            let firsts = firsts.entry(&binding.projection).or_default();
+            match firsts.iter().find(|&&first| same(signal, first)) {
+                Some(&first) => together.push((signal, first)),
+                None => firsts.push(signal),
+            }
+        }
+    }
+    together
 }
 
 /// The signal at the end of the connections from `signal`, or `None` where

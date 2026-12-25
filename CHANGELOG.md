@@ -39,8 +39,10 @@ assertions, and VCD export — predates this changelog. See
 - **An input that several instances read is one signal.** The ports connected to an
   input of the entity under test kept a copy each, which ran for every change of that
   input. They are the input itself now, as other connected ports already were: 100
-  adders on one input simulate twice as fast (30 to 14 ns each per step). What else is
-  to become one signal is in `docs/proposals/signal-aliases.md`.
+  adders on one input simulate twice as fast (30 to 14 ns each per step). The same
+  holds for the ports a testbench variable drives: a clock for 100 instances is staged
+  and committed once, not 100 times (10% faster for 100 counters). What else is to
+  become one signal is in `docs/proposals/signal-aliases.md`.
 - **A clocked process wakes for its clock alone.** What a process reads only under an
   event (`d` and `q` of `if clk.rising() { q = q + d; }`) is sampled at that event and no
   longer wakes it, as VHDL's `process (clk)`; a reset tested outside the edge still does.

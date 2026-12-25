@@ -2102,3 +2102,7 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
   one. `redirect` then adds that companion to what the port's readers wake for.
   Nothing else changed: the debugger and the waveforms already ask the stored signal
   for its codes.
+- `bound_together` (`ir/ports.rs`): the input ports one variable of a test drives with
+  the same part of itself are one signal; the variable keeps one binding to it. Found
+  on the way, not changed: an `integer` variable of a test on an `integer<0..5>` port
+  stops with "no native lowering for this process code yet" at its initializer.
