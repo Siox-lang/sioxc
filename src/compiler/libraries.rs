@@ -169,10 +169,10 @@ fn list(directories: &[PathBuf]) -> Vec<(u64, PathBuf)> {
     found
 }
 
-/// The target every library of a build is for.
+/// What a library is compiled for: the platform whose facts `cfg` had. LLVM has another
+/// name for it, which a compiler without LLVM does not know.
 pub(super) fn target() -> String {
-    let info = super::toolchain::ToolchainInfo::current();
-    info.native_target.unwrap_or_else(|| info.host.to_string())
+    super::toolchain::ToolchainInfo::current().host.to_string()
 }
 
 /// Add the libraries to the units that are checked, which are `core` and `std`.

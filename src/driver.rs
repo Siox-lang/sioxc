@@ -9,8 +9,8 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use siox::compiler::{
-    Artifact, CompileRequest, Compiler, Emit, Extern, FileArtifact, ModuleSource, SourceInput,
-    ToolchainInfo,
+    cache_directory, Artifact, CompileRequest, Compiler, Emit, Extern, FileArtifact, ModuleSource,
+    SourceInput, ToolchainInfo,
 };
 use siox::diag::lints::Level;
 use siox::syntax::ast::{Item, UsingKind};
@@ -149,23 +149,6 @@ fn extern_library(value: &str) -> Result<Extern, String> {
         }),
         _ => Err("expected NAME=PATH".into()),
     }
-}
-
-/// Where this user's builds keep what they can share: `SIOX_CACHE_DIR`, which may be
-/// empty for nowhere, or the system's place for such files.
-fn cache_directory() -> Option<PathBuf> {
-    if let Some(directory) = std::env::var_os("SIOX_CACHE_DIR") {
-        return (!directory.is_empty()).then(|| directory.into());
-    }
-    let variable = |name| std::env::var_os(name).map(PathBuf::from);
-    let caches = if cfg!(windows) {
-        variable("LOCALAPPDATA")
-    } else {
-        // The XDG specification has a relative path ignored.
-        let given = variable("XDG_CACHE_HOME").filter(|path| path.is_absolute());
-        given.or_else(|| Some(variable("HOME")?.join(".cache")))
-    };
-    Some(caches.filter(|path| path.is_absolute())?.join("siox"))
 }
 
 fn library_directory(value: &str) -> Result<PathBuf, String> {

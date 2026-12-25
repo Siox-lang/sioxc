@@ -22,6 +22,23 @@ use crate::syntax::parser::FileOperators;
 /// compilers and libraries that were replaced.
 const KEPT: usize = 64;
 
+/// Where this user's builds keep what they can share: `SIOX_CACHE_DIR`, which may be
+/// empty for nowhere, or the system's place for such files.
+pub fn cache_directory() -> Option<PathBuf> {
+    if let Some(directory) = std::env::var_os("SIOX_CACHE_DIR") {
+        return (!directory.is_empty()).then(|| directory.into());
+    }
+    let variable = |name| std::env::var_os(name).map(PathBuf::from);
+    let caches = if cfg!(windows) {
+        variable("LOCALAPPDATA")
+    } else {
+        // The XDG specification has a relative path ignored.
+        let given = variable("XDG_CACHE_HOME").filter(|path| path.is_absolute());
+        given.or_else(|| Some(variable("HOME")?.join(".cache")))
+    };
+    Some(caches.filter(|path| path.is_absolute())?.join("siox"))
+}
+
 /// What a build does for `core` and `std`.
 pub(super) enum Standard {
     /// Check them, and write the result here, if anywhere.

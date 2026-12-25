@@ -53,8 +53,8 @@ const PLAIN: u8 = 0;
 /// Trees are read and written by recursion, a level for each operator of a chain.
 const STACK: usize = 1 << 29;
 
-/// This compiler, as `build.rs` found it: a hash of its sources and features. Two
-/// builds of one source have the same, and any change to the trees or to what the
+/// This compiler, as `build.rs` found it: a hash of its sources. Two builds of one source
+/// have the same, whatever their features, and any change to the trees or to what the
 /// checker stores in them another, committed or not.
 pub fn compiler_build() -> u64 {
     u64::from_str_radix(env!("SIOX_BUILD"), 16).expect("build.rs writes a hexadecimal hash")

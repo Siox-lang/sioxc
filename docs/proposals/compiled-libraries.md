@@ -2,8 +2,8 @@
 
 Status: **in progress** (owner, 2026-12-24). Steps 1 to 4 are implemented: `sioxc`
 writes a compiled library and builds with it, and Wafer (step 6) compiles each
-dependency once. The logic tables of `std` are stored too (step 5). Next is the
-language server.
+dependency once. The logic tables of `std` are stored too (step 5). The language
+server reads both. Machine code (step 7) and protected libraries are left.
 
 A library is compiled once. A build that uses it reads the result, and does not
 read, expand, resolve or check the library's source again. Rust does this with
@@ -243,8 +243,12 @@ Each is its own pull request, with the corpus green in both configurations.
    when the library itself is asked for; its users get `--extern` and `-L dependency=`.
    Cargo's fingerprints decide what is out of date. Two packages with one library name
    get crate names with their versions. A library whose tests use a package that depends
-   on the library itself cannot be built, as before. The language server still reads
-   dependencies as source.
+   on the library itself cannot be built, as before. **The language server** knew no
+   dependencies at all. Its branch `feat/compiled-libraries` reads compiled
+   libraries and the stored `std`, so an edit takes 9 ms where it took 22. What each
+   package uses it finds in `target/siox-packages.json`, which Wafer writes in every
+   build, or in the client's options. It is built without LLVM, so a compiler's build number has only its
+   sources, and a library names its target as rustc does.
 7. **Machine code.** Symbols that name crate and specialization; the code of an
    entity apart from the storage of each instance; registration of an instance's
    processes, signals and waves with the runtime. *Accepted when* two instances of
