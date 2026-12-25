@@ -1,7 +1,7 @@
 //! A program built with `-g` evaluates what one built without it does: an
-//! operand of `and`/`or`, or an argument, that can fail (`7 / z`, `a[i]`) runs
-//! only where it is selected. A debug build made each call a native one, whose
-//! arguments were all evaluated before its body chose between them.
+//! operand of `and`/`or` that can fail (`7 / z`, `a[i]`) runs only where it is
+//! selected. A debug build makes each of them a native call, whose arguments
+//! were all evaluated before its body chose between them.
 #![cfg(feature = "llvm")]
 
 use std::process::Command;
@@ -180,10 +180,10 @@ fn logic_operands_are_both_read() {
     );
 }
 
-/// A small function runs in place, so its arguments run as operands do; one
-/// that returns a struct builds its fields together.
+/// A small function runs in place, and one that returns a struct builds its
+/// fields together.
 #[test]
-fn arguments_of_functions_run_in_place_run_where_they_are_read() {
+fn functions_run_in_place_read_their_arguments() {
     same(
         "arguments",
         &process(
@@ -194,10 +194,10 @@ fn flags(a: Bool, b: Bool, c: Bool) -> Flags { return Flags { .a = a and b, .b =
 fn pick(a: integer, b: integer) -> integer { if a == 0 { return 0; } return b; }
 fn twice(a: integer, b: integer) -> integer { if a == 0 { return b + 1; } return b * 2; }"#,
             r#"
-    print!("{}", both(z != 0, 7 / z == 1));
-    let f: Flags = flags(z != 0, 7 / z == 1, z == 0);
+    print!("{}", both(z != 0, 7 / (z + 1) == 1));
+    let f: Flags = flags(z != 0, 7 / (z + 1) == 1, z == 0);
     print!("{} {}", f.a, f.b);
-    print!("{}", pick(z, 7 / z));
+    print!("{}", pick(z, 7 / (z + 1)));
     let s: integer = 0;
     for k in 0..3 { s = twice(s, twice(s, twice(s, a[k]))); }
     print!("{}", s);"#,
@@ -209,7 +209,7 @@ fn twice(a: integer, b: integer) -> integer { if a == 0 { return b + 1; } return
 /// A function that is called reads its parameters in calls of its own, one
 /// within another, and a structure's fields and vectors run as numbers do.
 #[test]
-fn nested_calls_run_only_the_arguments_they_read() {
+fn nested_calls_read_their_arguments() {
     same(
         "nested",
         &process(
@@ -226,19 +226,19 @@ fn byte(a: integer, v: unsigned<8>) -> unsigned<8> { if a == 0 { return 7; } ret
 #[inline(never)]
 fn called(z: integer, i: integer, m: [integer; 4], v: unsigned<8>) -> integer {
     let c: Bool = z == 0 or m[i] == 7 / z;
-    let d: integer = pick(z, 7 / z + pick(z + 1, m[i]));
-    let e: integer = pick(z + 1, pick(z, 7 / z) + 5);
+    let d: integer = pick(z, 7 / (z + 1) + pick(z + 1, m[z + 1]));
+    let e: integer = pick(z + 1, pick(z, 7 / (z + 1)) + 5);
     if c and (z == 0 or v[i] == '1') { return d + e; }
     return 99;
 }"#,
             r#"
     let v: unsigned<8> = "1X0Z1100";
     print!("{}", called(z, i, a, v));
-    print!("{}", part(z, Pair { .q = 3, .r = 7 / z }));
-    let p: Pair = pair(z, 7 / z);
+    print!("{}", part(z, Pair { .q = 3, .r = 7 / (z + 1) }));
+    let p: Pair = pair(z, 7 / (z + 1));
     print!("{} {}", p.q, p.r);
-    print!("{}", byte(z, unsigned<8>(7 / z)));
-    print!("{} {}", code(z, v[i]), code(z + 1, v[z + 4]));"#,
+    print!("{}", byte(z, unsigned<8>(7 / (z + 1))));
+    print!("{} {}", code(z, v[z + 1]), code(z + 1, v[z + 4]));"#,
         ),
         &["5", "3", "1 2", "7", "'0' 'Z'"],
     );

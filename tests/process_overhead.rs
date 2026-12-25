@@ -176,8 +176,10 @@ fn selected_remainder(levels: usize) -> String {
 fn a_checked_value_is_built_once_under_every_selection() {
     let (few, many) = (selected_remainder(4), selected_remainder(12));
     for ir in [&few, &many] {
-        // Once at each width it is read at: `r < 0` and `r >> 1` read it wider.
-        assert!(ir.matches(" srem ").count() <= 2, "{ir}");
+        // Once at each width it is read at: `r < 0` and `r >> 1` read it
+        // wider. And once for `let r` itself, which runs though no selection
+        // may read it.
+        assert!(ir.matches(" srem ").count() <= 3, "{ir}");
         assert_eq!(
             ir.matches(" srem ").count(),
             ir.matches("call void @sx.arith.check(").count(),

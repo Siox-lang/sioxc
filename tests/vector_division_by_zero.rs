@@ -253,7 +253,7 @@ impl T {
 #[test]
 fn wide_quotients_and_remainders_are_exact() {
     let text = passes(
-        "wide",
+        "wide_exact",
         &processes(&["
         let a: signed<100> = 1; a = (a << 80) + 7; let b: signed<100> = 12345;
         print!(\"{} {}\", a / b, a % b); print!(\"{} {}\", -a / b, -a % b);

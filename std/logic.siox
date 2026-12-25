@@ -33,6 +33,7 @@ pub enum Bit {
 
 // `Bit`'s logical operators and its use as a condition.
 impl And<Bit, Bit> for Bit {
+    attr short_circuit = true;
     fn and(rhs: Bit) -> Bit {
         if self == '1' {
             return rhs;
@@ -42,6 +43,7 @@ impl And<Bit, Bit> for Bit {
 }
 
 impl Or<Bit, Bit> for Bit {
+    attr short_circuit = true;
     fn or(rhs: Bit) -> Bit {
         if self == '1' { return '1'; }
         return rhs;
@@ -64,11 +66,13 @@ impl BinaryOperator<"xor", Bit, Bit> for Bit {
 }
 
 impl BinaryOperator<"nand", Bit, Bit> for Bit {
+    attr short_circuit = true;
     attr precedence = 40;
     fn apply(rhs: Bit) -> Bit { return not (self and rhs); }
 }
 
 impl BinaryOperator<"nor", Bit, Bit> for Bit {
+    attr short_circuit = true;
     attr precedence = 30;
     fn apply(rhs: Bit) -> Bit { return not (self or rhs); }
 }

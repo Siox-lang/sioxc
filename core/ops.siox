@@ -128,6 +128,7 @@ pub trait IndexAssign<I, Value> {
 // `and`/`or` have one type-directed meaning. For Bool-like operands they are
 // scalar boolean logic; for bit-derived operands they apply per bit.
 impl And<Bool, Bool> for Bool {
+    attr short_circuit = true;
     fn and(rhs: Bool) -> Bool {
         if self {
             return rhs;
@@ -137,6 +138,7 @@ impl And<Bool, Bool> for Bool {
 }
 
 impl Or<Bool, Bool> for Bool {
+    attr short_circuit = true;
     fn or(rhs: Bool) -> Bool {
         if self { return true; }
         return rhs;
@@ -159,11 +161,13 @@ impl BinaryOperator<"xor", Bool, Bool> for Bool {
 }
 
 impl BinaryOperator<"nand", Bool, Bool> for Bool {
+    attr short_circuit = true;
     attr precedence = 40;
     fn apply(rhs: Bool) -> Bool { return not (self and rhs); }
 }
 
 impl BinaryOperator<"nor", Bool, Bool> for Bool {
+    attr short_circuit = true;
     attr precedence = 30;
     fn apply(rhs: Bool) -> Bool { return not (self or rhs); }
 }

@@ -1,6 +1,6 @@
 //! Untyped literal arithmetic is exact past 2^127 in every position — a
 //! constant, a testbench `let`, a hardware driver — and a packed constant
-//! divided by zero folds to 0 where it is evaluated, while one that is
+//! divided by zero is an error, as an exact number's is, while a quotient
 //! computed at run time stops the test (std's `Div` and `Rem`).
 
 #![cfg(feature = "llvm")]
@@ -126,57 +126,37 @@ fn literal_arithmetic_keeps_its_carry_past_2_127() {
     );
 }
 
-const DIVIDE_BY_ZERO: &str = r#"module wide_div_zero;
-
+const PACKED: &str = "module wide_div_zero;
 use std::bits::{unsigned, signed};
-
 pub const UA: unsigned<8> = 200;
 pub const UH: unsigned<8> = 128;
-// `UH + UH` wraps to 0: no constant zero divisor for the checker to reject.
-pub const UDIV: unsigned<8> = UA / (UH + UH);
-pub const UREM: unsigned<8> = UA % (UH + UH);
 pub const SA: signed<8> = -100;
 pub const SH: signed<8> = -128;
-pub const SDIV: signed<8> = SA / (SH + SH);
-pub const SREM: signed<8> = SA % (SH + SH);
-
-entity Leaf { val: Bit out }
-impl Leaf { val = '1'; }
-
-entity Top { u: Bit out, s: Bit out }
-impl Top {
-    if UDIV == 0 and UREM == 0 { let c_u: Leaf = {}; u = c_u.val; } else { u = '0'; }
-    if SDIV == 0 and SREM == 0 { let c_s: Leaf = {}; s = c_s.val; } else { s = '0'; }
-}
-
-#[test] entity Probe {}
-impl Probe {
-    let u: Bit; let s: Bit;
-    let top: Top = { .u = u, .s = s };
-    process { await 1ns; print!("gen {}{}\n", u, s); }
-}
-"#;
+";
 
 #[test]
-fn packed_constant_division_by_zero_folds_to_zero_and_stops_at_run_time() {
-    let (dir, compilation) = compile("divzero", DIVIDE_BY_ZERO);
-    // Elaboration folded the constants: each generate branch was placed.
-    let hierarchy = compilation.hierarchy.as_ref().unwrap();
-    let top = hierarchy
-        .instances
-        .iter()
-        .find(|instance| instance.entity == "Top")
-        .expect("Top instance");
-    let placed: Vec<&str> = top
-        .children
-        .iter()
-        .map(|child| hierarchy.instances[child.0 as usize].name.as_str())
-        .collect();
-    assert!(
-        placed.contains(&"c_u") && placed.contains(&"c_s"),
-        "{placed:?}"
+fn packed_constant_division_by_zero_is_an_error() {
+    // `UH + UH` wraps to 0.
+    let source = format!(
+        "{PACKED}pub const UDIV: unsigned<8> = UA / (UH + UH);
+pub const UREM: unsigned<8> = UA % (UH + UH);
+pub const SDIV: signed<8> = SA / (SH + SH);
+pub const SREM: signed<8> = SA % (SH + SH);
+"
     );
-    assert_values(&run(&dir), &[("gen", "'1''1'")]);
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(SourceInput::memory("input.siox", source), Emit::Metadata),
+    );
+    let text = compilation.render_diagnostics();
+    assert_eq!(
+        text.matches("division by a constant zero").count(),
+        4,
+        "{text}"
+    );
+}
+
+#[test]
+fn packed_division_by_zero_stops_at_run_time() {
     let values = "let ua: unsigned<8> = UA; let uh: unsigned<8> = UH;
         let sa: signed<8> = SA; let sh: signed<8> = SH;";
     let divisions = [
@@ -184,18 +164,17 @@ fn packed_constant_division_by_zero_folds_to_zero_and_stops_at_run_time() {
         ("urem", "ua % (uh + uh)"),
         ("sdiv", "sa / (sh + sh)"),
         ("srem", "sa % (sh + sh)"),
-        ("constant", "UDIV"),
     ];
     for (name, division) in divisions {
-        let (constants, _) = DIVIDE_BY_ZERO.split_once("entity Leaf").unwrap();
         let source = format!(
-            "{constants}#[test] entity Probe {{}}
+            "{PACKED}#[test] entity Probe {{}}
 impl Probe {{ {values} process {{ print!(\"after {{}}\", {division}); }} }}"
         );
         let (dir, _) = compile(name, &source);
         let output = std::process::Command::new(dir.join("test.bin"))
             .output()
             .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(
             !output.status.success()

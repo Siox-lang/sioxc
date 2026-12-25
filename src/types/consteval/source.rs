@@ -1721,30 +1721,48 @@ impl<'i, 'a> Source<'i, 'a> {
         self.hook(role, method, &[left], symbol)
     }
 
+    /// Whether `ty`, a newtype over a packed word, has an operator `op` of
+    /// its own, which is then not the word's.
+    pub(super) fn defines_operator(&self, ty: &Type, op: &BinOp) -> bool {
+        let (role, _, symbol) = binary_hook(op);
+        self.defines_hook(ty, role, symbol)
+    }
+
+    /// [`Self::defines_operator`] of a unary one, by its trait's role.
+    pub(super) fn defines_hook(&self, ty: &Type, role: &str, symbol: Option<&str>) -> bool {
+        let Some(owner) = self.type_id(ty, None) else {
+            return false;
+        };
+        crate::types::numeric_rung(self.resolved(), owner).is_none()
+            && self.packed_word_index(ty).is_some()
+            && self
+                .declarations
+                .implementations_for(owner)
+                .chain(
+                    self.functions
+                        .into_iter()
+                        .flat_map(|functions| functions.implementations_for(owner)),
+                )
+                .any(|implementation| {
+                    let hook = (implementation.trait_.as_ref())
+                        .and_then(|path| self.resolved().resolved(path.span))
+                        .and_then(|id| self.resolved().lang_of(id));
+                    hook == Some(role)
+                        && symbol.is_none_or(|symbol| {
+                            matches!(implementation.trait_args.first(),
+                                Some(GenericArg::Positional(Expr::StrLit { text, .. }))
+                                    if text == symbol)
+                        })
+                })
+    }
+
     pub(super) fn binary_function(
         &self,
         op: &BinOp,
         left: &Value,
         right: &Value,
     ) -> Option<SelectedFunction<'a>> {
-        let (role, method, symbol) = match op {
-            BinOp::Eq => ("eq", "eq", None),
-            BinOp::Ne => ("eq", "ne", None),
-            BinOp::Lt => ("ord", "lt", None),
-            BinOp::Le => ("ord", "le", None),
-            BinOp::Gt => ("ord", "gt", None),
-            BinOp::Ge => ("ord", "ge", None),
-            BinOp::And => ("and", "and", None),
-            BinOp::Or => ("or", "or", None),
-            BinOp::Add => ("add", "add", None),
-            BinOp::Sub => ("sub", "sub", None),
-            BinOp::Mul => ("mul", "mul", None),
-            BinOp::Div => ("div", "div", None),
-            BinOp::Rem => ("rem", "rem", None),
-            BinOp::Shl => ("shl", "shl", None),
-            BinOp::Shr => ("shr", "shr", None),
-            BinOp::Custom { symbol, .. } => ("binary_operator", "apply", Some(symbol.as_str())),
-        };
+        let (role, method, symbol) = binary_hook(op);
         self.hook(role, method, &[left, right], symbol)
     }
 
@@ -1996,5 +2014,27 @@ pub(super) fn word_literal(expression: &Expr) -> bool {
             super::aggregates::bit_string_number(expression).is_some()
         }
         _ => false,
+    }
+}
+
+/// The role, method and symbol of a binary operator's trait.
+fn binary_hook(op: &BinOp) -> (&'static str, &'static str, Option<&str>) {
+    match op {
+        BinOp::Eq => ("eq", "eq", None),
+        BinOp::Ne => ("eq", "ne", None),
+        BinOp::Lt => ("ord", "lt", None),
+        BinOp::Le => ("ord", "le", None),
+        BinOp::Gt => ("ord", "gt", None),
+        BinOp::Ge => ("ord", "ge", None),
+        BinOp::And => ("and", "and", None),
+        BinOp::Or => ("or", "or", None),
+        BinOp::Add => ("add", "add", None),
+        BinOp::Sub => ("sub", "sub", None),
+        BinOp::Mul => ("mul", "mul", None),
+        BinOp::Div => ("div", "div", None),
+        BinOp::Rem => ("rem", "rem", None),
+        BinOp::Shl => ("shl", "shl", None),
+        BinOp::Shr => ("shr", "shr", None),
+        BinOp::Custom { symbol, .. } => ("binary_operator", "apply", Some(symbol.as_str())),
     }
 }

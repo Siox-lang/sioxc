@@ -1320,10 +1320,17 @@ pub enum ProcessValueKind {
     /// Transparent source-call boundary. Unlike RawResize, this preserves
     /// the consumer's arithmetic width and introduces no simulation copy.
     InlineCall {
-        /// Executable result; the only semantic dependency.
+        /// Executable result.
         operand: ProcessValueId,
-        /// Inspection-only source identity and bindings.
-        source: Box<ProcessValueInline>,
+        /// The arguments that may fail or hold a call, and that `operand` need
+        /// not read: evaluated first, in source order, whether it does or not.
+        given: Vec<ProcessValueId>,
+        /// Likewise what the body's `let`s are, evaluated after `given` and
+        /// before `operand`, within the call.
+        written: Vec<ProcessValueId>,
+        /// Inspection-only source identity and bindings. Without them this is
+        /// no call, but the rest of a body after the `let`s in `written`.
+        source: Option<Box<ProcessValueInline>>,
     },
     /// A binary operation.
     Binary {
@@ -1546,7 +1553,13 @@ pub(crate) fn arena_constant_integer_with_layouts(
             operation: ProcessUnaryOp::Neg,
             operand,
         } => arena_constant_integer_with_layouts(*operand, values, layouts)?.checked_neg(),
-        ProcessValueKind::InlineCall { operand, .. } => {
+        // One that may fail beside its result is no constant.
+        ProcessValueKind::InlineCall {
+            operand,
+            given,
+            written,
+            ..
+        } if given.is_empty() && written.is_empty() => {
             arena_constant_integer_with_layouts(*operand, values, layouts)
         }
         ProcessValueKind::RawResize { operand } => {
@@ -2366,7 +2379,10 @@ impl ProcessIr {
                 }
             });
             match &value.kind {
-                ProcessValueKind::InlineCall { source, .. } => {
+                ProcessValueKind::InlineCall {
+                    source: Some(source),
+                    ..
+                } => {
                     for (selection, _) in &source.branches {
                         if selection.0 >= id.0 {
                             issues.push(format!(
@@ -2893,8 +2909,16 @@ fn try_for_each_process_value_dependency(
         | ProcessValueKind::PackedSlice { base, .. }
         | ProcessValueKind::TableLookup { index: base, .. }
         | ProcessValueKind::Unary { operand: base, .. }
-        | ProcessValueKind::RawResize { operand: base }
-        | ProcessValueKind::InlineCall { operand: base, .. } => visit(*base),
+        | ProcessValueKind::RawResize { operand: base } => visit(*base),
+        ProcessValueKind::InlineCall {
+            operand,
+            given,
+            written,
+            ..
+        } => {
+            (given.iter().chain(written)).try_for_each(|id| visit(*id))?;
+            visit(*operand)
+        }
         ProcessValueKind::Index { base, index } => {
             visit(*base)?;
             visit(*index)
@@ -2987,8 +3011,16 @@ pub(crate) fn remap_process_value_dependencies(
         | ProcessValueKind::PackedSlice { base, .. }
         | ProcessValueKind::TableLookup { index: base, .. }
         | ProcessValueKind::Unary { operand: base, .. }
-        | ProcessValueKind::RawResize { operand: base }
-        | ProcessValueKind::InlineCall { operand: base, .. } => remap(base),
+        | ProcessValueKind::RawResize { operand: base } => remap(base),
+        ProcessValueKind::InlineCall {
+            operand,
+            given,
+            written,
+            ..
+        } => {
+            (given.iter_mut().chain(written)).for_each(&mut remap);
+            remap(operand)
+        }
         ProcessValueKind::Index { base, index } => {
             remap(base);
             remap(index);
@@ -3073,7 +3105,11 @@ pub(crate) fn remap_process_value_bindings(
     value: &mut ProcessValueKind,
     mut map: impl FnMut(ProcessValueId) -> Option<ProcessValueId>,
 ) {
-    if let ProcessValueKind::InlineCall { source, .. } = value {
+    if let ProcessValueKind::InlineCall {
+        source: Some(source),
+        ..
+    } = value
+    {
         source.branches.retain_mut(|(selection, _)| {
             if let Some(mapped) = map(*selection) {
                 *selection = mapped;

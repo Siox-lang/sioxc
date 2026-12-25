@@ -79,6 +79,8 @@ pub struct FunctionIndex<'a> {
     /// Their loop-shaped bodies are expanded by Process lowering, while each
     /// element still dispatches through its concrete source implementation.
     blanket_array_operators: HashMap<String, Vec<BlanketArrayOperator<'a>>>,
+    /// The operators whose impl binds `short_circuit`, by the function's span.
+    short_circuits: std::collections::HashSet<crate::diag::Span>,
     /// Exact `impl From<Source> for Target` bodies, keyed by both nominal
     /// identities so equal leaves in different modules cannot collide.
     conversions: HashMap<ConversionHead, HashMap<ConversionHead, &'a ast::FnDecl>>,
@@ -136,6 +138,7 @@ impl<'a> FunctionIndex<'a> {
             static_overloads: HashMap::new(),
             operators: OperatorImpls::default(),
             blanket_array_operators: HashMap::new(),
+            short_circuits: Default::default(),
             conversions: HashMap::new(),
             intrinsics: std::collections::HashSet::new(),
             runtime: HashMap::new(),
@@ -587,6 +590,19 @@ impl<'a> FunctionIndex<'a> {
         let Some(trait_key) = trait_key else {
             return;
         };
+        let skips = implementation.attrs.iter().any(|attribute| {
+            let id = self.resolved.resolved(attribute.name.span);
+            id.and_then(|id| self.resolved.lang_of(id)) == Some("metadata_short_circuit")
+                && matches!(&attribute.value, Some(ast::Expr::Path(value))
+                    if value.segments.last().is_some_and(|name| name.text == "true"))
+        });
+        if skips {
+            let functions = implementation.items.iter().filter_map(|item| match item {
+                ast::ImplItem::Fn(function) => Some(function.span),
+                _ => None,
+            });
+            self.short_circuits.extend(functions);
+        }
         // A `UnaryOperator<"op", Out>` files under its symbol as a
         // `BinaryOperator` does; its receiver-only `apply` is told apart by
         // its parameters (`get_unary_operator`).
@@ -888,6 +904,13 @@ impl<'a> FunctionIndex<'a> {
                         implementation,
                     })
             })
+    }
+
+    /// Whether `function` is an operator that does not evaluate its right
+    /// operand where the left one decides: `and`, `or`, `nand` and `nor` of
+    /// `Bool` and `Bit`, however they are called.
+    pub(crate) fn short_circuits(&self, function: &ast::FnDecl) -> bool {
+        self.short_circuits.contains(&function.span)
     }
 
     /// Whether source declares an unconstrained-array lift with this runtime

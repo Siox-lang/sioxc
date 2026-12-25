@@ -701,6 +701,8 @@ struct Checker<'a> {
     /// at the root of another entity's body, or inside a generate `for`/`if` —
     /// a `match` is neither, and elaboration never gathered instances from one.
     in_match_arm: std::cell::Cell<bool>,
+    /// What is checked is a branch a constant condition does not select.
+    unselected: std::cell::Cell<bool>,
     /// The `if` or `match` that initializes a `String` or `Vec` local: its
     /// arms are checked against that type, not against each other (#900).
     growable_arms: std::cell::Cell<Option<Span>>,
