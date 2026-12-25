@@ -1461,7 +1461,7 @@ pub(super) fn inline_call_once(
     context.inline_self_values.pop();
     context.generic_arguments.pop();
     context.value_bindings.pop();
-    context.inline_functions.remove(&key);
+    context.leave_function(key);
     context.inline_scope = previous_scope;
     if !supported {
         return None;

@@ -55,12 +55,18 @@ impl Mul<unsigned, unsigned> for unsigned {
 }
 
 impl Div<unsigned, unsigned> for unsigned {
-    fn div(rhs: unsigned) -> unsigned { return self / rhs; }
+    fn div(rhs: unsigned) -> unsigned {
+        if rhs == 0 { error!("division by zero"); }
+        return self / rhs;
+    }
 }
 
 // `%`: the kernel's unsigned remainder.
 impl Rem<unsigned, unsigned> for unsigned {
-    fn rem(rhs: unsigned) -> unsigned { return self % rhs; }
+    fn rem(rhs: unsigned) -> unsigned {
+        if rhs == 0 { error!("division by zero"); }
+        return self % rhs;
+    }
 }
 
 impl Shl<unsigned, unsigned> for unsigned {
@@ -181,6 +187,7 @@ impl Mul<signed, signed> for signed {
 // not in the word at all.
 impl Div<signed, signed> for signed {
     fn div(rhs: signed) -> signed {
+        if rhs == 0 { error!("division by zero"); }
         if (resize(self, self::length) >> (self::length - 1)) != 0 {
             if (resize(rhs, rhs::length) >> (rhs::length - 1)) != 0 {
                 return resize(0 - self, self::length) / resize(0 - rhs, rhs::length);
@@ -199,6 +206,7 @@ impl Div<signed, signed> for signed {
 // `/`.
 impl Rem<signed, signed> for signed {
     fn rem(rhs: signed) -> signed {
+        if rhs == 0 { error!("division by zero"); }
         if (resize(rhs, rhs::length) >> (rhs::length - 1)) != 0 {
             if (resize(self, self::length) >> (self::length - 1)) != 0 {
                 return 0 - (resize(0 - self, self::length) % resize(0 - rhs, rhs::length));

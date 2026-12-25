@@ -16,11 +16,12 @@ use std::numeric::{Overflow, Rounding};
 //
 // Operands of one format give that format. A sum wraps on overflow, as
 // `unsigned` does; a product or quotient drops its extra fraction bits
-// rounding toward minus infinity (VHDL's truncate), and a quotient by zero is
-// zero. Between formats, the constructor resizes: `ufixed<12, 6>(x)` rounds to
-// the nearest step and saturates, VHDL's `resize` defaults. Inside these impls the operands read as
-// kernel words: `self * rhs` is the full product, which the shift by the
-// fraction width brings back to the format before it is stored.
+// rounding toward minus infinity (VHDL's truncate), and a division by zero
+// stops the test, as `unsigned`'s does. Between formats, the constructor
+// resizes: `ufixed<12, 6>(x)` rounds to the nearest step and saturates,
+// VHDL's `resize` defaults. Inside these impls the operands read as kernel
+// words: `self * rhs` is the full product, which the shift by the fraction
+// width brings back to the format before it is stored.
 #[vector]
 pub struct ufixed<W: integer, F: integer>([Logic; W - F - 1 .. 0 - F]);
 #[vector]
@@ -55,7 +56,9 @@ impl Mul<ufixed, ufixed> for ufixed {
 // words is in the format.
 impl Div<ufixed, ufixed> for ufixed {
     fn div(rhs: ufixed) -> ufixed {
+        if rhs == 0 { error!("division by zero"); }
         if self::length - self::low > 62 {
+            // A divisor with a metavalue is not zero, but its word may be.
             if word(rhs) == 0 { return 0; }
             let scaled: unsigned<128> = unsigned<128>(word(self)) << (0 - self::low);
             return low_word(scaled / unsigned<128>(word(rhs)), self::length);
@@ -146,8 +149,10 @@ impl Mul<sfixed, sfixed> for sfixed {
 
 impl Div<sfixed, sfixed> for sfixed {
     fn div(rhs: sfixed) -> sfixed {
+        if rhs == 0 { error!("division by zero"); }
         if self::length - self::low > 62 {
             let d: integer = sext_word(word(rhs), rhs::length);
+            // A divisor with a metavalue is not zero, but its word may be.
             if d == 0 { return 0; }
             let n: signed<128> = signed<128>(sext_word(word(self), self::length)) << (0 - self::low);
             let q: signed<128> = n / signed<128>(d);
