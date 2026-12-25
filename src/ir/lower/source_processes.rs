@@ -18081,7 +18081,13 @@ fn selected_operator_value<'a>(
             return_type.and_then(|ty| process_aggregate_layout_for_type(ty, span, context)),
         ),
     };
-    let width = layout.as_ref().and_then(SourceLayout::field_width);
+    // An enum's too: an array of such results is packed from their widths.
+    let width = match &layout {
+        Some(layout) => layout.field_width(),
+        None => (ty.as_ref())
+            .and_then(|ty| process_layout_for_type(ty, span, context))
+            .and_then(|layout| layout.packed_width()),
+    };
     let call = push_value(
         span,
         ty,
