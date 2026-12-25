@@ -14388,6 +14388,18 @@ fn lower_process_foreign_call(
         let layout = ty
             .as_ref()
             .and_then(|ty| process_layout_for_type(ty, *span, context));
+        // `now()` counts to the end of the timeline, a `time` half as far.
+        let checked = matches!(&ty, Some(crate::types::Ty::Named(owner, _))
+            if context.resolved.lang("time") == Some(*owner));
+        let (kind, ty) = match checked {
+            true => {
+                let natural = Some(crate::types::Ty::Natural);
+                let operand = push_value(*span, natural, Some(64), kind, context);
+                let operation = ProcessUnaryOp::NaturalToInteger;
+                (ProcessValueKind::Unary { operation, operand }, ty)
+            }
+            false => (kind, ty),
+        };
         let call = push_value(*span, ty, Some(64), kind, context);
         context.process_ir.value_layouts[call.0 as usize] = layout;
         return Some(call);

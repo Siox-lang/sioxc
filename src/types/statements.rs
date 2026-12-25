@@ -497,6 +497,7 @@ impl<'a> Checker<'a> {
                 self.check_assignment(target, value, sym);
                 self.check_expr(value, sym);
                 if let Some(delay) = after {
+                    self.note_delay(delay);
                     self.check_expr(delay, sym);
                     self.check_delay_context(*span);
                 }
@@ -535,6 +536,7 @@ impl<'a> Checker<'a> {
                 }
                 self.check_expr(value, sym);
                 if let Some(delay) = after {
+                    self.note_delay(delay);
                     self.check_expr(delay, sym);
                     self.check_delayed_target(target);
                     self.check_delay_context(*span);
@@ -670,6 +672,14 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 self.check_stimulus_context(e);
+                // The literal of `await 5ns;`, or of `await c for 5ns;`.
+                if let Expr::Call { callee, args, .. } = e {
+                    let awaits = matches!(callee.as_ref(), Expr::Path(path)
+                        if path.segments.len() == 1 && path.segments[0].text == "await");
+                    if let Some(delay) = args.last().filter(|_| awaits) {
+                        self.note_delay(delay);
+                    }
+                }
                 self.check_expr(e, sym);
                 // `write!(s, "..");` assigns the `String` it appends to
                 // (`lower_tuples` makes it that): `s` must be a place that
