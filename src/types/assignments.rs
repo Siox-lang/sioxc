@@ -986,10 +986,7 @@ impl<'a> Checker<'a> {
             self.expr_types.get_mut().discard();
         }
         self.promotions.discard();
-        self.type_attr_reads.merge(
-            |_| true,
-            |a, b| crate::syntax::pretty::expr_string(a) == crate::syntax::pretty::expr_string(b),
-        );
+        self.type_attr_reads.merge(|_| true, same_read);
         self.specialized_calls.merge(|_| true, DefId::eq);
         self.covered_tuple_matches.accept();
         self.stored_numbers.accept();
@@ -1209,4 +1206,10 @@ impl Checker<'_> {
 /// `syntax::try_op` a `?` operand: unannotated, typed by its initializer.
 pub(super) fn is_synthetic_local(name: &str) -> bool {
     name.starts_with("payload__match_") || name.starts_with("try__value_")
+}
+
+/// Whether two reads of a type attribute expand to the same.
+pub(crate) fn same_read(a: &Expr, b: &Expr) -> bool {
+    use crate::syntax::pretty::expr_string;
+    expr_string(a) == expr_string(b)
 }

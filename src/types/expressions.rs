@@ -781,11 +781,7 @@ impl<'a> Checker<'a> {
                     for id in ids {
                         if self.in_fn_body.get() {
                             if let Some(current) = self.current_fn.get() {
-                                self.fn_callees
-                                    .borrow_mut()
-                                    .entry(current)
-                                    .or_default()
-                                    .push(id);
+                                self.record_callee(current, id);
                             }
                         } else if !self.in_testbench.get() && !self.in_initializer.get() {
                             self.hardware_fn_calls.borrow_mut().push((
@@ -815,11 +811,7 @@ impl<'a> Checker<'a> {
                                     .borrow_mut()
                                     .insert(current, crate::syntax::pretty::expr_string(callee));
                             }
-                            self.fn_callees
-                                .borrow_mut()
-                                .entry(current)
-                                .or_default()
-                                .push(id);
+                            self.record_callee(current, id);
                         }
                         // A signal initializer runs at elaboration, where a
                         // function's `read` is compile-time file I/O.
@@ -1355,12 +1347,28 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Record that a function calls another one, or does in the instantiation of it
+    /// that is being checked.
+    fn record_callee(&self, function: DefId, callee: DefId) {
+        let table = match self.expr_types.borrow().instantiating() {
+            true => &self.instantiated_callees,
+            false => &self.fn_callees,
+        };
+        let mut table = table.borrow_mut();
+        let callees = table.entry(function).or_default();
+        if !callees.contains(&callee) {
+            callees.push(callee);
+        }
+    }
+
     /// Whether `function` itself calls an `extern "runtime"` function.
     fn asks_simulator(&self, function: DefId) -> bool {
-        self.fn_callees
-            .borrow()
-            .get(&function)
-            .is_some_and(|callees| callees.iter().any(|id| self.runtime_fns.contains(id)))
+        [&self.fn_callees, &self.instantiated_callees]
+            .iter()
+            .any(|callees| {
+                (callees.borrow().get(&function).into_iter().flatten())
+                    .any(|id| self.runtime_fns.contains(id))
+            })
     }
 
     /// Report each call from hardware to a function that reaches, through
@@ -1382,7 +1390,9 @@ impl<'a> Checker<'a> {
                     found = Some(operation.clone());
                     break;
                 }
-                stack.extend(self.fn_callees.borrow().get(&next).into_iter().flatten());
+                for callees in [&self.fn_callees, &self.instantiated_callees] {
+                    stack.extend(callees.borrow().get(&next).into_iter().flatten());
+                }
             }
             if let Some(operation) = found {
                 self.error_with_help(

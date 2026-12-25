@@ -78,17 +78,18 @@ pub fn expand(
     operators: &FileOperators,
     sink: &mut DiagnosticSink,
 ) -> Vec<Diagnostic> {
-    expand_logged(modules, operators, &|_| CfgSet::default(), sink).0
+    let cfg = |_: &Module| CfgSet::default();
+    expand_logged(modules, operators, &cfg, sink, &mut Vec::new())
 }
 
-/// [`expand`], also returning every expansion in the order it was made.
+/// [`expand`], also adding every expansion to `expansions`, in the order they are made.
 pub fn expand_logged(
     modules: &mut [Module],
     operators: &FileOperators,
     cfg_of: &dyn Fn(&Module) -> CfgSet,
     sink: &mut DiagnosticSink,
-) -> (Vec<Diagnostic>, Vec<MacroExpansion>) {
-    let mut expansions = Vec::new();
+    expansions: &mut Vec<MacroExpansion>,
+) -> Vec<Diagnostic> {
     let mut open = Vec::new();
     let index = Index::new(modules);
     // Every diagnostic inside a body says which macro it belongs to.
@@ -119,7 +120,7 @@ pub fn expand_logged(
             trusted: HashSet::new(),
             site: None,
             bodies: &bodies,
-            expansions: &mut expansions,
+            expansions: &mut *expansions,
             open: &mut open,
         };
         let items = std::mem::take(&mut module.items);
@@ -185,7 +186,7 @@ pub fn expand_logged(
                     if names.is_empty()))
         });
     }
-    (warnings, expansions)
+    warnings
 }
 
 /// What every module declares and imports, for finding macros and for
@@ -2130,10 +2131,10 @@ fn process_registers(
     registers
 }
 
-/// Each free function's parameters its body assigns, by position: passing a
-/// static there writes it (copy-in/copy-out), so `inc_free(c);` outside an
-/// edge is a static written without one (#694).
-fn parameter_writers(modules: &[Module]) -> HashMap<(String, String), Vec<usize>> {
+/// The parameters a free function's body assigns, by position: passing a static
+/// there writes it (copy-in/copy-out), so `inc_free(c);` outside an edge is a static
+/// written without one (#694).
+pub(crate) fn assigned_parameters(function: &FnDecl) -> Vec<usize> {
     fn writes(statements: &[Stmt], name: &str) -> bool {
         statements.iter().any(|statement| match statement {
             Stmt::Assign { target, .. } => assigned_roots(target).contains(&name),
@@ -2155,28 +2156,28 @@ fn parameter_writers(modules: &[Module]) -> HashMap<(String, String), Vec<usize>
             _ => false,
         })
     }
+    let Some(body) = &function.body else {
+        return Vec::new();
+    };
+    (function.params.iter())
+        .filter(|parameter| !parameter.is_self)
+        .enumerate()
+        .filter(|(_, parameter)| {
+            (parameter.name.as_ref()).is_some_and(|name| writes(&body.stmts, &name.text))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// [`assigned_parameters`] of every free function that has some.
+fn parameter_writers(modules: &[Module]) -> HashMap<(String, String), Vec<usize>> {
     let mut out = HashMap::new();
     for module in modules {
         for item in &module.items {
             let Item::Fn(function) = item else {
                 continue;
             };
-            let Some(body) = &function.body else {
-                continue;
-            };
-            let written: Vec<usize> = function
-                .params
-                .iter()
-                .filter(|parameter| !parameter.is_self)
-                .enumerate()
-                .filter(|(_, parameter)| {
-                    parameter
-                        .name
-                        .as_ref()
-                        .is_some_and(|name| writes(&body.stmts, &name.text))
-                })
-                .map(|(index, _)| index)
-                .collect();
+            let written = assigned_parameters(function);
             if !written.is_empty() {
                 out.insert(
                     (path_text(&module.path), function.name.text.clone()),

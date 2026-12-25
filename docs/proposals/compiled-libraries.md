@@ -1,8 +1,8 @@
 # Compiled libraries
 
-Status: **in progress** (owner, 2026-12-24). Step 2, library facts apart from
-instantiation facts, and step 3, the format (`src/library/`), are implemented; no
-build uses them yet.
+Status: **in progress** (owner, 2026-12-24). Steps 1 to 4 are implemented: `sioxc`
+writes a compiled library and builds with it. Next are stored constants (step 5) and
+Wafer (step 6), which does not use compiled libraries yet.
 
 A library is compiled once. A build that uses it reads the result, and does not
 read, expand, resolve or check the library's source again. Rust does this with
@@ -36,6 +36,19 @@ tables computed again in every build, import rewriting that is quadratic in a
 module's items, and checker tables copied for every generic instantiation. The
 tables are measured again when those land, and what remains is the measure this
 work is judged by.
+
+Those have landed. Measured with step 4, whole builds, medians of 11 runs, in
+milliseconds:
+
+| Program | library as source | compiled library |
+| --- | --: | --: |
+| one-line test | 52 | |
+| 400 entities, 1 used | 90 | 83 |
+| 400 entities, all used | 1,106 | 1,092 |
+
+What a compiled library saves now is small, 7 to 14 ms, because the frontend became
+fast. The larger parts left are checking `core` and `std` in every build (step 5 and
+the decision below) and machine code (step 7).
 
 ## What a compiled library holds
 
@@ -176,9 +189,8 @@ Each is its own pull request, with the corpus green in both configurations.
 
 1. **No consumer in a library.** Operator words, derives and pooled names are
    looked up where they are visible. *Accepted when* a library's tables are equal
-   under two consumers, one of which declares the same words. In progress:
-   `fix/library-independence`.
-2. **Library facts apart from instantiation facts.** What checking a generic body
+   under two consumers, one of which declares the same words. **Done.**
+2. **Library facts apart from instantiation facts.** **Done.** What checking a generic body
    says by itself is one table; what an instantiation adds is another, made by the
    build that instantiates. *Accepted when* step 1's test holds with generics.
 3. **The format.** A writer and a reader for the trees and the tables, listed in
@@ -192,12 +204,20 @@ Each is its own pull request, with the corpus green in both configurations.
 4. **Loading.** `--emit metadata`, `--extern`, `-L dependency`, and stages that
    take imported modules as done. *Accepted when* a consumer builds after the
    library's source files are deleted, no library file is read, and output and
-   waveforms are the source build's. Known from step 3: the passes before resolution
-   need other modules as they were after parsing (macros, enums with a payload,
-   associated types, entity methods), so the file gets one more section; tuple
-   structs live in one generated module per program and need an identity that two
-   libraries share; and a place inside a macro expansion made in another library
-   cannot be written yet.
+   waveforms are the source build's. **Done.** The frontend checks a program in
+   units that add to one session: `core` and `std`, then each library, then the
+   program. A library holds its modules as they were checked, before the passes that
+   rewrite bodies, and an outline of them as they were parsed for the passes before
+   resolution. Every program of siox-tests is the same when its `std` is checked
+   apart, and when it is a compiled library that another program runs. Left open:
+   - a file that a library's hardware is initialized with (`let rom: T =
+     read<T>("rom.bin");`) is read by each build that uses the entity, from beside
+     the library's source, until step 5;
+   - crates given as source (`--module`) become part of the library, so two libraries
+     cannot each be compiled with the source of a third; one that is given an identity
+     of its own (`ModuleSource::with_crate_identity`) is a dependency without a file,
+     and the library cannot be used yet;
+   - a name for a library other than its own (`--extern NAME=`) is one segment.
 5. **Stored constants and logic tables.** *Accepted when* results are equal and
    the one-line test is measurably faster.
 6. **Wafer and the language server.** *Accepted when* a change to one library

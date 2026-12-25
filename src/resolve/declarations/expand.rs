@@ -24,8 +24,11 @@ pub(crate) fn normalize_aliases(
             .map(|(id, _)| id)
             .collect();
         let problems = std::cell::RefCell::new(Vec::new());
-        visit::read::modules(
-            modules,
+        let own: Vec<&Module> = (modules.iter())
+            .filter(|module| !resolved.is_imported(module))
+            .collect();
+        visit::read::each(
+            own,
             &mut |ty| {
                 let projection = projection(ty, resolved);
                 if !projection && !alias_application(ty, &index, resolved) {
@@ -103,8 +106,11 @@ pub(crate) fn normalize_aliases(
         }
     }
     // FIFO per span also handles multiple macro copies carrying the same span.
-    visit::write::modules(
-        modules,
+    let own: Vec<&mut Module> = (modules.iter_mut())
+        .filter(|module| !resolved.is_imported(module))
+        .collect();
+    visit::write::each(
+        own,
         &mut |ty| {
             if !matches!(ty, Type::Generic { .. }) {
                 return;

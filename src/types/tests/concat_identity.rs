@@ -41,7 +41,12 @@ fn concatenation_uses_selected_family_element_without_logic_name_fallback() {
         crate::resolve::attributes::fold_reads(&mut modules, &resolved, &mut sink);
         crate::types::check(&modules, &resolved, &mut sink);
         assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
-        let mut checker = Checker::new(&mut sink, &resolved, &modules);
+        let mut checker = Checker::new(
+            &mut sink,
+            &resolved,
+            &modules,
+            crate::types::Typed::default(),
+        );
         checker.collect(&modules);
         let (family, expected) = checker.default_packed_word();
         assert_eq!(

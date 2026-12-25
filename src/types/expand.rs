@@ -853,7 +853,8 @@ pub fn inline_loop_ranges(modules: &mut [Module], resolved: &Resolved) {
             None => {}
         }
     }
-    for module in modules.iter_mut() {
+    let own = |module: &&mut Module| !resolved.is_imported(module);
+    for module in modules.iter_mut().filter(own) {
         for item in &mut module.items {
             match item {
                 Item::Fn(function) => {
@@ -894,7 +895,7 @@ pub fn inline_loop_ranges(modules: &mut [Module], resolved: &Resolved) {
         }
         true
     };
-    for module in modules {
+    for module in modules.iter_mut().filter(own) {
         for item in &mut module.items {
             walk_item(item, &mut slice);
         }
