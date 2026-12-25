@@ -200,6 +200,7 @@ impl<'a> Checker<'a> {
             Pattern::Bounds { lo, hi, .. } => {
                 for bound in [lo, hi].into_iter().flatten() {
                     self.check_expr(bound, sym);
+                    self.type_literals(ty, bound, LiteralSite::Typed, sym);
                     if *ty == Ty::Integer {
                         self.check_folds(bound, constants::Use::Pattern);
                     }

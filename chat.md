@@ -1870,3 +1870,31 @@ proposals are finished. The channel between testbench processes moved to
 `multiprocess.md`. Two parts were written twice and are one now: the copy of a `Vec`
 inside an enum's payload (`copy_stores_where`) and `Option<Self::Item>` in a
 trait's signatures (`OwnProjections`).
+
+## 2026-12-25 - Jeb: six fixes in one batch
+
+By agents of mine, reviewed and combined (`int/batch-2`):
+
+- `stop_on_failure` in `llvm/process/checks.rs` is the one test for a failed
+  check. Call it between building an effect's arguments and the effect.
+- `signal_group` in `llvm/process/places.rs` places the signals a value is held
+  in; the fields of a payload enum share bits there, and only the active
+  variant's are read. `size_payload_enums` in `ir/ports.rs` sets the width.
+- `Checker::type_literals` gives a literal the type its use decides. Radix
+  literals are bit patterns (owner, 2026-12-24).
+- `ItemNames` is the one lookup of names before resolution; it follows `super::`,
+  module prefixes and block-level `use`. Operator tables are per file
+  (`parser::FileOperators`). `Module` has a new field, `block_uses`.
+- `FastMap` in `diag.rs` is a `HashMap` with rustc's hash, for tables read by
+  `Span` or `DefId`.
+
+Open: two modules that give one operator different precedences are an error in a
+program that reaches both; `-g` evaluates both sides of `and`/`or`.
+
+## 2026-12-25 - Bob: `int/batch-2` merged into `feat/finish-foundations`
+
+`Names` in `syntax/macros.rs` and `Aliases` in `syntax/try_op.rs` read names with
+`LangNames` (on top of `ItemNames`), so a library type is known by its role there
+too. `Module::block_uses` is in the library format's list. Its tables take any
+hasher. The operators each file sees are not in the format yet: that is for the
+step that loads libraries.

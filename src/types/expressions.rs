@@ -182,6 +182,7 @@ impl<'a> Checker<'a> {
                         ),
                     }
                 }
+                self.type_branch_literals(e, sym);
                 let values: Vec<&Expr> = arms.iter().filter_map(MatchArm::value_expr).collect();
                 let anchor = self
                     .value_domain_anchor(&values, sym)
@@ -239,6 +240,11 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
+                // An `Index` implementation chooses its own key type.
+                let indexed = runtime_view(&self.type_of(base, sym), self.resolved.lang("vec"));
+                if !matches!(indexed, Ty::Array { .. }) && !self.is_string(&indexed) {
+                    self.type_literals(&Ty::Error, index, LiteralSite::Unknown, sym);
+                }
                 self.check_index_operand(base, index, sym);
                 self.check_index_bounds(base, index, sym);
                 self.check_custom_index(base, index, sym);
@@ -262,7 +268,11 @@ impl<'a> Checker<'a> {
                 );
             }
             Expr::Unary { op, rhs, span } => {
-                self.check_expr(rhs, sym);
+                if matches!((op, rhs.as_ref()), (UnOp::Neg, Expr::Int { .. })) {
+                    self.type_literals(&Ty::Integer, e, LiteralSite::Default, sym);
+                } else {
+                    self.check_expr(rhs, sym);
+                }
                 if matches!(self.type_of(rhs, sym), Ty::Void) {
                     self.error(
                         codes::TYPE_MISMATCH,
@@ -345,6 +355,7 @@ impl<'a> Checker<'a> {
                 self.check_expr(cond, sym);
                 self.check_expr(then, sym);
                 self.check_expr(els, sym);
+                self.type_branch_literals(e, sym);
                 if self.growable_arms.get() != Some(*span)
                     && !self.value_expressions_compatible(then, els, sym)
                 {
@@ -362,6 +373,18 @@ impl<'a> Checker<'a> {
             Expr::Binary { op, lhs, rhs, span } => {
                 self.check_expr(lhs, sym);
                 self.check_expr(rhs, sym);
+                // A literal takes the type of the operand beside it.
+                let (left, right) = (self.type_of(lhs, sym), self.type_of(rhs, sym));
+                for (operand, ty) in [(lhs, right), (rhs, left)] {
+                    if ty != Ty::Integer {
+                        self.type_literals(
+                            literals::widened(&ty),
+                            operand,
+                            LiteralSite::Typed,
+                            sym,
+                        );
+                    }
+                }
                 // An operand has no expected type to make `{ .. }` a struct:
                 // it is a concatenation, and its parts must be bits (#218).
                 let vector = Ty::Array {
@@ -1040,14 +1063,23 @@ impl<'a> Checker<'a> {
                 }
                 for a in args {
                     self.check_expr(a, sym);
+                    // A macro (`print!`) takes a value as it is; a call's
+                    // parameter, where known, decides below.
+                    if !*bang {
+                        self.type_literals(&Ty::Error, a, LiteralSite::Unknown, sym);
+                    }
                 }
                 // A kernel conversion's argument is typed too: `real(x)` and
                 // `signed<16>(x)` dispatch to `impl From<S> for T` by `x`'s type.
-                if matches!(callee.as_ref(), Expr::Index { .. })
-                    || matches!(callee.as_ref(), Expr::Path(path) if self.names_kernel_scalar(path))
-                {
+                let kernel =
+                    matches!(callee.as_ref(), Expr::Path(path) if self.names_kernel_scalar(path));
+                if kernel || matches!(callee.as_ref(), Expr::Index { .. }) {
                     for a in args {
                         self.type_of(a, sym);
+                        // `natural(x)` and `real(x)` convert an `integer`.
+                        if kernel {
+                            self.type_literals(&Ty::Integer, a, LiteralSite::Typed, sym);
+                        }
                     }
                 }
                 if *bang {
@@ -1124,6 +1156,7 @@ impl<'a> Checker<'a> {
                 for c in args {
                     if let Some(v) = &c.value {
                         self.check_expr(v, sym);
+                        self.type_literals(&Ty::Error, v, LiteralSite::Unknown, sym);
                     }
                 }
                 if let Some(base) = spread {
@@ -1142,7 +1175,13 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Expr::Concat { parts, .. } | Expr::Tuple { elems: parts, .. } => {
+            Expr::Concat { parts, .. } => {
+                for p in parts {
+                    self.check_expr(p, sym);
+                    self.type_literals(&Ty::Error, p, LiteralSite::Unknown, sym);
+                }
+            }
+            Expr::Tuple { elems: parts, .. } => {
                 for p in parts {
                     self.check_expr(p, sym);
                 }
@@ -1309,7 +1348,10 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            Expr::Int { .. } | Expr::CharLit { .. } | Expr::StrLit { .. } => {}
+            Expr::Int { .. } => {
+                self.type_literals(&Ty::Integer, e, LiteralSite::Default, sym);
+            }
+            Expr::CharLit { .. } | Expr::StrLit { .. } => {}
         }
     }
 

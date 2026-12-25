@@ -252,9 +252,7 @@ impl InLayout<'_> {
                 if matches!(state, ProcessSignalState::Event) {
                     width == 1 && !signals.is_empty()
                 } else {
-                    let stored_width = signals.iter().try_fold(0u32, |total, signal| {
-                        total.checked_add(design.signal_width(*signal)?)
-                    });
+                    let stored_width = signal_group_width(design, signals, Some(layout));
                     stored_width == Some(width)
                         || signals.len() == 1
                             && stored_width.is_some()
@@ -710,9 +708,8 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                     && if matches!(state, ProcessSignalState::Event) {
                         value.bit_width == Some(1)
                     } else {
-                        let stored_width = signals.iter().try_fold(0u32, |width, signal| {
-                            width.checked_add(design.signal_width(*signal)?)
-                        });
+                        let layout = process_value_layout(design, id);
+                        let stored_width = signal_group_width(design, signals, layout);
                         stored_width == value.bit_width
                             || signals.len() == 1
                                 && matches!(value.ty, Some(siox::types::Ty::Integer))

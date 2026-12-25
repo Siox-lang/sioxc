@@ -38,7 +38,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
 use crate::syntax::ast::*;
-use crate::syntax::parser::Parser;
+use crate::syntax::item_names::{absolute, ItemNames};
+use crate::syntax::lang_names::LangNames;
+use crate::syntax::parser::{FileOperators, Parser};
 use crate::syntax::token::TokenKind;
 
 /// How deep expansions may nest: rustc's default `recursion_limit`.
@@ -73,7 +75,7 @@ pub struct MacroExpansion {
 /// expansion's own `#[allow(..)]` directives are not in force yet.
 pub fn expand(
     modules: &mut [Module],
-    operators: &HashMap<String, u8>,
+    operators: &FileOperators,
     sink: &mut DiagnosticSink,
 ) -> Vec<Diagnostic> {
     expand_logged(modules, operators, &|_| CfgSet::default(), sink).0
@@ -82,7 +84,7 @@ pub fn expand(
 /// [`expand`], also returning every expansion in the order it was made.
 pub fn expand_logged(
     modules: &mut [Module],
-    operators: &HashMap<String, u8>,
+    operators: &FileOperators,
     cfg_of: &dyn Fn(&Module) -> CfgSet,
     sink: &mut DiagnosticSink,
 ) -> (Vec<Diagnostic>, Vec<MacroExpansion>) {
@@ -336,7 +338,7 @@ enum Expansion {
 /// Expands the macros of one module.
 struct Expander<'a> {
     index: &'a Index,
-    operators: &'a HashMap<String, u8>,
+    operators: &'a FileOperators,
     /// The `#[cfg]`/`cfg!` options expansions are parsed under.
     cfg: std::rc::Rc<CfgSet>,
     sink: &'a mut DiagnosticSink,
@@ -470,8 +472,13 @@ impl Expander<'_> {
                 && args.iter().enumerate().all(|(i, arg)| {
                     let param = &form.params[i.min(form.params.len() - 1)];
                     let mut scratch = DiagnosticSink::new();
-                    let mut parser =
-                        Parser::from_macro_tokens(arg, &mut scratch, self.operators, false, span);
+                    let mut parser = Parser::from_macro_tokens(
+                        arg,
+                        &mut scratch,
+                        Some(self.operators),
+                        false,
+                        span,
+                    );
                     parser.share_cfg(&self.cfg);
                     parser.is_fragment(param.kind)
                 })
@@ -507,7 +514,7 @@ impl Expander<'_> {
         let mut parser = Parser::from_macro_tokens(
             &tokens,
             &mut scratch,
-            self.operators,
+            Some(self.operators),
             matches!(position, Position::Stmts(true)),
             span,
         );
@@ -878,8 +885,13 @@ impl Expander<'_> {
         let Some(args) = self.take_args(span) else {
             return false;
         };
-        let mut parser =
-            Parser::from_macro_tokens(&args.tokens, &mut *self.sink, self.operators, false, span);
+        let mut parser = Parser::from_macro_tokens(
+            &args.tokens,
+            &mut *self.sink,
+            Some(self.operators),
+            false,
+            span,
+        );
         parser.share_cfg(&self.cfg);
         let value = parser.cfg_predicate_value();
         // Use the ordinary literal marker so neither a visible `Bool` nor
@@ -1365,26 +1377,6 @@ fn path_of(module: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// A path with a leading `self::`/`super::` made absolute from `here`.
-fn absolute(path: &[String], here: &str) -> Vec<String> {
-    let mut module: Vec<String> = here.split("::").map(str::to_string).collect();
-    match path.first().map(String::as_str) {
-        Some("self") => module
-            .into_iter()
-            .chain(path[1..].iter().cloned())
-            .collect(),
-        Some("super") => {
-            let mut rest = path;
-            while rest.first().map(String::as_str) == Some("super") {
-                module.pop();
-                rest = &rest[1..];
-            }
-            module.into_iter().chain(rest.iter().cloned()).collect()
-        }
-        _ => path.to_vec(),
-    }
-}
-
 fn punct(kind: TokenKind, text: &str, span: Span) -> MacroToken {
     MacroToken {
         kind,
@@ -1522,59 +1514,15 @@ fn form_home(index: &Index, form: &MacroDecl) -> bool {
 /// `gt`/`ge` and `ne` keep their trait defaults.
 pub fn derive(
     modules: &mut [Module],
-    operators: &HashMap<String, u8>,
+    operators: &FileOperators,
     sources: &mut crate::diag::SourceMap,
     sink: &mut DiagnosticSink,
 ) {
-    // An enum is never a packed family, so an array of one derives
-    // element-wise (#548), wherever the enum is declared: one imported or
-    // named by path (`std::numeric::[Overflow; 4]`) kept the conversion, which
-    // a plain array does not have (#613).
-    // What an array bound or element may name: a module constant
-    // (`[Bit; N]`), an alias (`[MyBit; 4]` of `type MyBit = Bit`) (#771).
-    let mut names = Names {
-        types: crate::syntax::lang_names::LangNames::new(modules),
-        values: crate::syntax::item_names::ItemNames::new(modules, |item| match item {
-            Item::Const(constant) => Some(&constant.name),
-            _ => None,
-        }),
-        enums: HashSet::new(),
-        ordered: HashSet::new(),
-        consts: HashMap::new(),
-        aliases: HashMap::new(),
-    };
-    for module in modules.iter() {
-        let at = path_text(&module.path);
-        let key = |name: &Ident| (at.clone(), name.text.clone());
-        for item in &module.items {
-            match item {
-                Item::Enum(declaration) => {
-                    names.enums.insert(key(&declaration.name));
-                }
-                Item::Const(constant) => {
-                    names
-                        .consts
-                        .insert(key(&constant.name), constant.value.clone());
-                }
-                Item::Using(crate::syntax::ast::Using {
-                    kind: crate::syntax::ast::UsingKind::Alias { name, ty, .. },
-                    ..
-                }) => {
-                    names.aliases.insert(key(name), ty.clone());
-                }
-                Item::Impl(implementation) => {
-                    let trait_ = implementation.trait_.as_ref();
-                    if let (true, Type::Path(target)) = (
-                        trait_.is_some_and(|path| names.types.is(&at, path, "ord")),
-                        &implementation.target,
-                    ) {
-                        names.ordered.extend(names.types.declaration(&at, target));
-                    }
-                }
-                _ => {}
-            }
-        }
+    let derives = |item: &Item| matches!(item, Item::Struct(s) if !s.derives.is_empty());
+    if !(modules.iter().flat_map(|module| &module.items)).any(derives) {
+        return;
     }
+    let names = Names::new(modules);
     for module in modules.iter_mut() {
         let mut generated = Vec::new();
         let at = path_text(&module.path);
@@ -1583,7 +1531,7 @@ pub fn derive(
                 continue;
             };
             for derive in &declaration.derives {
-                let Some(text) = derive_text(declaration, derive, &names, &at, sink) else {
+                let Some(text) = derive_text(declaration, derive, &at, &names, sink) else {
                     continue;
                 };
                 let name = format!("<derive {} for {}>", derive.text, declaration.name.text);
@@ -1599,7 +1547,14 @@ pub fn derive(
                     ),
                 );
                 generated.extend(
-                    crate::syntax::parse_module_with_operators(file, &text, operators, sink).items,
+                    crate::syntax::parse_module_like(
+                        file,
+                        &text,
+                        module.span.file,
+                        operators,
+                        sink,
+                    )
+                    .items,
                 );
             }
         }
@@ -1607,45 +1562,92 @@ pub fn derive(
     }
 }
 
-/// The source of one derived impl, or `None` after reporting why not.
-/// The names a derive reads through, from every module.
+/// What an array's bound or element may name, by module and name: another
+/// module's constant, alias or enum of the same name is not meant.
 struct Names {
-    types: crate::syntax::lang_names::LangNames,
-    values: crate::syntax::item_names::ItemNames,
-    /// Each by its module and name.
+    types: LangNames,
+    /// What each module's constant names mean.
+    values: ItemNames,
+    /// An enum is never a packed family, so an array of one derives
+    /// element-wise (#548), wherever the enum is declared: one imported or
+    /// named by path (`std::numeric::[Overflow; 4]`) kept the conversion,
+    /// which a plain array does not have (#613).
     enums: HashSet<(String, String)>,
     /// The types with an ordering of their own.
     ordered: HashSet<(String, String)>,
-    consts: HashMap<(String, String), crate::syntax::ast::Expr>,
-    aliases: HashMap<(String, String), crate::syntax::ast::Type>,
+    /// A module constant (`[Bit; N]`) (#771).
+    consts: HashMap<(String, String), Expr>,
+    /// An alias (`[MyBit; 4]` of `type MyBit = Bit`) (#771).
+    aliases: HashMap<(String, String), Type>,
 }
 
-/// A type and the module it is written in.
-type Written<'t> = (String, &'t crate::syntax::ast::Type);
-
 impl Names {
-    /// A type written in module `at`, through any aliases of it.
-    fn resolve<'t>(&'t self, at: &str, mut ty: &'t crate::syntax::ast::Type) -> Written<'t> {
-        let mut at = at.to_string();
+    fn new(modules: &[Module]) -> Self {
+        let mut names = Names {
+            types: LangNames::new(modules),
+            values: ItemNames::new(modules, |item| match item {
+                Item::Const(constant) => Some(&constant.name),
+                _ => None,
+            }),
+            enums: HashSet::new(),
+            ordered: HashSet::new(),
+            consts: HashMap::new(),
+            aliases: HashMap::new(),
+        };
+        for module in modules {
+            let at = path_text(&module.path);
+            let key = |name: &Ident| (at.clone(), name.text.clone());
+            for item in &module.items {
+                match item {
+                    Item::Enum(declaration) => {
+                        names.enums.insert(key(&declaration.name));
+                    }
+                    Item::Const(constant) => {
+                        let value = constant.value.clone();
+                        names.consts.insert(key(&constant.name), value);
+                    }
+                    Item::Using(Using {
+                        kind: UsingKind::Alias { name, ty, .. },
+                        ..
+                    }) => {
+                        names.aliases.insert(key(name), ty.clone());
+                    }
+                    Item::Impl(implementation) => {
+                        let trait_ = implementation.trait_.as_ref();
+                        if let (true, Type::Path(target)) = (
+                            trait_.is_some_and(|path| names.types.is(&at, path, "ord")),
+                            &implementation.target,
+                        ) {
+                            (names.ordered).extend(names.types.declaration(&at, target));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        names
+    }
+
+    /// A type module `at` writes, through any aliases of it, with the module
+    /// the result is written in.
+    fn resolve<'t>(&'t self, mut at: &'t str, mut ty: &'t Type) -> (&'t str, &'t Type) {
         for _ in 0..8 {
-            let crate::syntax::ast::Type::Path(path) = ty else {
+            let Type::Path(path) = ty else {
                 break;
             };
-            let Some(alias) = self.types.declaration(&at, path) else {
+            let found =
+                (self.types.declaration(at, path)).and_then(|key| self.aliases.get_key_value(&key));
+            let Some(((module, _), target)) = found else {
                 break;
             };
-            let Some(target) = self.aliases.get(&alias) else {
-                break;
-            };
-            (at, ty) = (alias.0, target);
+            (at, ty) = (module, target);
         }
         (at, ty)
     }
 
     /// A compile-time array bound: a decimal or radix literal, a negation,
     /// `+ - *`, or a module constant (`[Bit; N]`, `[Bit; 0x4]`, `[Bit; -1..1]`).
-    fn bound(&self, at: &str, e: &crate::syntax::ast::Expr, depth: u8) -> Option<i64> {
-        use crate::syntax::ast::{BinOp, Expr, UnOp};
+    fn bound(&self, at: &str, e: &Expr, depth: u8) -> Option<i64> {
         if depth > 16 {
             return None;
         }
@@ -1676,19 +1678,21 @@ impl Names {
                 }
             }
             Expr::Path(path) => {
-                let constant = self.values.resolve_path(at, &path.segments)?;
-                self.bound(&constant.0, self.consts.get(&constant)?, depth + 1)
+                let key = self.values.resolve_path(at, &path.segments)?;
+                self.bound(&key.0, self.consts.get(&key)?, depth + 1)
             }
             _ => None,
         }
     }
 }
 
+/// The source of one derived impl of a struct of module `at`, or `None`
+/// after reporting why not.
 fn derive_text(
     declaration: &StructDecl,
     derive: &Ident,
-    names: &Names,
     at: &str,
+    names: &Names,
     sink: &mut DiagnosticSink,
 ) -> Option<String> {
     let name = &declaration.name.text;
@@ -1720,12 +1724,12 @@ fn derive_text(
         let unordered = |at: &str, ty: &crate::syntax::ast::Type| -> Option<String> {
             let (mut at, mut current) = names.resolve(at, ty);
             while let crate::syntax::ast::Type::Indexed { base, .. } = current {
-                (at, current) = names.resolve(&at, base);
+                (at, current) = names.resolve(at, base);
             }
             let crate::syntax::ast::Type::Path(path) = current else {
                 return None;
             };
-            let item = names.types.declaration(&at, path)?;
+            let item = names.types.declaration(at, path)?;
             (crate::resolve::is_library_module(&item.0)
                 && names.enums.contains(&item)
                 && !names.ordered.contains(&item))
@@ -1735,7 +1739,7 @@ fn derive_text(
         // field of one, or a position of one in a newtype's tuple, wrote a
         // comparison the generated impl could not check or lower (#644,
         // #771). A newtype over a tuple derives by position (#383).
-        let position = |ty: &crate::syntax::ast::Type| -> Option<String> {
+        let position = |at: &str, ty: &crate::syntax::ast::Type| -> Option<String> {
             let (at, ty) = names.resolve(at, ty);
             if matches!(ty, crate::syntax::ast::Type::Tuple { .. }) {
                 return Some("tuple".to_string());
@@ -1745,21 +1749,18 @@ fn derive_text(
             if matches!(ty, crate::syntax::ast::Type::Indexed { vector: false, .. }) {
                 return Some(crate::syntax::pretty::type_str(ty));
             }
-            unordered(&at, ty)
+            unordered(at, ty)
         };
-        let element = match declaration
-            .base
-            .as_ref()
-            .map(|base| names.resolve(at, base))
-        {
-            Some((_, crate::syntax::ast::Type::Tuple { elems, .. })) => {
-                elems.iter().find_map(position)
+        let base = declaration.base.as_ref();
+        let element = match base.map(|base| names.resolve(at, base)) {
+            Some((at, crate::syntax::ast::Type::Tuple { elems, .. })) => {
+                elems.iter().find_map(|elem| position(at, elem))
             }
-            Some((at, base)) => unordered(&at, base),
+            Some((at, base)) => unordered(at, base),
             None => declaration
                 .fields
                 .iter()
-                .find_map(|field| position(&field.ty)),
+                .find_map(|field| position(at, &field.ty)),
         };
         if let Some(element) = element {
             sink.emit(
@@ -1913,14 +1914,9 @@ fn derive_text(
 /// The indices of a plain array of a kernel or logic element with a literal
 /// size (`[Bit; 8]`, `[Logic; 3..0]`), in declared order; `None` for anything
 /// else, a vector family (`unsigned<8>`) among them.
-fn plain_array_positions(
-    at: &str,
-    base: &crate::syntax::ast::Type,
-    names: &Names,
-) -> Option<Vec<i64>> {
-    use crate::syntax::ast::{Expr, Type};
+fn plain_array_positions(at: &str, base: &Type, names: &Names) -> Option<Vec<i64>> {
     let (
-        at,
+        written,
         Type::Indexed {
             index: Some(index), ..
         },
@@ -1928,12 +1924,12 @@ fn plain_array_positions(
     else {
         return None;
     };
-    if !plain_array_element(&at, base, names) {
+    if !plain_array_element(at, base, names) {
         return None;
     }
     let (left, right) = match index.as_ref() {
-        Expr::Range { lo, hi, .. } => (names.bound(&at, lo, 0)?, names.bound(&at, hi, 0)?),
-        size => (0, names.bound(&at, size, 0)? - 1),
+        Expr::Range { lo, hi, .. } => (names.bound(written, lo, 0)?, names.bound(written, hi, 0)?),
+        size => (0, names.bound(written, size, 0)? - 1),
     };
     Some(if left <= right {
         (left..=right).collect()
@@ -1944,16 +1940,15 @@ fn plain_array_positions(
 
 /// Whether a type is a plain array of a kernel or enum element (`[Bit; 8]`,
 /// `[MyBit; 4]` of an alias of `Bit`), which no family wraps.
-fn plain_array_element(at: &str, ty: &crate::syntax::ast::Type, names: &Names) -> bool {
-    let (at, crate::syntax::ast::Type::Indexed { base: element, .. }) = names.resolve(at, ty)
-    else {
+fn plain_array_element(at: &str, ty: &Type, names: &Names) -> bool {
+    let (at, Type::Indexed { base: element, .. }) = names.resolve(at, ty) else {
         return false;
     };
-    let (at, crate::syntax::ast::Type::Path(path)) = names.resolve(&at, element) else {
+    let (at, Type::Path(path)) = names.resolve(at, element) else {
         return false;
     };
     // `std::logic::Bit` names `Bit` as much as `Bit` does (#548).
-    match names.types.declaration(&at, path) {
+    match names.types.declaration(at, path) {
         Some(declared) => names.enums.contains(&declared),
         None => path.segments.last().is_some_and(|kernel| {
             matches!(
@@ -1986,18 +1981,15 @@ fn lexicographic(operands: &[(String, String)], last: &str) -> String {
 /// anywhere but under a clock edge would be a feedback loop, and is an error.
 pub fn hardware_statics(modules: &mut [Module], sink: &mut DiagnosticSink) {
     let writers = parameter_writers(modules);
-    let functions = crate::syntax::item_names::ItemNames::new(modules, |item| match item {
+    let functions = ItemNames::new(modules, |item| match item {
         Item::Fn(function) => Some(&function.name),
         _ => None,
     });
     for module in modules.iter_mut() {
+        // The function a name means here: another module's of the same name
+        // may write a parameter this one only reads.
         let at = path_text(&module.path);
-        let writers = |path: &Path| {
-            functions
-                .resolve_path(&at, &path.segments)
-                .and_then(|function| writers.get(&function))
-                .map_or(&[][..], Vec::as_slice)
-        };
+        let writers = |name: &str| writers.get(&functions.resolve(&at, name)?);
         let tests: HashSet<String> = module
             .items
             .iter()
@@ -2052,6 +2044,9 @@ pub fn hardware_statics(modules: &mut [Module], sink: &mut DiagnosticSink) {
         }
     }
 }
+
+/// The parameters the function a name means assigns, by position.
+type Writers<'a> = dyn Fn(&str) -> Option<&'a Vec<usize>> + 'a;
 
 /// Rewrite one hardware process's `static let`s, returning their registers.
 fn process_registers(
@@ -2134,9 +2129,6 @@ fn process_registers(
     }
     registers
 }
-
-/// The positions of the parameters that the function a path names writes.
-type Writers<'a> = dyn Fn(&Path) -> &'a [usize] + 'a;
 
 /// Each free function's parameters its body assigns, by position: passing a
 /// static there writes it (copy-in/copy-out), so `inc_free(c);` outside an
@@ -2316,8 +2308,9 @@ fn clock_write_backs(
                     .into_iter()
                     .collect(),
                 Expr::Path(path) => match path.segments.as_slice() {
-                    [name] => writers(path)
-                        .iter()
+                    [name] => writers(&name.text)
+                        .into_iter()
+                        .flatten()
                         .filter_map(|position| args.get(*position).and_then(static_root))
                         .map(|root| (root, format!("{}(..)", name.text)))
                         .collect(),

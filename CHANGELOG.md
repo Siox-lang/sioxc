@@ -174,6 +174,13 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **An integer literal must fit its type.** A decimal outside `integer`, or any
+  literal above 2^64 - 1 for `natural`, is E-P003 instead of wrapping. A radix
+  literal of up to 64 bits is a bit pattern: `0xFFFF_FFFF_FFFF_FFFF` is -1 as an
+  `integer`.
+- **Builds are faster:** about 25 ms less for a small test, and import
+  rewriting, attribute reads and generic impls no longer grow quadratically (a
+  library of 400 entities with one used: 550 to 280 ms).
 - **`[]` on an unconstrained array nests** (#100): `integer[][]` is an array
   of `integer[]` and `string[]` an array of strings; a sized index still
   fills the range (`string[5]` is `Char[5]`).
@@ -273,6 +280,23 @@ assertions, and VCD export — predates this changelog. See
   compiles, and those of an unset array of structs start inside their range.
 - **Widths inside functions.** `x + y < 0`, `(x + y) >> 1` and `not max` of packed
   numbers were computed at the wrong width.
+- **A failed check has no effect outside the process.** A division by zero, an
+  index or value out of range or a conversion that does not fit stops the
+  process before the statement prints, reports or calls C; `print!("{}", 7 / z)`
+  printed 0 first. A failure in a `for` bound or an `await` time was lost, and
+  the test passed. The message of an assert that holds is not checked.
+- **A library means the same in every program.** A custom operator's word is
+  reserved only in files that see the operator, and derives, hardware statics,
+  `?`, generates, entity methods and builtin paths read names in their own
+  module. Another module's `const N` could make a derived `==` compare too few
+  elements.
+- **Hardware copies a payload enum** with several payload variants again
+  (`q = d`), in structs, arrays, registers, functions and ports, with its
+  metavalues.
+- **Waveforms show 0** in the payload fields of a variant that is not active,
+  not the active variant's bits, and a test's instance array filled without
+  connections (`stage[i] = Cell {}`) has each port once.
+- A `natural` compares correctly with literals from 2^63 up.
 - Printing a runtime string (`read<string>`) printed nothing (#100).
 - A runtime array element write compiled and was dropped (#95).
 - Long testbench loops grew the native stack until the test crashed (#94).

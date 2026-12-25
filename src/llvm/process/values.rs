@@ -350,13 +350,19 @@ fn process_value_in_layout_built<'ctx>(
             let stored_width = if matches!(state, ProcessSignalState::Event) {
                 1
             } else {
-                signals.iter().try_fold(0u32, |total, signal| {
-                    total.checked_add(design.signal_width(*signal)?)
-                })?
+                signal_group_width(design, signals, Some(layout))?
             };
             if stored_width == width {
                 aggregate_signal_value(
-                    context, module, builder, design, signals, *state, width, cache,
+                    context,
+                    module,
+                    builder,
+                    design,
+                    signals,
+                    Some(layout),
+                    *state,
+                    width,
+                    cache,
                 )?
             } else if signals.len() == 1
                 && matches!(
@@ -1027,6 +1033,7 @@ fn process_value_built<'ctx>(
         let join = context.append_basic_block(function, "pv.effect.join");
         // The checks built so far latch before the branch they dominate.
         flush_checks(context, module, builder, design, cache)?;
+        let (tested, latched) = (cache.tested, latches_emitted());
         builder
             .build_conditional_branch(active, execute, join)
             .ok()?;
@@ -1068,6 +1075,10 @@ fn process_value_built<'ctx>(
             return None;
         };
         flush_checks(context, module, builder, design, cache)?;
+        // The arm tested only for itself what latched before the branch.
+        if tested != latched {
+            cache.tested = tested;
+        }
         let exit = builder.get_insert_block()?;
         builder.build_unconditional_branch(join).ok()?;
         builder.position_at_end(join);
@@ -1154,9 +1165,7 @@ fn process_value_built<'ctx>(
             let stored_width = if matches!(state, ProcessSignalState::Event) {
                 1
             } else {
-                signals.iter().try_fold(0u32, |total, signal| {
-                    total.checked_add(design.signal_width(*signal)?)
-                })?
+                signal_group_width(design, signals, process_value_layout(design, id))?
             };
             let stored = if signals.len() == 1 {
                 cached_signal_value(
@@ -1176,6 +1185,7 @@ fn process_value_built<'ctx>(
                     builder,
                     design,
                     signals,
+                    process_value_layout(design, id),
                     *state,
                     stored_width,
                     cache,
@@ -2351,6 +2361,7 @@ fn host_call_value<'ctx>(
                 index_sites,
                 cache,
             )?;
+            stop_on_failure(context, module, builder, design, cache)?;
             // An array of vectors or structs: the file holds its
             // elements' bits, which go where `segments` says.
             if !segments.is_empty() {
@@ -2513,6 +2524,7 @@ fn host_call_value<'ctx>(
                     )?
                 }
             };
+            stop_on_failure(context, module, builder, design, cache)?;
             emit_array_store(context, module, builder, handle, index, bits)?;
             emit_host_read_check(context, module, builder, value.span)?;
             return fit(builder, context.i64_type().const_zero(), width).map(|value| (value, true));
@@ -2612,6 +2624,7 @@ fn host_call_value<'ctx>(
                     )?
                 }
             };
+            stop_on_failure(context, module, builder, design, cache)?;
             let appended = emit_array_push(context, module, builder, handle, bits)?;
             emit_host_read_check(context, module, builder, value.span)?;
             return fit(builder, appended, width).map(|value| (value, true));
@@ -2774,6 +2787,7 @@ fn host_call_value<'ctx>(
             if width > 64 {
                 let handle = scalar_argument(*handle, cache)?.into_int_value();
                 let index = scalar_argument(*index, cache)?.into_int_value();
+                stop_on_failure(context, module, builder, design, cache)?;
                 let element =
                     emit_wide_handle_element(context, module, builder, handle, index, width)?;
                 emit_host_read_check(context, module, builder, value.span)?;
@@ -2836,6 +2850,7 @@ fn host_call_value<'ctx>(
     let function = module
         .get_function(name)
         .unwrap_or_else(|| module.add_function(name, signature, Some(Linkage::External)));
+    stop_on_failure(context, module, builder, design, cache)?;
     let returned = match builder
         .build_call(function, &emitted, "pv.host")
         .ok()?
@@ -3096,6 +3111,7 @@ fn foreign_call_value<'ctx>(
             }
             function
         });
+        stop_on_failure(context, module, builder, design, cache)?;
         // What C wrote through a pointer reaches the variable passed.
         let write_back = |builder: &Builder<'ctx>| -> Option<()> {
             for (buffer, aggregate, target, width) in &write_backs {

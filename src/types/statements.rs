@@ -558,6 +558,11 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 self.check_expr(range, sym);
+                // A generate loop's index is a constant of any size; only a
+                // process or function holds it in an `integer`.
+                if !self.in_process.get() && !self.in_fn_body.get() {
+                    self.type_literals(&Ty::Error, range, LiteralSite::Unknown, sym);
+                }
                 // `for v in ARR` in an entity's body: a hardware loop is
                 // generated over a constant range (#207).
                 if !matches!(range, Expr::Range { .. } | Expr::PartialRange { .. })
@@ -706,6 +711,7 @@ impl<'a> Checker<'a> {
                     );
                 } else {
                     if let (Some(expected), Some(value)) = (expected_return, value) {
+                        self.type_literals(expected, value, LiteralSite::Typed, sym);
                         if self.check_struct_literal_for_ty(expected, value, sym)
                             || self.report_bitless_concat(expected, value, sym)
                         {

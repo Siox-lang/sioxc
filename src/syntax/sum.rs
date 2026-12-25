@@ -478,10 +478,8 @@ impl Lowering<'_> {
             if let (Some(target), Expr::Path(path)) = (&target, &mut *e) {
                 if path.segments.len() == 2
                     && path.segments[0].text == "Self"
-                    && target
-                        .segments
-                        .last()
-                        .and_then(|owner| self.find(None, &owner.text))
+                    && self
+                        .find(&target.segments)
                         .is_some_and(|sum| sum.variant(&path.segments[1].text).is_some())
                 {
                     let at = path.segments[0].span;
@@ -600,11 +598,8 @@ impl Lowering<'_> {
 
     /// The sum type a module's `ty` names: one its path prefix names, else
     /// the enum the name means there ([`ItemNames`]), if a sum type.
-    fn find(&self, prefix: Option<String>, ty: &str) -> Option<&Sum> {
-        let key = |module: String| (module, ty.to_string());
-        prefix
-            .and_then(|prefix| self.sums.get(&key(prefix)))
-            .or_else(|| self.sums.get(&self.names.resolve(&self.module, ty)?))
+    fn find(&self, ty: &[Ident]) -> Option<&Sum> {
+        self.sums.get(&self.names.resolve_path(&self.module, ty)?)
     }
 
     /// The sum type a path's variant belongs to: `Option::Some`, with any
@@ -612,19 +607,10 @@ impl Lowering<'_> {
     fn sum_of<'p>(&self, path: &'p Path) -> Option<(&Sum, String, &'p str)> {
         let variant = path.segments.last()?.text.as_str();
         let path = self.qualified(path);
-        let [prefix @ .., ty, _] = path.segments.as_slice() else {
-            return None;
-        };
-        let prefix = (!prefix.is_empty()).then(|| {
-            prefix
-                .iter()
-                .map(|segment| segment.text.as_str())
-                .collect::<Vec<_>>()
-                .join("::")
-        });
-        let sum = self.find(prefix, &ty.text)?;
+        let (_, ty) = path.segments.split_last()?;
+        let sum = self.find(ty)?;
         sum.variant(variant)?;
-        Some((sum, ty.text.clone(), variant))
+        Some((sum, ty.last()?.text.clone(), variant))
     }
 
     /// `path`, with a bare prelude variant qualified by its type (`Some` is

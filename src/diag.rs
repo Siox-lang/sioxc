@@ -7,10 +7,51 @@
 //! Spec: see `siox-paper/docs/language.md` Stage 10 (Diagnostics and lint
 //! rules) for the required error/warning catalogue and the rendered format.
 
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
 mod json;
 pub mod lints;
+
+/// The multiplicative hash of rustc's `FxHasher`, for the tables that every
+/// stage reads by [`Span`] or definition. They are read hundreds of thousands
+/// of times in the smallest build, and hashing such a key with the standard
+/// library's keyed SipHash took most of each read.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FastHasher(u64);
+
+/// A `HashMap` hashed by [`FastHasher`].
+pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+
+impl FastHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = self
+            .0
+            .wrapping_add(word)
+            .wrapping_mul(0xf135_7aea_2e62_a9c5);
+    }
+}
+
+impl Hasher for FastHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.add(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.add(value.into());
+    }
+
+    fn finish(&self) -> u64 {
+        // A product's high bits are the mixed ones, and a table picks its
+        // bucket by the low ones.
+        self.0.rotate_left(26)
+    }
+}
 
 /// Identifies a single loaded source file within a [`SourceMap`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

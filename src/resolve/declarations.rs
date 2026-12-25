@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use super::{DefId, DefKind, Resolved};
+use crate::diag::FastMap;
 use crate::syntax::ast::{
     ConstDecl, EntityDecl, EnumDecl, EnumVariant, Field, FnDecl, GenericArg, ImplDecl, ImplItem,
     Item, Module, Params, Path, Port, StructDecl, TraitDecl, Type, Using, UsingKind, ViewDecl,
@@ -35,8 +36,8 @@ enum Declaration<'a> {
 
 pub(crate) struct DeclarationIndex<'a> {
     resolved: &'a Resolved,
-    declarations: HashMap<DefId, Declaration<'a>>,
-    implementations: HashMap<DefId, Vec<&'a ImplDecl>>,
+    declarations: FastMap<DefId, Declaration<'a>>,
+    implementations: FastMap<DefId, Vec<&'a ImplDecl>>,
     /// `implementations_for`, built once: every call used to normalize every
     /// impl's target, and constant evaluation calls it per operator use
     /// (building a 9-value truth table spent most of a compile there).
@@ -50,8 +51,8 @@ pub(crate) struct DeclarationIndex<'a> {
 /// order it yields them.
 #[derive(Default)]
 struct ImplsByOwner {
-    entity: HashMap<DefId, Vec<(DefId, usize)>>,
-    other: HashMap<DefId, Vec<(DefId, usize)>>,
+    entity: FastMap<DefId, Vec<(DefId, usize)>>,
+    other: FastMap<DefId, Vec<(DefId, usize)>>,
 }
 
 /// One checked application; reuse its parameter identities for bounds and methods.
@@ -198,8 +199,8 @@ impl<'a> DeclarationIndex<'a> {
     pub(crate) fn new(resolved: &'a Resolved) -> Self {
         Self {
             resolved,
-            declarations: HashMap::new(),
-            implementations: HashMap::new(),
+            declarations: FastMap::default(),
+            implementations: FastMap::default(),
             by_owner: std::sync::OnceLock::new(),
         }
     }

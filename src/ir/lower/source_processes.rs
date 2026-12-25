@@ -24302,6 +24302,7 @@ mod tests {
                let i: integer = 9;\n\
                let observed: Bool;\n\
                let wrapped: Wrap = Wrap(12);\n\
+               let wide: std::logic::Word<65> = 18446744073709551616 + 1;\n\
                let concat_high: Bool = false;\n\
                let concat_low: Bool = false;\n\
                let cells: [Cell; 2] = [Cell::Low, Cell::High];\n\
@@ -24317,7 +24318,6 @@ mod tests {
                    Mode::On => { print!(\"on\"); }\n\
                  }\n\
                  assert!(wrapped == Wrap(12), \"constructor without assignment context\");\n\
-                 assert!((18446744073709551616 + 1) != 1, \"wide integer expression\");\n\
                  print!(\"before loop\");\n\
                  for k in 0..i { print!(\"loop {}\", k); }\n\
                  i = 7;\n\
@@ -24396,35 +24396,16 @@ mod tests {
             )),
             "blanket array operators should inline each element's source implementation"
         );
-        let wide_literal = design
-            .process_ir
-            .values
-            .iter()
-            .position(|value| {
-                matches!(
-                    &value.kind,
-                    ProcessValueKind::Number(ProcessNumber::Integer(words))
-                        if words == &[0, 1]
-                )
-            })
-            .map(|index| ProcessValueId(index as u32))
-            .expect("wide integer literal");
-        let wide_add = design
-            .process_ir
-            .values
-            .iter()
+        // Literal arithmetic is exact past 64 bits: 2^64 + 1, both words of it.
+        let wide = (design.process_ir.values.iter())
             .find(|value| {
                 matches!(
-                    value.kind,
-                    ProcessValueKind::Binary {
-                        operation: ProcessBinaryOp::SignedAdd,
-                        left,
-                        ..
-                    } if left == wide_literal
+                    &value.kind,
+                    ProcessValueKind::Number(ProcessNumber::Integer(words)) if words == &[1, 1]
                 )
             })
-            .expect("wide integer addition");
-        assert_eq!(wide_add.bit_width, Some(65));
+            .expect("wide integer sum");
+        assert_eq!(wide.bit_width, Some(65));
         assert_eq!(design.process_ir.tests.len(), 1);
         assert_eq!(design.process_ir.processes.len(), 4);
         assert!(!design.process_ir.values.is_empty());

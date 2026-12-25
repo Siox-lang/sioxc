@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::syntax::ast::*;
-use crate::syntax::item_names::{module_name, ItemNames};
+use crate::syntax::item_names::{import, module_name, ItemNames};
 use crate::syntax::lang_names::LangNames;
 
 /// One public method of an entity: its signature, as the ports carry it.
@@ -982,21 +982,19 @@ pub fn format_constructors(modules: &mut [Module]) {
 /// is the builtin itself, but lowering recognized only the bare one-segment
 /// name, so a qualified call passed the checker and crashed hardware or
 /// testbench lowering (#546, also #524, #499). Each is written bare here,
-/// once, before resolution. A module of the program's own named `bits`,
-/// `primitive`, `rand` or `fs` keeps its two-segment calls (`fs::read`): they
-/// name its function, not the builtin (#620).
+/// once, before resolution, where `bits` means std's there: a module may
+/// import one of the program's own by that name, and its `fs::read` names
+/// that module's function, not the builtin (#620).
 pub fn builtin_paths(modules: &mut [Module]) {
-    let own_modules: HashSet<String> = modules
-        .iter()
-        .filter(|module| {
-            module
-                .path
-                .segments
-                .first()
-                .is_some_and(|root| !matches!(root.text.as_str(), "std" | "core"))
-        })
-        .filter_map(|module| module.path.segments.last().map(|s| s.text.clone()))
-        .collect();
+    struct Builtins<'a> {
+        names: &'a ItemNames,
+        functions: &'a ItemNames,
+        /// The module being rewritten.
+        at: String,
+        /// What the item's block-level `use`s bind, a loaded module or not.
+        /// ponytail: to the end of the item, not of the block.
+        block: HashMap<String, Option<String>>,
+    }
     fn builtin_module(name: &str) -> Option<&'static str> {
         match name {
             "resize" => Some("bits"),
@@ -1006,41 +1004,69 @@ pub fn builtin_paths(modules: &mut [Module]) {
             _ => None,
         }
     }
-    let functions = ItemNames::new(modules, |item| match item {
-        Item::Fn(function) => Some(&function.name),
-        _ => None,
-    });
-    let qualified = |path: &Path| match path.segments.as_slice() {
-        [module, name] => {
-            builtin_module(&name.text) == Some(module.text.as_str())
-                && !own_modules.contains(&module.text)
+    impl Builtins<'_> {
+        /// Whether a path names a builtin through its std module.
+        fn qualified(&self, path: &Path) -> bool {
+            match path.segments.as_slice() {
+                [module, name] => {
+                    builtin_module(&name.text) == Some(module.text.as_str()) && {
+                        let block = self.block.get(&module.text).cloned();
+                        block
+                            .unwrap_or_else(|| self.names.module(&self.at, &module.text))
+                            .is_none_or(|module| module.starts_with("std::"))
+                    }
+                }
+                [root, module, name] => {
+                    root.text == "std" && builtin_module(&name.text) == Some(module.text.as_str())
+                }
+                _ => false,
+            }
         }
-        [root, module, name] => {
-            root.text == "std" && builtin_module(&name.text) == Some(module.text.as_str())
+    }
+    impl crate::syntax::walk::Visit for Builtins<'_> {
+        fn block_use(&mut self, using: &Using) {
+            if let UsingKind::Import { base, names } = &using.kind {
+                for name in names {
+                    let (from, item, local) = import(base, name, &self.at);
+                    let module = self.names.member_module(&from, &item, 16);
+                    self.block.insert(local, module);
+                }
+            }
         }
-        _ => false,
-    };
-    for module in modules {
-        let at = module_name(module);
-        let mut rewrite = |e: &mut Expr| {
+        fn expr(&mut self, e: &mut Expr) -> bool {
             // Where the bare name is a function of the program, the call is
             // written as the compiler's own operation, as `print!`'s is.
             if let Expr::Call { callee, bang, .. } = e {
                 if let Expr::Path(path) = callee.as_ref() {
-                    *bang |= qualified(path)
+                    *bang |= self.qualified(path)
                         && (path.segments.last())
-                            .is_some_and(|name| functions.visible(&at, &name.text));
+                            .is_some_and(|name| self.functions.visible(&self.at, &name.text));
                 }
             }
             if let Expr::Path(path) = e {
-                if qualified(path) {
+                if self.qualified(path) {
                     path.segments.drain(..path.segments.len() - 1);
                 }
             }
             true
-        };
+        }
+    }
+    let names = ItemNames::new(modules, |_| None);
+    let functions = ItemNames::new(modules, |item| match item {
+        Item::Fn(function) => Some(&function.name),
+        _ => None,
+    });
+    let mut builtins = Builtins {
+        names: &names,
+        functions: &functions,
+        at: String::new(),
+        block: HashMap::new(),
+    };
+    for module in modules {
+        builtins.at = module_name(module);
         for item in &mut module.items {
-            crate::syntax::walk::walk_item(item, &mut rewrite);
+            builtins.block.clear();
+            crate::syntax::walk::visit_item(item, &mut builtins);
         }
     }
 }
@@ -1058,10 +1084,7 @@ pub fn entity_methods(modules: &mut [Module], sources: &mut SourceMap, sink: &mu
     for module in modules.iter_mut() {
         // What each entity name means here (#959).
         let at = module_name(module);
-        let methods = named_from(&methods, &entities, &at);
-        let entity_params = named_from(&params, &entities, &at);
-        let signals = named_from(&signals, &entities, &at);
-        let tests = named_from(&tests, &entities, &at);
+        let entity_of = |ty: &Type| entities.resolve_path(&at, &head_path(ty)?.segments);
         // Each module's generated names live in a file of its own, counted
         // as that module's, so privacy treats them as written there.
         let file = sources.add("<entity methods>", "");
@@ -1074,25 +1097,29 @@ pub fn entity_methods(modules: &mut [Module], sources: &mut SourceMap, sink: &mu
         for item in &mut module.items {
             match item {
                 Item::Entity(entity) => {
-                    if let Some(methods) = methods.get(&entity.name.text) {
+                    let key = (at.clone(), entity.name.text.clone());
+                    if let Some(methods) = methods.get(&key) {
                         for method in methods {
                             add_ports(entity, method, &mut spans);
                         }
                     }
                 }
                 Item::Impl(implementation) => {
-                    let Some(target) = head_name(&implementation.target) else {
+                    let Some(name) = head_name(&implementation.target) else {
                         continue;
                     };
-                    if let Some(entity) = methods.get(&target).filter(|_| !own.contains(&target)) {
-                        let declared = signals.get(&target).cloned().unwrap_or_default();
+                    let target = entity_of(&implementation.target).filter(|_| !own.contains(&name));
+                    let entity = target.as_ref().and_then(|target| methods.get(target));
+                    if let (Some(target), Some(entity)) = (&target, entity) {
+                        let declared = signals.get(target).cloned().unwrap_or_default();
                         rewrite_child(implementation, entity, &declared, &mut spans, sink);
                     }
                     rewrite_callers(
                         implementation,
                         &methods,
-                        &entity_params,
-                        tests.contains_key(&target),
+                        &params,
+                        &entity_of,
+                        target.is_some_and(|target| tests.contains(&target)),
                         &mut spans,
                         sink,
                     );
@@ -1104,36 +1131,33 @@ pub fn entity_methods(modules: &mut [Module], sources: &mut SourceMap, sink: &mu
     }
 }
 
-/// The last segment of a type's head path.
-fn head_name(ty: &Type) -> Option<String> {
+/// A type's head path.
+fn head_path(ty: &Type) -> Option<&Path> {
     match ty {
-        Type::Path(path) => path.segments.last().map(|s| s.text.clone()),
-        Type::Generic { base, .. } => head_name(base),
+        Type::Path(path) => Some(path),
+        Type::Generic { base, .. } => head_path(base),
         _ => None,
     }
+}
+
+/// The last segment of a type's head path.
+fn head_name(ty: &Type) -> Option<String> {
+    head_path(ty)?.segments.last().map(|s| s.text.clone())
 }
 
 /// An entity by its module and name: two modules may each declare a `Cell`,
 /// and by name alone one's signals and methods were the other's (#959).
 type EntityKey = (String, String);
 
+/// What each module's entity names mean. A module's own struct is no other
+/// module's entity of the name, so structs and enums are names here too.
 fn entity_names(modules: &[Module]) -> ItemNames {
     ItemNames::new(modules, |item| match item {
         Item::Entity(entity) => Some(&entity.name),
+        Item::Struct(declaration) => Some(&declaration.name),
+        Item::Enum(declaration) => Some(&declaration.name),
         _ => None,
     })
-}
-
-/// The entries of `all` that names mean in module `at`, by those names.
-fn named_from<T: Clone>(
-    all: &HashMap<EntityKey, T>,
-    entities: &ItemNames,
-    at: &str,
-) -> HashMap<String, T> {
-    all.iter()
-        .filter(|(key, _)| entities.resolve(at, &key.1).as_ref() == Some(key))
-        .map(|(key, value)| (key.1.clone(), value.clone()))
-        .collect()
 }
 
 /// Every entity, with its key.
@@ -1148,7 +1172,7 @@ fn entities_of(modules: &[Module]) -> impl Iterator<Item = (EntityKey, &EntityDe
 }
 
 /// Entities marked `#[test]`.
-fn test_entities(modules: &[Module]) -> HashMap<EntityKey, ()> {
+fn test_entities(modules: &[Module]) -> HashSet<EntityKey> {
     entities_of(modules)
         .filter(|(_, entity)| {
             entity
@@ -1156,7 +1180,7 @@ fn test_entities(modules: &[Module]) -> HashMap<EntityKey, ()> {
                 .iter()
                 .any(|attr| attr.name.segments.len() == 1 && attr.name.segments[0].text == "test")
         })
-        .map(|(key, _)| (key, ()))
+        .map(|(key, _)| key)
         .collect()
 }
 
@@ -1192,6 +1216,7 @@ fn own_types(module: &Module) -> HashSet<String> {
 
 fn collect(modules: &[Module]) -> HashMap<EntityKey, Vec<Method>> {
     let entities = entity_names(modules);
+    let declared: HashSet<EntityKey> = entities_of(modules).map(|(key, _)| key).collect();
     let mut methods: HashMap<EntityKey, Vec<Method>> = HashMap::new();
     for module in modules {
         let at = module_name(module);
@@ -1203,9 +1228,10 @@ fn collect(modules: &[Module]) -> HashMap<EntityKey, Vec<Method>> {
             if implementation.trait_.is_some() {
                 continue;
             }
-            let Some(target) = head_name(&implementation.target)
-                .filter(|target| !own.contains(target))
-                .and_then(|target| entities.resolve(&at, &target))
+            let Some(target) = head_path(&implementation.target)
+                .filter(|path| !path.segments.last().is_some_and(|s| own.contains(&s.text)))
+                .and_then(|path| entities.resolve_path(&at, &path.segments))
+                .filter(|target| declared.contains(target))
             else {
                 continue;
             };
@@ -1302,12 +1328,12 @@ fn entity_signals(
             let Item::Impl(implementation) = item else {
                 continue;
             };
-            let Some(target) =
-                head_name(&implementation.target).and_then(|target| entities.resolve(&at, &target))
+            let Some(own) = head_path(&implementation.target)
+                .and_then(|path| entities.resolve_path(&at, &path.segments))
+                .and_then(|target| signals.get_mut(&target))
             else {
                 continue;
             };
-            let own = signals.entry(target).or_default();
             for member in &implementation.items {
                 if let ImplItem::Let(declaration) = member {
                     if let Some(ty) = &declaration.ty {
@@ -1557,7 +1583,7 @@ fn written_roots(
 
 /// One instance of an entity with methods, declared in the parent.
 struct Instance {
-    entity: String,
+    entity: EntityKey,
     /// The instance type's generic arguments, by parameter name.
     args: HashMap<String, GenericArg>,
 }
@@ -1565,7 +1591,7 @@ struct Instance {
 /// An instance array, `let cells: [Cell; 2];`: its element entity and that
 /// entity's generic arguments, and its length or range as written.
 struct ArrayInstance {
-    entity: String,
+    entity: EntityKey,
     args: HashMap<String, GenericArg>,
     length: Expr,
 }
@@ -1583,8 +1609,8 @@ struct ArrayCall {
 /// An instance type's generic arguments, by parameter name.
 fn instance_args(
     ty: &Type,
-    entity: &str,
-    entity_params: &HashMap<String, Vec<String>>,
+    entity: &EntityKey,
+    entity_params: &HashMap<EntityKey, Vec<String>>,
 ) -> HashMap<String, GenericArg> {
     let mut args = HashMap::new();
     if let Type::Generic { args: given, .. } = ty {
@@ -1608,8 +1634,9 @@ fn instance_args(
 /// Rewrite the calls an implementation makes on its children's methods.
 fn rewrite_callers(
     implementation: &mut ImplDecl,
-    methods: &HashMap<String, Vec<Method>>,
-    entity_params: &HashMap<String, Vec<String>>,
+    methods: &HashMap<EntityKey, Vec<Method>>,
+    entity_params: &HashMap<EntityKey, Vec<String>>,
+    entity_of: &dyn Fn(&Type) -> Option<EntityKey>,
     testbench: bool,
     spans: &mut Spans,
     sink: &mut DiagnosticSink,
@@ -1630,7 +1657,7 @@ fn rewrite_callers(
                 base = inner;
             }
             if let (Some(entity), Some(length)) = (
-                head_name(base).filter(|name| methods.contains_key(name)),
+                entity_of(base).filter(|entity| methods.contains_key(entity)),
                 index.as_deref(),
             ) {
                 let args = instance_args(base, &entity, entity_params);
@@ -1645,7 +1672,7 @@ fn rewrite_callers(
             }
             continue;
         }
-        let Some(entity) = head_name(ty).filter(|name| methods.contains_key(name)) else {
+        let Some(entity) = entity_of(ty).filter(|entity| methods.contains_key(entity)) else {
             continue;
         };
         let args = instance_args(ty, &entity, entity_params);
@@ -1844,7 +1871,7 @@ struct Callers<'a, 'b> {
     instances: &'a HashMap<String, Instance>,
     /// Instance arrays (`let cells: [Cell; 2];`) by name.
     arrays: &'a HashMap<String, ArrayInstance>,
-    methods: &'a HashMap<String, Vec<Method>>,
+    methods: &'a HashMap<EntityKey, Vec<Method>>,
     testbench: bool,
     /// Where each `(instance, method)` is called, for the one-site rule.
     sites: HashMap<(String, String), Span>,

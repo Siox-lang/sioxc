@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::syntax::ast::*;
-use crate::syntax::item_names::{module_name, ItemNames};
+use crate::syntax::item_names::{module_name, type_name, ItemNames};
 
 /// A signal hoisted out of a generate body: a root `let`, or a field of a
 /// labelled generate's record.
@@ -131,16 +131,10 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
             })
             .collect(),
     };
-    let types = ItemNames::new(modules, |item| match item {
-        Item::Entity(entity) => Some(&entity.name),
-        Item::Struct(declaration) => Some(&declaration.name),
-        Item::Enum(declaration) => Some(&declaration.name),
-        Item::Using(Using {
-            kind: UsingKind::Alias { name, .. },
-            ..
-        }) => Some(name),
-        _ => None,
-    });
+    let generates = |item: &Item| matches!(item, Item::Impl(i) if has_generate(&i.items));
+    if !(modules.iter().flat_map(|module| &module.items)).any(generates) {
+        return;
+    }
     let entities: HashSet<(String, String)> = modules
         .iter()
         .flat_map(|module| {
@@ -151,12 +145,15 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
             })
         })
         .collect();
+    let types = ItemNames::new(modules, type_name);
     for module in modules.iter_mut() {
-        let mut structs = Vec::new();
+        // An instance's type is an entity where it is written: another
+        // module's entity may share the name of this one's struct.
         let at = module_name(module);
         let is_entity = |path: &Path| {
-            (types.resolve_path(&at, &path.segments)).is_some_and(|ty| entities.contains(&ty))
+            (types.resolve_path(&at, &path.segments)).is_some_and(|key| entities.contains(&key))
         };
+        let mut structs = Vec::new();
         for item in &mut module.items {
             let Item::Impl(implementation) = item else {
                 continue;
@@ -164,7 +161,10 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
             if !has_generate(&implementation.items) {
                 continue;
             }
-            let entity = head(&implementation.target).unwrap_or("impl").to_string();
+            let entity = head(&implementation.target)
+                .and_then(|path| path.segments.last())
+                .map_or("impl", |segment| segment.text.as_str())
+                .to_string();
             let mut pass = Hoist {
                 is_entity: &is_entity,
                 params: implementation.params.clone(),
@@ -916,20 +916,15 @@ fn is_signal(declaration: &LetDecl, is_entity: &dyn Fn(&Path) -> bool) -> bool {
     let Some(ty) = &declaration.ty else {
         return false;
     };
-    !declaration.is_static && !head_path(ty).is_some_and(is_entity)
-}
-
-fn head(ty: &Type) -> Option<&str> {
-    let segment = head_path(ty)?.segments.last()?;
-    Some(segment.text.as_str())
+    !declaration.is_static && head(ty).is_none_or(|path| !is_entity(path))
 }
 
 /// The named type at the head of a type, through arrays and arguments.
-fn head_path(ty: &Type) -> Option<&Path> {
+fn head(ty: &Type) -> Option<&Path> {
     match ty {
         Type::Path(path) => Some(path),
-        Type::Indexed { base, .. } | Type::Generic { base, .. } => head_path(base),
-        Type::View { target, .. } => head_path(target),
+        Type::Indexed { base, .. } | Type::Generic { base, .. } => head(base),
+        Type::View { target, .. } => head(target),
         Type::Tuple { .. } => None,
     }
 }

@@ -149,7 +149,11 @@ pub(super) fn emit_state_helpers<'ctx>(
     let reset = module
         .get_function("sx.process.reset")
         .expect("process reset declaration");
-    builder.position_at_end(context.append_basic_block(reset, "entry"));
+    let entry = context.append_basic_block(reset, "entry");
+    let failed = context.append_basic_block(reset, "runtime.failed");
+    builder.position_at_end(failed);
+    builder.build_return(None).unwrap();
+    builder.position_at_end(entry);
     let selected_root = reset
         .get_first_param()
         .expect("process reset has a selected root")
@@ -566,6 +570,10 @@ pub(super) fn emit_state_helpers<'ctx>(
         cache.clear();
     }
     builder.build_return(None).unwrap();
+    if failed.get_first_use().is_none() {
+        // SAFETY: nothing branches to the block or refers to it after.
+        unsafe { failed.delete() }.expect("an unused block is deleted");
+    }
 
     let commit = module
         .get_function("sx.process.commit.storage")
@@ -942,6 +950,22 @@ pub(super) fn storage_snapshot(module: &Module<'_>, storage: ProcessStorageId) -
     module.get_global(&storage_old_name(storage)).is_some()
 }
 
+/// The tag of `variant` in a payload enum laid out as `layout`.
+pub(super) fn variant_tag(design: &Design, layout: &SourceLayout, variant: &str) -> Option<u64> {
+    let LayoutKind::Struct { fields, .. } = &layout.kind else {
+        return None;
+    };
+    let LayoutKind::Scalar {
+        domain: ScalarDomain::Enum(tag),
+        ..
+    } = &fields.first()?.layout.kind
+    else {
+        return None;
+    };
+    let mut symbols = design.enum_syms.get(tag)?.iter();
+    symbols.find_map(|(&code, symbol)| (symbol == variant).then_some(code))
+}
+
 /// For a binding projection traversing one or more payload-enum overlays
 /// (e.g. `.Big.v0` or `.Wrap.v0.Big.v0`), return each `(tag_signal, discriminant)`
 /// guard that must hold for this leaf to be active (#845).
@@ -962,27 +986,15 @@ fn overlay_guards(
             let (name, tail) = field.split_at(boundary);
             rest = tail;
             if layout.is_overlay() && name != "tag" {
-                if let LayoutKind::Struct { fields, .. } = &layout.kind {
-                    if let Some(tag_enum) = fields.first().and_then(|tag| match &tag.layout.kind {
-                        LayoutKind::Scalar {
-                            domain: siox::ir::ScalarDomain::Enum(enum_name),
-                            ..
-                        } => Some(enum_name.as_str()),
-                        _ => None,
-                    }) {
-                        let disc = design.enum_syms.get(tag_enum).and_then(|syms| {
-                            syms.iter().find_map(|(&d, sym)| (sym == name).then_some(d))
-                        });
-                        let tag_proj = format!("{prefix}.tag");
-                        let tag_signal = storage
-                            .bindings
-                            .iter()
-                            .find(|b| b.projection == tag_proj)
-                            .map(|b| b.signal);
-                        if let (Some(signal), Some(disc)) = (tag_signal, disc) {
-                            guards.push((signal, disc));
-                        }
-                    }
+                let tag_proj = format!("{prefix}.tag");
+                let tag_signal = storage
+                    .bindings
+                    .iter()
+                    .find(|b| b.projection == tag_proj)
+                    .map(|b| b.signal);
+                if let (Some(signal), Some(disc)) = (tag_signal, variant_tag(design, layout, name))
+                {
+                    guards.push((signal, disc));
                 }
             }
             let Some(child) = field_slice(layout, name) else {

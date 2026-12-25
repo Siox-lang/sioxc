@@ -12,7 +12,7 @@ wire! {
     struct LintDirective { level, word, names, span, scope }
     enum Level { Allow, Warn, Deny, Forbid }
 
-    struct Module { path, items, lints, span, macro_args => Macros, derived_files }
+    struct Module { path, items, lints, span, macro_args => Macros, derived_files, block_uses }
     struct Path { segments, span }
     struct Ident { text, span }
     enum Item {

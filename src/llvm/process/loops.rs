@@ -68,6 +68,7 @@ pub(super) fn emit_range_loop<'ctx>(
         index_sites,
         cache,
     )?;
+    stop_on_failure(context, module, builder, design, cache)?;
     // Bounds known here fix the direction: the cursor steps one way, which
     // LLVM counts and unrolls. Chosen per step, it could do neither.
     let direction = left
@@ -223,6 +224,7 @@ pub(super) fn emit_array_loop<'ctx>(
     } else {
         None
     };
+    stop_on_failure(context, module, builder, design, cache)?;
     store_state(
         module,
         builder,
@@ -447,6 +449,7 @@ pub(super) fn emit_dynamic_string_loop<'ctx>(
         index_sites,
         cache,
     )?;
+    stop_on_failure(context, module, builder, design, cache)?;
     store_state(module, builder, &iterable_name, 64, handle)?;
     let length = match builder
         .build_call(length_fn, &[handle.into()], "process.string.length")

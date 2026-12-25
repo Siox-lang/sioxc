@@ -29,6 +29,12 @@ extern const uint32_t sx_wave_signal_companions[];
 /* The lowest bit of an element's codes in its companion; UINT32_MAX where the
  * companion is a signal of its own, laid out for the descriptor's width. */
 extern const uint32_t sx_wave_signal_companion_fields[];
+/* The variants of a payload enum share their storage. A descriptor inside one
+ * holds a value of its own while every guard of it, from its offset to the
+ * next one, has its tag signal at its value; else it shows zero. */
+extern const uint32_t sx_wave_guard_offsets[];
+extern const uint32_t sx_wave_guard_tags[];
+extern const uint64_t sx_wave_guard_values[];
 extern const uint32_t sx_wave_scope_count;
 extern const uint32_t sx_wave_scope_parents[];
 extern const char *const sx_wave_scope_names[];
@@ -53,6 +59,8 @@ static uint8_t *sx_seen;
 static uint64_t sx_wave_base;
 static uint64_t sx_wave_last_time;
 static int sx_wave_started;
+/* Whether the descriptor being sampled is in a variant that is not active. */
+static int sx_wave_inactive;
 
 static size_t sx_wave_words(uint64_t width) {
     return (size_t)(width / 64u + (width % 64u != 0));
@@ -252,17 +260,31 @@ void sx_wave_begin_test(void) {
     memset(sx_seen, 0, sx_wave_signal_count);
 }
 
+static int sx_wave_active(uint32_t descriptor) {
+    uint32_t end = sx_wave_guard_offsets[descriptor + 1];
+    for (uint32_t guard = sx_wave_guard_offsets[descriptor]; guard < end; ++guard)
+        if (sx_read_word(sx_wave_guard_tags[guard], 0) !=
+            sx_wave_guard_values[guard])
+            return 0;
+    return 1;
+}
+
+/* A word of what the descriptor being sampled shows: its value or its codes. */
+static uint64_t sx_wave_read(uint32_t signal, uint32_t word) {
+    return sx_wave_inactive ? 0 : sx_read_word(signal, word);
+}
+
 /* Word `word` of the `bits` bits of `signal` from bit `low` on, or of the
  * whole signal where `low` is UINT32_MAX. Only words the bits reach are read. */
 static uint64_t sx_wave_word(uint32_t signal, uint32_t low, uint64_t bits,
                              size_t word) {
-    if (low == UINT32_MAX) return sx_read_word(signal, (uint32_t)word);
+    if (low == UINT32_MAX) return sx_wave_read(signal, (uint32_t)word);
     uint64_t at = (uint64_t)low + (uint64_t)word * 64u;
     uint64_t left = bits - (uint64_t)word * 64u;
     uint64_t taken = left < 64u ? left : 64u;
-    uint64_t value = sx_read_word(signal, (uint32_t)(at / 64u)) >> (at % 64u);
+    uint64_t value = sx_wave_read(signal, (uint32_t)(at / 64u)) >> (at % 64u);
     if (at % 64u != 0 && at % 64u + taken > 64u)
-        value |= sx_read_word(signal, (uint32_t)(at / 64u + 1u))
+        value |= sx_wave_read(signal, (uint32_t)(at / 64u + 1u))
                  << (64u - at % 64u);
     return taken < 64u ? value & ((UINT64_C(1) << taken) - 1u) : value;
 }
@@ -313,7 +335,7 @@ static void sx_wave_remember(uint32_t descriptor, uint32_t signal,
 }
 
 static unsigned sx_wave_bit(uint32_t signal, uint64_t bit) {
-    return (unsigned)((sx_read_word(signal, (uint32_t)(bit / 64u)) >>
+    return (unsigned)((sx_wave_read(signal, (uint32_t)(bit / 64u)) >>
                        (unsigned)(bit % 64u)) &
                       1u);
 }
@@ -477,6 +499,7 @@ void sx_wave_sample(uint64_t now) {
         if (sx_wave_signal_aliases[descriptor] != descriptor) continue;
         uint32_t signal = sx_wave_signal_ids[descriptor];
         uint32_t companion = sx_wave_signal_companions[descriptor];
+        sx_wave_inactive = !sx_wave_active(descriptor);
         int changed = !sx_seen[descriptor] ||
                       sx_wave_changed(descriptor, signal, 0, sx_value_offsets,
                                       sx_last_values);

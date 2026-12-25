@@ -265,6 +265,7 @@ impl<'a> Checker<'a> {
             let expected = self.ast_ty(&bound);
             let errors = self.sink.error_count();
             self.check_expr(value, &sym);
+            self.type_literals(&expected, value, LiteralSite::Typed, &sym);
             // Recovery-only data nested in a bound is still unknown, not a mismatch.
             if self.sink.error_count() != errors || !self.is_digital_ty(&expected) {
                 continue;

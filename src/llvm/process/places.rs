@@ -18,9 +18,7 @@ pub(super) fn staged_signal_group(design: &Design, target: ProcessValueId) -> Op
     let ProcessValueKind::Signal { signals, state } = &value.kind else {
         return None;
     };
-    let width = signals.iter().try_fold(0u32, |width, signal| {
-        width.checked_add(design.signal_width(*signal)?)
-    })?;
+    let width = signal_group_width(design, signals, process_value_layout(design, target))?;
     (matches!(state, ProcessSignalState::Current)
         && !signals.is_empty()
         && value.bit_width == Some(width))
@@ -979,61 +977,142 @@ pub(super) fn stage_storage_metadata<'ctx>(
     Some(())
 }
 
-#[allow(clippy::too_many_arguments)]
-/// Where each of `signals`, the leaves of one value, sits in that value laid
-/// out as `layout`: one after another, or, where the layout overlays some
-/// (a payload enum's variants share their bits), each at its own place.
-pub(super) fn signal_group_offsets(
+/// One of the signals that hold a value together.
+#[derive(Clone, Default)]
+pub(super) struct GroupLeaf {
+    /// Its lowest bit in the value.
+    pub(super) offset: u32,
+    /// Where it is in variants of payload enums, the tags that make them the
+    /// active ones: each one's place in the group and the value it then has.
+    guards: Vec<(usize, u64)>,
+}
+
+/// The signals of a value laid out as `layout`: one after another, or, where
+/// a payload enum is in it, whose variants share their bits, each at its own
+/// place. They are its scalar leaves, in the order `layout` declares them.
+pub(super) fn signal_group(
     design: &Design,
     signals: &[SignalId],
     layout: Option<&SourceLayout>,
-) -> Option<Vec<u32>> {
+) -> Option<Vec<GroupLeaf>> {
+    fn leaves(
+        design: &Design,
+        layout: &SourceLayout,
+        at: &GroupLeaf,
+        out: &mut Vec<(GroupLeaf, u32)>,
+    ) -> Option<()> {
+        let part = |offset: u32| {
+            Some(GroupLeaf {
+                offset: at.offset.checked_add(offset)?,
+                guards: at.guards.clone(),
+            })
+        };
+        match &layout.kind {
+            LayoutKind::Struct { fields, .. } => {
+                let tag = out.len();
+                for (position, field) in fields.iter().enumerate() {
+                    let mut leaf = part(field_slice(layout, &field.name)?.offset)?;
+                    if layout.is_overlay() && position != 0 {
+                        (leaf.guards).push((tag, variant_tag(design, layout, &field.name)?));
+                    }
+                    leaves(design, &field.layout, &leaf, out)?;
+                }
+            }
+            LayoutKind::Array { range, element } => {
+                let width = layout_width(element)?;
+                for position in 0..u32::try_from((*range)?.len()?).ok()? {
+                    leaves(design, element, &part(position.checked_mul(width)?)?, out)?;
+                }
+            }
+            _ => out.push((at.clone(), layout_width(layout)?)),
+        }
+        Some(())
+    }
     let widths = (signals.iter())
         .map(|signal| design.signal_width(*signal))
         .collect::<Option<Vec<u32>>>()?;
-    fn overlays(layout: &SourceLayout) -> bool {
-        layout.is_overlay()
-            || match &layout.kind {
-                LayoutKind::Struct { fields, .. } => {
-                    fields.iter().any(|field| overlays(&field.layout))
-                }
-                LayoutKind::Array { element, .. } => overlays(element),
-                _ => false,
-            }
-    }
-    let Some(layout) = layout.filter(|layout| overlays(layout)) else {
+    let Some(layout) = layout.filter(|layout| layout.holds_overlay()) else {
         let starts = widths.iter().scan(0u32, |offset, width| {
             let start = *offset;
             *offset += width;
-            Some(start)
+            Some(GroupLeaf {
+                offset: start,
+                ..GroupLeaf::default()
+            })
         });
         return Some(starts.collect());
     };
-    let paths = (signals.iter())
-        .map(|signal| {
-            design
-                .signals
-                .get(signal.0 as usize)
-                .map(|signal| signal.path.as_str())
-        })
-        .collect::<Option<Vec<&str>>>()?;
-    let first = paths.first()?;
-    let projected = |root: &str| {
-        (paths.iter()).all(|path| {
-            path.strip_prefix(root)
-                .is_some_and(|rest| rest.starts_with(['.', '[']))
-        })
+    let mut placed = Vec::with_capacity(signals.len());
+    leaves(design, layout, &GroupLeaf::default(), &mut placed)?;
+    (placed.iter().map(|(_, width)| width).eq(&widths))
+        .then(|| placed.into_iter().map(|(leaf, _)| leaf).collect())
+}
+
+/// How wide the value that `signals` hold together is, laid out as `layout`.
+pub(super) fn signal_group_width(
+    design: &Design,
+    signals: &[SignalId],
+    layout: Option<&SourceLayout>,
+) -> Option<u32> {
+    match layout.filter(|layout| layout.holds_overlay()) {
+        Some(layout) => layout_width(layout),
+        None => signals.iter().try_fold(0u32, |total, signal| {
+            total.checked_add(design.signal_width(*signal)?)
+        }),
+    }
+}
+
+/// Whether `leaf` of a group is part of its value: whether each variant it is
+/// in is the active one, by the tags `state` has. `None` where it always is.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn group_leaf_active<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    signals: &[SignalId],
+    leaf: &GroupLeaf,
+    state: ProcessSignalState,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<Option<IntValue<'ctx>>> {
+    let mut active = None;
+    for &(tag, code) in &leaf.guards {
+        let tag = *signals.get(tag)?;
+        let width = design.signal_width(tag)?;
+        let tag = cached_signal_value(
+            context,
+            module,
+            builder,
+            design,
+            &[tag],
+            state,
+            width,
+            cache,
+        )?;
+        let code = tag.get_type().const_int(code, false);
+        let is = builder
+            .build_int_compare(IntPredicate::EQ, tag, code, "pv.variant.active")
+            .ok()?;
+        active = Some(match active {
+            Some(outer) => builder.build_and(outer, is, "pv.variant.active").ok()?,
+            None => is,
+        });
+    }
+    Some(active)
+}
+
+/// `with` where `active` holds, else `without`.
+pub(super) fn where_active<'ctx>(
+    builder: &Builder<'ctx>,
+    active: Option<IntValue<'ctx>>,
+    with: IntValue<'ctx>,
+    without: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let Some(active) = active else {
+        return Some(with);
     };
-    let root = (first.match_indices(['.', '[']))
-        .rev()
-        .map(|(at, _)| &first[..at])
-        .find(|root| projected(root))?;
-    (paths.iter().zip(&widths))
-        .map(|(path, width)| {
-            let slice = projection_slice(layout, path.strip_prefix(root)?)?;
-            (slice.width == *width).then_some(slice.offset)
-        })
-        .collect()
+    let value = builder.build_select(active, with, without, "pv.variant");
+    Some(value.ok()?.into_int_value())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1043,13 +1122,13 @@ pub(super) fn stage_signal_group<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
     signals: &[SignalId],
-    offsets: &[u32],
+    leaves: &[GroupLeaf],
     value: IntValue<'ctx>,
     span: siox::diag::Span,
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
     let mut end = 0u32;
-    for (signal, &offset) in signals.iter().zip(offsets) {
+    for (signal, &GroupLeaf { offset, .. }) in signals.iter().zip(leaves) {
         let width = design.signal_width(*signal)?;
         end = end.max(offset.checked_add(width)?);
         let part = extract_region(builder, value, offset, width)?;
@@ -1068,5 +1147,5 @@ pub(super) fn stage_signal_group<'ctx>(
         }
         stage_signal(module, builder, *signal, part)?;
     }
-    (signals.len() == offsets.len() && end == value.get_type().get_bit_width()).then_some(())
+    (signals.len() == leaves.len() && end == value.get_type().get_bit_width()).then_some(())
 }

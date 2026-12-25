@@ -246,6 +246,23 @@ pub(super) fn collect_wave_scopes(
     }
 }
 
+/// The tags that make what a waveform shows of `path` a value, each with the
+/// signal that holds it: one for every payload enum the path goes through a
+/// variant of. The variants share their storage, so while another one is
+/// active the bits there are that one's.
+fn wave_guards(design: &Design, ids: &HashMap<&str, u32>, path: &str) -> Vec<(u32, u64)> {
+    path.match_indices('.')
+        .filter_map(|(at, _)| {
+            let (whole, rest) = (&path[..at], &path[at + 1..]);
+            let layout = design.source_layouts.get(whole)?;
+            let variant = rest.split('.').next().filter(|field| *field != "tag")?;
+            let value = variant_tag(design, layout.is_overlay().then_some(layout)?, variant)?;
+            let tag = SignalId(*ids.get(format!("{whole}.tag").as_str())?);
+            Some((design.stored(tag).0, value))
+        })
+        .collect()
+}
+
 /// Emit the design-independent waveform ABI as immutable object data.
 ///
 /// Kinds are `0 = bits`, `1 = real`, `2 = symbolic enum`, `3 = scalar Logic`,
@@ -257,7 +274,8 @@ pub(super) fn collect_wave_scopes(
 /// of a signal an entry stands for, and the entry's width is the element's.
 /// An entry's identifier is the number of the signal it names; its value is
 /// that of the signal in `ids`, which another entry may show already: then its
-/// alias is that entry, and else itself.
+/// alias is that entry, and else itself. An entry shows zero unless each of
+/// its guards holds ([`wave_guards`]).
 /// Companion and temporary metavalue planes, and what a procedural process
 /// contributes to a resolved signal, are deliberately not visible as
 /// independent waveform signals.
@@ -318,6 +336,13 @@ pub(super) fn emit_wave_metadata<'ctx>(
         }
         scope.signals.push((*item, signal_name));
     }
+    let ids_by_path: HashMap<&str, u32> = (0u32..)
+        .zip(&design.signals)
+        .map(|(id, signal)| (signal.path.as_str(), id))
+        .collect();
+    let guards = (visible.iter())
+        .map(|(_, signal, _)| wave_guards(design, &ids_by_path, &signal.path))
+        .collect::<Vec<_>>();
     // The entry that shows each other one's signal, the same way.
     let mut first = HashMap::new();
     let mut shown = HashMap::new();
@@ -325,7 +350,8 @@ pub(super) fn emit_wave_metadata<'ctx>(
     for (index, &(item, ..)) in (0u32..).zip(&visible) {
         let stored = design.stored(siox::ir::SignalId(item.0 as u32));
         let codes = composite.get(&item).and_then(|leaf| leaf.codes);
-        let key = (stored.0, item.1, codes, wave_enum(design, &composite, item));
+        let kind = wave_enum(design, &composite, item);
+        let key = (stored.0, item.1, codes, kind, &guards[index as usize]);
         let &mut (at, entry) = first.entry(key).or_insert((index, item));
         aliases.push(at);
         shown.insert(item, entry);
@@ -451,6 +477,11 @@ pub(super) fn emit_wave_metadata<'ctx>(
         "sx_wave_signal_companion_fields",
         &companion_fields,
     );
+    let (guard_offsets, guards) = flattened(&guards);
+    let (guard_tags, guard_values): (Vec<_>, Vec<_>) = guards.into_iter().unzip();
+    u32_table(context, module, "sx_wave_guard_offsets", &guard_offsets);
+    u32_table(context, module, "sx_wave_guard_tags", &guard_tags);
+    u64_table(context, module, "sx_wave_guard_values", &guard_values);
     u32_global(
         context,
         module,

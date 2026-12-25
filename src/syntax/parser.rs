@@ -14,7 +14,7 @@
 //!   text); a dedicated literal node can be added when a later stage needs it.
 
 use crate::diag::lints::{Level, LintDirective};
-use crate::diag::{Applicability, Diagnostic, DiagnosticSink, Span, SuggestionEdit};
+use crate::diag::{Applicability, Diagnostic, DiagnosticSink, FileId, Span, SuggestionEdit};
 use crate::syntax::ast::*;
 use crate::syntax::cfg::CfgSet;
 use crate::syntax::token::{Token, TokenKind};
@@ -146,6 +146,15 @@ fn impl_item_of(statement: Stmt) -> ImplItem {
         other => ImplItem::Stmt(other),
     }
 }
+
+/// The custom operators each source file sees: its own and those of the files
+/// it reaches by `use` (language spec 3.25). An operator is read under the
+/// table of the file its token was written in, so a macro body keeps its own
+/// module's operators wherever it expands.
+pub type FileOperators = HashMap<FileId, VisibleOperators>;
+
+/// One file's visible custom operators: symbol to precedence.
+pub type VisibleOperators = Rc<HashMap<String, u8>>;
 
 /// Lightweight declaration pass used before the full Pratt parse. It finds
 /// `impl BinaryOperator<"symbol", ...>` blocks with a precedence without parsing their
@@ -301,12 +310,14 @@ pub struct Parser<'a> {
     pos: usize,
     /// Where parse diagnostics are emitted.
     sink: &'a mut DiagnosticSink,
-    /// Custom operator symbol to its precedence, discovered from the
-    /// transitive import graph before this parse begins.
-    custom_operators: HashMap<String, u8>,
+    /// Each file's custom operators, discovered from its transitive import
+    /// graph before this parse begins.
+    custom_operators: Option<&'a FileOperators>,
     /// Lint directives (`#[allow(...)]`) read by the last `parse_attrs`,
     /// waiting for the item or statement they govern.
     pending_lints: Vec<LintDirective>,
+    /// Every `use` read in a block, for the module.
+    block_uses: Vec<Using>,
     /// Every lint directive with its governed extent, for the module.
     lints: Vec<LintDirective>,
     /// Current expression/block nesting, against `MAX_NESTING`.
@@ -377,9 +388,10 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             sink,
-            custom_operators: HashMap::new(),
+            custom_operators: None,
             pending_lints: Vec::new(),
             lints: Vec::new(),
+            block_uses: Vec::new(),
             depth: 0,
             depth_reported: false,
             sequential: 0,
@@ -441,7 +453,7 @@ impl<'a> Parser<'a> {
     pub fn from_macro_tokens(
         tokens: &[MacroToken],
         sink: &'a mut DiagnosticSink,
-        operators: &HashMap<String, u8>,
+        operators: Option<&'a FileOperators>,
         sequential: bool,
         at: Span,
     ) -> Self {
@@ -460,7 +472,8 @@ impl<'a> Parser<'a> {
             kind: TokenKind::Eof,
             span: end,
         });
-        let mut parser = Parser::new("", stream, sink).with_custom_operators(operators);
+        let mut parser = Parser::new("", stream, sink);
+        parser.custom_operators = operators;
         let mut texts: Vec<String> = tokens.iter().map(|t| t.text.clone()).collect();
         texts.push(String::new());
         parser.texts = Some(texts);
@@ -621,9 +634,14 @@ impl<'a> Parser<'a> {
 
     /// Supply custom textual operators discovered before full expression
     /// parsing. Values use the parser's binding-power scale.
-    pub fn with_custom_operators(mut self, operators: &HashMap<String, u8>) -> Self {
-        self.custom_operators.clone_from(operators);
+    pub fn with_custom_operators(mut self, operators: &'a FileOperators) -> Self {
+        self.custom_operators = Some(operators);
         self
+    }
+
+    /// The custom operators the file of `span` sees, by symbol.
+    fn operators_at(&self, span: Span) -> Option<&'a HashMap<String, u8>> {
+        self.custom_operators?.get(&span.file).map(Rc::as_ref)
     }
 
     /// Read the identifiers at these spans as the given text (#911).
@@ -727,6 +745,7 @@ impl<'a> Parser<'a> {
             span,
             macro_args: std::mem::take(&mut self.macro_args),
             derived_files: Vec::new(),
+            block_uses: std::mem::take(&mut self.block_uses),
         }
     }
 
@@ -2945,7 +2964,9 @@ impl<'a> Parser<'a> {
             return self.structural_block(None);
         }
         if self.at(TokenKind::Use) {
-            return Stmt::Use(self.parse_use(false));
+            let using = self.parse_use(false);
+            self.block_uses.push(using.clone());
+            return Stmt::Use(using);
         }
         if let Some(label) = self.parse_label() {
             return self.parse_labelled_stmt(label);
@@ -3670,6 +3691,7 @@ impl<'a> Parser<'a> {
     /// Longest declared custom operator beginning at the current token. This
     /// supports both word operators and punctuation split across lexer tokens.
     fn custom_operator_at(&self) -> Option<(BinOp, u8, u8, usize)> {
+        let operators = self.operators_at(self.span())?;
         // The text of the current token and the tokens touching it, built
         // from the tokens so it also works over macro tokens.
         let mut tail = String::new();
@@ -3689,8 +3711,7 @@ impl<'a> Parser<'a> {
                 break; // longer than any operator
             }
         }
-        let (symbol, &precedence) = self
-            .custom_operators
+        let (symbol, &precedence) = operators
             .iter()
             .filter(|(symbol, _)| crate::syntax::ast::unary_operator_symbol(symbol).is_none())
             .filter(|(symbol, _)| tail.starts_with(symbol.as_str()))
@@ -3713,7 +3734,8 @@ impl<'a> Parser<'a> {
     /// parameter of that name is an error. The operator stays callable by
     /// its string name, `"flip"(x)`.
     fn reject_operator_word(&mut self, name: &Ident) {
-        let reserved = self.custom_operators.keys().any(|key| {
+        let visible = self.operators_at(name.span).into_iter().flatten();
+        let reserved = visible.map(|(key, _)| key).any(|key| {
             let symbol = crate::syntax::ast::unary_operator_symbol(key).unwrap_or(key);
             symbol == name.text
         });
@@ -3736,11 +3758,16 @@ impl<'a> Parser<'a> {
     /// `"flip"(x)`, `"clip"(a, b)`: a custom operator called by its string
     /// name, as VHDL calls `"and"(a, b)`. One argument is the prefix
     /// operator, two the infix one.
-    fn operator_call(&mut self, symbol: &str, mut args: Vec<Expr>, span: Span) -> Option<Expr> {
+    fn operator_call(
+        operators: &HashMap<String, u8>,
+        symbol: &str,
+        mut args: Vec<Expr>,
+        span: Span,
+    ) -> Option<Expr> {
         match args.len() {
             1 => {
                 let key = crate::syntax::ast::unary_operator_key(symbol);
-                let precedence = *self.custom_operators.get(&key)?;
+                let precedence = *operators.get(&key)?;
                 Some(Expr::Unary {
                     op: UnOp::Custom {
                         symbol: symbol.to_string(),
@@ -3751,7 +3778,7 @@ impl<'a> Parser<'a> {
                 })
             }
             2 => {
-                let precedence = *self.custom_operators.get(symbol)?;
+                let precedence = *operators.get(symbol)?;
                 let rhs = args.pop()?;
                 let lhs = args.pop()?;
                 Some(Expr::Binary {
@@ -3772,6 +3799,7 @@ impl<'a> Parser<'a> {
     /// precedence and how many tokens it spans. A word must be a whole token;
     /// punctuation may span touching tokens, the longest declared match.
     fn custom_unary_at(&self) -> Option<(String, u8, usize)> {
+        let operators = self.operators_at(self.span())?;
         let mut tail = String::new();
         let mut ends = Vec::new();
         let mut i = self.pos;
@@ -3789,8 +3817,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let (symbol, precedence) = self
-            .custom_operators
+        let (symbol, precedence) = operators
             .iter()
             .filter_map(|(key, &precedence)| {
                 crate::syntax::ast::unary_operator_symbol(key).map(|symbol| (symbol, precedence))
@@ -3953,18 +3980,19 @@ impl<'a> Parser<'a> {
                 TokenKind::LParen => {
                     let args = self.parse_call_args();
                     let span = self.cover_span(start, self.prev_span());
-                    if let Expr::StrLit { text, .. } = &e {
+                    if let Expr::StrLit { text, span: at } = &e {
                         let text = text.clone();
                         let count = args.len();
-                        let known = match count {
-                            1 => self
-                                .custom_operators
+                        let operators = self.operators_at(*at).filter(|operators| match count {
+                            1 => operators
                                 .contains_key(&crate::syntax::ast::unary_operator_key(&text)),
-                            2 => self.custom_operators.contains_key(&text),
+                            2 => operators.contains_key(&text),
                             _ => false,
-                        };
-                        if known {
-                            if let Some(operator) = self.operator_call(&text, args, span) {
+                        });
+                        if let Some(operators) = operators {
+                            if let Some(operator) =
+                                Self::operator_call(operators, &text, args, span)
+                            {
                                 e = operator;
                                 continue;
                             }
@@ -4244,7 +4272,7 @@ impl<'a> Parser<'a> {
             let mut sub = Parser::from_macro_tokens(
                 &tokens,
                 &mut scratch,
-                &self.custom_operators,
+                self.custom_operators,
                 false,
                 open,
             );
@@ -4263,7 +4291,7 @@ impl<'a> Parser<'a> {
         let at = self.prev_span();
         let cfg = Rc::clone(&self.cfg);
         let mut sub =
-            Parser::from_macro_tokens(tokens, &mut *self.sink, &self.custom_operators, false, at);
+            Parser::from_macro_tokens(tokens, &mut *self.sink, self.custom_operators, false, at);
         sub.share_cfg(&cfg);
         let args = sub.parse_comma_exprs();
         let nested = sub.take_macro_args();

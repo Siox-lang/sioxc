@@ -131,6 +131,7 @@ impl<'a> Checker<'a> {
             slice_constants: Default::default(),
             packed_slices: Default::default(),
             literal_elements: Default::default(),
+            oversized_literals: HashMap::new(),
             promotions: Default::default(),
             into_sigs: HashMap::new(),
             conversions: Default::default(),

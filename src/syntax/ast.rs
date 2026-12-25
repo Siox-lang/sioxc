@@ -42,6 +42,8 @@ pub struct Module {
     /// Source files the compiler wrote for this module (`#[derive]` impls).
     /// Their items belong to it, for visibility as for everything else.
     pub derived_files: Vec<crate::diag::FileId>,
+    /// The `use`s that open a block somewhere in the file.
+    pub block_uses: Vec<Using>,
 }
 
 /// Every `name!(…)` call's argument tokens, by the call's span. A macro body

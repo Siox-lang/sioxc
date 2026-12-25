@@ -921,13 +921,22 @@ pub(super) fn aggregate_signal_value<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
     signals: &[SignalId],
+    layout: Option<&SourceLayout>,
     state: ProcessSignalState,
     width: u32,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
     if matches!(state, ProcessSignalState::Event) {
+        // An event of the tag is one of the value, so what the fields of the
+        // variant that is now active do is all that is left to see. The
+        // layout of an event is that of a `Bool`: the signals have their own.
+        let leaves = signal_group(design, signals, signal_layout(design, signals))?;
         let mut event = context.bool_type().const_zero();
-        for signal in signals {
+        for (signal, leaf) in signals.iter().zip(&leaves) {
+            let current = ProcessSignalState::Current;
+            let active = group_leaf_active(
+                context, module, builder, design, signals, leaf, current, cache,
+            )?;
             let leaf = cached_signal_value(
                 context,
                 module,
@@ -938,17 +947,21 @@ pub(super) fn aggregate_signal_value<'ctx>(
                 1,
                 cache,
             )?;
-            event = builder.build_or(event, leaf, "pv.aggregate.event").ok()?;
+            let with = builder.build_or(event, leaf, "pv.aggregate.event").ok()?;
+            event = where_active(builder, active, with, event)?;
         }
         return Some(event);
     }
     let ty = context
         .custom_width_int_type(std::num::NonZeroU32::new(width)?)
         .ok()?;
+    let leaves = signal_group(design, signals, layout)?;
     let mut packed = ty.const_zero();
-    let mut offset = 0u32;
-    for signal in signals {
+    for (signal, place) in signals.iter().zip(&leaves) {
         let leaf_width = design.signal_width(*signal)?;
+        let active = group_leaf_active(
+            context, module, builder, design, signals, place, state, cache,
+        )?;
         let leaf = cached_signal_value(
             context,
             module,
@@ -959,10 +972,10 @@ pub(super) fn aggregate_signal_value<'ctx>(
             leaf_width,
             cache,
         )?;
-        packed = insert_region(builder, packed, leaf, offset, leaf_width)?;
-        offset = offset.checked_add(leaf_width)?;
+        let with = insert_region(builder, packed, leaf, place.offset, leaf_width)?;
+        packed = where_active(builder, active, with, packed)?;
     }
-    (offset == width).then_some(packed)
+    (signal_group_width(design, signals, layout) == Some(width)).then_some(packed)
 }
 
 /// Convert a checked logical index into a bounded zero-based storage position.

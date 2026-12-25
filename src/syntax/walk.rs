@@ -11,6 +11,8 @@ pub trait Visit {
     fn expr(&mut self, e: &mut Expr) -> bool;
     /// Observe or rewrite a type before visiting its contents.
     fn ty(&mut self, _ty: &mut Type) {}
+    /// Observe a `use` that opens a block, before the block's statements.
+    fn block_use(&mut self, _using: &Using) {}
 }
 
 impl<F: FnMut(&mut Expr) -> bool> Visit for F {
@@ -202,7 +204,7 @@ pub fn visit_if(statement: &mut IfStmt, f: &mut impl Visit) {
 pub fn visit_stmt(statement: &mut Stmt, f: &mut impl Visit) {
     match statement {
         Stmt::Let(declaration) => visit_let(declaration, f),
-        Stmt::Use(_) => {}
+        Stmt::Use(using) => f.block_use(using),
         Stmt::Process(process) => visit_block(&mut process.body, f),
         Stmt::Assign {
             target,

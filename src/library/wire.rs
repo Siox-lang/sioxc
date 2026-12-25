@@ -12,6 +12,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -962,8 +963,8 @@ fn write_entries<K: Key, V: Wire>(mut entries: Entries<'_, K, V>, w: &mut Writer
     }
 }
 
-fn read_entries<K: Key, V: Wire>(
-    map: &mut HashMap<K, V>,
+fn read_entries<K: Key, V: Wire, S: BuildHasher>(
+    map: &mut HashMap<K, V, S>,
     r: &mut Reader<'_>,
 ) -> Result<(), Damage> {
     let length = r.length()?;
@@ -981,12 +982,12 @@ fn read_entries<K: Key, V: Wire>(
 }
 
 /// A whole map, inside something else.
-impl<K: Key, V: Wire> Wire for HashMap<K, V> {
+impl<K: Key, V: Wire, S: BuildHasher + Default> Wire for HashMap<K, V, S> {
     fn write(&self, w: &mut Writer<'_>) {
         write_entries(self.iter().collect(), w);
     }
     fn read(r: &mut Reader<'_>) -> Result<Self, Damage> {
-        let mut map = Self::new();
+        let mut map = Self::default();
         read_entries(&mut map, r)?;
         Ok(map)
     }
@@ -994,7 +995,7 @@ impl<K: Key, V: Wire> Wire for HashMap<K, V> {
 
 /// An entry is the library's if its key is, or its value where the key is a mere
 /// name (a lang role).
-impl<K: Key, V: Wire> Table for HashMap<K, V> {
+impl<K: Key, V: Wire, S: BuildHasher + Default> Table for HashMap<K, V, S> {
     fn write_own(&self, w: &mut Writer<'_>) {
         let numbers = w.numbers;
         let own = self.iter().filter(|(key, value)| {

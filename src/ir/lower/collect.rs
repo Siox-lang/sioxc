@@ -474,6 +474,8 @@ impl<'a> Lowering<'a> {
             Vec<(SignalId, Option<ast::Direction>, crate::diag::Span)>,
         > = HashMap::new();
         let mut instances = Vec::new();
+        // Which of them are slots an array declares, by position.
+        let mut declared = HashSet::new();
         for im in &impls {
             for item in &im.items {
                 match item {
@@ -486,6 +488,7 @@ impl<'a> Lowering<'a> {
                                 self.free_fns.constant_source(),
                             ) {
                                 if self.free_fns.entity_type_id(base).is_some() {
+                                    declared.extend((instances.len()..).take(slots.len()));
                                     instances.extend(slots.into_iter().map(|slot| {
                                         (format!("{}{slot}", l.name.text), base.clone(), Vec::new())
                                     }));
@@ -508,12 +511,16 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        // A slot that a construction wires is that instance, not one more.
-        let wired: HashSet<String> = (instances.iter())
-            .filter(|(_, _, args)| !args.is_empty())
-            .map(|(name, _, _)| name.clone())
+        // A slot that a construction fills is that instance, not one more.
+        let filled: HashSet<String> = (instances.iter().enumerate())
+            .filter(|(position, _)| !declared.contains(position))
+            .map(|(_, (name, _, _))| name.clone())
             .collect();
-        instances.retain(|(name, _, args)| !args.is_empty() || !wired.contains(name));
+        let mut positions = 0..;
+        instances.retain(|(name, _, _)| {
+            let slot = positions.next().is_some_and(|at| declared.contains(&at));
+            !slot || !filled.contains(name)
+        });
         for (instance_name, cty, args) in instances {
             if let Some(sub) = self.free_fns.entity_type_id(&cty) {
                 let sub_path = format!("{name}.{instance_name}");

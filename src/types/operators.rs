@@ -770,6 +770,7 @@ impl<'a> Checker<'a> {
         }
         let wanted = self.expected_factory_parameters(function, implementation, lhs)?;
         for (arg, want) in args.iter().zip(wanted.iter()) {
+            self.type_literals(want, arg, LiteralSite::Typed, sym);
             if !matches!(want, Ty::Error) && !self.site_assignable(want, arg, sym) {
                 return Some(false);
             }
@@ -896,6 +897,7 @@ impl<'a> Checker<'a> {
         } else {
             return false;
         };
+        self.type_literals(&source, value, LiteralSite::Typed, sym);
         let (Some(target_key), Some(source_key)) =
             (self.conversion_key(lhs), self.conversion_key(&source))
         else {

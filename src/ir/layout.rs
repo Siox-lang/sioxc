@@ -504,6 +504,20 @@ impl SourceLayout {
         matches!(self.kind, LayoutKind::Struct { overlay: true, .. })
     }
 
+    /// Whether this is, or holds in signals of their own, a payload enum: its
+    /// signals share bits of the value then, so the value is narrower than
+    /// they are together.
+    pub(crate) fn holds_overlay(&self) -> bool {
+        self.is_overlay()
+            || match &self.kind {
+                LayoutKind::Struct { fields, .. } => {
+                    fields.iter().any(|field| field.layout.holds_overlay())
+                }
+                LayoutKind::Array { element, .. } => element.holds_overlay(),
+                _ => false,
+            }
+    }
+
     /// Packed width accepted by canonical Process IR values.
     ///
     /// [`Self::bit_width`] deliberately uses `u64` so layout arithmetic stays

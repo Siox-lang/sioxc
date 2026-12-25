@@ -56,6 +56,9 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// Where set, a value holding checks and no effect is built once, and its
     /// checks latch when the statement ends ([`super::checks`]).
     pub(super) deferred: Option<Deferred<'ctx, 'checks>>,
+    /// The latches emitted when they were last tested: those after may hold
+    /// a failure nothing has stopped on ([`stop_on_failure`]).
+    pub(super) tested: u32,
     /// Where set, signals are read in place in the state planes.
     pub(super) planes: Option<&'checks StatePlanes>,
 }
@@ -150,6 +153,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             inherited: None,
             exact_widths: HashMap::new(),
             deferred: None,
+            tested: latches_emitted(),
             planes: None,
         }
     }

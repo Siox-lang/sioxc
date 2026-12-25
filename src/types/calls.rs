@@ -1107,6 +1107,10 @@ impl<'a> Checker<'a> {
             if let Some(saved) = saved {
                 self.type_bindings.replace(saved);
             }
+            // A generic parameter's own type is known only at the call.
+            if want != Ty::Error {
+                self.type_literals(&want, arg, LiteralSite::Typed, sym);
+            }
             if self.check_struct_literal_for_ty(&want, arg, sym) {
                 continue;
             }

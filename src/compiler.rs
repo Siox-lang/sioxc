@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::elab::Hierarchy;
@@ -668,15 +669,13 @@ impl Compiler {
             return result;
         }
 
-        let mut operators = parser::discover_custom_operators(&source, &result.entry_tokens);
-        let dependencies = match discover_dependencies(
+        let (visible, dependencies) = match discover_dependencies(
             &source,
             &result.entry_tokens,
             &path,
             path.parent().unwrap_or_else(|| Path::new(".")),
             &self.std_root,
             &module_sources,
-            &mut operators,
             &mut result.diagnostics,
         ) {
             Ok(dependencies) => dependencies,
@@ -685,6 +684,7 @@ impl Compiler {
                 return result;
             }
         };
+        let mut operators = parser::FileOperators::from([(file, visible)]);
         let entry = parser::Parser::new(
             &source,
             std::mem::take(&mut result.entry_tokens),
@@ -735,6 +735,7 @@ impl Compiler {
                     dependency.source.clone(),
                 )
             };
+            operators.insert(file, dependency.operators);
             let tokens = Lexer::new(file, &dependency.source).tokenize(&mut result.diagnostics);
             let (tokens, renamed) = match &dependency.rename {
                 Some((declared, alias)) => {
@@ -1499,6 +1500,8 @@ fn select_top(
 /// One file reached through the import graph, kept with its text so the
 /// pre-parse operator scan does not have to read it twice.
 struct DependencySource {
+    /// The custom operators the file sees.
+    operators: parser::VisibleOperators,
     /// Path the dependency was read from.
     path: PathBuf,
     /// The module path an import asked for, which chose `path`. The file's
@@ -1516,7 +1519,8 @@ struct DependencySource {
 }
 
 /// Read the exact transitive import graph before the full parse and collect
-/// every custom-operator declaration it contains. Expression grouping needs
+/// every custom-operator declaration it contains: the entry's visible
+/// operators, and each dependency with its own. Expression grouping needs
 /// the complete precedence table up front; parsing a dependency only after its
 /// importer would make that dependency's operators appear undeclared in the
 /// importer. Discovery is lexical, so malformed expressions do not hide later
@@ -1529,11 +1533,13 @@ fn discover_dependencies(
     source_root: &Path,
     std_root: &Path,
     module_sources: &HashMap<Vec<String>, &SourceInput>,
-    operators: &mut HashMap<String, u8>,
     sink: &mut DiagnosticSink,
-) -> Result<Vec<DependencySource>, CompileFailure> {
+) -> Result<(parser::VisibleOperators, Vec<DependencySource>), CompileFailure> {
     let load_key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut loaded = HashSet::from([load_key(entry_path)]);
+    // Files are numbered in load order, the entry first.
+    let mut loaded = HashMap::from([(load_key(entry_path), 0)]);
+    // The file each module path read, `None` when there is none.
+    let mut files: HashMap<Vec<String>, Option<usize>> = HashMap::new();
     // Library roots: every explicit module, and the entry's declared module
     // (a dependency compiled on its own finds its submodules as a dependent
     // does).
@@ -1573,16 +1579,31 @@ fn discover_dependencies(
             (declared != *root).then(|| (root[0].clone(), declared))
         })
         .collect();
-    let mut queue: VecDeque<Vec<String>> =
-        discover_import_modules(entry_source, entry_tokens, module_sources).into();
-    queue.push_front(vec!["core".to_string(), "prelude".to_string()]);
+    // Each file's own operators, and the modules it imports.
+    let mut declared = vec![parser::discover_custom_operators(
+        entry_source,
+        entry_tokens,
+    )];
+    let mut imports = vec![discover_import_modules(
+        entry_source,
+        entry_tokens,
+        module_sources,
+    )];
+    let mut queue: VecDeque<Vec<String>> = imports[0].clone().into();
+    let mut preludes = vec![vec!["core".to_string(), "prelude".to_string()]];
+    queue.push_front(preludes[0].clone());
     if std_root.join("prelude.siox").exists() {
-        queue.push_back(vec!["std".to_string(), "prelude".to_string()]);
+        preludes.push(vec!["std".to_string(), "prelude".to_string()]);
+        queue.push_back(preludes[1].clone());
     }
 
     let mut missing_std_reported = false;
     let mut dependencies = Vec::new();
     while let Some(module) = queue.pop_front() {
+        if files.contains_key(&module) {
+            continue;
+        }
+        files.insert(module.clone(), None);
         let is_std = module.first().is_some_and(|segment| segment == "std");
         if is_std && !std_root.is_dir() {
             if !missing_std_reported {
@@ -1604,7 +1625,9 @@ fn discover_dependencies(
             },
             |input| input.name().to_path_buf(),
         );
-        if !loaded.insert(load_key(&path)) {
+        let key = load_key(&path);
+        if let Some(&file) = loaded.get(&key) {
+            files.insert(module, Some(file));
             continue;
         }
         let (source, on_disk) = match explicit {
@@ -1644,9 +1667,14 @@ fn discover_dependencies(
             Some(text) => Lexer::new(FileId(0), text).tokenize(&mut discovery_sink),
             None => tokens,
         };
-        operators.extend(parser::discover_custom_operators(scanned, &tokens));
-        queue.extend(discover_import_modules(scanned, &tokens, module_sources));
+        files.insert(module.clone(), Some(declared.len()));
+        loaded.insert(key, declared.len());
+        declared.push(parser::discover_custom_operators(scanned, &tokens));
+        let imported = discover_import_modules(scanned, &tokens, module_sources);
+        queue.extend(imported.iter().cloned());
+        imports.push(imported);
         dependencies.push(DependencySource {
+            operators: Rc::default(),
             path,
             module,
             source_module,
@@ -1655,7 +1683,59 @@ fn discover_dependencies(
             rename,
         });
     }
-    Ok(dependencies)
+    // Every file imports the preludes.
+    let imports: Vec<Vec<usize>> = (imports.iter())
+        .map(|modules| {
+            let modules = modules.iter().chain(&preludes);
+            modules.filter_map(|module| files[module]).collect()
+        })
+        .collect();
+    let mut visible = visible_operators(&declared, &imports).into_iter();
+    let entry = visible.next().unwrap_or_default();
+    for (dependency, operators) in dependencies.iter_mut().zip(visible) {
+        dependency.operators = operators;
+    }
+    Ok((entry, dependencies))
+}
+
+/// The custom operators each file sees: its own and those of every file it
+/// reaches through its imports. What a file means never depends on who
+/// imports it.
+fn visible_operators(
+    declared: &[HashMap<String, u8>],
+    imports: &[Vec<usize>],
+) -> Vec<parser::VisibleOperators> {
+    let mut importers = vec![Vec::new(); declared.len()];
+    for (file, targets) in imports.iter().enumerate() {
+        for &target in targets {
+            importers[target].push(file);
+        }
+    }
+    // The declaring files each file sees, in load order. Few files declare
+    // operators, so walking up from each is cheap.
+    let mut seen = vec![Vec::new(); declared.len()];
+    for (declaring, _) in (declared.iter().enumerate()).filter(|(_, own)| !own.is_empty()) {
+        let mut reached = vec![false; declared.len()];
+        let mut pending = vec![declaring];
+        while let Some(file) = pending.pop() {
+            if !std::mem::replace(&mut reached[file], true) {
+                seen[file].push(declaring);
+                pending.extend(&importers[file]);
+            }
+        }
+    }
+    let mut tables: HashMap<Vec<usize>, parser::VisibleOperators> = HashMap::new();
+    seen.into_iter()
+        .map(|files| {
+            let own = |files: &[usize]| {
+                let entries = files.iter().flat_map(|&file| &declared[file]);
+                Rc::new(entries.map(|(key, value)| (key.clone(), *value)).collect())
+            };
+            let table = tables.entry(files);
+            let table = table.or_insert_with_key(|files| own(files));
+            Rc::clone(table)
+        })
+        .collect()
 }
 
 /// The path of a source's `module` declaration.

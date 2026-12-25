@@ -28,7 +28,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
+use crate::diag::{codes, Diagnostic, DiagnosticSink, FastMap, Span};
 use crate::syntax::ast::*;
 use crate::syntax::Module;
 
@@ -277,16 +277,16 @@ pub struct Resolved {
     /// lookups can lend it instead of formatting a new string every time.
     qualified: Vec<String>,
     /// Name-use site, keyed by span, to the definition it resolves to.
-    uses: HashMap<Span, DefId>,
+    uses: FastMap<Span, DefId>,
     /// Selected enum owners that differ from the inherited variant's parent.
     /// Ordinary variants need no entry: their declaration already owns the fact.
-    variant_owner_overrides: HashMap<Span, DefId>,
+    variant_owner_overrides: FastMap<Span, DefId>,
     /// Resolved members, including inheritance; identity needs no numeric encoding.
-    enum_variants: HashMap<DefId, HashMap<String, DefId>>,
+    enum_variants: FastMap<DefId, FastMap<String, DefId>>,
     /// Kernel declarations retain their resolver identities after library loading.
-    builtins: HashMap<String, DefId>,
+    builtins: FastMap<String, DefId>,
     /// Declaration site, keyed by span, to the definition it introduces.
-    declarations: HashMap<Span, DefId>,
+    declarations: FastMap<Span, DefId>,
     /// Known kinds of explicit generic binders; absent recovery bindings stay unknown.
     parameter_kinds: HashMap<DefId, ParameterKind>,
     /// Signature binders in declaration order, used by portable type applications.
@@ -297,9 +297,9 @@ pub struct Resolved {
     ports: HashMap<(DefId, String), DefId>,
     /// Lang items: the role name `core`/`std` gave a declaration with
     /// `attr lang for X = "role";`, to that declaration.
-    lang: HashMap<String, DefId>,
+    lang: FastMap<String, DefId>,
     /// The reverse of `lang`, including the builtin fallbacks.
-    lang_of: HashMap<DefId, String>,
+    lang_of: FastMap<DefId, String>,
     /// Compiler-provided attribute fallbacks, distinct from source declarations.
     builtin_attrs: HashMap<String, DefId>,
     /// Transparent aliases whose normalized head denotes an entity.
@@ -660,31 +660,6 @@ fn resolve_names(
                 None
             }
         })
-        .collect();
-    r.associated_fns = modules
-        .iter()
-        .flat_map(|m| &m.items)
-        .filter_map(|item| match item {
-            Item::Impl(implementation) => Some(implementation),
-            _ => None,
-        })
-        .filter_map(|implementation| {
-            let head = type_head_path(&implementation.target)?
-                .segments
-                .last()?
-                .text
-                .clone();
-            Some(
-                implementation
-                    .items
-                    .iter()
-                    .filter_map(move |member| match member {
-                        ImplItem::Fn(function) => Some((head.clone(), function.name.text.clone())),
-                        _ => None,
-                    }),
-            )
-        })
-        .flatten()
         .collect();
     r.loaded_modules = modules
         .iter()
@@ -1055,7 +1030,7 @@ struct Resolver<'a> {
     globals: HashMap<String, DefId>,
     /// Compiler-provided names remain available even when std declares the
     /// source-level trait/type with the same spelling.
-    builtins: HashMap<String, DefId>,
+    builtins: FastMap<String, DefId>,
     /// The library's own names of the compiler's hook traits, in scope
     /// everywhere as the fallbacks in `builtins` are.
     hooks: HashMap<String, DefId>,
@@ -1069,7 +1044,7 @@ struct Resolver<'a> {
     /// their public flag here instead of mutating the target declaration.
     module_imports: HashMap<(String, String), (DefId, bool, Span)>,
     /// Enum `DefId` -> (variant name -> variant `DefId`).
-    enum_variants: HashMap<DefId, HashMap<String, DefId>>,
+    enum_variants: FastMap<DefId, FastMap<String, DefId>>,
     /// Lexical scopes for params/locals, innermost last.
     scopes: Vec<HashMap<String, DefId>>,
     /// `use` import sites `(name span, imported DefId)`, for the unused-import
@@ -1102,6 +1077,9 @@ struct Resolver<'a> {
     /// Declaration parameters reached through the current impl's binder.
     /// A parameter used only under its renamed spelling is still used.
     impl_used_decl_params: HashSet<DefId>,
+    /// Parameters used since the items of the implementation being resolved
+    /// began.
+    used_params: HashSet<DefId>,
     /// Semantic owner of the impl currently being walked.
     current_impl_owner: Option<DefId>,
     /// Named members contributed by every inherent impl of one semantic owner.
@@ -1115,9 +1093,6 @@ struct Resolver<'a> {
     /// never read, which is a different mistake from importing a name the
     /// module does not have — and used to be reported as the latter.
     loaded_modules: HashSet<String>,
-    /// `(type name, fn name)` of every impl function, so `State::make()` on
-    /// an enum is an associated call, not a missing variant.
-    associated_fns: HashSet<(String, String)>,
     /// Source file -> declared module path. Privacy belongs to the module,
     /// never to the physical file that happened to contain a declaration.
     file_modules: HashMap<crate::diag::FileId, String>,
@@ -1234,12 +1209,12 @@ impl<'a> Resolver<'a> {
             out: Resolved::default(),
             current_body: None,
             globals: HashMap::new(),
-            builtins: HashMap::new(),
+            builtins: FastMap::default(),
             hooks: HashMap::new(),
             module_defs: HashMap::new(),
             module_attrs: HashMap::new(),
             module_imports: HashMap::new(),
-            enum_variants: HashMap::new(),
+            enum_variants: FastMap::default(),
             scopes: Vec::new(),
             import_sites: Vec::new(),
             param_sites: Vec::new(),
@@ -1251,10 +1226,10 @@ impl<'a> Resolver<'a> {
             const_edges: Vec::new(),
             current_impl_renames: HashMap::new(),
             impl_used_decl_params: HashSet::new(),
+            used_params: HashSet::new(),
             current_impl_owner: None,
             inherent_members: HashMap::new(),
             loaded_modules: HashSet::new(),
-            associated_fns: HashSet::new(),
             file_modules: HashMap::new(),
             current_module: None,
         }
@@ -1434,7 +1409,7 @@ impl<'a> Resolver<'a> {
         for id in ids {
             // Walk the derivation chain (nearest base first) collecting the
             // variant maps of every ancestor enum.
-            let mut inherited: Vec<HashMap<String, DefId>> = Vec::new();
+            let mut inherited: Vec<FastMap<String, DefId>> = Vec::new();
             let mut cur = id;
             let mut seen = HashSet::new();
             while let Some(&base) = derives.get(&cur) {
@@ -1526,7 +1501,7 @@ impl<'a> Resolver<'a> {
                     "variant",
                     &e.name.text,
                 );
-                let mut vars = HashMap::new();
+                let mut vars = FastMap::default();
                 for v in &e.variants {
                     let vid = self.add_def(
                         v.name.text.clone(),
@@ -2594,20 +2569,18 @@ impl<'a> Resolver<'a> {
         }
         // `check_trait_impls` validates this application once, including named arguments.
         // The impl target necessarily mentions its parameters (`Owner<T>`);
-        // that alone does not make the declaration's `T` meaningful. Snapshot
-        // use counts here, then only merge parameters referenced by an impl
+        // that alone does not make the declaration's `T` meaningful. Forget
+        // the uses so far, then only merge parameters referenced by an impl
         // item/body into the owning declaration's lint facts.
-        let impl_params: Vec<(String, DefId, usize)> = self
+        let impl_params: Vec<(String, DefId)> = self
             .scopes
             .last()
             .into_iter()
             .flat_map(|scope| scope.iter())
             .filter(|(_, id)| self.out.kind_of(**id) == Some(DefKind::Param))
-            .map(|(name, &id)| {
-                let uses = self.out.uses.values().filter(|&&used| used == id).count();
-                (name.clone(), id, uses)
-            })
+            .map(|(name, &id)| (name.clone(), id))
             .collect();
+        self.used_params.clear();
         // `impl<M: integer> Counter<M>`: the binder names are the impl's own,
         // matched to the declaration by position. Without this the lint looked
         // the declaration's `W` up by the *name* `M` and found nothing, so a
@@ -2640,15 +2613,9 @@ impl<'a> Resolver<'a> {
         self.current_impl_owner = saved_impl_owner;
         self.current_impl_renames = saved_renames;
         if let Some(owner) = impl_owner {
-            for (name, impl_id, before) in impl_params {
-                let after = self
-                    .out
-                    .uses
-                    .values()
-                    .filter(|&&used| used == impl_id)
-                    .count();
-                if after > before {
-                    if let Some(&decl_id) = self.decl_params.get(&(owner, name.clone())) {
+            for (name, impl_id) in impl_params {
+                if self.used_params.contains(&impl_id) {
+                    if let Some(&decl_id) = self.decl_params.get(&(owner, name)) {
                         self.impl_used_decl_params.insert(decl_id);
                     }
                 }
@@ -3522,7 +3489,7 @@ impl<'a> Resolver<'a> {
                     // An associated function of the enum (`State::default_state()`)
                     // is a call, not a variant (#265).
                     if matches!(var.as_str(), "default" | "new")
-                        || self.associated_fns.contains(&(head.clone(), var.clone()))
+                        || self.associated_values.contains(&(id, var.clone()))
                     {
                         self.record_qualified_use(p.segments[enum_position].span, id);
                         return;
@@ -3783,7 +3750,7 @@ impl<'a> Resolver<'a> {
             .iter()
             .any(|site| site.id == id && self.same_module(site.span, use_span))
         {
-            self.out.uses.insert(use_span, id);
+            self.record_use(use_span, id);
             return;
         }
         let private = self.out.def(id).and_then(|d| {
@@ -3802,7 +3769,14 @@ impl<'a> Resolver<'a> {
                 .help("mark it `pub` in its module to export it"),
             );
         } else {
-            self.out.uses.insert(use_span, id);
+            self.record_use(use_span, id);
+        }
+    }
+
+    fn record_use(&mut self, use_span: Span, id: DefId) {
+        let new = self.out.uses.insert(use_span, id) != Some(id);
+        if new && self.out.kind_of(id) == Some(DefKind::Param) {
+            self.used_params.insert(id);
         }
     }
 
