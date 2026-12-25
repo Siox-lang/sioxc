@@ -37,6 +37,7 @@ impl<T> Array<T> {
     }
 
     // The elements at `a` and `b` trade places.
+    #[track_caller]
     pub fn swap(a: integer, b: integer) {
         let kept: T = self[a];
         self[a] = self[b];
