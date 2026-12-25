@@ -146,7 +146,7 @@ fn selected_remainder(levels: usize) -> String {
          use std::bits::unsigned;\n\
          fn low(x: integer, n: integer) -> integer {\n\
          \x20   let r: integer = x % (1 << n);\n\
-         \x20   return if r < 0 { r + (1 << n) } else { r };\n\
+         \x20   return if r < 0 { r >> 1 } else { r };\n\
          }\n\
          fn pick(x: integer, n: integer, k: integer) -> integer {\n\
          \x20   let r: integer = low(x, n);\n\
@@ -154,7 +154,7 @@ fn selected_remainder(levels: usize) -> String {
     );
     for level in 1..=levels {
         source.push_str(&format!(
-            "    let v{level}: integer = if k == {level} {{ r + {level} }} else {{ v{} }};\n",
+            "    let v{level}: integer = if k == {level} {{ r >> {level} }} else {{ v{} }};\n",
             level - 1
         ));
     }
@@ -176,11 +176,11 @@ fn selected_remainder(levels: usize) -> String {
 fn a_checked_value_is_built_once_under_every_selection() {
     let (few, many) = (selected_remainder(4), selected_remainder(12));
     for ir in [&few, &many] {
-        // Once at each width it is read at: `r < 0` and `r + 1` read it wider.
+        // Once at each width it is read at: `r < 0` and `r >> 1` read it wider.
         assert!(ir.matches(" srem ").count() <= 2, "{ir}");
         assert_eq!(
-            ir.matches(" srem ").count() * 2,
-            ir.matches("store i32 %pv.arith.next").count(),
+            ir.matches(" srem ").count(),
+            ir.matches("call void @sx.arith.check(").count(),
             "one latch per remainder:\n{ir}"
         );
     }
@@ -189,4 +189,31 @@ fn a_checked_value_is_built_once_under_every_selection() {
         many < few + 10 * 8,
         "{few} instructions for 4 selections, {many} for 12"
     );
+}
+
+/// A run-time element of an array is stored where it is, not by copying the
+/// array: LLVM removed the copy only where nothing could fail in between,
+/// and a checked product made such a loop eleven times slower.
+#[test]
+fn an_element_is_stored_alone() {
+    let file = std::env::temp_dir().join(format!("siox_element_{}.siox", std::process::id()));
+    std::fs::write(
+        &file,
+        "module element;\n\
+         #[test] entity T {}\n\
+         impl T { process { let a: [integer; 256]; let t: integer = 1;\n\
+         for r in 1..40 { for i in 0..255 { a[i] = t * i; } t = (t + a[r]) % 1000003; }\n\
+         print!(\"{}\", t); } }\n",
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+        .args(["--test", "--emit", "llvm-ir"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    std::fs::remove_file(file).unwrap();
+    let code = String::from_utf8_lossy(&output.stdout);
+    assert!(code.contains("smul.with.overflow"), "{code}");
+    assert!(!code.contains("load i16384"), "{code}");
 }

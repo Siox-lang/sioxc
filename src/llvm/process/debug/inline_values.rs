@@ -3149,7 +3149,7 @@ pub(in crate::llvm::process) fn requires_source_selection(
                 | ProcessValueKind::ForeignCall { .. }
                 | ProcessValueKind::HostCall { .. }
                 | ProcessValueKind::CheckedIndex { .. }
-        ) || super::super::state::arithmetic_can_fail(design, &value.kind)
+        ) || super::super::state::arithmetic_can_fail(design, value)
         {
             return true;
         }

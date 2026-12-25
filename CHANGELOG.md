@@ -185,6 +185,10 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **`integer` overflow stops the test**, as VHDL's does: `+ - *`, a negation,
+  the least `integer` divided by -1, and `time`, which is counted in one. They
+  wrapped before. `unsigned` and `signed` wrap as they did. The check is left
+  out where the operands' ranges show that the result fits.
 - A loop over a vector goes over the elements it had when it started, as over an
   array: `for b in v { v = not v; }` saw the changed bits.
 - **An integer literal must fit its type.** A decimal outside `integer`, or any
@@ -285,6 +289,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- A check in a branch known not to run could stop the test in the place of
+  another such branch's: all of them had the constant 0 for a condition.
 - **`-g` builds evaluate what other builds do.** The right operand of `and`/`or`,
   and an argument of a function run in place, stops the test only where it is
   selected: `z == 0 or 7 / z == 1` failed with a division by zero.

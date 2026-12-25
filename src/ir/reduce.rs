@@ -1626,7 +1626,7 @@ impl<'a> Reducer<'a> {
 
 /// What a value's own node reads and does, before its operands'.
 fn own_flags(node: &ProcessValue, process: ProcessId) -> u8 {
-    let natural = matches!(node.ty, Some(Ty::Natural));
+    let number = matches!(node.ty, Some(Ty::Integer | Ty::Natural));
     match &node.kind {
         Kind::Local { process: owner, .. } if *owner == process => flag::LOCAL,
         Kind::Signal { .. } => flag::STATE,
@@ -1639,7 +1639,8 @@ fn own_flags(node: &ProcessValue, process: ProcessId) -> u8 {
         Kind::CheckedIndex { .. } => flag::FAIL,
         Kind::Binary { operation, .. } => match operation {
             Op::Div | Op::Rem | Op::SignedDiv | Op::SignedRem => flag::FAIL,
-            Op::Add | Op::Sub | Op::Mul if natural => flag::FAIL,
+            Op::Add | Op::Sub | Op::Mul if number => flag::FAIL,
+            Op::SignedAdd | Op::SignedSub | Op::SignedMul if number => flag::FAIL,
             Op::Custom(_) => flag::EFFECT,
             _ => 0,
         },
@@ -1648,7 +1649,7 @@ fn own_flags(node: &ProcessValue, process: ProcessId) -> u8 {
             | ProcessUnaryOp::IntegerToNatural
             | ProcessUnaryOp::NaturalToInteger
             | ProcessUnaryOp::RealToNatural => flag::FAIL,
-            ProcessUnaryOp::Neg if natural => flag::FAIL,
+            ProcessUnaryOp::Neg if number => flag::FAIL,
             _ => 0,
         },
         _ => 0,

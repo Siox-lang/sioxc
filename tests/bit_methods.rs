@@ -1287,6 +1287,8 @@ fn emitted_on_this_thread(width: u32, method: &str) -> (usize, usize) {
 /// and not only once LLVM is done: std's loops stay loops (as NVC keeps
 /// them), so 64 bits cost what 8 do. Measured 2026-12-21: about 150–180
 /// IR values and 290–360 LLVM instructions; the budgets leave a little room.
+/// With `integer` overflow checked (2026-12-25) up to 450: about 14 for each
+/// check of a step's `k = 2 * k`, before LLVM's passes.
 #[cfg(feature = "llvm")]
 #[test]
 fn bit_counts_emit_a_few_word_operations() {
@@ -1299,7 +1301,7 @@ fn bit_counts_emit_a_few_word_operations() {
     ] {
         let narrow = emitted(8, method);
         let wide = emitted(64, method);
-        assert!(wide.0 <= 240 && wide.1 <= 380, "{method}: {wide:?}");
+        assert!(wide.0 <= 240 && wide.1 <= 470, "{method}: {wide:?}");
         assert!(
             wide.0 <= narrow.0 && wide.1 <= narrow.1,
             "{method}: {narrow:?} at 8 bits, {wide:?} at 64"
