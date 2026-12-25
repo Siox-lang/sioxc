@@ -12,6 +12,8 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **`for e in v` in hardware**, over any array of fixed length: in a process, and
+  as a generate over a constant array, one copy per element.
 - **Parallel code generation** for native test executables, as rustc's
   `-C codegen-units`: after the design module is optimized whole, its
   functions are divided into partitions that LLVM compiles to objects on
@@ -187,6 +189,8 @@ assertions, and VCD export — predates this changelog. See
   the least `integer` divided by -1, and `time`, which is counted in one. They
   wrapped before. `unsigned` and `signed` wrap as they did. The check is left
   out where the operands' ranges show that the result fits.
+- A loop over a vector goes over the elements it had when it started, as over an
+  array: `for b in v { v = not v; }` saw the changed bits.
 - **An integer literal must fit its type.** A decimal outside `integer`, or any
   literal above 2^64 - 1 for `natural`, is E-P003 instead of wrapping. A radix
   literal of up to 64 bits is a bit pattern: `0xFFFF_FFFF_FFFF_FFFF` is -1 as an
@@ -287,6 +291,11 @@ assertions, and VCD export — predates this changelog. See
 ### Fixed
 - A check in a branch known not to run could stop the test in the place of
   another such branch's: all of them had the constant 0 for a condition.
+- **`-g` builds evaluate what other builds do.** The right operand of `and`/`or`,
+  and an argument of a function run in place, stops the test only where it is
+  selected: `z == 0 or 7 / z == 1` failed with a division by zero.
+- A local copy of a vector that the entity drives keeps its metavalues, and a
+  constant table used as an index (`z[V[k]] = x`) is no false E-P014.
 - **Initial values that were "not a constant".** A struct literal may leave out a
   field of any type (`unsigned<16>`, a ranged integer, a struct, an enum), which
   then starts as an unset signal does; `Some(5)`, `None` and a generic struct are

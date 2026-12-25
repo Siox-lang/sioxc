@@ -24,6 +24,10 @@
 //! a signal declared as is (an unlabelled `if`'s) may have an initializer,
 //! and no signal's type may depend on a loop variable: every element of the
 //! array shares one type.
+//!
+//! First, a generate loop over a constant array (`for e in WIDTHS { .. }`)
+//! becomes the loop over its indices, reading `WIDTHS[k]` for `e`: a generate
+//! is built, and its parts named, by index.
 
 use std::collections::{HashMap, HashSet};
 
@@ -46,6 +50,8 @@ struct Hoisted {
 enum Step {
     Name(String),
     Index(String),
+    /// A constant array, or an element of one: what an access starts from.
+    Array(Expr),
 }
 
 /// Spans for the nodes this pass adds. Later stages key names and types by
@@ -77,17 +83,20 @@ impl Spans {
     /// The expression an access reads, every node with a span of its own.
     fn build(&mut self, access: &[Step], file: FileId) -> Expr {
         let mut steps = access.iter();
-        let Some(Step::Name(first)) = steps.next() else {
-            unreachable!("an access starts with a name");
+        let mut e = match steps.next() {
+            Some(Step::Name(first)) => {
+                let span = self.after(file);
+                Expr::Path(Path {
+                    segments: vec![Ident {
+                        text: first.clone(),
+                        span,
+                    }],
+                    span,
+                })
+            }
+            Some(Step::Array(array)) => self.copy(array),
+            _ => unreachable!("an access starts with a name"),
         };
-        let span = self.after(file);
-        let mut e = Expr::Path(Path {
-            segments: vec![Ident {
-                text: first.clone(),
-                span,
-            }],
-            span,
-        });
         for step in steps {
             let span = self.after(file);
             e = match step {
@@ -113,9 +122,40 @@ impl Spans {
                         span,
                     }
                 }
+                Step::Array(_) => unreachable!("an access starts with its array"),
             };
         }
         e
+    }
+
+    /// The constant array `array` (`M`, `M[k]`) read once more.
+    fn copy(&mut self, array: &Expr) -> Expr {
+        let mut copy = array.clone();
+        crate::syntax::walk::walk_expr(&mut copy, &mut |e| {
+            match e {
+                Expr::Path(path) => {
+                    path.span = self.after(path.span.file);
+                    for segment in &mut path.segments {
+                        segment.span = self.after(segment.span.file);
+                    }
+                }
+                Expr::Index { span, .. } | Expr::Int { span, .. } => *span = self.after(span.file),
+                _ => {}
+            }
+            true
+        });
+        copy
+    }
+
+    /// `array::attr`.
+    fn attribute(&mut self, array: &Expr, attr: &str) -> Box<Expr> {
+        let base = Box::new(self.copy(array));
+        let span = self.after(expr_span(array).file);
+        let attr = Ident {
+            text: attr.to_string(),
+            span,
+        };
+        Box::new(Expr::SysAttr { base, attr, span })
     }
 }
 
@@ -146,6 +186,47 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
         })
         .collect();
     let types = ItemNames::new(modules, type_name);
+    let constants = ItemNames::new(modules, |item| match item {
+        Item::Const(constant) => Some(&constant.name),
+        _ => None,
+    });
+    let vectors: HashSet<(String, String)> = modules
+        .iter()
+        .flat_map(|module| module.items.iter().map(|item| (module_name(module), item)))
+        .filter_map(|(at, item)| match item {
+            Item::Struct(declaration) if declaration.vector => {
+                Some((at, declaration.name.text.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    // A constant's type in module `at`, a vector's (`unsigned<4>`) as the
+    // array it is.
+    let array_form = |at: &str, ty: &Type| match ty {
+        Type::Generic { base, span, .. }
+            if matches!(base.as_ref(), Type::Path(path)
+                if types.resolve_path(at, &path.segments).is_some_and(|key| vectors.contains(&key))) =>
+        {
+            Type::Indexed {
+                base: base.clone(),
+                index: None,
+                vector: true,
+                span: *span,
+            }
+        }
+        _ => ty.clone(),
+    };
+    let constant_types: HashMap<(String, String), Type> = modules
+        .iter()
+        .flat_map(|module| module.items.iter().map(|item| (module_name(module), item)))
+        .filter_map(|(at, item)| match item {
+            Item::Const(constant) => {
+                let ty = array_form(&at, &constant.ty);
+                Some(((at, constant.name.text.clone()), ty))
+            }
+            _ => None,
+        })
+        .collect();
     for module in modules.iter_mut() {
         // An instance's type is an entity where it is written: another
         // module's entity may share the name of this one's struct.
@@ -165,8 +246,26 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
                 .and_then(|path| path.segments.last())
                 .map_or("impl", |segment| segment.text.as_str())
                 .to_string();
+            let own: HashMap<String, Type> = (implementation.items.iter())
+                .filter_map(|member| match member {
+                    ImplItem::Const(constant) => {
+                        let ty = array_form(&at, &constant.ty);
+                        Some((constant.name.text.clone(), ty))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let constant = |path: &Path| {
+                let own = match path.segments.as_slice() {
+                    [name] => own.get(&name.text),
+                    _ => None,
+                };
+                own.or_else(|| constant_types.get(&constants.resolve_path(&at, &path.segments)?))
+                    .cloned()
+            };
             let mut pass = Hoist {
                 is_entity: &is_entity,
+                constant: &constant,
                 params: implementation.params.clone(),
                 spans: &mut spans,
                 sink,
@@ -210,6 +309,7 @@ fn hoist_items(items: &mut Vec<ImplItem>, entity: &str, pass: &mut Hoist<'_>) {
                 hoist_items(&mut block.items, &scope_name, pass);
             }
         } else if let ImplItem::Stmt(statement @ (Stmt::For { .. } | Stmt::If(_))) = &mut member {
+            pass.index_arrays(statement);
             let mut block = Block {
                 span: stmt_span(statement),
                 stmts: vec![statement.clone()],
@@ -261,6 +361,8 @@ fn hoist_items(items: &mut Vec<ImplItem>, entity: &str, pass: &mut Hoist<'_>) {
 
 struct Hoist<'a> {
     is_entity: &'a dyn Fn(&Path) -> bool,
+    /// The type of the constant a path names.
+    constant: &'a dyn Fn(&Path) -> Option<Type>,
     /// The implementation's generic parameters, which a record takes too:
     /// its fields' types may name them.
     params: Params,
@@ -271,6 +373,76 @@ struct Hoist<'a> {
 }
 
 impl Hoist<'_> {
+    /// `for e in WIDTHS { .. }` over a constant array as the loop over its
+    /// indices, `for e# in WIDTHS::left..WIDTHS::right`, that reads
+    /// `WIDTHS[e#]` for `e`, in a generate and those inside it. A process has
+    /// loops of its own.
+    fn index_arrays(&mut self, statement: &mut Stmt) {
+        match statement {
+            Stmt::For { .. } => {
+                let bound = crate::syntax::blocks::bound_names(&ImplItem::Stmt(statement.clone()));
+                let Stmt::For {
+                    var, range, body, ..
+                } = statement
+                else {
+                    unreachable!("matched above");
+                };
+                // A name of the body that hides the array would be read for it.
+                let hidden = matches!(array_root(range), Some(path)
+                    if path.segments.first().is_some_and(|name| bound.contains(&name.text)));
+                if !hidden && matches!(self.array_type(range), Some(Type::Indexed { .. })) {
+                    let index = format!("{}#", var.text);
+                    let access = vec![Step::Array(range.clone()), Step::Index(index.clone())];
+                    let renames = HashMap::from([(var.text.clone(), access)]);
+                    rewrite_block_scoped(body, &renames, &HashSet::new(), self.spans);
+                    var.text = index;
+                    *range = Expr::Range {
+                        lo: self.spans.attribute(range, "left"),
+                        hi: self.spans.attribute(range, "right"),
+                        span: expr_span(range),
+                    };
+                }
+                for statement in &mut body.stmts {
+                    self.index_arrays(statement);
+                }
+            }
+            Stmt::If(chain) => {
+                let mut link = Some(chain);
+                while let Some(branch) = link {
+                    let mut last = None;
+                    link = match branch.else_.as_deref_mut() {
+                        Some(ElseBranch::If(next)) => Some(next),
+                        Some(ElseBranch::Block(block)) => {
+                            last = Some(block);
+                            None
+                        }
+                        None => None,
+                    };
+                    for block in [Some(&mut branch.then), last].into_iter().flatten() {
+                        for statement in &mut block.stmts {
+                            self.index_arrays(statement);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The type of a constant, or of an element of a constant array.
+    fn array_type(&self, e: &Expr) -> Option<Type> {
+        match e {
+            Expr::Path(path) => (self.constant)(path),
+            Expr::Index { base, index, .. } if !matches!(**index, Expr::Range { .. }) => {
+                match self.array_type(base)? {
+                    Type::Indexed { base, .. } => Some(*base),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Take the signals out of one generate body into `fields`: the
     /// implementation's when `base` is empty, else a labelled generate's
     /// record, read through `base`. `pending` are the unlabelled loops since
@@ -578,7 +750,7 @@ impl Hoist<'_> {
             if let Expr::Path(path) = e {
                 if let [only] = path.segments.as_slice() {
                     if vars.contains(&only.text) {
-                        named = Some(only.text.clone());
+                        named = Some(only.text.trim_end_matches('#').to_string());
                         let span = path.span;
                         *e = Expr::Int {
                             text: "0".to_string(),
@@ -679,6 +851,15 @@ fn private_reads(
             };
             false
         });
+    }
+}
+
+/// The array an element is of: `M` of `M[k][0]`.
+fn array_root(e: &Expr) -> Option<&Path> {
+    match e {
+        Expr::Path(path) => Some(path),
+        Expr::Index { base, .. } => array_root(base),
+        _ => None,
     }
 }
 
@@ -841,14 +1022,20 @@ fn rewrite_member(
         return true;
     };
     let span = path.span;
-    let access = spans.build(access, span.file);
+    let mut access = spans.build(access, span.file);
     *e = match attr {
         Some(attr) => Expr::SysAttr {
             base: Box::new(access),
             attr,
             span,
         },
-        None => access,
+        // An element reports its errors where its name is written.
+        None => {
+            if let Expr::Index { span: at, .. } = &mut access {
+                *at = span;
+            }
+            access
+        }
     };
     false
 }
@@ -861,6 +1048,11 @@ fn rewrite_stmt_scoped(
 ) {
     match statement {
         Stmt::Let(declaration) => {
+            if let Some(ty) = &mut declaration.ty {
+                crate::syntax::walk::walk_type(ty, &mut |e| {
+                    rewrite_member(e, renames, shadowed, spans)
+                });
+            }
             if let Some(value) = &mut declaration.value {
                 rewrite_expr_scoped(value, renames, shadowed, spans);
             }
