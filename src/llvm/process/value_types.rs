@@ -53,6 +53,10 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     pub(super) failing_arguments: debug::ValueResults<'ctx>,
     /// What dominating blocks of the process computed.
     pub(super) inherited: Option<Inherited<'ctx>>,
+    /// The arguments [`evaluate_given`](super::values::evaluate_given) built
+    /// that hold an effect, each with its activity: their readers' are
+    /// narrower, and read what was built.
+    pub(super) given: Vec<(ProcessValueId, Option<IntValue<'ctx>>)>,
     /// Memoized [`exact_width`](Self::exact_width) of arena values.
     exact_widths: HashMap<ProcessValueId, Option<u32>>,
     /// Where set, a value holding checks and no effect is built once, and its
@@ -155,6 +159,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             failing_arguments: HashMap::new(),
             inherited: None,
             exact_widths: HashMap::new(),
+            given: Vec::new(),
             deferred: None,
             tested: latches_emitted(),
             planes: None,
@@ -315,6 +320,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         self.composite_elements.clear();
         self.source_results.clear();
         self.failing_arguments.clear();
+        self.given.clear();
         self.inherited = None;
         self.forget_checks();
     }
@@ -641,11 +647,26 @@ fn process_value_at_built<'ctx>(
             };
         }
     }
-    if let ProcessValueKind::InlineCall { operand, source } = &value.kind {
+    if let ProcessValueKind::InlineCall {
+        operand, source, ..
+    } = &value.kind
+    {
         let key = (id, cache.key(id, active, None).1, width, signed);
         if let Some(value) = cache.contextual_value(key) {
             debug::capture_value(builder, design, cache, id, value);
             return Some(value);
+        }
+        if cache.debug.is_none() {
+            evaluate_given(
+                context,
+                module,
+                builder,
+                design,
+                id,
+                active,
+                index_sites,
+                cache,
+            )?;
         }
         let emitted = debug::inline_value(
             module,
@@ -653,7 +674,7 @@ fn process_value_at_built<'ctx>(
             design,
             id,
             *operand,
-            source,
+            source.as_deref(),
             width,
             signed,
             None,
@@ -1419,7 +1440,12 @@ pub(super) fn process_bool_discriminant(design: &Design, value: bool) -> Option<
 
 pub(super) fn process_constant_i64(design: &Design, id: ProcessValueId) -> Option<i64> {
     match &design.process_ir.values.get(id.0 as usize)?.kind {
-        ProcessValueKind::InlineCall { operand, .. } => process_constant_i64(design, *operand),
+        ProcessValueKind::InlineCall {
+            operand,
+            given,
+            written,
+            ..
+        } if given.is_empty() && written.is_empty() => process_constant_i64(design, *operand),
         ProcessValueKind::Number(ProcessNumber::Integer(words)) => {
             let [word] = words.as_slice() else {
                 return None;

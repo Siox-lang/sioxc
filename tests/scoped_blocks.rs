@@ -135,7 +135,7 @@ impl T {
     let cpu: Cpu = { .clk = clk, .count = count, .overflow = overflow, .deep = deep, .flag = flag };
     clock: process { clk = not clk after 5ns; }
     check: process {
-        for i in 0..4 { await clk.rising(); }
+        for _ in 0..4 { await clk.rising(); }
         await 1ns;
         print!("count={} overflow={} deep={} flag={}", count, overflow, deep, flag);
         assert!(count == 255, "the block's register counted 250 -> 255");

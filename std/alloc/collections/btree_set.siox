@@ -59,7 +59,7 @@ impl<T> BTreeSet<T> {
     pub fn remove(value: T) -> Bool {
         let at: integer = self.position(value);
         if at < self.items.len() and self.items[at] == value {
-            let dropped: T = self.items.remove(at);
+            let _dropped: T = self.items.remove(at);
             return true;
         }
         return false;

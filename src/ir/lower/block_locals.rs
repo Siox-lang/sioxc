@@ -56,7 +56,15 @@ impl<'a> Lowering<'a> {
                             && diagnostic.primary == Some(*span)
                             && diagnostic.labels.iter().any(|label| label.span == previous)
                     });
+                    // Nothing reads it at all, which is said already.
+                    let declared = match target {
+                        ast::Expr::Path(path) => self.resolved.resolved(path.span),
+                        _ => None,
+                    }
+                    .and_then(|id| self.resolved.def(id)?.span);
+                    let unused = declared.is_some_and(|at| self.sink.is_unused_variable(at));
                     if !frontend_reported
+                        && !unused
                         && (generated || previous_generated)
                         && self.reported_generated_dead_assignments.insert((
                             previous,

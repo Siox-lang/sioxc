@@ -238,10 +238,10 @@ fn every_import_form_resolves() {
          fn f(m: Mode, k: Corner) -> integer {\n\
              use shapes::colors::double;\n\
              use shapes::geometry::Corner::*;\n\
-             let p: Pair<unsigned<8>> = Pair<unsigned<8>> { .valid = '1', .data = 9 };\n\
-             let w: Word8 = 200;\n\
-             let r: real = PI;\n\
-             let c: Color = Red;\n\
+             let _p: Pair<unsigned<8>> = Pair<unsigned<8>> { .valid = '1', .data = 9 };\n\
+             let _w: Word8 = 200;\n\
+             let _r: real = PI;\n\
+             let _c: Color = Red;\n\
              match k { NorthEast => { return 0; } SouthWest => {} }\n\
              match m {\n\
                  Fast => { return double(SIDES) + colors::HUES + math::max(1, 2); }\n\

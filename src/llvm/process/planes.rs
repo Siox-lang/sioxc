@@ -228,6 +228,9 @@ fn elementwise(
     };
     let whole = width == 1 && process_scalar_logic_encoding(design, id).is_some()
         || aggregate_metadata_projection(design, id);
+    // What a call evaluates beside its result, it does where that is built.
+    let gives = matches!(&value.kind, ProcessValueKind::InlineCall { given, written, .. }
+        if !given.is_empty() || !written.is_empty());
     let found = match &value.kind {
         _ if whole => None,
         ProcessValueKind::Number(ProcessNumber::Integer(words)) => {
@@ -277,7 +280,7 @@ fn elementwise(
         ProcessValueKind::RawResize { operand: resized }
         | ProcessValueKind::InlineCall {
             operand: resized, ..
-        } => {
+        } if !gives => {
             let resized_layout = packed_operand_layout(design, layout, *resized)?;
             let (resized_width, _) = packed_logic_layout(design, &resized_layout)?;
             match resized_width == width {

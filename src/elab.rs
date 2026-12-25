@@ -530,6 +530,7 @@ fn elaborate_roots(
         declarations: DeclarationIndex::collect(resolved, modules),
         misplaced: std::cell::RefCell::new(Vec::new()),
         misplaced_processes: std::cell::RefCell::new(Vec::new()),
+        failed_conditions: std::cell::RefCell::new(Vec::new()),
         collisions: std::cell::RefCell::new(Vec::new()),
         impls: HashMap::new(),
         out: Hierarchy::default(),
@@ -592,6 +593,9 @@ struct Elaborator<'a> {
     /// Processes inside a run-time `if`/`match`, reported like `misplaced`:
     /// a process is built by a generate block, never by a signal's value.
     misplaced_processes: std::cell::RefCell<Vec<Span>>,
+    /// Generate conditions with no value for what an instance binds, each
+    /// with what stops it (`d(4, K) == 0` with `K` 0), reported likewise.
+    failed_conditions: std::cell::RefCell<Vec<(Span, &'static str)>>,
     /// Two instances elaborated to one name in one parent, as
     /// `(name, later site, first site)`. Recorded while gathering (which
     /// borrows `&self`) and reported once per site, like `misplaced`.
@@ -1177,6 +1181,16 @@ impl<'a> Elaborator<'a> {
     /// entity is elaborated once per instantiation of *it*, so the same
     /// source line can be recorded several times.
     fn report_misplaced(&mut self) {
+        let mut failed = self.failed_conditions.borrow().clone();
+        failed.sort_by_key(|(span, _)| (span.file.0, span.start));
+        failed.dedup();
+        for (span, failure) in failed {
+            self.error(
+                codes::NON_CONSTANT_INITIALIZER,
+                span,
+                format!("a generate condition could not be computed: {failure}"),
+            );
+        }
         let mut processes: Vec<Span> = self.misplaced_processes.borrow().clone();
         processes.sort_by_key(|span| (span.file.0, span.start));
         processes.dedup();
@@ -1297,6 +1311,13 @@ impl<'a> Elaborator<'a> {
             // A non-constant condition is behavioural — a process, not a
             // generate. Instances here were dropped without a word, so the
             // design ran as though they had never been written.
+            // Neither is one whose value cannot be computed: nothing runs it.
+            Err(error) if error.reason.failure().is_some() => {
+                self.failed_conditions.borrow_mut().push((
+                    crate::syntax::ast::expr_span(&iff.cond),
+                    error.reason.failure().unwrap_or_default(),
+                ));
+            }
             Err(_) => {
                 self.note_misplaced(&iff.then, tparams);
                 match iff.else_.as_deref() {

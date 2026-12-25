@@ -281,7 +281,7 @@ impl String {
     pub fn repeat(count: integer) -> String {
         let result: String = "";
         if count > 0 {
-            for k in 1 .. count {
+            for _ in 1 .. count {
                 result.push_str(self);
             }
         }
