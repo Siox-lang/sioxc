@@ -183,6 +183,10 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **`integer` overflow stops the test**, as VHDL's does: `+ - *`, a negation,
+  the least `integer` divided by -1, and `time`, which is counted in one. They
+  wrapped before. `unsigned` and `signed` wrap as they did. The check is left
+  out where the operands' ranges show that the result fits.
 - **An integer literal must fit its type.** A decimal outside `integer`, or any
   literal above 2^64 - 1 for `natural`, is E-P003 instead of wrapping. A radix
   literal of up to 64 bits is a bit pattern: `0xFFFF_FFFF_FFFF_FFFF` is -1 as an
@@ -281,6 +285,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- A check in a branch known not to run could stop the test in the place of
+  another such branch's: all of them had the constant 0 for a condition.
 - **Initial values that were "not a constant".** A struct literal may leave out a
   field of any type (`unsigned<16>`, a ranged integer, a struct, an enum), which
   then starts as an unset signal does; `Some(5)`, `None` and a generic struct are

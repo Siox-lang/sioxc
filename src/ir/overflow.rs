@@ -190,18 +190,25 @@ fn known_range(
     if !matches!(value.ty, Some(Ty::Integer)) {
         return None;
     }
-    if let Some(SourceLayout {
-        kind:
-            LayoutKind::Scalar {
-                domain: ScalarDomain::Integer,
-                value_range: Some((left, right)),
-                ..
-            },
+    let layout = (ir.value_layouts.get(id.0 as usize).and_then(Option::as_ref)).or_else(|| {
+        match &value.kind {
+            ProcessValueKind::Storage(storage) => ir.storages[storage.0 as usize].layout.as_ref(),
+            ProcessValueKind::Local { process, local } => {
+                let locals = &ir.processes.get(process.0 as usize)?.locals;
+                locals.get(local.0 as usize)?.layout.as_ref()
+            }
+            _ => None,
+        }
+    });
+    if let Some(LayoutKind::Scalar {
+        domain: ScalarDomain::Integer,
+        value_range: Some((left, right)),
         ..
-    }) = ir.value_layouts.get(id.0 as usize).and_then(Option::as_ref)
+    }) = layout.map(|layout| &layout.kind)
     {
         let (left, right) = (i128::from(*left), i128::from(*right));
-        return Some((left.min(right), left.max(right)));
+        // With 0, which what is not written yet may hold.
+        return Some((left.min(right).min(0), left.max(right).max(0)));
     }
     if depth >= DEPTH {
         return None;
