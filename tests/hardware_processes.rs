@@ -477,8 +477,9 @@ impl T {
     print!(\"after its own {} was {}\", w.changed, w.before);
 }
 ",
-        // The ports' first values, at time zero, are a change too.
-        &["after the other 1", "after its own 2 was 2"],
+        // The value `xs` is declared with is the one the port starts with: no
+        // event at time zero.
+        &["after the other 0", "after its own 1 was 2"],
     );
 }
 
