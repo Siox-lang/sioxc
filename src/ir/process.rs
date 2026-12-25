@@ -380,6 +380,9 @@ pub struct ProcessLocal {
     /// written ([`super::known_locals`]): it holds no codes, so it has no
     /// companion.
     pub known: bool,
+    /// The numbers an `integer` local holds, where that is less than 64 bits:
+    /// the counter of a loop over a known range ([`super::overflow`]).
+    pub range: Option<(i64, i64)>,
 }
 
 /// One basic block: a straight-line instruction run ending in exactly one
@@ -1527,10 +1530,14 @@ pub(crate) fn arena_constant_integer_with_layouts(
                 | ProcessBinaryOp::Resolve
                 | ProcessBinaryOp::Custom(_) => None,
             }?;
-            // A `natural` result outside 0..2^64 is an error, not a value:
-            // leave it to the run-time check rather than fold its wrap.
-            let natural = matches!(value.ty, Some(crate::types::Ty::Natural));
-            (!natural || u64::try_from(result).is_ok()).then_some(result)
+            // An `integer` or `natural` result outside its 64 bits is an error,
+            // not a value: leave it to the run-time check.
+            let fits = match value.ty {
+                Some(crate::types::Ty::Natural) => u64::try_from(result).is_ok(),
+                Some(crate::types::Ty::Integer) => i64::try_from(result).is_ok(),
+                _ => true,
+            };
+            fits.then_some(result)
         }
         ProcessValueKind::Select {
             condition,

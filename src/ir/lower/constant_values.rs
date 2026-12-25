@@ -563,11 +563,15 @@ impl LoweredConstant<'_, '_> {
 
 pub(super) struct EnumConstants<'l, 'a> {
     lowering: &'l Lowering<'a>,
+    results: consteval::OperatorResults,
 }
 
 impl<'l, 'a> EnumConstants<'l, 'a> {
     pub(super) fn new(lowering: &'l Lowering<'a>) -> Self {
-        Self { lowering }
+        Self {
+            lowering,
+            results: Default::default(),
+        }
     }
 
     #[cfg(test)]
@@ -737,6 +741,10 @@ impl<'l, 'a> EnumConstants<'l, 'a> {
 }
 
 impl Environment for EnumConstants<'_, '_> {
+    fn operator_results(&self) -> Option<&consteval::OperatorResults> {
+        Some(&self.results)
+    }
+
     fn source(&self) -> Option<consteval::Source<'_, '_>> {
         Some(self.lowering.free_fns.constant_source())
     }

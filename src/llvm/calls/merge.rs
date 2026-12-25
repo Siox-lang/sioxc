@@ -141,7 +141,7 @@ fn node<'a>(
             | ProcessValueKind::HostCall { .. }
             | ProcessValueKind::ForeignCall { .. }
             | ProcessValueKind::Format { .. }
-    ) || arithmetic_can_fail(design, &value.kind);
+    ) || arithmetic_can_fail(design, value);
     let form = if let ProcessValueKind::InlineCall { operand, .. } = &value.kind {
         Form::InlineCall(numbers[operand])
     } else {

@@ -134,6 +134,7 @@ fn parameter_local(
         ty,
         layout,
         known: false,
+        range: None,
     })
 }
 
@@ -664,6 +665,7 @@ fn returned(
         ty: None,
         layout: Some(layout),
         known: false,
+        range: None,
     });
     body.blocks[block.0 as usize]
         .instructions

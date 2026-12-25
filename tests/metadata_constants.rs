@@ -40,9 +40,7 @@ impl Top {
     assert!(minimum::score < 0);
     let low: integer = -0x8000_0000_0000_0000;
     let high: integer = 0x7fff_ffff_ffff_ffff;
-    assert!(low < 0 and -0x8000_0000_0000_0000 < 0);
-    let wrapped: integer = high + 1;
-    assert!(wrapped < 0, "a stored kernel result retains its own width");
+    assert!(high > 0 and low < 0 and -0x8000_0000_0000_0000 < 0);
 }
 "#;
 

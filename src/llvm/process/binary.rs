@@ -37,9 +37,14 @@ pub(super) fn process_bitwise_chain<'ctx>(
         let node = design.process_ir.values.get(id.0 as usize)?;
         let key = cache.key(id, active, None);
         if phase == 0 {
-            if let Some(value) =
-                debug::argument_value(builder, design, cache, (id, width, false, None))
-            {
+            if let Some(value) = debug::argument_value(
+                module,
+                builder,
+                design,
+                cache,
+                (id, width, false, None),
+                active,
+            ) {
                 debug::capture_value(builder, design, cache, id, value);
                 operands.push(value);
                 continue;
@@ -577,10 +582,6 @@ pub(super) fn process_binary<'ctx>(
     };
     // An `integer` division by zero has no value: a run-time error. A
     // logic vector (`signed`) keeps its total division.
-    // ponytail: `integer` `+ - *` overflow is not checked yet. std still uses
-    // `integer` as a raw 64-bit word (float encodings, `signed` shifts), whose
-    // wide intermediates are right only modulo 2^64; checking them needs
-    // those words moved onto `natural` or `unsigned` first.
     // Hardware values carry no checked type, so a vector is told apart by
     // its own or an operand's type or packed layout.
     let vector = |id: ProcessValueId| {
@@ -612,6 +613,12 @@ pub(super) fn process_binary<'ctx>(
             )
     };
     let natural = natural_value(id) || natural_value(left_id) || natural_value(right_id);
+    // An `integer` is one too: `+ - *` must stay in 64 bits, signed.
+    let mathematical = integer
+        && !natural
+        && (design.process_ir.values.get(id.0 as usize)).is_some_and(|value| {
+            crate::ir::overflow::integer_can_overflow(&design.process_ir, value)
+        });
     let fail = |failed: IntValue<'ctx>, kind: ArithmeticFailure| {
         cache.check(
             context,
@@ -623,36 +630,62 @@ pub(super) fn process_binary<'ctx>(
             active,
         )
     };
-    // `natural` `+ - *`: LLVM's overflow intrinsics at 64 bits; a wider
-    // operation is exact, and its result must keep the bits above 64 clear.
-    let natural_checked = |name: &str| -> Option<IntValue<'ctx>> {
+    // `natural` and `integer` `+ - *`: LLVM's overflow intrinsics at 64 bits; a
+    // wider operation is exact, and its result must be a number of 64 bits.
+    let checked = |name: &str| -> Option<IntValue<'ctx>> {
+        let kind = match natural {
+            true => ArithmeticFailure::NaturalRange,
+            false => ArithmeticFailure::Overflow,
+        };
         let ty = left.get_type();
         if ty.get_bit_width() > 64 {
             let result = match name {
-                "uadd" => builder.build_int_add(left, right, "pv.natural.add"),
-                "usub" => builder.build_int_sub(left, right, "pv.natural.sub"),
-                _ => builder.build_int_mul(left, right, "pv.natural.mul"),
+                "add" => builder.build_int_add(left, right, "pv.add"),
+                "sub" => builder.build_int_sub(left, right, "pv.sub"),
+                _ => builder.build_int_mul(left, right, "pv.mul"),
             }
             .ok()?;
-            let high = builder
-                .build_right_shift(result, ty.const_int(64, false), false, "pv.natural.high")
+            let word = builder
+                .build_int_truncate(result, context.i64_type(), "pv.word")
                 .ok()?;
+            let whole = match natural {
+                true => builder.build_int_z_extend(word, ty, "pv.whole"),
+                false => builder.build_int_s_extend(word, ty, "pv.whole"),
+            }
+            .ok()?;
             let failed = builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    high,
-                    ty.const_zero(),
-                    "pv.natural.outside",
-                )
+                .build_int_compare(IntPredicate::NE, whole, result, "pv.outside")
                 .ok()?;
-            fail(failed, ArithmeticFailure::NaturalRange)?;
+            fail(failed, kind)?;
             return Some(result);
         }
+        // Of two numbers, the result is one: LLVM's builder folds an `add` of
+        // them, but not the intrinsic.
+        let number = |value: IntValue<'ctx>| match natural {
+            true => value.get_zero_extended_constant().map(i128::from),
+            false => value.get_sign_extended_constant().map(i128::from),
+        };
+        let known = match (number(left), number(right), name) {
+            (_, Some(0), "add" | "sub") => return Some(left),
+            (Some(0), _, "add") => return Some(right),
+            (Some(a), Some(b), "add") => Some(a + b),
+            (Some(a), Some(b), "sub") => Some(a - b),
+            (Some(a), Some(b), _) => a.checked_mul(b),
+            _ => None,
+        };
+        let fits = |number: &i128| match natural {
+            true => u64::try_from(*number).is_ok(),
+            false => i64::try_from(*number).is_ok(),
+        };
+        if let Some(number) = known.filter(fits) {
+            return Some(ty.const_int(number as u64, true));
+        }
+        let sign = if natural { 'u' } else { 's' };
         let intrinsic =
-            inkwell::intrinsics::Intrinsic::find(&format!("llvm.{name}.with.overflow"))?;
+            inkwell::intrinsics::Intrinsic::find(&format!("llvm.{sign}{name}.with.overflow"))?;
         let function = intrinsic.get_declaration(module, &[ty.into()])?;
         let inkwell::values::ValueKind::Basic(pair) = builder
-            .build_call(function, &[left.into(), right.into()], "pv.natural")
+            .build_call(function, &[left.into(), right.into()], "pv.checked")
             .ok()?
             .try_as_basic_value()
         else {
@@ -660,20 +693,26 @@ pub(super) fn process_binary<'ctx>(
         };
         let pair = pair.into_struct_value();
         let result = builder
-            .build_extract_value(pair, 0, "pv.natural.result")
+            .build_extract_value(pair, 0, "pv.result")
             .ok()?
             .into_int_value();
         let failed = builder
-            .build_extract_value(pair, 1, "pv.natural.overflow")
+            .build_extract_value(pair, 1, "pv.overflow")
             .ok()?
             .into_int_value();
-        fail(failed, ArithmeticFailure::NaturalRange)?;
+        fail(failed, kind)?;
         Some(result)
     };
     let result = match operation {
-        ProcessBinaryOp::Add if natural => natural_checked("uadd")?,
-        ProcessBinaryOp::Sub if natural => natural_checked("usub")?,
-        ProcessBinaryOp::Mul if natural => natural_checked("umul")?,
+        ProcessBinaryOp::Add | ProcessBinaryOp::SignedAdd if natural || mathematical => {
+            checked("add")?
+        }
+        ProcessBinaryOp::Sub | ProcessBinaryOp::SignedSub if natural || mathematical => {
+            checked("sub")?
+        }
+        ProcessBinaryOp::Mul | ProcessBinaryOp::SignedMul if natural || mathematical => {
+            checked("mul")?
+        }
         ProcessBinaryOp::Add | ProcessBinaryOp::SignedAdd => {
             builder.build_int_add(left, right, "pv.add").ok()?
         }
@@ -808,6 +847,22 @@ pub(super) fn process_binary<'ctx>(
                     },
                     active,
                 )?;
+                // The least `integer` by -1 is one past the greatest. The
+                // operands may be computed in more than 64 bits.
+                if operand_width >= 64
+                    && (design.process_ir.values.get(id.0 as usize)).is_some_and(|value| {
+                        crate::ir::overflow::quotient_can_overflow(&design.process_ir, value)
+                    })
+                {
+                    let least = ty.const_int(i64::MIN as u64, true);
+                    let is_least = builder
+                        .build_int_compare(IntPredicate::EQ, left, least, "pv.sdiv.is_least")
+                        .ok()?;
+                    let outside = builder
+                        .build_and(is_least, is_negative_one, "pv.sdiv.outside")
+                        .ok()?;
+                    fail(outside, ArithmeticFailure::Overflow)?;
+                }
             }
             let unsafe_divisor = builder.build_or(is_zero, overflow, "pv.sdiv.unsafe").ok()?;
             let safe = builder

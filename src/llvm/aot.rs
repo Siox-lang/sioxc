@@ -954,6 +954,7 @@ signed main(void) {
                     ty: None,
                     layout: Some(packed()),
                     known: false,
+                    range: None,
                 }],
                 blocks: vec![
                     ProcessBlock {
@@ -1305,6 +1306,7 @@ signed main(void) {
                     ty: Some(pair_ty),
                     layout: Some(pair.clone()),
                     known: false,
+                    range: None,
                 }],
                 blocks: vec![ProcessBlock {
                     id: ProcessBlockId(0),
@@ -1563,6 +1565,7 @@ signed main(void) {
                     ty: None,
                     layout: Some(byte()),
                     known: false,
+                    range: None,
                 }],
                 blocks: vec![ProcessBlock {
                     id: ProcessBlockId(0),
