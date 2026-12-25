@@ -3819,8 +3819,11 @@ impl<'a> Resolver<'a> {
             self.record_use(use_span, id);
             return;
         }
+        // A local has no visibility: another module's macro may read, in its own
+        // file, one that is declared where it was called.
         let private = self.out.def(id).and_then(|d| {
             d.span
+                .filter(|_| d.kind != DefKind::Local)
                 .filter(|decl_span| !d.is_pub && !self.same_module(*decl_span, use_span))
                 .map(|decl_span| (d.name.clone(), decl_span))
         });
