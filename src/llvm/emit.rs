@@ -23,8 +23,11 @@ mod wiring;
 /// This is a backend capability, not a siox language/container limit.
 pub(crate) const LLVM_MAX_INT_BITS: u32 = 1 << 23;
 
-/// How many signals a commit skips at once when none of them was written.
-const COMMIT_BLOCK: u32 = 64;
+/// The signals with a pending write, and how many there are.
+const STAGED: &str = "sx.process.staged";
+const STAGED_COUNT: &str = "sx.process.staged.count";
+/// Puts a signal among them.
+const MARK: &str = "sx.process.mark";
 
 /// Whether `sx_settle` has not run since the last reset.
 const SETTLE_FRESH: &str = "sx.settle.fresh";
@@ -430,6 +433,17 @@ impl From<SignalId> for Slot<'_> {
     fn from(like: SignalId) -> Self {
         Self { like, at: None }
     }
+}
+
+/// What wrote a signal that a commit publishes.
+#[derive(Clone, Copy)]
+enum Publish<'ctx> {
+    /// A process. `failed` says whether a range had failed before this commit;
+    /// a design without ranges has none.
+    Staged { failed: Option<IntValue<'ctx>> },
+    /// A wire. `woken` says whether a change is an event: the signal may have
+    /// had one in this commit already.
+    Wired { woken: IntValue<'ctx> },
 }
 
 struct Codegen<'ctx, 'd> {
@@ -1215,7 +1229,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// what a commit changed. A sentinel byte keeps empty designs legal
     /// without inventing an observable signal.
     fn process_staging_globals(&self) {
-        let bytes = self.ctx.i8_type().array_type(self.flag_count());
+        let bytes = self.ctx.i8_type().array_type(self.n.max(1));
         let global = self.module.add_global(bytes, None, "sx.process.valid");
         global.set_initializer(&bytes.const_zero());
         global.set_linkage(Linkage::Internal);
@@ -1225,6 +1239,15 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .map(|process| self.design.written_signals(process).len() as u32);
         let sources = self.n + self.design.process_ir.storages.len() as u32 + wired.sum::<u32>();
         super::process::declare_changes(self.ctx, &self.module, sources);
+        // One more than can be staged: an entry is written before it counts.
+        let word = self.ctx.i32_type();
+        let staged = word.array_type(sources + 1);
+        let global = self.module.add_global(staged, None, STAGED);
+        global.set_initializer(&staged.const_zero());
+        global.set_linkage(Linkage::Internal);
+        let global = self.module.add_global(word, None, STAGED_COUNT);
+        global.set_initializer(&word.const_zero());
+        global.set_linkage(Linkage::Internal);
         self.declare_wiring();
         let values = self.ctx.i64_type().array_type(self.n.max(1));
         let global = self
@@ -1236,11 +1259,6 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let global = self.module.add_global(sites, None, "sx.process.range.site");
         global.set_initializer(&sites.const_zero());
         global.set_linkage(Linkage::Internal);
-    }
-
-    /// The flags of pending writes: one a signal, in whole blocks.
-    fn flag_count(&self) -> u32 {
-        self.n.div_ceil(COMMIT_BLOCK).max(1) * COMMIT_BLOCK
     }
 
     /// The entry of `signal` in one of the arrays of what is staged: its flag,
@@ -1260,6 +1278,45 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// The flag of a pending write to `signal`.
     fn valid_ptr(&self, signal: IntValue<'ctx>) -> PointerValue<'ctx> {
         self.staged_ptr("sx.process.valid", self.ctx.i8_type(), signal)
+    }
+
+    /// Note that `signal` has a pending write, and list it if it had none.
+    fn mark_staged(&self, signal: IntValue<'ctx>) {
+        let mark = self.module.get_function(MARK).expect("declared helper");
+        self.builder.build_call(mark, &[signal.into()], "").unwrap();
+    }
+
+    /// Emit what [`Self::mark_staged`] calls: once, for the helpers of every
+    /// width. LLVM inlines it.
+    fn emit_mark(&self) {
+        let (byte, word) = (self.ctx.i8_type(), self.ctx.i32_type());
+        let ty = self.ctx.void_type().fn_type(&[word.into()], false);
+        let function = (self.module).add_function(MARK, ty, Some(Linkage::Internal));
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(function, "entry"));
+        let signal = function
+            .get_nth_param(0)
+            .expect("a signal")
+            .into_int_value();
+        let flag = self.valid_ptr(signal);
+        let noted = (self.builder.build_load(byte, flag, "staged.noted"))
+            .unwrap()
+            .into_int_value();
+        let first = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, noted, byte.const_zero(), "staged.first")
+            .unwrap();
+        self.builder
+            .build_store(flag, byte.const_int(1, false))
+            .unwrap();
+        let count_pointer = self.array_ptr(STAGED_COUNT);
+        let count = self.word_at(count_pointer, word.const_zero());
+        let entry = self.element(word.into(), self.array_ptr(STAGED), count);
+        self.builder.build_store(entry, signal).unwrap();
+        let one = (self.builder.build_int_z_extend(first, word, "staged.one")).unwrap();
+        let count = (self.builder.build_int_add(count, one, "staged.count")).unwrap();
+        self.builder.build_store(count_pointer, count).unwrap();
+        self.builder.build_return(None).unwrap();
     }
 
     /// Start the internal helper `name`, whose first parameter is a signal,
@@ -1298,6 +1355,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// it; LLVM owns the representation-dependent operation itself.
     fn process_staging(&self) {
         let byte = self.ctx.i8_type();
+        self.emit_mark();
 
         // One of each width: the signal is an argument, and where it lies is
         // looked up in the tables of the signals. A process names it as a
@@ -1310,15 +1368,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             }
             let (word, i64) = (self.ctx.i32_type(), self.i64t());
             let value_type = self.value_ty(width);
-            let one = byte.const_int(1, false);
 
             let name = format!("sx.process.stage.i{width}");
             let (_, slot, values) = self.stage_helper(&name, None, &[value_type], like);
             let signal = slot.at.expect("a run-time signal");
             self.store("pending", slot, values[0]);
-            self.builder
-                .build_store(self.valid_ptr(signal), one)
-                .unwrap();
+            self.mark_staged(signal);
             self.builder.build_return(None).unwrap();
 
             // One word of a wide signal at a run-time index: a write of an
@@ -1335,9 +1390,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .unwrap()
                     .set_alignment(1)
                     .unwrap();
-                self.builder
-                    .build_store(self.valid_ptr(signal), one)
-                    .unwrap();
+                self.mark_staged(signal);
                 self.builder.build_return(None).unwrap();
 
                 // Bits of one word, merged as `sx.process.stage.masked.iN`
@@ -1373,7 +1426,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .unwrap();
                 self.builder.position_at_end(fill);
                 self.store("pending", slot, self.load("cur", slot));
-                self.builder.build_store(valid_pointer, one).unwrap();
+                self.mark_staged(signal);
                 self.builder.build_unconditional_branch(patch).unwrap();
                 self.builder.position_at_end(patch);
                 let pointer = self.word_slot_ptr("pending", slot, at);
@@ -1419,7 +1472,8 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             let (_, slot, values) =
                 self.stage_helper(&name, Some(value_type), &[value_type, value_type], like);
             let (value, mask) = (values[0], values[1]);
-            let valid_pointer = self.valid_ptr(slot.at.expect("a run-time signal"));
+            let signal = slot.at.expect("a run-time signal");
+            let valid_pointer = self.valid_ptr(signal);
             let valid = self
                 .builder
                 .build_load(byte, valid_pointer, "process.masked.valid")
@@ -1461,7 +1515,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .build_or(kept, replaced, "process.masked.merged")
                 .unwrap();
             self.store("pending", slot, merged);
-            self.builder.build_store(valid_pointer, one).unwrap();
+            self.mark_staged(signal);
             self.builder.build_return(Some(&merged)).unwrap();
         }
         if let Some(ranged) = self
@@ -1490,120 +1544,55 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .add_function("sx_process_commit", byte.fn_type(&[], false), None);
         self.builder
             .position_at_end(self.ctx.append_basic_block(commit, "entry"));
-        // `old` is the state immediately before this commit, for every
-        // signal; nothing changed until a staged write says so. Copying and
-        // clearing whole planes once replaces per-signal stores, which made
-        // the commit about half of a simulation's run time.
-        for (to, from) in [("old", Some("cur")), ("event", None)] {
-            let to = self.module.get_global(to).expect("state plane");
-            let size = to.get_value_type().size_of().expect("sized state plane");
-            match from {
-                Some(from) => {
-                    let from = self.module.get_global(from).expect("state plane");
-                    self.builder
-                        .build_memcpy(to.as_pointer_value(), 1, from.as_pointer_value(), 1, size)
-                        .unwrap();
-                }
-                None => {
-                    self.builder
-                        .build_memset(to.as_pointer_value(), 1, byte.const_zero(), size)
-                        .unwrap();
-                }
-            }
-        }
-        let change_count = self
-            .module
-            .get_global("sx_process_change_count")
-            .expect("declared change list")
-            .as_pointer_value();
         let word = self.ctx.i32_type();
-        self.builder
-            .build_store(change_count, word.const_zero())
+        let none = word.const_zero();
+        let change_count = self.array_ptr("sx_process_change_count");
+        // `old` is the state immediately before this commit, for every
+        // signal; nothing changed until a staged write says so. Only what the
+        // last commit changed differs from that: a design pays for what
+        // changes in it, not for its size.
+        let changes = self.array_ptr("sx_process_changes");
+        self.each(commit, none, self.word_at(change_count, none), |change| {
+            let source = self.word_at(changes, change);
+            let signals = word.const_int(u64::from(self.n), false);
+            let signal = (self.builder)
+                .build_int_compare(IntPredicate::ULT, source, signals, "is.signal")
+                .unwrap();
+            let settle = self.ctx.append_basic_block(commit, "settle");
+            let settled = self.ctx.append_basic_block(commit, "settled");
+            (self
+                .builder
+                .build_conditional_branch(signal, settle, settled))
             .unwrap();
-        // One test of its flags together skips a block that nothing wrote:
-        // few signals of a large design are written in one delta cycle. The
-        // flags of a block become the bits of a word, and only the signals
-        // whose bit is set are visited, in the order of their ids.
-        let flags = byte.vec_type(COMMIT_BLOCK);
-        let blocks = word.const_int(u64::from(self.flag_count() / COMMIT_BLOCK), false);
-        self.each(commit, word.const_zero(), blocks, |block| {
-            let size = word.const_int(u64::from(COMMIT_BLOCK), false);
-            let first = self
-                .builder
-                .build_int_mul(block, size, "process.block.first")
-                .unwrap();
-            let pointer = self.valid_ptr(first);
-            let written = self
-                .builder
-                .build_load(flags, pointer, "process.block.flags")
-                .unwrap();
-            inkwell::values::BasicValue::as_instruction_value(&written)
-                .expect("a load of flags")
-                .set_alignment(1)
-                .unwrap();
-            let written = self
-                .builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    written.into_vector_value(),
-                    flags.const_zero(),
-                    "process.block.written",
-                )
-                .unwrap();
-            let written = self
-                .builder
-                .build_bit_cast(written, self.i64t(), "process.block.bits")
-                .unwrap()
-                .into_int_value();
-            // The first flag is the top bit of a big-endian word.
-            let written = if cfg!(target_endian = "big") {
-                self.intrinsic("llvm.bitreverse", written, &[])
-            } else {
-                written
-            };
-            let clear = self.ctx.append_basic_block(commit, "process.block");
-            let write = self.ctx.append_basic_block(commit, "process.write");
-            let done = self.ctx.append_basic_block(commit, "process.next.block");
-            let none = self.i64t().const_zero();
-            let some = |bits| {
-                self.builder
-                    .build_int_compare(IntPredicate::NE, bits, none, "process.any_write")
-                    .unwrap()
-            };
-            self.builder
-                .build_conditional_branch(some(written), clear, done)
-                .unwrap();
-            self.builder.position_at_end(clear);
-            self.builder
-                .build_store(pointer, flags.const_zero())
-                .unwrap()
-                .set_alignment(1)
-                .unwrap();
-            self.builder.build_unconditional_branch(write).unwrap();
-            self.builder.position_at_end(write);
-            let left = self.builder.build_phi(self.i64t(), "left").unwrap();
-            let bits = left.as_basic_value().into_int_value();
-            let known = self.ctx.bool_type().const_all_ones();
-            let lowest = self.intrinsic("llvm.cttz", bits, &[known]);
-            let signal = self
-                .builder
-                .build_int_add(first, self.fit(lowest, word), "process.signal")
-                .unwrap();
-            self.commit_signal(commit, signal, None);
-            let less = self
-                .builder
-                .build_int_sub(bits, self.i64t().const_int(1, false), "less")
-                .unwrap();
-            let rest = self.builder.build_and(bits, less, "rest").unwrap();
-            left.add_incoming(&[
-                (&written, clear),
-                (&rest, self.builder.get_insert_block().unwrap()),
-            ]);
-            self.builder
-                .build_conditional_branch(some(rest), write, done)
-                .unwrap();
-            self.builder.position_at_end(done);
+            self.builder.position_at_end(settle);
+            self.for_shape(commit, source, &self.shapes(), |slot| {
+                self.replace("old", slot, "cur");
+                self.store("event", slot, self.i64t().const_zero());
+            });
+            self.builder.build_unconditional_branch(settled).unwrap();
+            self.builder.position_at_end(settled);
         });
+        self.builder.build_store(change_count, none).unwrap();
+        // Of several failures in one commit the one of the first signal is
+        // reported, in whatever order the processes wrote them.
+        let failed = self.any_range(|| {
+            let error = self.word_at(self.range_error_ptr(), none);
+            (self
+                .builder
+                .build_int_compare(IntPredicate::NE, error, none, "failed"))
+            .unwrap()
+        });
+        let staged_count = self.array_ptr(STAGED_COUNT);
+        let staged = self.array_ptr(STAGED);
+        self.each(commit, none, self.word_at(staged_count, none), |entry| {
+            let signal = self.word_at(staged, entry);
+            (self
+                .builder
+                .build_store(self.valid_ptr(signal), byte.const_zero()))
+            .unwrap();
+            self.commit_signal(commit, signal, Publish::Staged { failed });
+        });
+        self.builder.build_store(staged_count, none).unwrap();
         self.commit_storages_and_wiring();
         let count = self
             .builder
@@ -1626,24 +1615,32 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.builder.build_return(Some(&result)).unwrap();
     }
 
+    /// `value`, if the design has a signal with a range.
+    fn any_range(&self, value: impl FnOnce() -> IntValue<'ctx>) -> Option<IntValue<'ctx>> {
+        let ranged = self
+            .design
+            .signals
+            .iter()
+            .any(|signal| signal.range.is_some());
+        ranged.then(value)
+    }
+
     /// Publish what was staged for `signal`, and record whether it changed.
-    /// Wiring gives in `woken` whether that is an event, of which the signal
-    /// may have had one in this commit.
     fn commit_signal(
         &self,
         commit: FunctionValue<'ctx>,
         signal: IntValue<'ctx>,
-        woken: Option<IntValue<'ctx>>,
+        by: Publish<'ctx>,
     ) {
         self.for_shape(commit, signal, &self.shapes(), |slot| {
             if self.shape(slot.like).1 {
-                self.check_staged_range(signal);
+                self.check_staged_range(signal, by);
             }
-            let changed = self.publish(slot);
+            let changed = self.replace("cur", slot, "pending");
             // Event is one bit regardless of the signal's packed width.
-            let event = match woken {
-                None => self.zext(changed),
-                Some(woken) => {
+            let event = match by {
+                Publish::Staged { .. } => self.zext(changed),
+                Publish::Wired { woken } => {
                     let event = self.builder.build_and(changed, woken, "event").unwrap();
                     let before = self.fit(self.load("event", slot), self.i64t());
                     (self.builder.build_or(before, self.zext(event), "event")).unwrap()
@@ -1654,14 +1651,16 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         });
     }
 
-    /// Make the pending value of `slot` the current one: whether it is another.
-    fn publish(&self, slot: Slot<'ctx>) -> IntValue<'ctx> {
+    /// Give `slot` in the plane `to` its value in `from`: whether it is another.
+    /// The slot may be narrower or wider than the signal that stands for its
+    /// shape.
+    fn replace(&self, to: &str, slot: Slot<'ctx>, from: &str) -> IntValue<'ctx> {
         // A field of a word is told apart by its mask alone, so that signals
         // of every width in one word share this.
         #[cfg(feature = "bitpack")]
         if self.shape(slot.like).0 == 0 {
             let i64 = self.i64t();
-            let (word, shift) = self.place("cur", slot);
+            let (word, shift) = self.place(to, slot);
             let id = slot.at.expect("a run-time signal");
             let width = self.fit(self.signal_word("sx.signal.width", id), i64);
             let past = i64.const_int(u64::from(super::ABI_WORD_BITS), false);
@@ -1671,7 +1670,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .build_right_shift(i64.const_all_ones(), unused, false, "field")
                 .unwrap();
             let mask = self.builder.build_left_shift(field, shift, "mask").unwrap();
-            let pointer = self.word_ptr("cur", word);
+            let pointer = self.word_ptr(to, word);
             let read = |pointer| {
                 self.builder
                     .build_load(i64, pointer, "w")
@@ -1679,7 +1678,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .into_int_value()
             };
             let previous = read(pointer);
-            let next = read(self.word_ptr("pending", word));
+            let next = read(self.word_ptr(from, word));
             let differs = self.builder.build_xor(previous, next, "differs").unwrap();
             let differs = self.builder.build_and(differs, mask, "differs").unwrap();
             let next = self.builder.build_xor(previous, differs, "next").unwrap();
@@ -1699,18 +1698,18 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let read = |arr| self.load_held(arr, slot);
         #[cfg(feature = "bitpack")]
         let read = |arr| self.load(arr, slot);
-        let (previous, next) = (read("cur"), read("pending"));
+        let (previous, next) = (read(to), read(from));
         let changed = self
             .builder
             .build_int_compare(IntPredicate::NE, previous, next, "process.changed")
             .unwrap();
-        self.store("cur", slot, next);
+        self.store(to, slot, next);
         changed
     }
 
     /// Record the value staged for the ranged `signal` if it is outside the
-    /// range and no failure is recorded yet.
-    fn check_staged_range(&self, signal: IntValue<'ctx>) {
+    /// range and no failure before it is recorded.
+    fn check_staged_range(&self, signal: IntValue<'ctx>, by: Publish<'ctx>) {
         let (i32, i64) = (self.ctx.i32_type(), self.i64t());
         let load = |ty: inkwell::types::IntType<'ctx>, pointer, name: &str| {
             self.builder
@@ -1760,13 +1759,25 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 "process.range.empty",
             )
             .unwrap();
-        let record = self
-            .builder
-            .build_and(empty, violation, "process.range.record")
-            .unwrap();
         let error = self
             .builder
             .build_int_add(signal, i32.const_int(1, false), "process.range.signal")
+            .unwrap();
+        let first = match by {
+            Publish::Wired { .. } => empty,
+            Publish::Staged { failed } => {
+                let failed = failed.expect("a design with ranges");
+                let before = (self.builder)
+                    .build_int_compare(IntPredicate::ULT, error, previous, "before")
+                    .unwrap();
+                let sooner = (self.builder.build_or(empty, before, "sooner")).unwrap();
+                let open = self.builder.build_not(failed, "open").unwrap();
+                self.builder.build_and(open, sooner, "first").unwrap()
+            }
+        };
+        let record = self
+            .builder
+            .build_and(first, violation, "process.range.record")
             .unwrap();
         for (pointer, value) in [
             (self.range_error_ptr(), error),
@@ -1994,6 +2005,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             ("event", false),
             ("pending", false),
             ("sx.process.valid", false),
+            (STAGED_COUNT, false),
             ("sx.process.range.value", false),
             ("sx.process.range.site", false),
         ] {

@@ -2067,3 +2067,14 @@ Open: a constant vector division by zero still folds to 0 (follows).
 
 Open: a pattern that names an imported variant (`Some(Idle)`) still binds a new
 name; a failure at compile time in a `#[track_caller]` function names the library.
+
+## 2026-12-25 - Bob: a commit visits what changed (`perf/commit-changes`)
+
+- `mark_staged` (`llvm/emit.rs`) lists a signal at its first pending write; the commit goes
+  over that list, in the order of the writes. Of several range failures in one commit the
+  lowest signal is still the one reported (`Publish::Staged`).
+- `old` and `event` are put back at the start of a commit for what `sx_process_changes`
+  still names from the last one. Whatever changes `cur` must therefore record it there.
+- `replace` copies a signal between planes for a whole shape. `load` cuts to the width of
+  the signal that stands for the shape: not for copying.
+- Process sets in `runtime/process.c` have a summary word level.
