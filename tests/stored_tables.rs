@@ -38,6 +38,20 @@ impl Project {
         text
     }
 
+    /// What the program prints.
+    fn run(&self, cache: &str) -> String {
+        let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+            .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+            .args(["app.siox", "--test", "-o", "tests"])
+            .env("SIOX_CACHE_DIR", cache)
+            .current_dir(&self.0)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let output = Command::new(self.0.join("tests")).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    }
+
     /// The files with tables.
     fn tables(&self) -> Vec<PathBuf> {
         let entries = std::fs::read_dir(self.0.join("cache")).unwrap();
@@ -90,13 +104,18 @@ fn kept_tables_give_the_program_that_computed_ones_do() {
 fn a_program_with_its_own_operator_of_logic_computes_the_tables() {
     let more = "struct Flip { pub on: Bool }
         impl And<Flip, Logic> for Logic {
-            fn apply(rhs: Flip) -> Logic { if rhs.on { return not self; } return self; }
+            fn and(rhs: Flip) -> Logic { if rhs.on { return not self; } return self; }
         }";
     let plain = app("", "", "b");
     let own = app(more, "let flip: Flip = { .on = true };", "b and flip");
     let project = Project::new("own", &own);
     let computed = project.build("");
     assert_eq!(computed, project.build("cache"));
+    // Its own operator is what ran, and not `Logic`'s: `'0' and flip` is `not '0'`.
+    for cache in ["", "cache"] {
+        let printed = project.run(cache);
+        assert!(printed.contains("'X' '1'"), "{printed}");
+    }
     let size = || std::fs::metadata(&project.tables()[0]).unwrap().len();
     // Those of `ULogic` and others are the same as ever.
     let without_logic = size();
@@ -108,4 +127,7 @@ fn a_program_with_its_own_operator_of_logic_computes_the_tables() {
     assert!(size() > without_logic);
     std::fs::write(project.0.join("app.siox"), &own).unwrap();
     assert_eq!(computed, project.build("cache"));
+    // Nor is it taken from the tables of `Logic` that the plain program left.
+    let printed = project.run("cache");
+    assert!(printed.contains("'X' '1'"), "{printed}");
 }

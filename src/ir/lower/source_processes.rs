@@ -6550,7 +6550,7 @@ fn lower_format_value(
     // A newtype over a number prints as the number.
     let base = process_value_type(value, context).and_then(|ty| vector_under(&ty, context));
     if let Some(base) = base.filter(|_| display.is_none()) {
-        let (value, _) = as_vector_under(value, base, context)?;
+        let (value, _) = as_vector_under(value, base, process, context)?;
         return lower_format_value(None, value, spec, parts, process, context);
     }
     let composite = display.is_some()
@@ -13436,19 +13436,24 @@ fn vector_under(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> Option<
 }
 
 /// `value`, of a newtype over the vector `base`, as that and with its type,
-/// which the checker leaves without a length for a generic newtype.
+/// which the checker leaves without its format for a generic newtype: the value
+/// has it.
 fn as_vector_under(
     value: ProcessValueId,
     mut base: crate::types::Ty,
+    process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> Option<(ProcessValueId, crate::types::Ty)> {
+    let range = operand_source_layout(value, process, context).and_then(|kept| kept.index_range());
     let node = &context.process_ir.values[value.0 as usize];
     let (span, held) = (node.span, node.bit_width);
-    let crate::types::Ty::Array { len, .. } = &mut base else {
+    let crate::types::Ty::Array { len, low, .. } = &mut base else {
         return None;
     };
-    if *len == 0 {
-        *len = held?;
+    match range.and_then(|range| Some((range, u32::try_from(range.len()?).ok()?))) {
+        Some((range, held)) => (*len, *low) = (held, range.left.min(range.right)),
+        None if *len == 0 => *len = held?,
+        None => {}
     }
     let (width, kind) = (*len, ProcessValueKind::RawResize { operand: value });
     let value = push_converted(span, base.clone(), width, kind, context);
@@ -13540,14 +13545,22 @@ fn lower_conversion_of_newtype(
     if converts(&source) {
         return None;
     }
-    while !converts(&base) {
-        let Some(under) = vector_under(&base, context) else {
-            break;
-        };
-        base = under;
-    }
+    // `sfixed(self)` of a newtype over an `sfixed` is it as it is.
+    let bare = matches!(written, ast::Type::Path(_));
+    let whole = loop {
+        if bare && process_type_owner(&base, context) == Some(target) {
+            break true;
+        }
+        match vector_under(&base, context).filter(|_| !converts(&base)) {
+            Some(under) => base = under,
+            None => break false,
+        }
+    };
     let value = value_ref_with_type(argument, process, context, Some(&source));
-    let (value, base) = as_vector_under(value, base, context)?;
+    let (value, base) = as_vector_under(value, base, process, context)?;
+    if whole {
+        return Some(value);
+    }
     Some(with_unwrapped(&[(span, value, base)], context, |context| {
         value_ref_with_type_inner(expression, process, context, contextual_type)
     }))
@@ -13589,7 +13602,7 @@ fn lower_comparison_of_newtypes(
             base = under;
         }
         let value = value_ref_with_type(operand, process, context, Some(&ty));
-        let (value, base) = as_vector_under(value, base, context)?;
+        let (value, base) = as_vector_under(value, base, process, context)?;
         operands.push((ast::expr_span(operand), value, base));
     }
     if operands.is_empty() {

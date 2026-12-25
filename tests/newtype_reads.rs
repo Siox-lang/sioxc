@@ -12,7 +12,9 @@ use std::fixed::*;
 use std::float::*;
 enum Mode { Idle, Run, Halt }
 struct S(signed<8>); struct SS(S); struct U(unsigned<8>); struct FX(sfixed<8, 4>); struct UX(ufixed<8, 4>);
-struct FL(float<32, 23>); struct G<N: integer>(signed<N>); struct W70(unsigned<70>);
+struct FL(float<32, 23>); struct G<N: integer>(signed<N>); struct GX<W: integer, F: integer>(ufixed<W, F>);
+#[derive(Eq, Ord)] struct DX(sfixed<8, 4>); #[derive(Eq, Ord)] struct DG<W: integer, F: integer>(sfixed<W, F>);
+#[derive(Eq)] struct DF<E: integer, M: integer>(float<E, M>); struct W70(unsigned<70>);
 struct I(integer); struct R(integer<-5..5>); struct NN(natural); struct RL(real); struct M(Mode);
 struct Own(signed<8>);
 impl From<Own> for integer { static fn from(value: Own) -> integer { return 1000; } }
@@ -53,11 +55,11 @@ fn run(name: &str, source: &str, debug: bool) -> (bool, String) {
 
 const VALUES: &str = "
     let s: S = S(-3); let ss: SS = SS(-3); let u: U = U(200); let q: FX = FX(-1.25); let v: UX = UX(2.5);
-    let f: FL = FL(-2.5); let g: G<8> = G<8>(-3); let i: I = I(-3); let r: R = R(-3); let n: NN = NN(natural(7));
+    let f: FL = FL(-2.5); let g: G<8> = G<8>(-3); let x: GX<8, 4> = GX<8, 4>(2.5); let i: I = I(-3); let r: R = R(-3); let n: NN = NN(natural(7));
     let l: RL = RL(-2.5); let m: M = M(Mode::Run); let own: Own = Own(-3); let w: W70 = W70(5);
 ";
 
-const READS: [(&str, &str); 40] = [
+const READS: [(&str, &str); 50] = [
     ("integer(s)", "-3"),
     ("integer(ss)", "-3"),
     ("integer(g)", "-3"),
@@ -102,6 +104,16 @@ const READS: [(&str, &str); 40] = [
     ("CR", "-1.25"),
     ("s", "-3"),
     ("g", "-3"),
+    ("real(x)", "2.5"),
+    ("x", "2.5"),
+    ("x == GX<8, 4>(2.25)", "false"),
+    ("x > GX<8, 4>(2.25)", "true"),
+    ("ufixed<8, 2>(x) == ufixed<8, 2>(2.5)", "true"),
+    ("DX(1.5) == DX(1.25)", "false"),
+    ("DX(-1.5) < DX(1.25)", "true"),
+    ("DG<8, 4>(1.5) == DG<8, 4>(1.25)", "false"),
+    ("DG<8, 4>(-1.5) < DG<8, 4>(-1.25)", "true"),
+    ("DF<32, 23>(1.5) == DF<32, 23>(1.25)", "false"),
     ("g < 0", "true"),
     ("q", "-1.25"),
 ];
