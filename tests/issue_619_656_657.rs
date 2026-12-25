@@ -45,10 +45,7 @@ fn constant_tables_index_by_their_labels() {
 fn an_impl_constant_is_width_checked() {
     let (ok, text, _) = compile("limit", LIMIT);
     assert!(!ok, "{text}");
-    assert!(
-        text.contains("`20` does not fit in unsigned<4>"),
-        "{text}"
-    );
+    assert!(text.contains("`20` does not fit in unsigned<4>"), "{text}");
 }
 
 #[test]

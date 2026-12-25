@@ -244,7 +244,7 @@ impl Make for S { static fn make(n: integer) -> S { return S { .x = n }; } }
 impl Make for integer { static fn make(n: integer) -> integer { return n + 1; } }
 impl Make for unsigned {
     static fn make(n: integer) -> unsigned {
-        let r: unsigned<Self::length> = n + 1;
+        let r: unsigned<Self::length> = unsigned<Self::length>(n + 1);
         return r;
     }
 }

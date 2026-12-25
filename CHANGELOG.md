@@ -187,6 +187,16 @@ assertions, and VCD export — predates this changelog. See
   the least `integer` divided by -1, and `time`, which is counted in one. They
   wrapped before. `unsigned` and `signed` wrap as they did. The check is left
   out where the operands' ranges show that the result fits.
+- **A number stored in an `unsigned` or a `signed` must fit.** `let u:
+  unsigned<8> = n;` stops the test when `n` is 300 or -1; it kept the low bits
+  before. A decimal literal that does not fit is a compile error (`let s:
+  signed<8> = 200;`), a hexadecimal or binary one is a bit pattern. A written
+  conversion, `unsigned<8>(n)`, keeps the low bits; `rand()` fills a vector as
+  `unsigned<16>(rand())`.
+- **`integer(s)` of a `signed` is its number**, -5 where it was 251. `integer(v)`
+  and `natural(v)` stop the test when the result does not have the number `v`
+  holds. `integer(x)` of an `sfixed` still reads the raw word.
+- A hexadecimal or binary literal stored in a `real` is its number; it was 0.
 - **An integer literal must fit its type.** A decimal outside `integer`, or any
   literal above 2^64 - 1 for `natural`, is E-P003 instead of wrapping. A radix
   literal of up to 64 bits is a bit pattern: `0xFFFF_FFFF_FFFF_FFFF` is -1 as an

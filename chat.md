@@ -1930,3 +1930,12 @@ overflow and conversions, in `types/consteval`, `ir/lower` and the arithmetic of
 
 Next, on top: a value stored without a written conversion must fit, and
 `integer(s)` of a `signed` is its value.
+
+## 2026-12-25 - Bob: a stored number must fit (`feat/strict-conversions`)
+
+- `Typed::stores_number(span)` marks an `integer` stored in an `unsigned` or a
+  `signed` without a written conversion; `stored_number()` in `ir/lower` checks
+  it with `ProcessUnaryOp::Fits`. `WordToNumber` is `integer(v)`/`natural(v)`.
+  Both are new operations: a `match` over `ProcessUnaryOp` needs them, and they
+  can fail (`ArithmeticFailure::VectorRange`, case 4 in `runtime/process.c`).
+- std must write a conversion where it drops bits on purpose.

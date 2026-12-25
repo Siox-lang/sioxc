@@ -14531,6 +14531,19 @@ fn lower_process_host_call(
         | ProcessHostValueOp::ArrayText
         | ProcessHostValueOp::StringFrom => return None,
     });
+    // A bound only a `natural` has (`randint(0, 18446744073709551615)`) makes
+    // the draw one, whatever it is stored in.
+    let past_integer = |argument: &ast::Expr| {
+        matches!(argument, ast::Expr::Int { .. })
+            && literal_arithmetic(argument).is_some()
+            && literal_i64(argument).is_none()
+    };
+    let ty = match ty {
+        Some(crate::types::Ty::Integer) if args.iter().any(past_integer) => {
+            Some(crate::types::Ty::Natural)
+        }
+        ty => ty,
+    };
     // The runtime draws between unsigned bounds. A signed `integer` range
     // (`randint(-5, 5)`) crossed zero and drew from `[5, 2^64 - 5]` (#422):
     // flipping the sign bit maps signed order onto unsigned order, and is
@@ -23238,7 +23251,11 @@ fn signal_reference(
 fn parse_number(text: &str, ty: Option<&crate::types::Ty>) -> ProcessNumber {
     let normalized = text.trim().replace('_', "");
     if normalized.contains('.') || matches!(ty, Some(crate::types::Ty::Real)) {
-        return ProcessNumber::Real(normalized.parse::<f64>().unwrap_or(0.0).to_bits());
+        return ProcessNumber::Real(
+            crate::types::consteval::real_literal(&normalized)
+                .unwrap_or(0.0)
+                .to_bits(),
+        );
     }
     let (digits, radix) = if let Some(digits) = normalized
         .strip_prefix("0x")

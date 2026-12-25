@@ -85,8 +85,8 @@ impl WideSignedConversionTest {
         assert!(minimum[128] == '1' and minimum[63] == '1' and minimum[62] == '0' and minimum[0] == '0', "minimum integer conversion");
         let narrow: signed<4> = signed<4>(-7);
         assert!(unsigned<4>(narrow) == 9, "narrowing keeps low bits");
-        assert!(integer(narrow) == 9 and sext(narrow) == -7,
-            "procedural raw bits and signed value are distinct");
+        assert!(integer(narrow) == -7 and sext(narrow) == -7,
+            "`integer` of a `signed` is its value");
         let clipped: signed<4> = signed<4>(expected);
         assert!(unsigned<4>(clipped) == 9, "vector narrowing skips sign fill");
         let intermediate: signed<97> = signed<97>(expected);
@@ -105,12 +105,12 @@ impl WideSignedConversionTest {
         assert!(raised_signal[128] == 'H' and raised_signal[80] == 'H' and raised_signal[1] == 'Z', "sign fill preserves weak values");
         value = 13; await 1ns;
         assert!(unsigned<81>(wide) == 13 and same, "positive hardware conversion and nested equality");
-        assert!(narrow_probe.raw == 5 and narrow_probe.decoded == -3
-            and narrow_probe.nested_raw == 5 and narrow_probe.nested_decoded == -3,
-            "direct and returned signed fields keep raw and decoded conversions distinct");
+        assert!(narrow_probe.raw == -3 and narrow_probe.decoded == -3
+            and narrow_probe.nested_raw == -3 and narrow_probe.nested_decoded == -3,
+            "direct and returned signed fields keep their sign");
         let narrowed: signed<3> = signed<3>(value);
-        assert!(integer(narrowed) == 5 and sext(narrowed) == -3,
-            "dynamic procedural narrowing keeps raw and decoded conversions distinct");
+        assert!(integer(narrowed) == -3 and sext(narrowed) == -3,
+            "dynamic procedural narrowing keeps the sign");
         value = -9223372036854775807 - 1; await 1ns;
         assert!(wide[80] == '1' and wide[63] == '1' and wide[62] == '0' and same, "minimum integer hardware conversion and nested equality");
     }

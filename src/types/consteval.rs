@@ -470,6 +470,15 @@ pub(crate) fn integer<'a>(
 }
 
 /// The exact number of closed integer arithmetic, past `i128` too.
+/// The `real` a number's literal is, `0x10` too.
+pub(crate) fn real_literal(text: &str) -> Option<f64> {
+    let digits = text.trim().replace('_', "");
+    digits
+        .parse::<f64>()
+        .ok()
+        .or_else(|| unsigned_lit_magnitude(&digits).map(|value| value as f64))
+}
+
 pub(crate) fn exact_integer(expression: &Expr) -> Option<Wide> {
     let environment = ConstantExpressions(|_: &Path| None, std::marker::PhantomData);
     evaluate_value(expression, &environment, None, 0)
@@ -986,12 +995,7 @@ impl<'a> Interpreter<'a> {
                 .filter(|value| !negative || *value == 0)
                 .map(Value::Natural),
             Ty::Real => {
-                let value = if text.contains('.') {
-                    text.replace('_', "").parse::<f64>().ok()
-                } else {
-                    unsigned_lit_magnitude(text).map(|value| value as f64)
-                };
-                value.map(|value| Value::Real(if negative { -value } else { value }))
+                real_literal(text).map(|value| Value::Real(if negative { -value } else { value }))
             }
             _ => return None,
         };

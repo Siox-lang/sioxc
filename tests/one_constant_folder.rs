@@ -213,7 +213,7 @@ const P: Pair = { 6, 7 };
 const TABLE: [unsigned<8>; 4] = [10, 20, 30, 0xFF];
 const DOWN: [unsigned<8>; 3..0] = [10, 20, 30, 40];
 const NEST: [[unsigned<8>; 2]; 2] = [[1, 2], [3, 4]];
-const SIGNED: [signed<8>; 2] = [-1, 200];
+const SIGNED: [signed<8>; 2] = [-1, -56];
 const S: [Pair; 2] = [Pair { .a = 1, .b = 2 }, Pair { .a = 3, .b = 4 }];
 const IDX: unsigned<8> = TABLE[1] + 1;
 
