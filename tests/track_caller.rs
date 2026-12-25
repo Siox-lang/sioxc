@@ -62,10 +62,6 @@ fn place(source: &str, from: &str) -> String {
 /// and run each: it says the message and names the first [`HERE`] after its
 /// `entity` line, in every one of [`WAYS`]. No name may be part of another.
 fn check(program: &str, declared: &str, tests: &[(&str, &str, &str)]) {
-    check_ways(program, declared, tests, &WAYS);
-}
-
-fn check_ways(program: &str, declared: &str, tests: &[(&str, &str, &str)], ways: &[(Calls, bool)]) {
     let mut source =
         format!("module {program};\nuse std::sim::*;\nuse std::bits::*;\n{declared}\n");
     for (name, statements, _) in tests {
@@ -75,7 +71,7 @@ fn check_ways(program: &str, declared: &str, tests: &[(&str, &str, &str)], ways:
     }
     let dir = directory(program);
     let mut wrong = String::new();
-    for &way in ways {
+    for way in WAYS {
         let binary = build(&dir, &source, way);
         for (name, _, message) in tests {
             let text = run(&binary, name);
@@ -98,6 +94,13 @@ impl Div<Meters, integer> for Meters {
 impl Neg<Meters> for Meters {
     #[track_caller]
     fn neg() -> Meters { return Meters(1 / integer(self)); }
+}
+impl Rem<Meters, integer> for Meters {
+    #[track_caller]
+    fn rem(rhs: Meters) -> integer {
+        if integer(rhs) == 0 { error!("no meters"); }
+        return integer(self) % integer(rhs);
+    }
 }
 struct Ring { pub n: integer }
 impl Rem<Ring, integer> for Ring {
@@ -266,6 +269,7 @@ fn operators_and_methods_are_called_where_they_are_written() {
             ("Bracketed", "let m: Meters = Meters(1); let z: Meters = Meters(0); let k: integer = 1 + /*!*/(-m) / z; print!(\"{}\", k);", "division by zero"),
             ("Remainder", "let m: Ring = { .n = 7 }; let z: Ring = { .n = 0 }; let k: integer = 1 + /*!*/m % z; print!(\"{}\", k);", "no remainder"),
             ("Negated", "let z: Meters = Meters(0); let k: Meters = /*!*/-z; print!(\"{}\", integer(k));", "division by zero"),
+            ("Newtype", "let m: Meters = Meters(7); let z: Meters = Meters(0); let k: integer = 1 + /*!*/m % z; print!(\"{}\", k);", "no meters"),
             ("Stepped", "let c: Counter = { .n = 1 }; c.step(2); c.\n  /*!*/step(0);", "no step"),
             ("Shared", "let c: Counter = { .n = 0 };\n let k: integer = c\n  ./*!*/share(4); print!(\"{}\", k);", "division by zero"),
             ("Made", "let c: Counter = /*!*/Counter::new(0); print!(\"{}\", c.n);", "no counter"),
@@ -390,6 +394,119 @@ fn an_argument_that_fails_is_reported_itself() {
     );
 }
 
+/// The vectors' and fixed point's division is std's, whose check is written
+/// in the operator.
+#[test]
+fn a_vector_division_by_zero_is_reported_at_the_operator() {
+    let declared = r#"
+use std::fixed::*;
+use std::math;
+#[track_caller] fn wide<W: integer>(a: unsigned<W>, b: unsigned<W>) -> unsigned<W> { return a / b; }
+#[track_caller] fn any<T: Div<T, T>>(a: T, b: T) -> T { return a / b; }
+"#;
+    let u = "let a: unsigned<8> = 7; let z: unsigned<8> = 0;";
+    let s = "let a: signed<8> = -7; let z: signed<8> = 0;";
+    let l = "let a: unsigned<200> = 7; let z: unsigned<200> = 0;";
+    let i = "let a: integer = 7; let z: integer = 0;";
+    let f = "let a: ufixed<8, 4> = ufixed<8, 4>(3.5); let z: ufixed<8, 4> = ufixed<8, 4>(0.0);";
+    let g = "let a: sfixed<48, 24> = sfixed<48, 24>(3.5); let z: sfixed<48, 24> = sfixed<48, 24>(0.0);";
+    let tests = [
+        ("UnsignedDiv", u, "print!(\"{}\", 1 + /*!*/a / z);"),
+        ("UnsignedRem", u, "print!(\"{}\", 1 + /*!*/a % z);"),
+        ("SignedDiv", s, "print!(\"{}\", 1 + /*!*/a / z);"),
+        ("SignedRem", s, "print!(\"{}\", 1 + /*!*/a % z);"),
+        ("Bracketed", s, "print!(\"{}\", /*!*/(a + 1) / z);"),
+        ("Long", l, "let q: unsigned<200> = /*!*/a / z; print!(\"{}\", q);"),
+        ("Assigned", u, "print!(\"{}\", a); /*!*/a /= z; print!(\"{}\", a);"),
+        ("AssigningRem", s, "print!(\"{}\", a); /*!*/a %= z; print!(\"{}\", a);"),
+        ("Condition", u, "if /*!*/a / z == 0 { print!(\"0\"); }"),
+        ("Generic", u, "print!(\"{}\", /*!*/wide(a, z));"),
+        ("AnyType", s, "print!(\"{}\", /*!*/any(a, z));"),
+        ("MathRem", s, "print!(\"{}\", /*!*/math::rem(a, z));"),
+        ("MathMod", s, "print!(\"{}\", /*!*/math::mod(a, z));"),
+        ("IntegerMod", i, "print!(\"{}\", /*!*/math::mod(a, z));"),
+        ("Ufixed", f, "print!(\"{}\", /*!*/a / z);"),
+        ("Sfixed", g, "print!(\"{}\", /*!*/a / z);"),
+    ]
+    .map(|(name, lets, body)| (name, format!("{lets} {body}")));
+    let tests: Vec<_> = (tests.iter())
+        .map(|(name, body)| (*name, body.as_str(), "division by zero"))
+        .collect();
+    check("vectors", declared, &tests);
+}
+
+/// The same in a design, and in a function that is not tracked.
+#[test]
+fn a_design_reports_its_own_vector_division() {
+    let functions = "
+fn half(a: unsigned<8>, b: unsigned<8>) -> unsigned<8> { return /*!*/a / b; }
+#[track_caller] fn quarter(a: unsigned<8>, b: unsigned<8>) -> unsigned<8> { return a / b; }
+";
+    let bodies = [
+        ("Connected", "unsigned<8>", "q = /*!*/a / b;"),
+        ("Remainder", "signed<8>", "q = 1 + /*!*/a % b;"),
+        ("Combined", "signed<8>", "process { q = /*!*/a / b; }"),
+        (
+            "Clocked",
+            "unsigned<8>",
+            "process { if clk.rising() { q = 1 + /*!*/a / b; } }",
+        ),
+        (
+            "Assigning",
+            "unsigned<8>",
+            "process { let t: unsigned<8> = a; /*!*/t /= b; q = t; }",
+        ),
+        ("Called", "unsigned<8>", "q = half(a, b);"),
+        ("Tracked", "unsigned<8>", "q = /*!*/quarter(a, b);"),
+    ];
+    let dir = directory("division");
+    for (entity, ty, body) in bodies {
+        let source = format!(
+            "module division;\nuse std::logic::*;\nuse std::bits::*;\n{functions}\
+             entity {entity} {{ clk: Bit in, a: {ty} in, b: {ty} in, q: {ty} out }}\n\
+             impl {entity} {{ {body} }}\n\
+             #[test] entity T {{}}\nimpl T {{\n\
+             let clk: Bit; let a: {ty} = 12; let b: {ty} = 4; let q: {ty};\n\
+             let dut: {entity} = {{ .clk = clk, .a = a, .b = b, .q = q }};\n\
+             process {{ await 1ns; b = 0; await 1ns; clk = '1'; await 1ns; print!(\"after\"); }} }}\n"
+        );
+        let blamed = match entity {
+            "Called" => "fn half(".to_string(),
+            _ => format!("impl {entity} "),
+        };
+        let place = place(&source, &blamed);
+        for way in WAYS {
+            let text = run(&build(&dir, &source, way), "T");
+            assert!(
+                text.contains("division by zero") && text.contains(&place),
+                "{entity} {way:?}: want {place}{text}"
+            );
+            assert!(!text.contains("after"), "{entity} {way:?}: {text}");
+        }
+    }
+}
+
+/// An index that a method or an operator of std is given.
+#[test]
+fn an_index_of_a_collection_is_the_callers() {
+    let v = "let i: integer = 7; let v: Vec<integer>; v.push(1); v.push(2); v.push(3);";
+    let a = "let i: integer = 7; let a: [integer; 3] = [1, 2, 3];";
+    let m = "let i: integer = 7; let m: Vector<integer, 3> = [1, 2, 3];";
+    let tests = [
+        ("Insert", v, "v./*!*/insert(i, 4); print!(\"{}\", v.len());"),
+        ("Remove", v, "print!(\"{}\", v./*!*/remove(i));"),
+        ("TakeLast", v, "print!(\"{}\", v./*!*/swap_remove(i));"),
+        ("Exchange", v, "v./*!*/swap(0, i); print!(\"{}\", v.len());"),
+        ("ArraySwap", a, "a./*!*/swap(0, i); print!(\"{}\", a[0]);"),
+        ("Element", m, "print!(\"{}\", /*!*/m[i]);"),
+    ]
+    .map(|(name, lets, body)| (name, format!("{lets} {body}")));
+    let tests: Vec<_> = (tests.iter())
+        .map(|(name, body)| (*name, body.as_str(), "index 7"))
+        .collect();
+    check("indices", "use std::linalg::*;", &tests);
+}
+
 /// core's and std's own.
 #[test]
 fn the_library_reports_the_line_that_misuses_it() {
@@ -399,13 +516,6 @@ fn the_library_reports_the_line_that_misuses_it() {
         &[
             ("OptionUnwrap", "let o: Option<integer>;\n let k: integer = o./*!*/unwrap(); print!(\"{}\", k);", "called `unwrap` on `None`"),
             ("OptionExpect", "let o: Option<integer>;\n let k: integer = o./*!*/expect(\"a number\"); print!(\"{}\", k);", "a number"),
-        ],
-    );
-    // A debug build cannot show a `Result` with a `String` yet.
-    check_ways(
-        "library_results",
-        "",
-        &[
             ("OkUnwrap", "let r: Result<integer, integer> = Err(4);\n let k: integer = r./*!*/unwrap(); print!(\"{}\", k);", "called `unwrap` on an `Err`"),
             ("OkExpect", "let r: Result<integer, integer> = Err(4);\n let k: integer = r./*!*/expect(\"fine\"); print!(\"{}\", k);", "fine: 4"),
             ("ErrUnwrap", "let r: Result<integer, integer> = Ok(4);\n let k: integer = r./*!*/unwrap_err(); print!(\"{}\", k);", "called `unwrap_err` on an `Ok`"),
@@ -414,7 +524,6 @@ fn the_library_reports_the_line_that_misuses_it() {
             ("RadixUnsigned", "let s: String = \"12\"; let r: integer = 99;\n let k: unsigned<8> = /*!*/unsigned<8>::from_str_radix(s, r).unwrap(); print!(\"{}\", k);", "radix must lie in the range 2..36"),
             ("RadixSigned", "let s: String = \"12\"; let r: integer = 99;\n let k: signed<8> = /*!*/signed<8>::from_str_radix(s, r).unwrap(); print!(\"{}\", k);", "radix must lie in the range 2..36"),
         ],
-        &WAYS[..3],
     );
 }
 

@@ -68,8 +68,7 @@ fn stops(name: &str, source: &str) {
     assert_eq!(text.matches("... FAILED").count(), tests, "{name}: {text}");
     assert_eq!(
         text.matches("division by zero").count(),
-        // The message, and the source line it is written on.
-        2 * tests,
+        tests,
         "{name}: {diagnostics}{text}"
     );
     assert!(!text.contains("after"), "{name}: {text}");
@@ -418,7 +417,8 @@ fn a_fixed_point_division_by_zero_stops() {
     let (_, Some((_, text))) = run("fixed_place", &source) else {
         panic!("did not build");
     };
-    assert_eq!(text.matches("fixed.siox:").count(), 4, "{text}");
+    // `#[track_caller]`: at the program's line, not at std's.
+    assert_eq!(text.matches("--> app.siox:").count(), 4, "{text}");
 }
 
 /// The smallest divisor is not zero, nor is one with a metavalue; and

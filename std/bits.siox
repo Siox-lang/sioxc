@@ -55,6 +55,7 @@ impl Mul<unsigned, unsigned> for unsigned {
 }
 
 impl Div<unsigned, unsigned> for unsigned {
+    #[track_caller]
     fn div(rhs: unsigned) -> unsigned {
         if rhs == 0 { error!("division by zero"); }
         return self / rhs;
@@ -63,6 +64,7 @@ impl Div<unsigned, unsigned> for unsigned {
 
 // `%`: the kernel's unsigned remainder.
 impl Rem<unsigned, unsigned> for unsigned {
+    #[track_caller]
     fn rem(rhs: unsigned) -> unsigned {
         if rhs == 0 { error!("division by zero"); }
         return self % rhs;
@@ -186,6 +188,7 @@ impl Mul<signed, signed> for signed {
 // `== 1` missed every negative operand, and above 64 bits the sign bit was
 // not in the word at all.
 impl Div<signed, signed> for signed {
+    #[track_caller]
     fn div(rhs: signed) -> signed {
         if rhs == 0 { error!("division by zero"); }
         if (resize(self, self::length) >> (self::length - 1)) != 0 {
@@ -205,6 +208,7 @@ impl Div<signed, signed> for signed {
 // magnitudes, negated for a negative dividend. The sign test is the one in
 // `/`.
 impl Rem<signed, signed> for signed {
+    #[track_caller]
     fn rem(rhs: signed) -> signed {
         if rhs == 0 { error!("division by zero"); }
         if (resize(rhs, rhs::length) >> (rhs::length - 1)) != 0 {
