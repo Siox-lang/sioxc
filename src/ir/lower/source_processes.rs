@@ -2094,6 +2094,7 @@ impl<'a> Procedures<'a> {
         crate::ir::share_connected_signals(design);
         if !self.keep_calls {
             crate::ir::mark_known_locals(design);
+            crate::ir::overflow::mark_counter_ranges(design);
         }
         crate::ir::companions::settle_procedural_companions(design);
     }
@@ -6347,6 +6348,7 @@ fn capture_into_local(
         ty: node.ty.clone(),
         layout: layout.clone(),
         known: false,
+        range: None,
     });
     process.blocks[block.0 as usize]
         .instructions
@@ -9381,6 +9383,7 @@ fn lower_tuple_assign(
         ty: Some(ty.clone()),
         layout: Some(layout),
         known: false,
+        range: None,
     });
     process.blocks[block.0 as usize]
         .instructions
@@ -10411,6 +10414,7 @@ fn lower_for(
         ty,
         layout: None,
         known: false,
+        range: None,
     });
     if let (ast::Expr::Range { lo, hi, .. }, false) = (iterable, context.frames.is_empty()) {
         return lower_framed_range_for(local, lo, hi, body, span, context, process, block);
@@ -10572,6 +10576,7 @@ fn lower_iterator_for(
             ty,
             layout,
             known: false,
+            range: None,
         });
         id
     };
@@ -10770,6 +10775,7 @@ fn lower_packed_for(
             ty,
             layout,
             known: false,
+            range: None,
         });
         id
     };
@@ -10869,6 +10875,7 @@ fn lower_framed_range_for(
             ty,
             layout: None,
             known: false,
+            range: None,
         });
         id
     };
@@ -11767,6 +11774,7 @@ fn push_local(
         ty,
         layout,
         known: false,
+        range: None,
     });
     id
 }

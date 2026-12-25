@@ -612,7 +612,7 @@ pub(super) fn process_binary<'ctx>(
     let mathematical = integer
         && !natural
         && (design.process_ir.values.get(id.0 as usize)).is_some_and(|value| {
-            crate::ir::overflow::integer_can_overflow(&design.process_ir.values, value)
+            crate::ir::overflow::integer_can_overflow(&design.process_ir, value)
         });
     let fail = |failed: IntValue<'ctx>, kind: ArithmeticFailure| {
         cache.check(
@@ -823,7 +823,11 @@ pub(super) fn process_binary<'ctx>(
                 )?;
                 // The least `integer` by -1 is one past the greatest. The
                 // operands may be computed in more than 64 bits.
-                if operand_width >= 64 {
+                if operand_width >= 64
+                    && (design.process_ir.values.get(id.0 as usize)).is_some_and(|value| {
+                        crate::ir::overflow::quotient_can_overflow(&design.process_ir, value)
+                    })
+                {
                     let least = ty.const_int(i64::MIN as u64, true);
                     let is_least = builder
                         .build_int_compare(IntPredicate::EQ, left, least, "pv.sdiv.is_least")

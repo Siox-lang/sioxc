@@ -380,6 +380,9 @@ pub struct ProcessLocal {
     /// written ([`super::known_locals`]): it holds no codes, so it has no
     /// companion.
     pub known: bool,
+    /// The numbers an `integer` local holds, where that is less than 64 bits:
+    /// the counter of a loop over a known range ([`super::overflow`]).
+    pub range: Option<(i64, i64)>,
 }
 
 /// One basic block: a straight-line instruction run ending in exactly one

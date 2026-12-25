@@ -171,12 +171,13 @@ impl T {
 
 /// Functions with equal bodies are one, whatever their arguments looked like
 /// and whatever they are called, those that call themselves included. Two that
-/// fail at different places are two: each reports its own.
+/// fail at different places are two: each reports its own. `left` and `right`
+/// cannot fail, as each remainder is a small number.
 #[test]
 fn functions_that_do_the_same_are_one() {
     let source = r#"module same;
-#[inline(never)] fn left(a: integer, b: integer) -> integer { return a * 3 - b * 5 + (a - b) * (a + b); }
-#[inline(never)] fn right(x: integer, y: integer) -> integer { return x * 3 - y * 5 + (x - y) * (x + y); }
+#[inline(never)] fn left(a: integer, b: integer) -> integer { return a % 90 - b % 5 + (a % 7) * (b % 9); }
+#[inline(never)] fn right(x: integer, y: integer) -> integer { return x % 90 - y % 5 + (x % 7) * (y % 9); }
 #[inline(never)] fn over(a: integer, b: integer) -> integer {
     return a * 3 / b;
 }
@@ -210,10 +211,7 @@ impl T {
         let (binary, _) = compile_source(name, source, Emit::TestExecutable, calls, false);
         let output = Command::new(&binary).output().unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            text.contains("-56 -56 -18\n6 7 44\n4 3\n"),
-            "{name}: {text}"
-        );
+        assert!(text.contains("30 30 11\n6 7 44\n7 3\n"), "{name}: {text}");
         assert!(text.contains("calls.siox:8:"), "{name}: {text}");
     }
 }

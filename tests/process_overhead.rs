@@ -146,7 +146,7 @@ fn selected_remainder(levels: usize) -> String {
          use std::bits::unsigned;\n\
          fn low(x: integer, n: integer) -> integer {\n\
          \x20   let r: integer = x % (1 << n);\n\
-         \x20   return if r < 0 { r + (1 << n) } else { r };\n\
+         \x20   return if r < 0 { r >> 1 } else { r };\n\
          }\n\
          fn pick(x: integer, n: integer, k: integer) -> integer {\n\
          \x20   let r: integer = low(x, n);\n\
@@ -154,7 +154,7 @@ fn selected_remainder(levels: usize) -> String {
     );
     for level in 1..=levels {
         source.push_str(&format!(
-            "    let v{level}: integer = if k == {level} {{ r + {level} }} else {{ v{} }};\n",
+            "    let v{level}: integer = if k == {level} {{ r >> {level} }} else {{ v{} }};\n",
             level - 1
         ));
     }
@@ -176,7 +176,7 @@ fn selected_remainder(levels: usize) -> String {
 fn a_checked_value_is_built_once_under_every_selection() {
     let (few, many) = (selected_remainder(4), selected_remainder(12));
     for ir in [&few, &many] {
-        // Once at each width it is read at: `r < 0` and `r + 1` read it wider.
+        // Once at each width it is read at: `r < 0` and `r >> 1` read it wider.
         assert!(ir.matches(" srem ").count() <= 2, "{ir}");
         assert_eq!(
             ir.matches(" srem ").count() * 2,

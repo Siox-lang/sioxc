@@ -1702,7 +1702,9 @@ pub(in crate::llvm) fn arithmetic_can_fail(
     value: &siox::ir::ProcessValue,
 ) -> bool {
     use siox::ir::ProcessBinaryOp as B;
-    if crate::ir::overflow::integer_can_overflow(&design.process_ir.values, value) {
+    if crate::ir::overflow::integer_can_overflow(&design.process_ir, value)
+        || crate::ir::overflow::quotient_can_overflow(&design.process_ir, value)
+    {
         return true;
     }
     let (operation, left, right) = match &value.kind {

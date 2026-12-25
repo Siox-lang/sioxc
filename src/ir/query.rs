@@ -59,7 +59,7 @@ impl Design {
                         ..
                     } => true,
                     _ => false,
-                } || crate::ir::overflow::integer_can_overflow(&ir.values, value);
+                } || crate::ir::overflow::integer_can_overflow(ir, value);
                 if checked && !index.contains_key(&value.span) {
                     sites.push(value.span);
                     index.insert(value.span, sites.len() as u32);
