@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// What a `time` literal counts to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimeCount {
+    /// Femtoseconds that its place holds.
+    Fits,
+    /// No whole number of them.
+    Fraction,
+    /// More than a `time` holds.
+    PastTime,
+    /// More than the timeline has.
+    PastDelay,
+}
+
 impl<'a> Checker<'a> {
     /// Walk an expression for the Phase-2 `::ddt` guard (the only expression-
     /// local check so far).
@@ -271,6 +284,11 @@ impl<'a> Checker<'a> {
                 if matches!((op, rhs.as_ref()), (UnOp::Neg, Expr::Int { .. })) {
                     self.type_literals(&Ty::Integer, e, LiteralSite::Default, sym);
                 } else {
+                    // `-9223372036854775808fs`, as an integer's literal.
+                    if let (UnOp::Neg, Expr::SuffixLit { span, .. }) = (op, rhs.as_ref()) {
+                        let least = i128::from(i64::MIN);
+                        self.time_limits.insert(*span, -least);
+                    }
                     self.check_expr(rhs, sym);
                 }
                 if matches!(self.type_of(rhs, sym), Ty::Void) {
@@ -353,8 +371,8 @@ impl<'a> Checker<'a> {
                 // Same condition rule as statement `if` (must be Boolean).
                 self.check_condition(cond, sym);
                 self.check_expr(cond, sym);
-                self.check_expr(then, sym);
-                self.check_expr(els, sym);
+                self.check_branch(cond, false, |checker| checker.check_expr(then, sym));
+                self.check_branch(cond, true, |checker| checker.check_expr(els, sym));
                 self.type_branch_literals(e, sym);
                 if self.growable_arms.get() != Some(*span)
                     && !self.value_expressions_compatible(then, els, sym)
@@ -372,7 +390,15 @@ impl<'a> Checker<'a> {
             }
             Expr::Binary { op, lhs, rhs, span } => {
                 self.check_expr(lhs, sym);
-                self.check_expr(rhs, sym);
+                match op {
+                    BinOp::And => {
+                        self.check_branch(lhs, false, |checker| checker.check_expr(rhs, sym))
+                    }
+                    BinOp::Or => {
+                        self.check_branch(lhs, true, |checker| checker.check_expr(rhs, sym))
+                    }
+                    _ => self.check_expr(rhs, sym),
+                }
                 self.type_chosen_operands(lhs, rhs, sym);
                 // A literal takes the type of the operand beside it.
                 let (left, right) = (self.type_of(lhs, sym), self.type_of(rhs, sym));
@@ -518,12 +544,12 @@ impl<'a> Checker<'a> {
                     false
                 };
                 self.check_intrinsic_binary_operands(op, lhs, rhs, *span, sym);
-                // A constant zero divisor is always a mistake: hardware has no
-                // trap for it, so today it just yields 0 with no complaint. A
-                // named constant (`10 / ZERO`) is one too (#233).
+                // A constant zero divisor is always a mistake: the division
+                // stops the test wherever it runs. A named constant (`10 /
+                // ZERO`) is one too (#233).
                 if matches!(op, BinOp::Div | BinOp::Rem)
-                    && !self.packed_value(rhs)
-                    && self.constant_value(rhs) == Some(0)
+                    && !self.unselected.get()
+                    && self.is_constant_zero(rhs)
                 {
                     self.error(
                         codes::TYPE_MISMATCH,
@@ -1198,10 +1224,17 @@ impl<'a> Checker<'a> {
                         _ => None,
                     })
                     .is_some_and(|implementation| self.suffix_requires_integer(implementation));
-                if text.contains('.')
-                    && integer_input
-                    && consteval::evaluate_value(e, &self.constant_environment(), None, 0).is_err()
-                {
+                let time = self.time_literal(text, suffix, *span);
+                let whole = match time {
+                    Some(count) => count != TimeCount::Fraction,
+                    None => {
+                        !text.contains('.')
+                            || !integer_input
+                            || consteval::evaluate_value(e, &self.constant_environment(), None, 0)
+                                .is_ok()
+                    }
+                };
+                if !whole {
                     self.error_with_help(
                         codes::TYPE_MISMATCH,
                         *span,
@@ -1212,26 +1245,32 @@ impl<'a> Checker<'a> {
                         "write it in a smaller unit (`1500fs` for `1.5ps`)".to_string(),
                     );
                 }
-                match self.suffix_types.get(&suffix.text).map(|v| v.as_slice()) {
-                    // One `impl Suffix` fn defines it.
-                    Some([implementation]) => {
-                        if self.time_overflows(text, implementation) {
-                            // Its number alone, or only once it is scaled.
-                            let past = match text.replace('_', "").parse::<u64>() {
-                                Err(_) => "does not fit",
-                                Ok(_) => "exceeds",
-                            };
-                            self.error_with_help(
-                                codes::TYPE_MISMATCH,
-                                *span,
-                                format!(
-                                    "`{text}{}` {past} the native 64-bit femtosecond timeline",
-                                    suffix.text
-                                ),
-                                "count a longer time in an `integer` of a larger unit".to_string(),
-                            );
+                let problem = match time {
+                    // Its number alone, or only once it is scaled.
+                    Some(TimeCount::PastDelay) => match text.replace('_', "").parse::<u64>() {
+                        Err(_) if !text.contains('.') => {
+                            Some("does not fit the native 64-bit femtosecond timeline")
                         }
-                    }
+                        _ => Some("exceeds the native 64-bit femtosecond timeline"),
+                    },
+                    Some(TimeCount::PastTime) => Some("is longer than a `time` holds"),
+                    _ => None,
+                };
+                if let Some(problem) = problem {
+                    self.error_with_help(
+                        codes::TYPE_MISMATCH,
+                        *span,
+                        format!("`{text}{}` {problem}", suffix.text),
+                        format!(
+                            "the largest `time` is {}fs, about 9223 seconds; a literal that is the \
+                             whole delay of `await` or `after` may be up to {}fs",
+                            i64::MAX,
+                            u64::MAX
+                        ),
+                    );
+                }
+                match self.suffix_types.get(&suffix.text).map(|v| v.as_slice()) {
+                    Some([_]) => {} // one `impl Suffix` fn defines it
                     Some(tys) => {
                         let list = tys
                             .iter()
@@ -1426,21 +1465,56 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether the literal `text` of `implementation`'s suffix is a `time`
-    /// that its number cannot hold: lowering reads one as a constant.
-    fn time_overflows(&self, text: &str, implementation: &ImplDecl) -> bool {
-        let target = self.declarations.scalar_type_id(&implementation.target);
-        if target.is_none() || target != self.resolved.lang("time") || text.contains('.') {
-            return false;
+    /// Remember a literal written as the delay of `await` or `after`: it may
+    /// take all 64 bits of the timeline, which a `time` is half of.
+    pub(super) fn note_delay(&mut self, delay: &Expr) {
+        if let Expr::SuffixLit { text, suffix, span } = delay {
+            // One in parentheses has them in its span.
+            if (span.end - span.start) as usize == text.len() + suffix.text.len() {
+                self.time_limits.insert(*span, u64::MAX.into());
+            }
         }
-        let source = consteval::Source::new(&self.declarations).on_timeline();
-        let mut functions = implementation.items.iter().filter_map(|item| match item {
+    }
+
+    /// What the literal `text` counts, where `suffix` makes it a `time`.
+    fn time_literal(&self, text: &str, suffix: &Ident, span: Span) -> Option<TimeCount> {
+        let [implementation] = self.suffix_types.get(&suffix.text)?.as_slice() else {
+            return None;
+        };
+        let target = self
+            .declarations
+            .scalar_type_id(&implementation.target)
+            .filter(|target| Some(*target) == self.resolved.lang("time"))?;
+        let function = implementation.items.iter().find_map(|item| match item {
             ImplItem::Fn(function) if function.name.text == "suffix" => Some(function),
             _ => None,
-        });
-        functions.next().is_some_and(|function| {
-            let span = function.name.span;
-            consteval::evaluate_suffix(text, function, implementation, &source, span).is_err()
+        })?;
+        let source = consteval::Source::new(&self.declarations).on_timeline();
+        let limit = self.time_limits.get(&span).copied();
+        let past = limit.unwrap_or(i64::MAX.into());
+        let count = |text: &str| {
+            let at = function.name.span;
+            match consteval::evaluate_suffix(text, function, implementation, &source, at) {
+                Ok(consteval::Value::Record { owner, fields }) if owner == target => {
+                    match fields.as_ref() {
+                        [consteval::Value::Integer(count)] if *count > past => {
+                            Some(TimeCount::PastTime)
+                        }
+                        _ => Some(TimeCount::Fits),
+                    }
+                }
+                Ok(_) => Some(TimeCount::Fits),
+                Err(_) => None,
+            }
+        };
+        Some(match (count(text), text.split_once('.')) {
+            (Some(count), _) => count,
+            (None, None) => TimeCount::PastDelay,
+            // Too long, unless its fraction alone is not whole.
+            (None, Some((_, fraction))) => match count(&format!("0.{fraction}")) {
+                Some(_) => TimeCount::PastDelay,
+                None => TimeCount::Fraction,
+            },
         })
     }
 

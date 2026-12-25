@@ -80,3 +80,4 @@ new active diagnostics. E-P028 no longer rejects multiple test processes.
 | [W-P020](W-P020.md) | Retired renamed default constructor |
 | [W-P021](W-P021.md) | Instance-array slot is unwired |
 | [W-P022](W-P022.md) | Retired spelling (no longer emitted; see E-P042) |
+| [W-P023](W-P023.md) | Unused variable |
