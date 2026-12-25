@@ -25,6 +25,7 @@ impl<'a> Checker<'a> {
             ("library", &["entity"][..]),
             ("name", &["entity"][..]),
             ("precedence", &["impl"][..]),
+            ("short_circuit", &["impl"][..]),
         ] {
             let Some(id) = resolved.builtin_attribute(name) else {
                 continue;
@@ -49,6 +50,7 @@ impl<'a> Checker<'a> {
             ("library", AttrValueTy::Str),
             ("name", AttrValueTy::Str),
             ("precedence", AttrValueTy::Integer),
+            ("short_circuit", AttrValueTy::Bool),
         ] {
             if let Some(id) = resolved.builtin_attribute(name) {
                 attr_value_kinds.insert(id, ty);

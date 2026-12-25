@@ -18,6 +18,7 @@ mod merge;
 
 use super::process::{
     arithmetic_can_fail, body_ignores_parameter_metadata, failing_call, meta_free_process_values,
+    settle_given,
 };
 use crate::ir::process::{
     for_each_process_value_dependency, process_instruction_values, process_terminator_values,
@@ -33,6 +34,7 @@ use siox::ir::{
 /// as it is written and shows what it was given, so with `debug` a function
 /// of some size is called however often it is, and what is only shown is kept.
 pub(crate) fn choose_calls(design: &mut Design, calls: Calls, debug: bool) {
+    settle_given(design);
     bodies::choose_bodies(design, calls);
     // A debugger shows each copy with the names and types of its call.
     if !debug {
@@ -410,7 +412,14 @@ fn read(ir: &ProcessIr, made: &[bool], shown: bool) -> Read {
             .filter(|call| made[*call]);
         let kind = &ir.values[value.0 as usize].kind;
         let Some(call) = call else {
-            if let (ProcessValueKind::InlineCall { source, .. }, true) = (kind, shown) {
+            if let (
+                ProcessValueKind::InlineCall {
+                    source: Some(source),
+                    ..
+                },
+                true,
+            ) = (kind, shown)
+            {
                 pending.extend(source.branches.iter().map(|(selection, _)| *selection));
                 for binding in source.parameters.iter().chain(&source.locals) {
                     pending.extend(binding.value);

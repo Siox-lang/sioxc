@@ -195,12 +195,17 @@ struct LoweringContext<'a> {
     inline_scope: Option<u32>,
     inline_value_locals: Vec<Vec<crate::ir::ProcessValueBinding>>,
     inline_value_branches: Vec<Vec<(ProcessValueId, [crate::diag::Span; 2])>>,
+    /// What the statements of each function being expanded evaluate whether
+    /// the result reads it or not; `None` within a branch.
+    inline_value_written: Vec<Option<Vec<ProcessValueId>>>,
     /// Memoized call reachability in the append-only procedural value arena.
     cfg_call_cache: Vec<bool>,
     /// Whether each value is, or is computed from, a call that shows every
     /// time it runs ([`shows_each_run`]): 0 while not worked out, then 1 for
     /// no and 2 for yes. As long as the arena it is cut back with.
     shown_calls: Vec<u8>,
+    /// What [`argument_holds`] found, a bit set each.
+    argument_marks: Vec<u8>,
     /// Exact source contracts for operator calls that need CFG expansion.
     /// Entries are ordered by call ID and live only while lowering.
     selected_operator_calls: Vec<(ProcessValueId, FunctionInstance<'a>)>,
@@ -1578,8 +1583,10 @@ impl<'a> Procedures<'a> {
             inline_scope: None,
             inline_value_locals: Vec::new(),
             inline_value_branches: Vec::new(),
+            inline_value_written: Vec::new(),
             cfg_call_cache: Vec::new(),
             shown_calls: Vec::new(),
+            argument_marks: Vec::new(),
             selected_operator_calls: Vec::new(),
             shared_functions: &self.shared_functions,
             called_bodies: &self.called_bodies,
@@ -7310,9 +7317,10 @@ fn process_value_source_layout(
         // `Option<T>` the checker leaves without its argument (#889).
         // Only an aggregate of its width: a scalar result (an `integer`
         // word a float returns) is converted where it is used, by its type.
-        ProcessValueKind::InlineCall { operand, source } => source
-            .result_layout
-            .as_ref()
+        ProcessValueKind::InlineCall {
+            operand, source, ..
+        } => (source.as_ref())
+            .and_then(|source| source.result_layout.as_ref())
             .or_else(|| process_value_source_layout(*operand, process_ir))
             .filter(|layout| {
                 matches!(layout.kind, LayoutKind::Struct { .. })
@@ -7795,6 +7803,7 @@ fn repeated_literal(
     context.process_ir.value_layouts.truncate(before[0]);
     context.cfg_call_cache.truncate(before[0]);
     context.shown_calls.truncate(before[0]);
+    context.argument_marks.truncate(before[0]);
     Some(same)
 }
 
@@ -14402,8 +14411,10 @@ fn inline_with_self_bounds(
                 .unwrap()
                 .clone();
             for value in std::iter::once(result).chain(shared) {
-                if let ProcessValueKind::InlineCall { source, .. } =
-                    &mut context.process_ir.values[value.0 as usize].kind
+                if let ProcessValueKind::InlineCall {
+                    source: Some(source),
+                    ..
+                } = &mut context.process_ir.values[value.0 as usize].kind
                 {
                     source.result_layout = Some(layout.clone());
                 }
@@ -17366,11 +17377,13 @@ fn expand_process_function(
     context.inline_return_types.push(return_type);
     context.inline_value_locals.push(Vec::new());
     context.inline_value_branches.push(Vec::new());
+    context.inline_value_written.push(Some(Vec::new()));
     let statements = body.stmts.iter().collect::<Vec<_>>();
     let outer = std::mem::replace(&mut context.caller, caller);
     let result = inline_value_statements(&statements, process, context);
     context.caller = outer;
     let branches = context.inline_value_branches.pop().unwrap();
+    let written = context.inline_value_written.pop().flatten().unwrap();
     let mut locals = context.inline_value_locals.pop().unwrap();
     for local in &mut locals {
         // Branches fill their smaller scopes before returning, as CFG locals do.
@@ -17386,15 +17399,28 @@ fn expand_process_function(
     context.leave_function(key);
     // ...and that argument's format: `abs(x)` on a `ufixed<8, 4>` is one.
     let (result, result_span) = result?;
+    // Each argument is evaluated once, before the body, but for the right
+    // operand of an operator that skips it.
+    let evaluated: Vec<ProcessValueId> = (receiver.into_iter())
+        .chain(
+            (!context.functions.short_circuits(function))
+                .then_some(arguments)
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
+        .collect();
     let bound: Vec<ProcessValueId> = (locals.iter())
         .flat_map(|local| local.values())
-        .chain(receiver)
-        .chain(arguments.iter().copied())
+        .chain(evaluated.iter().copied())
         .collect();
     if drops_effect(first_expanded, result, context) || selects_bound_call(result, &bound, context)
     {
         return None;
     }
+    let given: Vec<ProcessValueId> = (evaluated.into_iter())
+        .filter(|argument| argument_holds(*argument, context) & (FAILS | CALLS) != 0)
+        .collect();
     let result = match (Some(result), generic_argument) {
         (Some(result), Some(argument)) => Some(inherit_receiver_layout(result, argument, context)),
         (result, _) => result,
@@ -17513,7 +17539,9 @@ fn expand_process_function(
         width,
         ProcessValueKind::InlineCall {
             operand: result,
-            source: Box::new(crate::ir::ProcessValueInline {
+            given,
+            written,
+            source: Some(Box::new(crate::ir::ProcessValueInline {
                 name,
                 function: function.span,
                 call,
@@ -17529,7 +17557,7 @@ fn expand_process_function(
                 branches,
                 parameters,
                 locals,
-            }),
+            })),
         },
         context,
     );
@@ -18110,7 +18138,7 @@ fn inline_process_array_binary_operator(
         .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
         .unwrap_or(left_type);
     let result_type = result_type.clone();
-    process_array_operator_values(
+    let result = process_array_operator_values(
         symbol,
         &[left, right],
         &[left_type, right_type],
@@ -18118,7 +18146,15 @@ fn inline_process_array_binary_operator(
         span,
         process,
         context,
-    )
+    )?;
+    // The operator takes both arrays, whichever elements its own skip.
+    let given: Vec<ProcessValueId> = ([left, right].into_iter())
+        .filter(|operand| argument_holds(*operand, context) & (FAILS | CALLS) != 0)
+        .collect();
+    if given.is_empty() {
+        return Some(result);
+    }
+    Some(evaluated_before(given, result, span, context))
 }
 
 /// `symbol` applied to the arrays `operands`, of `types`, element by
@@ -19579,7 +19615,9 @@ fn inline_value_statements(
                     fields: Vec::new(),
                 });
             }
-            inline_value_statements(rest, process, context)
+            written_before(value, declaration.span, context, |context| {
+                inline_value_statements(rest, process, context)
+            })
         }
         Stmt::If(statement) => inline_value_if(statement, rest, process, context),
         Stmt::Match(statement) => inline_value_match(statement, rest, process, context),
@@ -19802,6 +19840,92 @@ fn selects_bound_call(
         .any(|call| !always.contains(call))
 }
 
+/// [`argument_holds`]: arithmetic or an index that may fail.
+const FAILS: u8 = 2;
+/// [`argument_holds`]: a call left for the CFG, which may do anything, or the
+/// read of a file.
+const CALLS: u8 = 4;
+
+/// What `id` holds that makes evaluating it more than reading its value:
+/// [`FAILS`] and [`CALLS`]. Worked out once a value, operands first.
+///
+/// The checks are those the native backend emits or more: it drops the ones
+/// that cannot fail once every range is known.
+fn argument_holds(id: ProcessValueId, context: &mut LoweringContext<'_>) -> u8 {
+    const KNOWN: u8 = 1;
+    let values = &context.process_ir.values;
+    let marks = &mut context.argument_marks;
+    marks.resize(values.len(), 0);
+    let mut pending = vec![(id, false)];
+    while let Some((at, operands_done)) = pending.pop() {
+        let index = at.0 as usize;
+        if marks[index] != 0 {
+            continue;
+        }
+        let kind = &values[index].kind;
+        if !operands_done {
+            pending.push((at, true));
+            crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+                if marks[operand.0 as usize] == 0 {
+                    pending.push((operand, false));
+                }
+            });
+            continue;
+        }
+        let mut held = KNOWN;
+        crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+            held |= marks[operand.0 as usize]
+        });
+        if check_may_fail(at, context.process_ir) {
+            held |= FAILS;
+        }
+        if matches!(kind, ProcessValueKind::Call { .. }) || reads_file(kind) {
+            held |= CALLS;
+        }
+        marks[index] = held;
+    }
+    marks[id.0 as usize]
+}
+
+/// Whether `kind` reads a file, which may not be there.
+fn reads_file(kind: &ProcessValueKind) -> bool {
+    matches!(
+        kind,
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::ReadUtf8
+                | ProcessHostValueOp::ReadArray
+                | ProcessHostValueOp::ReadUtf8Fixed
+                | ProcessHostValueOp::ReadBinary
+                | ProcessHostValueOp::ReadSymbols,
+            ..
+        }
+    )
+}
+
+/// Whether the operation of `id` itself may fail at run time.
+fn check_may_fail(id: ProcessValueId, ir: &crate::ir::ProcessIr) -> bool {
+    let value = &ir.values[id.0 as usize];
+    if let ProcessValueKind::CheckedIndex {
+        index, left, right, ..
+    } = &value.kind
+    {
+        let labels = i128::from(*left.min(right))..=i128::from(*left.max(right));
+        return !crate::ir::process::arena_constant_integer(*index, &ir.values)
+            .is_some_and(|at| labels.contains(&at));
+    }
+    crate::ir::overflow::arithmetic_can_fail(ir, value, |id| {
+        matches!(
+            ir.value_layouts[id.0 as usize]
+                .as_ref()
+                .map(|layout| &layout.kind),
+            Some(LayoutKind::Scalar {
+                domain: crate::ir::ScalarDomain::Natural,
+                ..
+            })
+        )
+    })
+}
+
 /// A shape attribute (`'length`, `'high`, ..) of a value whose layout is
 /// known, which is a constant.
 fn shape_attribute(
@@ -19899,6 +20023,63 @@ fn constant_integer(value: ProcessValueId, context: &LoweringContext<'_>) -> Opt
     i64::try_from(folded).ok()
 }
 
+/// The value of `rest`, what a function does after it evaluated `value` for a
+/// `let` or a `match`: evaluated there, once, though `rest` need not read it.
+fn written_before<'a>(
+    value: ProcessValueId,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'a>,
+    rest: impl FnOnce(&mut LoweringContext<'a>) -> Option<(ProcessValueId, crate::diag::Span)>,
+) -> Option<(ProcessValueId, crate::diag::Span)> {
+    if argument_holds(value, context) & (FAILS | CALLS) == 0 {
+        return rest(context);
+    }
+    if let Some(Some(written)) = context.inline_value_written.last_mut() {
+        written.push(value);
+        return rest(context);
+    }
+    let (result, result_span) = rest(context)?;
+    // The next `let` of the same block.
+    let next = match &mut context.process_ir.values[result.0 as usize].kind {
+        ProcessValueKind::InlineCall {
+            written,
+            source: None,
+            ..
+        } if value.0 < result.0 => Some(written),
+        _ => None,
+    };
+    if let Some(written) = next {
+        written.insert(0, value);
+        let index = result.0 as usize;
+        context.argument_marks.truncate(index);
+        context.shown_calls.truncate(index);
+        context.cfg_call_cache.truncate(index);
+        return Some((result, result_span));
+    }
+    let result = evaluated_before(vec![value], result, span, context);
+    Some((result, result_span))
+}
+
+/// `result`, evaluated after the values `written`.
+fn evaluated_before(
+    written: Vec<ProcessValueId>,
+    result: ProcessValueId,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let node = context.process_ir.values[result.0 as usize].clone();
+    let layout = process_value_source_layout(result, context.process_ir).cloned();
+    let kind = ProcessValueKind::InlineCall {
+        operand: result,
+        given: Vec::new(),
+        written,
+        source: None,
+    };
+    let value = push_value(span, node.ty, node.bit_width, kind, context);
+    context.process_ir.value_layouts[value.0 as usize] = layout;
+    value
+}
+
 /// Inline one branch in a fresh lexical binding scope, appending the source
 /// continuation so a branch without an early return falls through normally.
 /// The sequence borrows both: copying the statements here re-copied the whole
@@ -19917,7 +20098,9 @@ fn inline_value_branch(
     context
         .value_bindings
         .push(std::collections::HashMap::new());
+    context.inline_value_written.push(None);
     let result = inline_value_statements(&statements, process, context);
+    context.inline_value_written.pop();
     context.value_bindings.pop();
     if let Some(extent) = extent {
         for local in &mut context.inline_value_locals.last_mut()?[first_local..] {
@@ -19993,6 +20176,19 @@ fn inline_value_match(
     context: &mut LoweringContext<'_>,
 ) -> Option<(ProcessValueId, crate::diag::Span)> {
     let scrutinee = value_ref(&statement.scrutinee, process, context);
+    // An arm for anything (`_`) reads no scrutinee, which runs all the same.
+    written_before(scrutinee, statement.span, context, |context| {
+        inline_value_arms(statement, scrutinee, continuation, process, context)
+    })
+}
+
+fn inline_value_arms(
+    statement: &ast::MatchStmt,
+    scrutinee: ProcessValueId,
+    continuation: &[&Stmt],
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<(ProcessValueId, crate::diag::Span)> {
     let mut result = inline_value_branch(&[], None, continuation, process, context);
     for arm in statement.arms.iter().rev() {
         let value = inline_value_branch(
@@ -22628,6 +22824,7 @@ fn unsized_call_layout_inner(
 fn truncate_process_values(context: &mut LoweringContext<'_>, length: usize) {
     context.cfg_call_cache.truncate(length);
     context.shown_calls.truncate(length);
+    context.argument_marks.truncate(length);
     let selected = &mut context.selected_operator_calls;
     selected.truncate(selected.partition_point(|(call, _)| (call.0 as usize) < length));
     // A call lowered for a dropped attempt is lowered again: its number is
@@ -24253,8 +24450,10 @@ mod tests {
             inline_scope: None,
             inline_value_locals: vec![],
             inline_value_branches: vec![],
+            inline_value_written: vec![],
             cfg_call_cache: vec![],
             shown_calls: vec![],
+            argument_marks: vec![],
             selected_operator_calls: Vec::new(),
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
             called_bodies: &Default::default(),
@@ -24933,8 +25132,10 @@ mod tests {
             inline_scope: None,
             inline_value_locals: Vec::new(),
             inline_value_branches: Vec::new(),
+            inline_value_written: Vec::new(),
             cfg_call_cache: vec![],
             shown_calls: vec![],
+            argument_marks: vec![],
             selected_operator_calls: Vec::new(),
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
             called_bodies: &Default::default(),

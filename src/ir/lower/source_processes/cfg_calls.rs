@@ -389,13 +389,21 @@ fn normalize_value(
         }
         _ => {
             let call = match &node.kind {
-                ProcessValueKind::InlineCall { source, .. } => Some((source.function, source.call)),
+                ProcessValueKind::InlineCall {
+                    source: Some(source),
+                    ..
+                } => Some((source.function, source.call)),
                 _ => None,
             };
             let caller_block = *block;
             let first_instruction = process.blocks[block.0 as usize].instructions.len();
             let first_block = process.blocks.len();
             let dependencies = crate::ir::process_value_dependencies(&node.kind);
+            // The operand a place is of: a call's arguments come before it.
+            let root = match &node.kind {
+                ProcessValueKind::InlineCall { given, written, .. } => given.len() + written.len(),
+                _ => 0,
+            };
             let mut operands = Vec::with_capacity(dependencies.len());
             // The elements of runtime arrays that C writes through a pointer.
             let mut written = Vec::new();
@@ -410,13 +418,17 @@ fn normalize_value(
                     operands.push(copy);
                     continue;
                 }
-                let preserve_place = place && index == 0;
+                let preserve_place = place && index == root;
                 let mut lowered =
                     normalize_value(operand, preserve_place, block, process, context, memo)?;
+                // What is evaluated beside the result only is captured to fail
+                // before the calls in it.
+                let beside = index < root;
                 if !preserve_place
                     && dependencies[index + 1..]
                         .iter()
                         .any(|value| has_call(*value, context))
+                    && (!beside || argument_holds(lowered, context) & FAILS != 0)
                 {
                     let later = &dependencies[index + 1..];
                     lowered = capture_before(lowered, later, context, process, *block);
@@ -426,7 +438,7 @@ fn normalize_value(
                 // replacements for the underlying place. Shared parameter IDs
                 // must remain aliases in a later call, and reads after that
                 // call must observe its immediate writes.
-                if has_call(operand, context) {
+                if !beside && has_call(operand, context) {
                     memo.insert(operand, lowered);
                 }
             }
@@ -479,9 +491,20 @@ fn normalize_value(
                 }
                 _ => None,
             };
+            // An argument evaluated ahead is kept as the word an `integer` is,
+            // and a call that returns it is as wide.
+            let word = match &kind {
+                ProcessValueKind::InlineCall { operand, .. }
+                    if matches!(node.ty, Some(crate::types::Ty::Integer)) =>
+                {
+                    context.process_ir.values[operand.0 as usize].bit_width
+                }
+                _ => None,
+            };
             let width = projected
                 .as_ref()
                 .and_then(SourceLayout::packed_width)
+                .or(word)
                 .or(node.bit_width)
                 .or_else(|| source_value_width(&kind, node.ty.as_ref(), process, context));
             let layout =
