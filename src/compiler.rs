@@ -16,6 +16,7 @@ use std::rc::Rc;
 
 use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::elab::Hierarchy;
+use crate::ir::logic_tables::LogicTables;
 use crate::ir::Design;
 use crate::resolve::{DefId, Resolved};
 use crate::syntax::ast::{Item, Module};
@@ -1301,7 +1302,17 @@ impl Compiler {
         }
 
         let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
-        let design = crate::ir::lower_in(
+        // The tables of `Logic` are the same in every program, so an earlier build may
+        // have computed them.
+        let mut tables = LogicTables::default();
+        if let Some(path) = standard.path() {
+            let files = (result.modules.iter())
+                .filter(|module| is_library_name(&module_name(module)))
+                .map(|module| module.span.file)
+                .collect();
+            tables = standard::read_tables(path, files);
+        }
+        let design = crate::ir::lower_with(
             &result.modules,
             resolved,
             typed,
@@ -1310,7 +1321,11 @@ impl Compiler {
             &mut result.diagnostics,
             base_dir,
             request.debug,
+            &mut tables,
         );
+        if let Some(path) = standard.path() {
+            standard::write_tables(path, &tables);
+        }
         result.stats.signals = Some(design.signals.len());
         result.stats.processes = Some(design.process_ir.processes.len());
         result.hierarchy = Some(hierarchy);

@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::diag::{FileId, SourceFile, SourceMap, Span};
+use crate::ir::logic_tables::LogicTable;
 use crate::resolve::{CrateIdentity, DefId, PersistentDefId, Resolved};
 use crate::syntax::macros::MacroExpansion;
 use crate::syntax::Module;
@@ -176,6 +177,9 @@ struct Head {
 }
 
 wire! {
+    struct LogicTable {
+        owner, values, binary, unknown, high_impedance, binary_ops, unary_ops
+    }
     enum Section { Declarations, Bodies, Sources, Macros, Written, Private, Constants, Code }
     struct Contents { section, storage, parameters, length, hash }
     struct Dependency { identity, hash }
@@ -480,6 +484,19 @@ fn assemble(
 }
 
 fn encode_head(head: &Head) -> Result<Vec<u8>, LibraryError> {
+    let head = encode_plain(head)?;
+    let mut file = Vec::with_capacity(PREFIX + head.len());
+    file.extend(MAGIC);
+    file.extend(FORMAT.to_le_bytes());
+    file.extend(compiler_build().to_le_bytes());
+    file.extend((head.len() as u32).to_le_bytes());
+    file.extend(xxh64(&head).to_le_bytes());
+    file.extend(head);
+    Ok(file)
+}
+
+/// A value that refers to nothing of a session.
+fn encode_plain(value: &impl Wire) -> Result<Vec<u8>, LibraryError> {
     let numbers = Numbers {
         files: Vec::new(),
         definitions: Vec::new(),
@@ -490,16 +507,31 @@ fn encode_head(head: &Head) -> Result<Vec<u8>, LibraryError> {
         call: &|_| None,
     };
     let mut w = Writer::new(&numbers);
-    head.write(&mut w);
-    let head = w.finish()?.swap_remove(Section::Declarations as usize);
-    let mut file = Vec::with_capacity(PREFIX + head.len());
-    file.extend(MAGIC);
-    file.extend(FORMAT.to_le_bytes());
-    file.extend(compiler_build().to_le_bytes());
-    file.extend((head.len() as u32).to_le_bytes());
-    file.extend(xxh64(&head).to_le_bytes());
-    file.extend(head);
-    Ok(file)
+    value.write(&mut w);
+    Ok(w.finish()?.swap_remove(Section::Declarations as usize))
+}
+
+fn decode_plain<T: Wire>(bytes: &[u8]) -> Result<T, Damage> {
+    let outside = Outside::default();
+    let mut sections = [&[][..]; Section::ALL.len()];
+    sections[Section::Declarations as usize] = bytes;
+    let mut r = Reader::new(&sections, Offsets::default(), &outside);
+    let value = T::read(&mut r)?;
+    r.finish()?;
+    Ok(value)
+}
+
+/// Logic tables as a file, which starts with its hash.
+pub(crate) fn encode_tables(tables: &Vec<LogicTable>) -> Option<Vec<u8>> {
+    let bytes = encode_plain(tables).ok()?;
+    Some([&xxh64(&bytes).to_le_bytes()[..], &bytes].concat())
+}
+
+/// The tables in such a file, if it is whole.
+pub(crate) fn decode_tables(file: &[u8]) -> Option<Vec<LogicTable>> {
+    let (hash, bytes) = file.split_first_chunk()?;
+    let whole = xxh64(bytes) == u64::from_le_bytes(*hash);
+    whole.then(|| decode_plain(bytes).ok())?
 }
 
 fn encode_sections(
@@ -622,16 +654,12 @@ fn read_head(bytes: &[u8]) -> Result<(Header, &[u8]), LibraryError> {
     if xxh64(head) != hash {
         return Err(LibraryError::Damaged(Damage::Hash));
     }
-    let outside = Outside::default();
-    let mut sections = [&[][..]; Section::ALL.len()];
-    sections[Section::Declarations as usize] = head;
-    let mut r = Reader::new(&sections, Offsets::default(), &outside);
     let Head {
         unit,
         interface,
         kind,
         contents,
-    } = Head::read(&mut r).and_then(|head| r.finish().map(|()| head))?;
+    } = decode_plain(head)?;
     let listed = contents.iter().map(|entry| entry.section);
     if kind != 0 || !listed.eq(Section::ALL) {
         return Err(LibraryError::Damaged(Damage::Contents));

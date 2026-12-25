@@ -2012,3 +2012,11 @@ Open: a constant vector division by zero still folds to 0 (follows).
 - `compiler.rs`: `Names` is how a file with other names in this build is read, for the
   scans (`scanned`) and for the parse (`parsed`). The entry uses it as dependencies do.
 - `CompileRequest::root_name` renames the entry's root; the crate identity alone does not.
+
+## 2026-12-25 - Bob: the logic tables of `std` are kept (`feat/stored-tables`)
+
+- `ir/logic_tables.rs` and `store_codes`: the tables of `Logic` and its like come from
+  `std-<hash>.tables` in the cache directory if all operators of the type are in `std`.
+  An operator that is added to `LOGIC_OPERATORS` is covered; anything else a table comes
+  to depend on must be added to `kept_logic_table`.
+- `lower_with` is `lower_in` with those tables.
