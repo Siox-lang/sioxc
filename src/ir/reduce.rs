@@ -304,7 +304,12 @@ impl<'a> Reducer<'a> {
                     Known::Range(..) => return None,
                 }
             }
-            Kind::InlineCall { operand, .. } => eval(*operand)?,
+            Kind::InlineCall { operand, given, .. } => {
+                for argument in given {
+                    eval(*argument)?;
+                }
+                eval(*operand)?
+            }
             Kind::CheckedIndex { index, valid, .. } if eval(*valid)? != 0 => eval(*index)?,
             Kind::Unary { operation, operand } => {
                 let operand = eval(*operand)?;

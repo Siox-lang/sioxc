@@ -1,5 +1,7 @@
 module core::attrs;
 
+use core::primitive::Bool;
+
 // The attributes the compiler reads: `precedence` (a user operator's binding
 // power, read while parsing) and `lang` (what a `core`/`std` declaration is to
 // the compiler). Directives — `#[test]`, `#[allow(..)]`, `#[warn(..)]`,
@@ -9,6 +11,13 @@ module core::attrs;
 // Binding power for a custom infix operator implementation; `0` means none.
 pub attr precedence: integer for impl = 0;
 attr lang for precedence = "metadata_precedence";
+
+// An operator that does not evaluate its right operand where the left one
+// decides the result (`and`, `or`, `nand` and `nor` of `Bool` and `Bit`). Every
+// other call evaluates each argument once, before the call. Only `core` and
+// `std` may bind it.
+pub attr short_circuit: Bool for impl = false;
+attr lang for short_circuit = "metadata_short_circuit";
 
 // What a `core` or `std` declaration is to the compiler: `attr lang for
 // Add = "add";`. Only `core` and `std` may bind it.

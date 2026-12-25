@@ -1155,6 +1155,7 @@ fn process_assignment_snapshot_requires_capturable_operands() {
         bit_width: Some(8),
         kind: ProcessValueKind::InlineCall {
             operand: ProcessValueId(3),
+            given: Vec::new(),
             source: Box::new(ProcessValueInline {
                 name: "identity".into(),
                 function: span,

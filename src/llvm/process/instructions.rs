@@ -284,7 +284,16 @@ pub(super) fn emit_process_format<'ctx>(
         };
         if let Some(text) = text {
             if let ProcessFormatPart::Value { value, .. } = part {
-                debug::literal_value(module, builder, design, *value, index_sites, cache)?;
+                debug::literal_value(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *value,
+                    None,
+                    index_sites,
+                    cache,
+                )?;
             }
             pending
                 .get_or_insert_with(|| (part_index, String::new()))
@@ -632,7 +641,16 @@ fn runtime_message<'ctx>(
     };
     for part in format {
         if let ProcessFormatPart::Value { value, .. } = part {
-            debug::literal_value(module, builder, design, *value, index_sites, cache)?;
+            debug::literal_value(
+                context,
+                module,
+                builder,
+                design,
+                *value,
+                None,
+                index_sites,
+                cache,
+            )?;
         }
     }
     Some(private_string(
@@ -680,7 +698,16 @@ pub(super) fn emit_runtime_instruction<'ctx>(
             )?,
             None => {
                 let [message] = arguments else { return None };
-                debug::literal_value(module, builder, design, *message, index_sites, cache)?;
+                debug::literal_value(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *message,
+                    None,
+                    index_sites,
+                    cache,
+                )?;
                 let message = process_string(design, *message)?;
                 private_string(
                     context,
@@ -760,7 +787,16 @@ pub(super) fn emit_runtime_instruction<'ctx>(
         .filter(|_| format.is_none())
         .filter(|id| process_string(design, **id).is_some());
     if let Some(message) = literal_message {
-        debug::literal_value(module, builder, design, *message, index_sites, cache)?;
+        debug::literal_value(
+            context,
+            module,
+            builder,
+            design,
+            *message,
+            None,
+            index_sites,
+            cache,
+        )?;
     }
     // A condition that failed is no answer: nothing is reported on it.
     stop_on_failure(context, module, builder, design, cache)?;

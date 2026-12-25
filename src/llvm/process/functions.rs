@@ -292,7 +292,12 @@ fn shared_function<'ctx>(
         .iter()
         .map(|parameter| int(*parameter).map(BasicMetadataTypeEnum::from))
         .collect::<Option<Vec<_>>>()?;
-    let result = if let (Some(debug), ProcessValueKind::InlineCall { operand, source }) = (
+    let result = if let (
+        Some(debug),
+        ProcessValueKind::InlineCall {
+            operand, source, ..
+        },
+    ) = (
         cache.debug,
         &design.process_ir.values[shared.result.0 as usize].kind,
     ) {
@@ -339,8 +344,9 @@ fn shared_function<'ctx>(
         builder.position_at_end(enter);
     }
     let returned = if body.debug.is_some() {
-        if let ProcessValueKind::InlineCall { operand, source } =
-            &design.process_ir.values[shared.result.0 as usize].kind
+        if let ProcessValueKind::InlineCall {
+            operand, source, ..
+        } = &design.process_ir.values[shared.result.0 as usize].kind
         {
             debug::inline_body(
                 module,

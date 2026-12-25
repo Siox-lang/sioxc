@@ -369,6 +369,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
                     }),
                     node(ProcessValueKind::InlineCall {
                         operand: ProcessValueId(0),
+                        given: Vec::new(),
                         source: Box::new(source),
                     }),
                     node(ProcessValueKind::SharedCall {
@@ -592,6 +593,7 @@ fn shared_debug_calls_emit_one_body_per_consumer_format() {
                 }),
                 node(ProcessValueKind::InlineCall {
                     operand: ProcessValueId(3),
+                    given: Vec::new(),
                     source: Box::new(source),
                 }),
                 node(ProcessValueKind::Number(ProcessNumber::Integer(vec![2]))),

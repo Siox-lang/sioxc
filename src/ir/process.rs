@@ -1211,8 +1211,11 @@ pub enum ProcessValueKind {
     /// Transparent source-call boundary. Unlike RawResize, this preserves
     /// the consumer's arithmetic width and introduces no simulation copy.
     InlineCall {
-        /// Executable result; the only semantic dependency.
+        /// Executable result.
         operand: ProcessValueId,
+        /// The arguments that may fail or hold a call, and that `operand` need
+        /// not read: evaluated first, in source order, whether it does or not.
+        given: Vec<ProcessValueId>,
         /// Inspection-only source identity and bindings.
         source: Box<ProcessValueInline>,
     },
@@ -1433,7 +1436,8 @@ pub(crate) fn arena_constant_integer_with_layouts(
             operation: ProcessUnaryOp::Neg,
             operand,
         } => arena_constant_integer_with_layouts(*operand, values, layouts)?.checked_neg(),
-        ProcessValueKind::InlineCall { operand, .. } => {
+        // One that may fail in an argument is no constant.
+        ProcessValueKind::InlineCall { operand, given, .. } if given.is_empty() => {
             arena_constant_integer_with_layouts(*operand, values, layouts)
         }
         ProcessValueKind::RawResize { operand } => {
@@ -2737,8 +2741,11 @@ fn try_for_each_process_value_dependency(
         | ProcessValueKind::PackedSlice { base, .. }
         | ProcessValueKind::TableLookup { index: base, .. }
         | ProcessValueKind::Unary { operand: base, .. }
-        | ProcessValueKind::RawResize { operand: base }
-        | ProcessValueKind::InlineCall { operand: base, .. } => visit(*base),
+        | ProcessValueKind::RawResize { operand: base } => visit(*base),
+        ProcessValueKind::InlineCall { operand, given, .. } => {
+            given.iter().try_for_each(|id| visit(*id))?;
+            visit(*operand)
+        }
         ProcessValueKind::Index { base, index } => {
             visit(*base)?;
             visit(*index)
@@ -2831,8 +2838,11 @@ pub(crate) fn remap_process_value_dependencies(
         | ProcessValueKind::PackedSlice { base, .. }
         | ProcessValueKind::TableLookup { index: base, .. }
         | ProcessValueKind::Unary { operand: base, .. }
-        | ProcessValueKind::RawResize { operand: base }
-        | ProcessValueKind::InlineCall { operand: base, .. } => remap(base),
+        | ProcessValueKind::RawResize { operand: base } => remap(base),
+        ProcessValueKind::InlineCall { operand, given, .. } => {
+            given.iter_mut().for_each(&mut remap);
+            remap(operand)
+        }
         ProcessValueKind::Index { base, index } => {
             remap(base);
             remap(index);

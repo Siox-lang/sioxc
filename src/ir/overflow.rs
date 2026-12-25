@@ -41,6 +41,48 @@ pub(crate) fn quotient_can_overflow(ir: &ProcessIr, value: &ProcessValue) -> boo
     by.0 <= -1 && by.1 >= -1 && range(ir, *left, 0).0 == WORD.0
 }
 
+/// Whether the operation of `value` itself may fail: an overflow, a division
+/// by zero, a `natural` below 0, a conversion of a number the result has not.
+/// `laid_natural` says whether a value is laid out as a `natural`.
+pub(crate) fn arithmetic_can_fail(
+    ir: &ProcessIr,
+    value: &ProcessValue,
+    laid_natural: impl Fn(ProcessValueId) -> bool,
+) -> bool {
+    if integer_can_overflow(ir, value) || quotient_can_overflow(ir, value) {
+        return true;
+    }
+    let (operation, left, right) = match &value.kind {
+        ProcessValueKind::Binary {
+            operation,
+            left,
+            right,
+        } => (operation, *left, *right),
+        ProcessValueKind::Unary { operation, .. } => {
+            return matches!(
+                operation,
+                ProcessUnaryOp::RealToInteger
+                    | ProcessUnaryOp::RealToNatural
+                    | ProcessUnaryOp::IntegerToNatural
+                    | ProcessUnaryOp::NaturalToInteger
+                    | ProcessUnaryOp::Fits { .. }
+                    | ProcessUnaryOp::WordToNumber { .. }
+            );
+        }
+        _ => return false,
+    };
+    let natural = |id: ProcessValueId| {
+        (ir.values.get(id.0 as usize)).is_some_and(|value| matches!(value.ty, Some(Ty::Natural)))
+            || laid_natural(id)
+    };
+    match operation {
+        Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem => natural(left) || natural(right),
+        Op::SignedDiv | Op::SignedRem => !arena_constant_integer(right, &ir.values)
+            .is_some_and(|value| value != 0 && value != -1),
+        _ => false,
+    }
+}
+
 /// The numbers an `unsigned` or `signed` of `width` bits has.
 pub(crate) fn vector_range(width: u32, signed: bool) -> (i128, i128) {
     match (signed, width) {

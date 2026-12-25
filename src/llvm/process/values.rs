@@ -254,33 +254,49 @@ fn process_value_in_layout_built<'ctx>(
                 cache,
             )?
         }
-        ProcessValueKind::InlineCall { operand, source } => debug::inline_value(
-            module,
-            builder,
-            design,
-            id,
-            *operand,
-            source,
-            width,
-            false,
-            Some(layout),
-            active,
-            index_sites,
-            cache,
-            |builder, cache, active, operand| {
-                inline_operand_in_layout(
+        ProcessValueKind::InlineCall {
+            operand, source, ..
+        } => {
+            if cache.debug.is_none() {
+                evaluate_given(
                     context,
                     module,
                     builder,
                     design,
-                    operand,
-                    (layout, width),
+                    id,
                     active,
                     index_sites,
                     cache,
-                )
-            },
-        )?,
+                )?;
+            }
+            debug::inline_value(
+                module,
+                builder,
+                design,
+                id,
+                *operand,
+                source,
+                width,
+                false,
+                Some(layout),
+                active,
+                index_sites,
+                cache,
+                |builder, cache, active, operand| {
+                    inline_operand_in_layout(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        operand,
+                        (layout, width),
+                        active,
+                        index_sites,
+                        cache,
+                    )
+                },
+            )?
+        }
         ProcessValueKind::Storage(storage) => match storage_state_width(design, *storage) {
             Some(storage_width) if storage_width == width => state_value(
                 context,
@@ -921,6 +937,78 @@ fn inline_operand_in_layout<'ctx>(
     fit(builder, plane, width)
 }
 
+/// Evaluate the arguments of the call `id` that may fail and that its body
+/// need not read, before the body: each fails where the call is reached.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_given<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let Some(ProcessValueKind::InlineCall { given, .. }) =
+        (design.process_ir.values.get(id.0 as usize)).map(|value| &value.kind)
+    else {
+        return Some(());
+    };
+    let mut pending: Vec<_> = given.iter().rev().copied().collect();
+    while let Some(argument) = pending.pop() {
+        if !cache.activity_sensitive.get(argument.0 as usize).copied()? {
+            continue;
+        }
+        let kind = &design.process_ir.values.get(argument.0 as usize)?.kind;
+        // A literal's parts, not the literal: nothing reads it whole.
+        if matches!(
+            kind,
+            ProcessValueKind::Construct { .. }
+                | ProcessValueKind::Array(_)
+                | ProcessValueKind::Concat(_)
+        ) {
+            let mut parts = crate::ir::process_value_dependencies(kind);
+            parts.reverse();
+            pending.extend(parts);
+            continue;
+        }
+        let layout = process_value_layout(design, argument).filter(|layout| {
+            matches!(
+                layout.kind,
+                LayoutKind::Struct { .. } | LayoutKind::Array { range: Some(_), .. }
+            )
+        });
+        match layout {
+            Some(layout) => process_value_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                argument,
+                layout,
+                active,
+                index_sites,
+                cache,
+            )?,
+            None => process_value(
+                context,
+                module,
+                builder,
+                design,
+                argument,
+                active,
+                index_sites,
+                cache,
+            )?,
+        };
+        if !cache.deferring(argument) {
+            cache.given.push((argument, active));
+        }
+    }
+    Some(())
+}
+
 /// Emit the scalar subset needed by direct CFG control. Values are dependency
 /// ordered, but the per-block cache also prevents a shared arena node from
 /// being emitted more than once in one LLVM block. Foreign calls invalidate
@@ -1245,7 +1333,16 @@ fn process_value_built<'ctx>(
             let value = ty.const_int(process_layout_attribute(design, *base, attribute)?, false);
             if cache.debug.is_some() && process_string(design, *base).is_some() {
                 let emit = |builder: &Builder<'ctx>, cache: &mut ProcessValueCache<'ctx, '_>| {
-                    debug::literal_value(module, builder, design, *base, index_sites, cache)?;
+                    debug::literal_value(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *base,
+                        None,
+                        index_sites,
+                        cache,
+                    )?;
                     Some(value)
                 };
                 if let Some(active) = active {
@@ -2012,32 +2109,48 @@ fn process_value_built<'ctx>(
                     .into_int_value()
             }
         },
-        ProcessValueKind::InlineCall { operand, source } => debug::inline_value(
-            module,
-            builder,
-            design,
-            id,
-            *operand,
-            source,
-            width,
-            false,
-            None,
-            active,
-            index_sites,
-            cache,
-            |builder, cache, active, operand| {
-                process_value(
+        ProcessValueKind::InlineCall {
+            operand, source, ..
+        } => {
+            if cache.debug.is_none() {
+                evaluate_given(
                     context,
                     module,
                     builder,
                     design,
-                    operand,
+                    id,
                     active,
                     index_sites,
                     cache,
-                )
-            },
-        )?,
+                )?;
+            }
+            debug::inline_value(
+                module,
+                builder,
+                design,
+                id,
+                *operand,
+                source,
+                width,
+                false,
+                None,
+                active,
+                index_sites,
+                cache,
+                |builder, cache, active, operand| {
+                    process_value(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        operand,
+                        active,
+                        index_sites,
+                        cache,
+                    )
+                },
+            )?
+        }
         ProcessValueKind::RawResize { operand } => {
             let integer = matches!(
                 design
@@ -2478,7 +2591,16 @@ fn host_call_value<'ctx>(
     let string_argument = |argument: ProcessValueId,
                            cache: &mut ProcessValueCache<'ctx, '_>|
      -> Option<MetadataValue<'ctx>> {
-        debug::literal_value(module, builder, design, argument, index_sites, cache)?;
+        debug::literal_value(
+            context,
+            module,
+            builder,
+            design,
+            argument,
+            active,
+            index_sites,
+            cache,
+        )?;
         let text = process_string(design, argument)?;
         Some(
             private_string(

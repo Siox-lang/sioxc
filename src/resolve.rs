@@ -1322,6 +1322,7 @@ impl<'a> Resolver<'a> {
             "library",
             "name",
             "precedence",
+            "short_circuit",
             "allow",
             "warn",
             "deny",
@@ -1329,7 +1330,10 @@ impl<'a> Resolver<'a> {
         ] {
             let id = self.add_def(name.to_string(), DefKind::Builtin, true, None, None);
             self.out.builtin_attrs.insert(name.to_string(), id);
-            if matches!(name, "keep" | "library" | "name" | "precedence") {
+            if matches!(
+                name,
+                "keep" | "library" | "name" | "precedence" | "short_circuit"
+            ) {
                 self.seed_lang(&format!("metadata_{name}"), id);
             }
             if is_test_directive(name) {

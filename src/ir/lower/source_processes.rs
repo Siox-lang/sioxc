@@ -198,6 +198,8 @@ struct LoweringContext<'a> {
     /// time it runs ([`shows_each_run`]): 0 while not worked out, then 1 for
     /// no and 2 for yes. As long as the arena it is cut back with.
     shown_calls: Vec<u8>,
+    /// What [`argument_holds`] found, a bit set each.
+    argument_marks: Vec<u8>,
     /// Exact source contracts for operator calls that need CFG expansion.
     /// Entries are ordered by call ID and live only while lowering.
     selected_operator_calls: Vec<(ProcessValueId, FunctionInstance<'a>)>,
@@ -1561,6 +1563,7 @@ impl<'a> Procedures<'a> {
             inline_value_branches: Vec::new(),
             cfg_call_cache: Vec::new(),
             shown_calls: Vec::new(),
+            argument_marks: Vec::new(),
             selected_operator_calls: Vec::new(),
             shared_functions: &self.shared_functions,
             called_bodies: &self.called_bodies,
@@ -7261,7 +7264,9 @@ fn process_value_source_layout(
         // `Option<T>` the checker leaves without its argument (#889).
         // Only an aggregate of its width: a scalar result (an `integer`
         // word a float returns) is converted where it is used, by its type.
-        ProcessValueKind::InlineCall { operand, source } => source
+        ProcessValueKind::InlineCall {
+            operand, source, ..
+        } => source
             .result_layout
             .as_ref()
             .or_else(|| process_value_source_layout(*operand, process_ir))
@@ -7746,6 +7751,7 @@ fn repeated_literal(
     context.process_ir.value_layouts.truncate(before[0]);
     context.cfg_call_cache.truncate(before[0]);
     context.shown_calls.truncate(before[0]);
+    context.argument_marks.truncate(before[0]);
     Some(same)
 }
 
@@ -16940,15 +16946,28 @@ fn expand_process_function(
     context.leave_function(key);
     // ...and that argument's format: `abs(x)` on a `ufixed<8, 4>` is one.
     let (result, result_span) = result?;
+    // Each argument is evaluated once, before the body, but for the right
+    // operand of an operator that skips it.
+    let evaluated: Vec<ProcessValueId> = (receiver.into_iter())
+        .chain(
+            (!context.functions.short_circuits(function))
+                .then_some(arguments)
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
+        .collect();
     let bound: Vec<ProcessValueId> = (locals.iter())
         .flat_map(|local| local.values())
-        .chain(receiver)
-        .chain(arguments.iter().copied())
+        .chain(evaluated.iter().copied())
         .collect();
     if drops_effect(first_expanded, result, context) || selects_bound_call(result, &bound, context)
     {
         return None;
     }
+    let given: Vec<ProcessValueId> = (evaluated.into_iter())
+        .filter(|argument| argument_holds(*argument, context) & (FAILS | CALLS) != 0)
+        .collect();
     let result = match (Some(result), generic_argument) {
         (Some(result), Some(argument)) => Some(inherit_receiver_layout(result, argument, context)),
         (result, _) => result,
@@ -17067,6 +17086,7 @@ fn expand_process_function(
         width,
         ProcessValueKind::InlineCall {
             operand: result,
+            given,
             source: Box::new(crate::ir::ProcessValueInline {
                 name,
                 function: function.span,
@@ -17664,7 +17684,7 @@ fn inline_process_array_binary_operator(
         .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
         .unwrap_or(left_type);
     let result_type = result_type.clone();
-    process_array_operator_values(
+    let result = process_array_operator_values(
         symbol,
         &[left, right],
         &[left_type, right_type],
@@ -17672,7 +17692,39 @@ fn inline_process_array_binary_operator(
         span,
         process,
         context,
-    )
+    )?;
+    // The operator takes both arrays, whichever elements its own skip.
+    let given: Vec<ProcessValueId> = ([left, right].into_iter())
+        .filter(|operand| argument_holds(*operand, context) & (FAILS | CALLS) != 0)
+        .collect();
+    if given.is_empty() {
+        return Some(result);
+    }
+    let node = context.process_ir.values[result.0 as usize].clone();
+    let layout = context.process_ir.value_layouts[result.0 as usize].clone();
+    let call = push_value(
+        span,
+        node.ty,
+        node.bit_width,
+        ProcessValueKind::InlineCall {
+            operand: result,
+            given,
+            source: Box::new(crate::ir::ProcessValueInline {
+                name: symbol.to_string(),
+                function: span,
+                call: span,
+                result_span: span,
+                result_layout: layout.clone(),
+                aggregate: None,
+                branches: Vec::new(),
+                parameters: Vec::new(),
+                locals: Vec::new(),
+            }),
+        },
+        context,
+    );
+    context.process_ir.value_layouts[call.0 as usize] = layout;
+    Some(call)
 }
 
 /// `symbol` applied to the arrays `operands`, of `types`, element by
@@ -19358,6 +19410,76 @@ fn selects_bound_call(
     calls(&bound, true)
         .iter()
         .any(|call| !always.contains(call))
+}
+
+/// [`argument_holds`]: arithmetic or an index that may fail.
+const FAILS: u8 = 2;
+/// [`argument_holds`]: a call left for the CFG, which may do anything.
+const CALLS: u8 = 4;
+
+/// What `id` holds that makes evaluating it more than reading its value:
+/// [`FAILS`] and [`CALLS`]. Worked out once a value, operands first.
+///
+/// The checks are those the native backend emits or more: it drops the ones
+/// that cannot fail once every range is known.
+fn argument_holds(id: ProcessValueId, context: &mut LoweringContext<'_>) -> u8 {
+    const KNOWN: u8 = 1;
+    let values = &context.process_ir.values;
+    let marks = &mut context.argument_marks;
+    marks.resize(values.len(), 0);
+    let mut pending = vec![(id, false)];
+    while let Some((at, operands_done)) = pending.pop() {
+        let index = at.0 as usize;
+        if marks[index] != 0 {
+            continue;
+        }
+        let kind = &values[index].kind;
+        if !operands_done {
+            pending.push((at, true));
+            crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+                if marks[operand.0 as usize] == 0 {
+                    pending.push((operand, false));
+                }
+            });
+            continue;
+        }
+        let mut held = KNOWN;
+        crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+            held |= marks[operand.0 as usize]
+        });
+        if check_may_fail(at, context.process_ir) {
+            held |= FAILS;
+        }
+        if matches!(kind, ProcessValueKind::Call { .. }) {
+            held |= CALLS;
+        }
+        marks[index] = held;
+    }
+    marks[id.0 as usize]
+}
+
+/// Whether the operation of `id` itself may fail at run time.
+fn check_may_fail(id: ProcessValueId, ir: &crate::ir::ProcessIr) -> bool {
+    let value = &ir.values[id.0 as usize];
+    if let ProcessValueKind::CheckedIndex {
+        index, left, right, ..
+    } = &value.kind
+    {
+        let labels = i128::from(*left.min(right))..=i128::from(*left.max(right));
+        return !crate::ir::process::arena_constant_integer(*index, &ir.values)
+            .is_some_and(|at| labels.contains(&at));
+    }
+    crate::ir::overflow::arithmetic_can_fail(ir, value, |id| {
+        matches!(
+            ir.value_layouts[id.0 as usize]
+                .as_ref()
+                .map(|layout| &layout.kind),
+            Some(LayoutKind::Scalar {
+                domain: crate::ir::ScalarDomain::Natural,
+                ..
+            })
+        )
+    })
 }
 
 /// A shape attribute (`'length`, `'high`, ..) of a value whose layout is
@@ -22182,6 +22304,7 @@ fn unsized_call_layout_inner(
 fn truncate_process_values(context: &mut LoweringContext<'_>, length: usize) {
     context.cfg_call_cache.truncate(length);
     context.shown_calls.truncate(length);
+    context.argument_marks.truncate(length);
     let selected = &mut context.selected_operator_calls;
     selected.truncate(selected.partition_point(|(call, _)| (call.0 as usize) < length));
     // A call lowered for a dropped attempt is lowered again: its number is
@@ -23783,6 +23906,7 @@ mod tests {
             inline_value_branches: vec![],
             cfg_call_cache: vec![],
             shown_calls: vec![],
+            argument_marks: vec![],
             selected_operator_calls: Vec::new(),
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
             called_bodies: &Default::default(),
@@ -24460,6 +24584,7 @@ mod tests {
             inline_value_branches: Vec::new(),
             cfg_call_cache: vec![],
             shown_calls: vec![],
+            argument_marks: vec![],
             selected_operator_calls: Vec::new(),
             shared_functions: &std::cell::RefCell::new(SharedFunctions::new()),
             called_bodies: &Default::default(),
