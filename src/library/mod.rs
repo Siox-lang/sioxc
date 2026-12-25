@@ -596,6 +596,17 @@ fn fixed<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], LibraryError> {
     Ok(*first)
 }
 
+/// The bytes before the head: magic, format, compiler build, and the head's length and
+/// hash.
+pub(crate) const START: usize = MAGIC.len() + 4 + 8 + 4 + 8;
+
+/// The hash that others know a library by, from the start of its file: enough to pass
+/// over a file that is not the one looked for.
+pub(crate) fn listed_hash(start: &[u8; START]) -> Option<u64> {
+    start.strip_prefix(MAGIC)?;
+    Some(u64::from_le_bytes(*start.last_chunk()?))
+}
+
 /// Read what a file says about itself, and give the bytes of its sections.
 fn read_head(bytes: &[u8]) -> Result<(Header, &[u8]), LibraryError> {
     let mut rest = bytes.strip_prefix(MAGIC).ok_or(LibraryError::NotALibrary)?;
