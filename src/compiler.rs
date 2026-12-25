@@ -681,7 +681,7 @@ impl Compiler {
             return result;
         }
 
-        let (visible, own_operators, dependencies) = match discover_dependencies(
+        let (entry_operators, dependencies) = match discover_dependencies(
             &source,
             &result.entry_tokens,
             &path,
@@ -696,8 +696,8 @@ impl Compiler {
                 return result;
             }
         };
-        let mut operators = parser::FileOperators::from([(file, visible)]);
-        let mut declared_operators = HashMap::from([(file, own_operators)]);
+        let mut operators = parser::FileOperators::from([(file, entry_operators.sees)]);
+        let mut declared_operators = HashMap::from([(file, entry_operators.declares)]);
         let entry = parser::Parser::new(
             &source,
             std::mem::take(&mut result.entry_tokens),
@@ -1523,6 +1523,14 @@ fn select_top(
     }
 }
 
+/// The custom operators of the entry file.
+struct EntryOperators {
+    /// Those it declares.
+    declares: HashMap<String, u8>,
+    /// Those and the ones it imports.
+    sees: parser::VisibleOperators,
+}
+
 /// One file reached through the import graph, kept with its text so the
 /// pre-parse operator scan does not have to read it twice.
 struct DependencySource {
@@ -1562,14 +1570,7 @@ fn discover_dependencies(
     std_root: &Path,
     module_sources: &HashMap<Vec<String>, &SourceInput>,
     sink: &mut DiagnosticSink,
-) -> Result<
-    (
-        parser::VisibleOperators,
-        HashMap<String, u8>,
-        Vec<DependencySource>,
-    ),
-    CompileFailure,
-> {
+) -> Result<(EntryOperators, Vec<DependencySource>), CompileFailure> {
     let load_key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Files are numbered in load order, the entry first.
     let mut loaded = HashMap::from([(load_key(entry_path), 0)]);
@@ -1727,14 +1728,16 @@ fn discover_dependencies(
         })
         .collect();
     let mut visible = visible_operators(&declared, &imports).into_iter();
-    let entry = visible.next().unwrap_or_default();
     let mut declared = declared.into_iter();
-    let own = declared.next().unwrap_or_default();
+    let entry = EntryOperators {
+        declares: declared.next().unwrap_or_default(),
+        sees: visible.next().unwrap_or_default(),
+    };
     for (dependency, (operators, declares)) in dependencies.iter_mut().zip(visible.zip(declared)) {
         dependency.operators = operators;
         dependency.declares = declares;
     }
-    Ok((entry, own, dependencies))
+    Ok((entry, dependencies))
 }
 
 /// A table of operators as a compiled library holds it.
