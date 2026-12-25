@@ -139,6 +139,9 @@ fn kept(x: integer) -> integer { return 7 / x + x * 3 - x * x + 5 * x; }
 }
 #[track_caller] fn digit(i: integer) -> integer<0..9> { return i; }
 #[track_caller] fn whole(x: real) -> integer { return integer(x * x * x); }
+#[track_caller] fn stored(n: integer) -> integer { let u: unsigned<4> = n; return integer(u); }
+#[track_caller] fn returned(n: integer) -> unsigned<4> { return n; }
+#[track_caller] fn number(u: unsigned<80>) -> integer { return integer(u); }
 #[track_caller] fn equal(a: integer, b: integer) -> integer { assert_eq!(a, b); return a; }
 #[track_caller] fn never(x: integer) -> integer { if x == 0 { unreachable!(); } return x; }
 #[track_caller] fn later(x: integer) -> integer { if x == 0 { todo!(); } return x; }
@@ -160,7 +163,7 @@ fn kept(x: integer) -> integer { return 7 / x + x * 3 - x * x + 5 * x; }
     if n < 3 { t = t + inverse(n); }
     return deep(n - 1) + t;
 }
-#[track_caller] fn deeper(n: integer) -> integer {
+#[track_caller] fn deeper(n: integer) -> integer { if n < -3 { return 0; }
     if n < 3 { return deeper(n - 1 + inverse(n) * 0); }
     return deeper(n - 1);
 }
@@ -213,6 +216,9 @@ fn a_failure_is_reported_at_the_call() {
             "let x: real = 1000000000000.0; print!(\"{}\", /*!*/whole(x));",
             "does not fit in 64 bits",
         ),
+        ("Stored", "print!(\"{}\", stored(z + 15)); print!(\"{}\", /*!*/stored(z + 16));", "a number does not fit the vector"),
+        ("Returned", "print!(\"{}\", /*!*/returned(z + 16));", "a number does not fit the vector"),
+        ("Number", "let u: unsigned<80> = 1; print!(\"{}\", number(u)); print!(\"{}\", /*!*/number(u << 70));", "does not fit in 64 bits"),
         (
             "Equal",
             "print!(\"{}\", equal(0, z)); print!(\"{}\", /*!*/equal(1, z));",
@@ -302,8 +308,16 @@ fn a_tracked_caller_passes_its_own_caller_on() {
                 "let n: integer = 3; print!(\"{}\", /*!*/count(n));",
                 "reached 0",
             ),
-            ("Deep", "let n: integer = 4; print!(\"{}\", /*!*/deep(n));", "division by zero"),
-            ("Sunk", "let n: integer = 9; print!(\"{}\", /*!*/deeper(n));", "division by zero"),
+            (
+                "Deep",
+                "let n: integer = 4; print!(\"{}\", /*!*/deep(n));",
+                "division by zero",
+            ),
+            (
+                "Sunk",
+                "let n: integer = 9; print!(\"{}\", /*!*/deeper(n));",
+                "division by zero",
+            ),
             (
                 "Around",
                 "let n: integer = 0; print!(\"{}\", /*!*/around(n));",

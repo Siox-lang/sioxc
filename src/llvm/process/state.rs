@@ -1471,7 +1471,6 @@ pub(super) fn latch_index_failure<'ctx>(
         return Some(());
     }
     let invalid = builder.build_not(valid, "pv.index.invalid").ok()?;
-    let site = context.i32_type().const_int(u64::from(site), false);
     record_index_failure(context, module, builder, invalid, offending, active, site)
 }
 
