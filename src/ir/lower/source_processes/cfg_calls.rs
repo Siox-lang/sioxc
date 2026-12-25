@@ -290,6 +290,34 @@ fn normalize_contents(
     Some(())
 }
 
+/// Whether `value` reads a `let` that `memo` holds a copy of: the entries of
+/// values that hold no call.
+fn reads_captured(
+    value: ProcessValueId,
+    memo: &HashMap<ProcessValueId, ProcessValueId>,
+    context: &mut LoweringContext<'_>,
+) -> bool {
+    let captured: Vec<ProcessValueId> = (memo.keys().copied())
+        .filter(|value| !has_call(*value, context))
+        .collect();
+    // Operands come before what reads them.
+    let Some(first) = captured.iter().map(|value| value.0).min() else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![value];
+    while let Some(id) = pending.pop() {
+        if captured.contains(&id) {
+            return true;
+        }
+        if id.0 > first && seen.insert(id) {
+            let kind = &context.process_ir.values[id.0 as usize].kind;
+            pending.extend(crate::ir::process_value_dependencies(kind));
+        }
+    }
+    false
+}
+
 fn normalize_value(
     value: ProcessValueId,
     place: bool,
@@ -301,7 +329,7 @@ fn normalize_value(
     if let Some(value) = memo.get(&value) {
         return Some(*value);
     }
-    if !has_call(value, context) {
+    if !has_call(value, context) && !reads_captured(value, memo, context) {
         return Some(value);
     }
     let node = context.process_ir.values[value.0 as usize].clone();
@@ -400,9 +428,11 @@ fn normalize_value(
             let first_block = process.blocks.len();
             let dependencies = crate::ir::process_value_dependencies(&node.kind);
             // The operand a place is of: a call's arguments come before it.
-            let root = match &node.kind {
-                ProcessValueKind::InlineCall { given, written, .. } => given.len() + written.len(),
-                _ => 0,
+            let (given, root) = match &node.kind {
+                ProcessValueKind::InlineCall { given, written, .. } => {
+                    (given.len(), given.len() + written.len())
+                }
+                _ => (0, 0),
             };
             let mut operands = Vec::with_capacity(dependencies.len());
             // The elements of runtime arrays that C writes through a pointer.
@@ -438,7 +468,9 @@ fn normalize_value(
                 // replacements for the underlying place. Shared parameter IDs
                 // must remain aliases in a later call, and reads after that
                 // call must observe its immediate writes.
-                if !beside && has_call(operand, context) {
+                // A `let` is its own copy, which the rest reads.
+                let copied = index >= given && beside && lowered != operand;
+                if !beside && has_call(operand, context) || copied && !has_call(operand, context) {
                     memo.insert(operand, lowered);
                 }
             }
