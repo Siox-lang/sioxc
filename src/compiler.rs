@@ -734,7 +734,23 @@ impl Compiler {
                 return result;
             }
         };
-        let libraries = match libraries::find(&request.libraries, &request.library_directories) {
+        let path = request.input.name().to_path_buf();
+        let source = match request.input.read() {
+            Ok(source) => source,
+            Err(failure) => {
+                result.failure = Some(failure);
+                return result;
+            }
+        };
+        // The program's own module goes before a library of that name, which a build tool
+        // names for any program of the package.
+        let own = request
+            .root_name
+            .clone()
+            .or_else(|| Some(declared_path(&source)?.join("::")));
+        let (hidden, named): (Vec<_>, Vec<_>) = (request.libraries.iter().cloned())
+            .partition(|library| Some(&library.name) == own.as_ref());
+        let libraries = match libraries::find(&named, &request.library_directories) {
             Ok(libraries) => libraries,
             Err(failure) => {
                 result.failure = Some(failure);
@@ -748,15 +764,6 @@ impl Compiler {
                 return result;
             }
         };
-        let path = request.input.name().to_path_buf();
-        let source = match request.input.read() {
-            Ok(source) => source,
-            Err(failure) => {
-                result.failure = Some(failure);
-                return result;
-            }
-        };
-
         let file = match &request.input {
             SourceInput::Path(_) => result.sources.add_file(&path, source.clone()),
             SourceInput::Memory { .. } => result
@@ -1151,6 +1158,17 @@ impl Compiler {
         result.resolved = Some(resolved);
         result.typed = Some(typed);
         if result.diagnostics.has_errors() {
+            for library in hidden {
+                let name = library.name;
+                result.diagnostics.emit(
+                    Diagnostic::warning(format!(
+                        "library `{name}` is not used: a module of the program has that name"
+                    ))
+                    .help(format!(
+                        "to use it, name the program's module something else than `{name}`"
+                    )),
+                );
+            }
             return result;
         }
 

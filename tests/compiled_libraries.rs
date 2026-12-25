@@ -313,10 +313,10 @@ fn what_does_not_belong_together_is_refused() {
         "b=deps/other.smeta",
     ];
     project.refused(&build(&two), "both hold module `base`");
-    // A module of the program that has the library's name.
+    // A module of the program that a library it uses has as well.
     let own = ["base.siox", "--emit", "metadata", "-o", "x.smeta"];
     project.refused(
-        &[&own[..], &["--extern", "base=deps/other.smeta"]].concat(),
+        &[&own[..], &["--extern", "b=deps/other.smeta"]].concat(),
         "module `base` is given as source, and is in library",
     );
     // Not a library at all.
@@ -516,6 +516,25 @@ fn two_versions_of_a_library_have_two_names() {
             "std",
         ],
         "`std` cannot name a library",
+    );
+}
+
+/// As in a package whose program and library have one name.
+#[test]
+fn a_program_with_the_name_of_a_library_is_itself() {
+    let project = project("own");
+    project.library("base", &[]);
+    let build = ["base.siox", "--test", "-o", "app.bin"];
+    let build = [&build[..], &["--extern", "base=deps/base.smeta"]].concat();
+    project.write("base.siox", "module base; #[test] entity Tb {} impl Tb {}");
+    project.compiles(&build);
+    project.write(
+        "base.siox",
+        "module base; use base::split; #[test] entity Tb {}",
+    );
+    project.refused(
+        &build,
+        "library `base` is not used: a module of the program has",
     );
 }
 
