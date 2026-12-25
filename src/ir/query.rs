@@ -21,6 +21,57 @@ pub struct IndexSite {
 }
 
 impl Design {
+    /// The calls of `#[track_caller]` functions that share a body: a call
+    /// gives the body its index here plus one, and the body reports its
+    /// failures there. The tables of the sites a body may report at list
+    /// these in this order, so that number finds the site too.
+    pub fn callers(&self) -> &[crate::diag::Span] {
+        &self.caller_table().0
+    }
+
+    /// The index plus one of the caller at `span`.
+    pub fn caller_number(&self, span: crate::diag::Span) -> Option<u32> {
+        self.caller_table().1.get(&span).copied()
+    }
+
+    fn caller_table(&self) -> &(Vec<crate::diag::Span>, HashMap<crate::diag::Span, u32>) {
+        self.callers.get_or_init(|| {
+            use crate::ir::process::{Caller, ProcessValueKind as K};
+            let mut callers = Vec::new();
+            let mut numbers = HashMap::new();
+            if self.process_ir.tracked.is_empty() {
+                return (callers, numbers);
+            }
+            for value in &self.process_ir.values {
+                let (K::BodyCall { caller, .. } | K::SharedCall { caller, .. }) = value.kind else {
+                    continue;
+                };
+                if let Some(Caller::At(span)) = caller {
+                    numbers.entry(span).or_insert_with(|| {
+                        callers.push(span);
+                        callers.len() as u32
+                    });
+                }
+            }
+            (callers, numbers)
+        })
+    }
+
+    /// `sites` without repeats, each where it is reported: after the callers,
+    /// if the call reports some of them.
+    fn reported_sites(&self, sites: Vec<crate::diag::Span>) -> Vec<crate::diag::Span> {
+        let tracked = &self.process_ir.tracked;
+        let given = sites.iter().any(|span| tracked.reported(*span).is_none());
+        let mut reported = match given {
+            true => self.callers().to_vec(),
+            false => Vec::new(),
+        };
+        let mut seen: HashSet<_> = reported.iter().copied().collect();
+        let sites = sites.into_iter().filter_map(|span| tracked.reported(span));
+        reported.extend(sites.filter(|span| seen.insert(*span)));
+        reported
+    }
+
     /// The arithmetic whose result can leave what its mathematical type
     /// holds: `integer` and `natural` `+ - * / %`, and conversions between
     /// `integer`, `natural` and `real`. (`real` arithmetic is IEEE-754, as
@@ -31,7 +82,7 @@ impl Design {
         &self.arithmetic_site_table().0
     }
 
-    /// The index plus one of the arithmetic site at `span`.
+    /// The index plus one of the arithmetic site reported at `span`.
     pub fn arithmetic_site(&self, span: crate::diag::Span) -> Option<u32> {
         self.arithmetic_site_table().1.get(&span).copied()
     }
@@ -43,7 +94,6 @@ impl Design {
             };
             let ir = &self.process_ir;
             let mut sites = Vec::new();
-            let mut index = HashMap::new();
             for value in &ir.values {
                 let checked = match &value.kind {
                     K::Binary { operation, .. } => matches!(
@@ -62,11 +112,12 @@ impl Design {
                     } => true,
                     _ => false,
                 } || crate::ir::overflow::integer_can_overflow(ir, value);
-                if checked && !index.contains_key(&value.span) {
+                if checked {
                     sites.push(value.span);
-                    index.insert(value.span, sites.len() as u32);
                 }
             }
+            let sites = self.reported_sites(sites);
+            let index = (sites.iter().copied().zip(1..)).collect();
             (sites, index)
         })
     }
@@ -114,16 +165,13 @@ impl Design {
         }
 
         let mut sites = Vec::new();
-        let mut seen = HashSet::new();
         let mut add = |target: SignalId, span: Option<crate::diag::Span>| {
             let ranged = self
                 .signals
                 .get(target.0 as usize)
                 .is_some_and(|s| s.range.is_some());
             if let (true, Some(span)) = (ranged, span) {
-                if seen.insert(span) {
-                    sites.push(span);
-                }
+                sites.push(span);
             }
         };
         // Direct signal writes have a source site; storage-backed external
@@ -190,21 +238,58 @@ impl Design {
                         }
                         _ => continue,
                     };
-                    if seen.insert(span) {
-                        sites.push(span);
-                    }
+                    sites.push(span);
                 }
             }
         }
-        sites
+        self.reported_sites(sites)
     }
 
     /// Runtime index domains referenced by this design, in stable lowering
     /// order. A checked index is commonly cloned into every arm of a flattened
     /// array mux/write; deduplication makes all those copies one diagnostic
     /// site and one runtime id.
+    ///
+    /// The ranges a shared body checks for its callers come first, each once
+    /// per caller.
     pub fn index_sites(&self) -> Vec<IndexSite> {
-        let mut sites = Vec::new();
+        let (given, sites) = self.reported_index_sites();
+        (given.iter())
+            .flat_map(|site| {
+                let at = |span: &crate::diag::Span| IndexSite {
+                    span: *span,
+                    ..*site
+                };
+                self.callers().iter().map(at)
+            })
+            .chain(sites)
+            .collect()
+    }
+
+    /// The index plus one of each site in [`Self::index_sites`]. That of a
+    /// check whose calls say where it is reported, with [`Caller::Given`]'s
+    /// span, is to be added to the caller's own number.
+    ///
+    /// [`Caller::Given`]: crate::ir::process::Caller::Given
+    pub fn index_site_numbers(&self) -> HashMap<IndexSite, u32> {
+        let (given, sites) = self.reported_index_sites();
+        let callers = self.callers().len() as u32;
+        let first = given.len() as u32 * callers + 1;
+        let bases = (0..).step_by(callers.max(1) as usize);
+        (given.into_iter().zip(bases))
+            .chain(sites.into_iter().zip(first..))
+            .collect()
+    }
+
+    /// Where the check of an index at `span` is looked up.
+    pub fn index_site_span(&self, span: crate::diag::Span) -> crate::diag::Span {
+        let reported = self.process_ir.tracked.reported(span);
+        reported.unwrap_or(crate::diag::Span::new(crate::diag::FileId(u32::MAX), 0..0))
+    }
+
+    /// The sites whose callers say where they are, and the others.
+    fn reported_index_sites(&self) -> (Vec<IndexSite>, Vec<IndexSite>) {
+        let mut sites = (Vec::new(), Vec::new());
         let mut seen = HashSet::new();
         for value in &self.process_ir.values {
             if let crate::ir::process::ProcessValueKind::CheckedIndex {
@@ -216,13 +301,16 @@ impl Design {
             } = value.kind
             {
                 let site = IndexSite {
-                    span,
+                    span: self.index_site_span(span),
                     left,
                     right,
                     value,
                 };
                 if seen.insert(site) {
-                    sites.push(site);
+                    match self.process_ir.tracked.reported(span) {
+                        None => sites.0.push(site),
+                        Some(_) => sites.1.push(site),
+                    }
                 }
             }
         }

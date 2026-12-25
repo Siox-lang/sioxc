@@ -63,6 +63,93 @@ pub struct ProcessIr {
     pub functions: Vec<ProcessFunction>,
     /// Values that are also a call of a shared function.
     pub calls: Vec<ProcessCall>,
+    /// What the spans of `#[track_caller]` code stand for.
+    pub tracked: TrackedSpans,
+}
+
+/// Where a `#[track_caller]` function was called: its failures are reported
+/// there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Caller {
+    /// At this place, which is in no such function itself.
+    At(crate::diag::Span),
+    /// Where each call says: the code is a body that calls share.
+    Given,
+}
+
+/// The spans of `#[track_caller]` code. One keeps its place in the source, for
+/// a debugger, and its [`expansion`](crate::diag::Span::expansion) numbers an
+/// entry here, which has the caller and the expansion it stands for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackedSpans {
+    entries: Vec<(Caller, u32)>,
+    numbers: std::collections::HashMap<(Caller, u32), u32>,
+}
+
+impl TrackedSpans {
+    /// Whether nothing is tracked.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn entry(&self, span: crate::diag::Span) -> Option<(Caller, u32)> {
+        let number = span.expansion & !crate::diag::Span::TRACKED;
+        (span.expansion != number).then(|| self.entries[number as usize])
+    }
+
+    /// `span`, in code whose failures are `caller`'s. One that is tracked
+    /// already stays as it is.
+    pub(crate) fn track(&mut self, span: crate::diag::Span, caller: Caller) -> crate::diag::Span {
+        if self.entry(span).is_some() {
+            return span;
+        }
+        let entry = (caller, span.expansion);
+        let entries = &mut self.entries;
+        let number = *self.numbers.entry(entry).or_insert_with(|| {
+            entries.push(entry);
+            entries.len() as u32 - 1
+        });
+        crate::diag::Span {
+            expansion: number | crate::diag::Span::TRACKED,
+            ..span
+        }
+    }
+
+    /// The caller a failure at `span` is reported at, in tracked code.
+    pub fn caller(&self, span: crate::diag::Span) -> Option<Caller> {
+        self.entry(span).map(|(caller, _)| caller)
+    }
+
+    /// `span` as the source has it.
+    pub fn written(&self, span: crate::diag::Span) -> crate::diag::Span {
+        crate::diag::Span {
+            expansion: self.entry(span).map_or(span.expansion, |(_, own)| own),
+            ..span
+        }
+    }
+
+    /// Where a failure at `span` is reported. `None` where each call of the
+    /// code around it says that.
+    pub fn reported(&self, span: crate::diag::Span) -> Option<crate::diag::Span> {
+        match self.caller(span) {
+            None => Some(span),
+            Some(Caller::At(caller)) => Some(caller),
+            Some(Caller::Given) => None,
+        }
+    }
+
+    /// `span` of a shared body, put in place of a call by `caller`.
+    #[cfg(feature = "llvm")]
+    pub(crate) fn placed(
+        &mut self,
+        span: crate::diag::Span,
+        caller: Option<Caller>,
+    ) -> crate::diag::Span {
+        match (self.caller(span), caller) {
+            (Some(Caller::Given), Some(caller)) => self.track(self.written(span), caller),
+            _ => span,
+        }
+    }
 }
 
 /// `value`, an inlined function body, is also `function(arguments)`. The
@@ -77,6 +164,8 @@ pub struct ProcessCall {
     pub function: ProcessFunctionId,
     /// Arguments in [`ProcessFunction::parameters`] order.
     pub arguments: Vec<ProcessValueId>,
+    /// Where a [tracked](ProcessFunction::tracked) function is called.
+    pub caller: Option<Caller>,
 }
 
 /// How the native backend runs the calls it can make or run in place. What a
@@ -114,6 +203,9 @@ pub struct ProcessFunction {
     pub recursive: bool,
     /// Whether running it may fail (`a / b`). Known once the calls are chosen.
     pub fails: bool,
+    /// Whether its failures are reported where it is called
+    /// (`#[track_caller]`).
+    pub tracked: bool,
 }
 
 /// Persistent state declared in a test entity implementation.
@@ -260,6 +352,8 @@ pub struct ProcessInlineCall {
     pub function: crate::diag::Span,
     /// Caller expression/statement extent.
     pub call: crate::diag::Span,
+    /// Where a `#[track_caller]` function's failures are reported.
+    pub caller: Option<Caller>,
     /// Captured formal bindings, in signature order, including `self`.
     pub parameters: Vec<ProcessInlineParameter>,
     /// Caller-owned return frame for a value-producing CFG call.
@@ -305,6 +399,9 @@ pub enum ProcessActivation {
         parameters: Vec<ProcessLocalId>,
         /// The local whose value its `return` gives.
         result: ProcessLocalId,
+        /// Whether its failures are reported where it is called
+        /// (`#[track_caller]`).
+        tracked: bool,
     },
 }
 
@@ -476,6 +573,18 @@ pub enum ProcessInstruction {
         /// The call site.
         span: crate::diag::Span,
     },
+}
+
+impl ProcessInstruction {
+    /// Its extent in the source.
+    pub(crate) fn span_mut(&mut self) -> &mut crate::diag::Span {
+        match self {
+            Self::Declare { span, .. }
+            | Self::Assign { span, .. }
+            | Self::Schedule { span, .. }
+            | Self::Runtime { span, .. } => span,
+        }
+    }
 }
 
 /// Whether a write lands immediately or is staged.
@@ -1266,6 +1375,8 @@ pub enum ProcessValueKind {
         function: ProcessFunctionId,
         /// Arguments in [`ProcessFunction::parameters`] order.
         arguments: Vec<ProcessValueId>,
+        /// Where a [tracked](ProcessFunction::tracked) function is called.
+        caller: Option<Caller>,
     },
     /// A function, method, intrinsic, or conversion call.
     Call {
@@ -1287,6 +1398,8 @@ pub enum ProcessValueKind {
         body: ProcessId,
         /// The values of its parameters, in order.
         arguments: Vec<ProcessValueId>,
+        /// Where a tracked body is called.
+        caller: Option<Caller>,
     },
     /// A normalized foreign C call with its scalar ABI made explicit.
     ForeignCall {
@@ -1596,6 +1709,32 @@ impl ProcessIr {
         false
     }
 
+    /// Track the instructions of `#[track_caller]` functions expanded in
+    /// their callers, as their values were when they were made.
+    pub(crate) fn track_instructions(&mut self) {
+        for process in &mut self.processes {
+            if process
+                .inline_calls
+                .iter()
+                .all(|call| call.caller.is_none())
+            {
+                continue;
+            }
+            for block in 0..process.blocks.len() {
+                let Some(caller) = process
+                    .block_inline_call(ProcessBlockId(block as u32))
+                    .and_then(|call| process.inline_calls[call as usize].caller)
+                else {
+                    continue;
+                };
+                for instruction in &mut process.blocks[block].instructions {
+                    let span = instruction.span_mut();
+                    *span = self.tracked.track(*span, caller);
+                }
+            }
+        }
+    }
+
     /// The body `instruction` calls, and with what: a call is only ever what
     /// a declaration starts with, so it is made once, where it is written.
     pub(crate) fn body_call(
@@ -1610,7 +1749,21 @@ impl ProcessIr {
             return None;
         };
         match &self.values.get(call.0 as usize)?.kind {
-            ProcessValueKind::BodyCall { body, arguments } => Some((*body, arguments)),
+            ProcessValueKind::BodyCall {
+                body, arguments, ..
+            } => Some((*body, arguments)),
+            _ => None,
+        }
+    }
+
+    /// Where the body call `instruction` is made, for a tracked body.
+    #[cfg(feature = "llvm")]
+    pub(crate) fn caller(&self, instruction: &ProcessInstruction) -> Option<Caller> {
+        let ProcessInstruction::Declare { initializer, .. } = instruction else {
+            return None;
+        };
+        match self.values.get((*initializer)?.0 as usize)?.kind {
+            ProcessValueKind::BodyCall { caller, .. } => caller,
             _ => None,
         }
     }
@@ -2268,7 +2421,9 @@ impl ProcessIr {
                         )),
                     }
                 }
-                ProcessValueKind::BodyCall { body, arguments } => {
+                ProcessValueKind::BodyCall {
+                    body, arguments, ..
+                } => {
                     let called = self.processes.get(body.0 as usize);
                     if !called.is_some_and(|called| {
                         matches!(&called.activation, ProcessActivation::Called { parameters, .. }
@@ -2371,6 +2526,7 @@ impl ProcessIr {
                 ProcessValueKind::SharedCall {
                     function,
                     arguments,
+                    ..
                 } => Some((ProcessValueId(index as u32), *function, arguments)),
                 _ => None,
             });

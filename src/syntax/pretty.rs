@@ -601,6 +601,9 @@ impl Printer {
             Inline::Always => self.line("#[inline(always)]"),
             Inline::Never => self.line("#[inline(never)]"),
         }
+        if f.track_caller {
+            self.line("#[track_caller]");
+        }
         let kw = format!(
             "{}{}",
             pub_kw(f.is_pub),

@@ -26,6 +26,7 @@ fn after_sign(src: String, signed_too: Bool) -> integer {
 
 impl integer {
     // The number `src` writes in `radix` (2 to 36), after an optional sign.
+    #[track_caller]
     pub static fn from_str_radix(src: String, radix: integer) -> Result<integer, ParseIntError> {
         if radix < 2 or radix > 36 { error!("from_str_radix: radix must lie in the range 2..36"); }
         if src::length == 0 { return Err(malformed(IntErrorKind::Empty)); }
