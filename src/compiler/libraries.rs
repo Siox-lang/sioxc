@@ -160,7 +160,7 @@ fn list(directories: &[PathBuf]) -> Vec<(u64, PathBuf)> {
             .collect();
         paths.sort();
         found.extend(paths.into_iter().filter_map(|path| {
-            let mut start = [0; library::START];
+            let mut start = [0; library::PREFIX];
             let mut file = std::fs::File::open(&path).ok()?;
             file.read_exact(&mut start).ok()?;
             Some((library::listed_hash(&start)?, path))

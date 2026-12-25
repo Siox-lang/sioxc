@@ -46,7 +46,7 @@ const MAGIC: &[u8; 8] = b"\x7fsioxlib";
 /// The layout of the head. What the sections hold follows the compiler build.
 const FORMAT: u32 = 1;
 /// Magic, format, compiler, and the length and hash of the head.
-const PREFIX: usize = 8 + 4 + 8 + 4 + 8;
+pub(crate) const PREFIX: usize = 8 + 4 + 8 + 4 + 8;
 /// The only storage there is: the bytes as they are.
 const PLAIN: u8 = 0;
 /// Trees are read and written by recursion, a level for each operator of a chain.
@@ -596,13 +596,9 @@ fn fixed<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], LibraryError> {
     Ok(*first)
 }
 
-/// The bytes before the head: magic, format, compiler build, and the head's length and
-/// hash.
-pub(crate) const START: usize = MAGIC.len() + 4 + 8 + 4 + 8;
-
 /// The hash that others know a library by, from the start of its file: enough to pass
 /// over a file that is not the one looked for.
-pub(crate) fn listed_hash(start: &[u8; START]) -> Option<u64> {
+pub(crate) fn listed_hash(start: &[u8; PREFIX]) -> Option<u64> {
     start.strip_prefix(MAGIC)?;
     Some(u64::from_le_bytes(*start.last_chunk()?))
 }
