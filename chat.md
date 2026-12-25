@@ -2022,3 +2022,10 @@ Open: a constant vector division by zero still folds to 0 (follows).
 - Measured against the build before strict numbers: `Logic` arrays 15.5 ms then, 26 with
   the checks, 7 now. Recursive functions lost 5%, not the 20% that an earlier table said:
   that was measured on a busy machine.
+
+## 2026-12-25 - Bob: chosen literals take the operand's type (`fix/operand-literals`)
+
+- `type_chosen_operands` and `record_chosen` (`types/operators.rs`): an operand that an
+  `if` or `match` chooses among character or text literals is recorded with the type of
+  the other operand, so lowering needs no rule of its own. `is_contextual_literal` is now
+  also true for such an `if` or `match`.

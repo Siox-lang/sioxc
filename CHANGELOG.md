@@ -19,6 +19,11 @@ assertions, and VCD export — predates this changelog. See
   the library's root module, so two versions of a library can be in one program.
   `--emit object,metadata` writes the library beside the object in one run. A program
   with a module of its own that has the name of a library uses its own.
+- **Fixed: a literal chosen by `if` or `match` beside an operator.** In
+  `a == if c { '1' } else { '0' }` with `a: Logic` the literals were characters, and the
+  comparison was always false; `and` and other operators refused them, and `unsigned`
+  beside `if c { "10" } else { "00" }` counted wrong. They take the other operand's type,
+  as a literal alone does, also in tuples, arrays and generic arguments.
 - **Faster writes to arrays of small elements.** `a[i] = '1'` in an array of `Logic`,
   `Bool` or an enum stores the word the element is in, where it copied the whole
   array: a loop that fills 256 of them takes 7 ms where it took 26.
