@@ -992,9 +992,8 @@ impl Lowering<'_> {
                             // `Some((a, b))`: names in a tuple bind its
                             // fields; as an inner pattern they were none
                             // (#912).
-                            (None, Pattern::Tuple { .. }) if destructures(pattern) => {
-                                bind_tuple(pattern, read, &mut bindings);
-                                Pattern::Wildcard
+                            (None, Pattern::Tuple { .. }) => {
+                                bind_tuple(pattern, read, &mut bindings)
                             }
                             (None, other) => other.clone(),
                         };
@@ -1238,53 +1237,53 @@ fn push_expanded_arm(arm: MatchArm, out: &mut Vec<MatchArm>) {
     }
 }
 
+/// Whether `name` alone always means one of core's variants.
+pub(crate) fn is_bare_variant(name: &str) -> bool {
+    BARE.iter().any(|(bare, _)| *bare == name)
+}
+
 /// The name a variant's field binds with `pattern`. A variant that is written
 /// bare is none: `Some(None)` takes only an empty option.
 pub(crate) fn bound_name(pattern: &Pattern) -> Option<&Ident> {
     match pattern {
         Pattern::Path(path) => match path.segments.as_slice() {
-            [name] if !BARE.iter().any(|(bare, _)| *bare == name.text) => Some(name),
+            [name] if !is_bare_variant(&name.text) => Some(name),
             _ => None,
         },
         _ => None,
     }
 }
 
-/// A tuple of names and `_` only, nested or not: it binds, never tests.
-pub(crate) fn destructures(pattern: &Pattern) -> bool {
-    match pattern {
-        Pattern::Wildcard => true,
-        Pattern::Tuple { elems, .. } => elems.iter().all(destructures),
-        _ => bound_name(pattern).is_some(),
+/// Bind each name in a tuple to its field of `read` (`read.0`, `read.1.0`),
+/// spanned at the name, where no expression starts. What the tuple still tests
+/// is returned: `(3, x)` tests `(3, _)`, and names alone test nothing.
+fn bind_tuple(pattern: &Pattern, read: &Expr, bindings: &mut HashMap<String, Expr>) -> Pattern {
+    if let Some(name) = bound_name(pattern) {
+        bindings.insert(name.text.clone(), read.clone());
+        return Pattern::Wildcard;
     }
-}
-
-/// Each name in a [`destructures`] tuple read as its field of `read`
-/// (`read.0`, `read.1.0`), spanned at the name, where no expression starts.
-fn bind_tuple(pattern: &Pattern, read: &Expr, bindings: &mut HashMap<String, Expr>) {
-    match pattern {
-        Pattern::Path(path) => {
-            bindings.insert(path.segments[0].text.clone(), read.clone());
-        }
-        Pattern::Tuple { elems, .. } => {
-            for (k, elem) in elems.iter().enumerate() {
-                let at = match elem {
-                    Pattern::Path(path) => path.span,
-                    Pattern::Tuple { span, .. } => *span,
-                    _ => continue,
-                };
-                let field = Expr::Field {
-                    base: Box::new(read.clone()),
-                    field: Ident {
-                        text: k.to_string(),
-                        span: at,
-                    },
-                    span: at,
-                };
-                bind_tuple(elem, &field, bindings);
-            }
-        }
-        _ => {}
+    let Pattern::Tuple { elems, span } = pattern else {
+        return pattern.clone();
+    };
+    let mut tests = Vec::with_capacity(elems.len());
+    for (k, elem) in elems.iter().enumerate() {
+        let at = pattern_span(elem).unwrap_or(*span);
+        let field = Expr::Field {
+            base: Box::new(read.clone()),
+            field: Ident {
+                text: k.to_string(),
+                span: at,
+            },
+            span: at,
+        };
+        tests.push(bind_tuple(elem, &field, bindings));
+    }
+    if tests.iter().all(irrefutable) {
+        return Pattern::Wildcard;
+    }
+    Pattern::Tuple {
+        elems: tests,
+        span: *span,
     }
 }
 

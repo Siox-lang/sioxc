@@ -1142,6 +1142,11 @@ impl<'a> Interpreter<'a> {
                 self.matches_bounds(value, Some(low), Some(high), span, depth + 1)
             }
             Pattern::Bounds { lo, hi, .. } => {
+                let named = value.enum_owner().is_some() || matches!(value, Value::Character(_));
+                if let (Some(constant), true) = (pattern.constant(), named) {
+                    let other = self.contextual_expression(constant, value, depth + 1)?;
+                    return equivalent(&other).ok_or_else(fail);
+                }
                 let low = lo
                     .as_deref()
                     .map(|bound| self.contextual_expression(bound, value, depth + 1))

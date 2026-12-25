@@ -186,6 +186,7 @@ pub fn expand_logged(
                     if names.is_empty()))
         });
     }
+    crate::syntax::imports::name_patterns(modules, sink);
     crate::syntax::unused::lint(modules, sink);
     warnings
 }

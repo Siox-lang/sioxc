@@ -238,7 +238,7 @@ impl Names {
     }
 
     /// The names a pattern binds and reads. A bare name binds as the field of
-    /// a variant, alone or in a tuple of names; elsewhere it is a constant.
+    /// a variant, alone or in a tuple; elsewhere it is none.
     fn pattern(&mut self, pattern: &mut Pattern, is_field: bool) {
         if let (true, Some(name)) = (is_field, sum::bound_name(pattern)) {
             return self.bind(name, false);
@@ -251,9 +251,8 @@ impl Names {
                 }
             }
             Pattern::Tuple { elems, .. } => {
-                let binds = is_field && elems.iter().all(sum::destructures);
                 for elem in elems {
-                    self.pattern(elem, binds);
+                    self.pattern(elem, is_field);
                 }
             }
             Pattern::Variant { path, fields, .. } => {
