@@ -1951,3 +1951,17 @@ Next, on top: a value stored without a written conversion must fit, and
   the failure and passes it beside the value (`Failure` in
   `llvm/process/debug/inline_values.rs`); the body records it where it reads the
   argument. A new kind of recorded failure must be added there.
+
+## 2026-12-25 - Jeb: operators run their own body; vectors stop at a division by zero
+
+- `selected_operator_value` (`ir/lower/source_processes.rs`) is the one way to
+  lower an operator's impl: inlined, or an ordinary call when the body is no
+  value. `own_operator` says when a symbol is the kernel's operation: in that
+  operator's own body only. `inline_functions` is ordered, innermost last.
+- `>>` on `signed` stays the kernel's shift (`is_word_shift`); std's `Shr` body
+  serves constants.
+- Std divides by zero nowhere: `float` returns before its internal divisions.
+- `each_field` (`llvm/process/debug.rs`) walks a struct's fields for the
+  debugger's copy, the variants of a payload enum over the same bits.
+
+Open: a constant vector division by zero still folds to 0 (follows).
