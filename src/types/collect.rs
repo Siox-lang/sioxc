@@ -97,7 +97,7 @@ impl<'a> Checker<'a> {
             void_extern_fns: HashSet::new(),
             aggregate_extern_fns: HashSet::new(),
             runtime_fns: HashSet::new(),
-            delay_literals: HashSet::new(),
+            time_limits: HashMap::new(),
             current_fn: std::cell::Cell::new(None),
             testbench_only_fns: base.testbench_only_fns.into(),
             fn_callees: base.fn_callees.into(),

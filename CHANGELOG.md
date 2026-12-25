@@ -361,6 +361,9 @@ assertions, and VCD export — predates this changelog. See
 - An index known to be out of range and used twice, as in `a.swap(0, 7)`, stops
   the test at its line; it had "no native lowering".
 - `now()` after a wait past what a `time` holds stops the test; it was negative.
+- An index known to be out of range in a `#[track_caller]` function, as in
+  `a.swap(0, 7)` in hardware, is reported at the call; it was reported inside
+  core. `-9223372036854775808fs` is accepted as the least `time`.
 - A `time` literal past its 64 bits (`99999s`) is an error at the literal; it had
   "no native lowering".
 - **An operator runs its own body, whatever is in it.** One that checks, prints,
