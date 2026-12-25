@@ -33,6 +33,7 @@ impl<T, E> Result<T, E> {
     }
 
     // Its value; an error stops the test, as Rust's `unwrap` panics.
+    #[track_caller]
     pub fn unwrap() -> T {
         match self {
             Result::Ok(value) => { return value; }
@@ -42,6 +43,7 @@ impl<T, E> Result<T, E> {
     }
 
     // Its error; an `Ok` stops the test, as Rust's `unwrap_err` panics.
+    #[track_caller]
     pub fn unwrap_err() -> E {
         match self {
             Result::Err(error) => { return error; }
@@ -51,6 +53,7 @@ impl<T, E> Result<T, E> {
     }
 
     // Its value; an error stops the test with `message` and the error.
+    #[track_caller]
     pub fn expect(message: [Char]) -> T {
         match self {
             Result::Ok(value) => { return value; }
@@ -60,6 +63,7 @@ impl<T, E> Result<T, E> {
     }
 
     // Its error; an `Ok` stops the test with `message` and the value.
+    #[track_caller]
     pub fn expect_err(message: [Char]) -> E {
         match self {
             Result::Err(error) => { return error; }

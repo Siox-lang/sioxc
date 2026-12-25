@@ -861,16 +861,8 @@ impl<'a> Parser<'a> {
             });
         }
 
-        let (inline, attrs) = if self.at(TokenKind::Fn) {
-            self.take_inline(attrs)
-        } else {
-            self.reject_inline(&attrs);
-            let attrs = attrs
-                .into_iter()
-                .filter(|attr| !is_inline_directive(attr))
-                .collect::<Vec<_>>();
-            (Inline::Auto, attrs)
-        };
+        let at_fn = self.at(TokenKind::Fn);
+        let (directives, attrs) = self.take_fn_directives(attrs, at_fn);
         // `#[derive(Eq, Ord)]` belongs to the struct that follows (derive
         // proposal); every other directive stays on entities and impls.
         let mut derives = Vec::new();
@@ -925,7 +917,7 @@ impl<'a> Parser<'a> {
                 let name = self.parse_ident();
                 self.reject_operator_word(&name);
                 let mut function = self.parse_fn_after_name(start, name, is_pub);
-                function.inline = inline;
+                directives.apply(&mut function);
                 Item::Fn(function)
             }
             TokenKind::Struct => {
@@ -1119,9 +1111,11 @@ impl<'a> Parser<'a> {
                 continue;
             }
             // `#[inline(always)]`: the mode is kept as a path value.
-            if path_text(&name) == "inline" && self.eat(TokenKind::LParen) {
+            let directive = path_text(&name);
+            if matches!(directive, "inline" | "track_caller") && self.eat(TokenKind::LParen) {
                 let mode = self.parse_path();
-                self.expect(TokenKind::RParen, "to close `#[inline(...)]`");
+                let close = format!("to close `#[{directive}(...)]`");
+                self.expect(TokenKind::RParen, &close);
                 self.expect(TokenKind::RBracket, "to close an attribute");
                 attrs.push(Attr {
                     name,
@@ -1170,7 +1164,7 @@ impl<'a> Parser<'a> {
     ) {
         for attr in attrs {
             let name = attr.name.segments.last().map_or("", |s| s.text.as_str());
-            if is_test_directive(name) || is_inline_directive(attr) {
+            if is_test_directive(name) || is_fn_directive(attr) {
                 continue;
             }
             let path = attr
@@ -2074,16 +2068,7 @@ impl<'a> Parser<'a> {
                     self.kind_at(self.pos + 1),
                     TokenKind::Fn | TokenKind::Static
                 );
-        let (inline, attrs) = if at_fn {
-            self.take_inline(attrs)
-        } else {
-            self.reject_inline(&attrs);
-            let attrs = attrs
-                .into_iter()
-                .filter(|attr| !is_inline_directive(attr))
-                .collect::<Vec<_>>();
-            (Inline::Auto, attrs)
-        };
+        let (directives, attrs) = self.take_fn_directives(attrs, at_fn);
         if !attrs.is_empty() && !self.at(TokenKind::Let) {
             self.error_here("attributes on impl items are only allowed on `let` declarations");
         }
@@ -2164,14 +2149,14 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let name = self.parse_ident();
                 let mut function = self.parse_fn_after_name(start, name, is_pub);
-                function.inline = inline;
+                directives.apply(&mut function);
                 self.implicit_receiver(&mut function);
                 Some(ImplItem::Fn(function))
             }
             TokenKind::Static if self.kind_at(self.pos + 1) == &TokenKind::Fn => {
                 let mut function = self.parse_static_fn();
                 function.is_pub = is_pub;
-                function.inline = inline;
+                directives.apply(&mut function);
                 Some(ImplItem::Fn(function))
             }
             TokenKind::Static if self.kind_at(self.pos + 1) == &TokenKind::Let => {
@@ -2525,6 +2510,7 @@ impl<'a> Parser<'a> {
             body,
             span: self.cover_span(start, self.prev_span()),
             inline: Inline::Auto,
+            track_caller: false,
             is_static: false,
         }
     }
@@ -2582,45 +2568,64 @@ impl<'a> Parser<'a> {
         function
     }
 
-    /// Split `#[inline]`, `#[inline(always)]` and `#[inline(never)]` off a
-    /// function's directives.
-    fn take_inline(&mut self, attrs: Vec<Attr>) -> (Inline, Vec<Attr>) {
+    /// Split `#[inline]`, with its modes, and `#[track_caller]` off the
+    /// directives of a function. On anything else each is an error.
+    fn take_fn_directives(&mut self, attrs: Vec<Attr>, at_fn: bool) -> (FnDirectives, Vec<Attr>) {
         let mut inline = None;
+        let mut track_caller = false;
         let mut rest = Vec::new();
         for attr in attrs {
-            if !is_inline_directive(&attr) {
+            if !is_fn_directive(&attr) {
                 rest.push(attr);
                 continue;
             }
-            let mode = match &attr.value {
-                None => Inline::Hint,
-                Some(Expr::Path(path)) if path_text(path) == "always" => Inline::Always,
-                Some(Expr::Path(path)) if path_text(path) == "never" => Inline::Never,
-                Some(value) => {
+            let name = path_text(&attr.name);
+            if !at_fn {
+                self.sink.emit(
+                    Diagnostic::error(format!("`#[{name}]` applies to functions"))
+                        .at(attr.span)
+                        .help("put it on the `fn`, or remove it"),
+                );
+                continue;
+            }
+            let again = if name == "track_caller" {
+                if let Some(value) = &attr.value {
                     self.sink.emit(
-                        Diagnostic::error("`#[inline]` takes `always` or `never`")
+                        Diagnostic::error("`#[track_caller]` takes no arguments")
                             .at(expr_span(value))
-                            .help("write `#[inline]`, `#[inline(always)]` or `#[inline(never)]`"),
+                            .help("write `#[track_caller]`"),
                     );
-                    continue;
                 }
+                std::mem::replace(&mut track_caller, true)
+            } else {
+                let mode = match &attr.value {
+                    None => Inline::Hint,
+                    Some(Expr::Path(path)) if path_text(path) == "always" => Inline::Always,
+                    Some(Expr::Path(path)) if path_text(path) == "never" => Inline::Never,
+                    Some(value) => {
+                        self.sink.emit(
+                            Diagnostic::error("`#[inline]` takes `always` or `never`")
+                                .at(expr_span(value))
+                                .help(
+                                    "write `#[inline]`, `#[inline(always)]` or `#[inline(never)]`",
+                                ),
+                        );
+                        continue;
+                    }
+                };
+                inline.replace(mode).is_some()
             };
-            if inline.replace(mode).is_some() {
-                self.error_at(attr.span, "a function takes one `#[inline]` directive");
+            if again {
+                let message = format!("a function takes one `#[{name}]` directive");
+                self.error_at(attr.span, message);
             }
         }
-        (inline.unwrap_or_default(), rest)
-    }
-
-    /// `#[inline]` on something that is not a function.
-    fn reject_inline(&mut self, attrs: &[Attr]) {
-        for attr in attrs.iter().filter(|attr| is_inline_directive(attr)) {
-            self.sink.emit(
-                Diagnostic::error("`#[inline]` applies to functions")
-                    .at(attr.span)
-                    .help("put it on the `fn`, or remove it"),
-            );
-        }
+        let inline = inline.unwrap_or_default();
+        let directives = FnDirectives {
+            inline,
+            track_caller,
+        };
+        (directives, rest)
     }
 
     /// `#[vector]` marks the struct that follows as a vector family; it
@@ -5778,9 +5783,23 @@ fn unescape(raw: &str) -> String {
     out
 }
 
-/// `#[inline]` or `#[inline(..)]`.
-fn is_inline_directive(attr: &Attr) -> bool {
-    attr.directive && path_text(&attr.name) == "inline"
+/// A directive of a function: `#[inline]`, `#[inline(..)]` or
+/// `#[track_caller]`.
+fn is_fn_directive(attr: &Attr) -> bool {
+    attr.directive && matches!(path_text(&attr.name), "inline" | "track_caller")
+}
+
+/// What the directives of a function say.
+struct FnDirectives {
+    inline: Inline,
+    track_caller: bool,
+}
+
+impl FnDirectives {
+    fn apply(&self, function: &mut FnDecl) {
+        function.inline = self.inline;
+        function.track_caller = self.track_caller;
+    }
 }
 
 /// A one-segment path's text; empty for a longer path.

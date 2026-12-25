@@ -55,6 +55,7 @@ impl Mul<ufixed, ufixed> for ufixed {
 // The dividend is scaled by the fraction width first, so the quotient of the
 // words is in the format.
 impl Div<ufixed, ufixed> for ufixed {
+    #[track_caller]
     fn div(rhs: ufixed) -> ufixed {
         if rhs == 0 { error!("division by zero"); }
         if self::length - self::low > 62 {
@@ -148,6 +149,7 @@ impl Mul<sfixed, sfixed> for sfixed {
 }
 
 impl Div<sfixed, sfixed> for sfixed {
+    #[track_caller]
     fn div(rhs: sfixed) -> sfixed {
         if rhs == 0 { error!("division by zero"); }
         if self::length - self::low > 62 {

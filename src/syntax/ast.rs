@@ -782,6 +782,8 @@ pub struct FnDecl {
     /// What `#[inline]` asked for. It shapes only the simulation the
     /// compiler builds; a function's hardware meaning never depends on it.
     pub inline: Inline,
+    /// `#[track_caller]`: a failure in it is reported where it was called.
+    pub track_caller: bool,
     /// `static fn`: an implementation or trait member with no receiver.
     pub is_static: bool,
 }

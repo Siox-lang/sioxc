@@ -33,14 +33,17 @@ pub(super) fn lower_loop_iterable(
     let first_value = context.process_ir.values.len();
     let first_inline = process.inline_calls.len();
     let mut tail = block;
-    if let Some(value) = normalize_value(
+    let caller = context.caller.take();
+    let normalized = normalize_value(
         value,
         false,
         &mut tail,
         process,
         context,
         &mut HashMap::new(),
-    ) {
+    );
+    context.caller = caller;
+    if let Some(value) = normalized {
         return (tail, value);
     }
     process.blocks.truncate(first_block);
@@ -127,7 +130,10 @@ fn normalize_block(
     let scope = process.block_inline_call(block).or(previous_scope);
     context.inline_scope = scope;
     process.blocks[block.0 as usize] = ProcessBlock::empty(block);
+    // What is there was tracked as it was lowered.
+    let caller = context.caller.take();
     let result = normalize_contents(&original, process, context);
+    context.caller = caller;
     context.inline_scope = previous_scope;
     if result.is_none() {
         process.blocks.truncate(first_block);
@@ -772,6 +778,8 @@ pub(super) struct FrameState {
     /// aliases, so only a recursive call on the same receiver takes the
     /// frame (`self.f(n - 1)`, #389).
     pub(super) receiver: Option<ProcessValueId>,
+    /// Whose failures its own are.
+    pub(super) caller: Option<Caller>,
 }
 
 /// Expand a call; a function found recursive is expanded again with a frame
@@ -904,7 +912,24 @@ pub(super) fn run_procedure_body(
     None
 }
 
+/// Expand `call`, or run the body of what it calls. Neither says whose
+/// failures those of the source that calls it are: `call` does.
 pub(super) fn inline_call_once(
+    call: ProcessValueId,
+    callee: ProcessValueId,
+    arguments: &[ProcessValueId],
+    block: &mut ProcessBlockId,
+    process: &mut ProcessCfg,
+    context: &mut LoweringContext<'_>,
+    memo: &mut HashMap<ProcessValueId, ProcessValueId>,
+) -> Option<ProcessValueId> {
+    let caller = context.caller.take();
+    let result = inline_selected_call(call, callee, arguments, block, process, context, memo);
+    context.caller = caller;
+    result
+}
+
+fn inline_selected_call(
     call: ProcessValueId,
     callee: ProcessValueId,
     arguments: &[ProcessValueId],
@@ -1030,6 +1055,12 @@ pub(super) fn inline_call_once(
         .or_else(|| self_format.filter(|value| returns_self_format(function, *value, context)));
     let self_format = self_format.or(format);
     let body = function.body.as_ref()?;
+    let written = context.process_ir.values[call.0 as usize].span;
+    let own_caller = context.process_ir.tracked.caller(written);
+    let caller = match context.building_body {
+        true => function.track_caller.then_some(Caller::Given),
+        false => context.caller_for(function, called_at(call, callee, context)),
+    };
     // A procedure (no result) comes here when it recurses, for the frame a
     // statement-level expansion has no means to keep (#392); its result is
     // an unread integer.
@@ -1086,8 +1117,10 @@ pub(super) fn inline_call_once(
             call,
             callee,
             receiver,
+            caller,
         };
         // What a call passes out of range is reported at that call.
+        context.caller = own_caller;
         let mut passed = operands.clone();
         for (argument, parameter) in passed[count..].iter_mut().zip(&parameters) {
             *argument = fixed_text(*argument, parameter.ty.as_ref(), context);
@@ -1098,6 +1131,7 @@ pub(super) fn inline_call_once(
                 *argument = ranges::declared(*argument, parameter.ty.as_ref(), process, context);
             }
         }
+        context.caller = None;
         if let Some(result) = bodies::call_body(&called, &passed, process, *block, context) {
             return Some(result);
         }
@@ -1113,11 +1147,17 @@ pub(super) fn inline_call_once(
             .frames
             .iter()
             .rposition(|frame| frame.function == function.span && frame.receiver == receiver)
+            // The activations of a frame have one caller. A debug build has a
+            // body to run instead.
+            // ponytail: elsewhere, a tracked function that writes a parameter
+            // and recurses through an untracked one reports the first call;
+            // keep the caller in the frame if that ever matters.
+            .filter(|frame| !context.keep_calls || context.frames[*frame].caller == caller)
         {
             if let Some(result) =
                 recursive_frame_call(frame, call, arguments, block, process, context, memo)
             {
-                let span = context.process_ir.values[call.0 as usize].span;
+                let span = call_span(call, context);
                 (context.notes.borrow_mut().frame_calls).insert(span, function.name.text.clone());
                 return Some(result);
             }
@@ -1176,7 +1216,10 @@ pub(super) fn inline_call_once(
         let argument = if written || expand {
             argument
         } else {
-            ranges::declared(argument, parameter.ty.as_ref(), process, context)
+            context.caller = own_caller;
+            let argument = ranges::declared(argument, parameter.ty.as_ref(), process, context);
+            context.caller = None;
+            argument
         };
         let argument = if framed {
             frame_arguments.push(argument);
@@ -1191,7 +1234,7 @@ pub(super) fn inline_call_once(
     // A nested call's original arena node may lack the concrete application
     // and layout discovered by normalization. Use its result for the frame.
     let arguments = lowered_arguments.as_ref();
-    let span = context.process_ir.values[call.0 as usize].span;
+    let span = call_span(call, context);
     for (definition, value) in length_generics(
         function,
         &parameters,
@@ -1204,6 +1247,7 @@ pub(super) fn inline_call_once(
         bindings.entry(definition).or_insert(value);
     }
     let mut node = context.process_ir.values[call.0 as usize].clone();
+    node.span = span;
     let generic_argument = generic_return_argument(function, arguments);
     if procedure {
         node.ty = Some(crate::types::Ty::Integer);
@@ -1310,7 +1354,9 @@ pub(super) fn inline_call_once(
     let resume = process.push_block();
     let dispatch = framed.then(|| process.push_block());
     let previous_scope = context.inline_scope;
-    let scope = begin_inline_call(function, node.span, receiver, &bindings, process, context);
+    let scope = begin_inline_call(
+        function, node.span, receiver, &bindings, caller, process, context,
+    );
     process.inline_calls[scope as usize].result = Some(result);
     let first_local = process.locals.len();
     let entry = process.push_block();
@@ -1338,6 +1384,7 @@ pub(super) fn inline_call_once(
             sites: vec![resume],
             written: Vec::new(),
             receiver,
+            caller,
         });
     }
     let first_body_block = entry.0 as usize;
@@ -1345,7 +1392,9 @@ pub(super) fn inline_call_once(
     // A method's `Self` is its receiver's type.
     let self_format = self_format.or(receiver);
     context.self_formats.extend(self_format);
+    context.caller = caller;
     let tail = lower_statements(&body.stmts, context, process, entry);
+    context.caller = None;
     if self_format.is_some() {
         context.self_formats.pop();
     }
@@ -1471,6 +1520,31 @@ pub(super) fn inline_call_once(
     Some(result)
 }
 
+/// The extent of `call` in the source.
+fn call_span(call: ProcessValueId, context: &LoweringContext<'_>) -> crate::diag::Span {
+    let span = context.process_ir.values[call.0 as usize].span;
+    context.process_ir.tracked.written(span)
+}
+
+/// Where `call` of `callee` is reported: a method's at its name, which ends
+/// what is called. An operator's callee has the extent of the call.
+fn called_at(
+    call: ProcessValueId,
+    callee: ProcessValueId,
+    context: &LoweringContext<'_>,
+) -> crate::diag::Span {
+    let mut span = context.process_ir.values[call.0 as usize].span;
+    let callee = &context.process_ir.values[callee.0 as usize];
+    match &callee.kind {
+        ProcessValueKind::Field { field, .. } if callee.span.end < span.end => {
+            span.start = callee.span.end.saturating_sub(field.len() as u32);
+            span.end = callee.span.end;
+        }
+        _ => {}
+    }
+    span
+}
+
 /// A recursive call inside its own frame expansion: save the activation,
 /// record where to continue, bind the arguments and start the body again.
 fn recursive_frame_call(
@@ -1482,7 +1556,7 @@ fn recursive_frame_call(
     context: &mut LoweringContext<'_>,
     memo: &mut HashMap<ProcessValueId, ProcessValueId>,
 ) -> Option<ProcessValueId> {
-    let span = context.process_ir.values[call.0 as usize].span;
+    let span = call_span(call, context);
     let parameters = context.frames[frame].parameters.clone();
     if parameters.len() != arguments.len() {
         return None;
