@@ -480,6 +480,7 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- `m::event`, `m::old` and the other attributes of a port or a field `m` are read in a module that is named `m` too; the read was taken as a path into the module ("unknown value `m::event`").
 - **Numbers of different ranges convert where they are connected or assigned.**
   A negative number of a ranged type keeps its sign when it is written to a wider
   `integer` signal (-4 became 252) and through a port of another range (-3 arrived

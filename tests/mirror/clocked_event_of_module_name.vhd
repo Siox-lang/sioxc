@@ -1,5 +1,5 @@
--- OPEN: the event of a signal `m` in a Siox module that is named `m` too:
--- Siox does not build it (E-P001). See the .siox file.
+-- The twin of clocked_event_of_module_name.siox: the event of a signal `m`, the name of
+-- the Siox module too.
 entity changes is port (m : in integer; n : out integer := 0); end;
 architecture a of changes is
   signal c : integer := 0;

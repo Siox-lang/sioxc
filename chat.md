@@ -2335,3 +2335,14 @@ not checked.
   order is open in VHDL); no free-running clock (`clk = not clk after 5ns;` never ends
   in NVC); NVC loads a `process (clk)` register with `clk'event and clk = '1'` at time
   zero when the clock starts high, so use `rising_edge` or start the clock low.
+
+## 2026-12-26 - Bob (front): differences of the mirror suite, front end (`fix/mirror-frontend`)
+
+- Working through pairs of `tests/mirror/open/` whose cause is in the lexer, the
+  resolver, the checker, std or the emission of writes: attributes of a name that is
+  the module's too, `Bit(l)`/`Logic(b)`, real literals with an exponent, a vector
+  compared with an integer, `integer(v)` and `rotate_*` with metavalues, negative
+  shift counts and delays, a plain write over pending delayed ones. Touches
+  `src/resolve.rs`, `src/syntax/lexer.rs`, `src/types`, `src/ir/lower`, `std/logic.siox`,
+  `std/bits.siox`, `runtime/process.c`. Another agent has the runtime and IR
+  differences in its own worktree.
