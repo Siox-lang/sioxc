@@ -1314,23 +1314,23 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let noted = (self.builder.build_load(byte, flag, "staged.noted"))
             .unwrap()
             .into_int_value();
-        let first = self
-            .builder
-            .build_int_compare(IntPredicate::EQ, noted, byte.const_zero(), "staged.first")
-            .unwrap();
+        // Whether it is put on the list, and what is noted of it from now on.
         let (first, now) = match function.get_nth_param(1) {
-            None => (first, byte.const_int(1, false)),
+            None => (
+                self.builder
+                    .build_int_compare(IntPredicate::EQ, noted, byte.const_zero(), "staged.first")
+                    .unwrap(),
+                byte.const_int(1, false),
+            ),
+            // Listed if it differs and was not: what is noted changes.
             Some(differs) => {
-                let differs = differs.into_int_value();
-                let wide = (self
-                    .builder
-                    .build_int_z_extend(differs, byte, "staged.differs"))
-                .unwrap();
+                let differs = (self.builder)
+                    .build_int_z_extend(differs.into_int_value(), byte, "staged.differs")
+                    .unwrap();
+                let now = self.builder.build_or(noted, differs, "staged.now").unwrap();
                 (
-                    self.builder
-                        .build_and(first, differs, "staged.new")
-                        .unwrap(),
-                    self.builder.build_or(noted, wide, "staged.now").unwrap(),
+                    self.builder.build_xor(now, noted, "staged.new").unwrap(),
+                    now,
                 )
             }
         };
@@ -1402,14 +1402,18 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             // The value a signal has is no transaction to publish: a commit
             // would find it unchanged. It is listed if it differs, or if a
             // write before it in this delta cycle is to be taken back.
+            // Compared as it is held: above the signal are zeros, and a
+            // cut to its width would be a mask LLVM cannot drop.
+            #[cfg(not(feature = "bitpack"))]
+            let (staged, held) = {
+                let held = self.load_held("cur", slot);
+                (self.fit(values[0], held.get_type()), held)
+            };
+            #[cfg(feature = "bitpack")]
+            let (staged, held) = (values[0], self.load("cur", slot));
             let differs = self
                 .builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    values[0],
-                    self.load("cur", slot),
-                    "staged.differs",
-                )
+                .build_int_compare(IntPredicate::NE, staged, held, "staged.differs")
                 .unwrap();
             let mark = self
                 .module
