@@ -2180,3 +2180,12 @@ no native lowering.
   list. Whoever calls an entry (`emit.rs::settle`, `emit/wiring.rs`, the C harnesses in
   `aot.rs` and `tests/aot_object.rs`) passes the list.
   `PROCESS_ABI_VERSION` and `SX_PROCESS_ABI` are 26.
+
+
+## 2026-12-26 - Bob: what does not change is not staged (`perf/sim-loop`, step 3 in part)
+
+- `src/llvm/emit.rs`: `sx.process.stage.iN` lists the signal for the commit only if the
+  value differs from `cur` or the signal is listed already (`sx.process.mark.changed`);
+  `pending` is written as before. `sx.process.stage.range` lists a ranged signal always.
+  The word and masked helpers are as they were. Anything new that stages a whole value
+  and needs the commit to see it unchanged (a check at commit time) must list it itself.

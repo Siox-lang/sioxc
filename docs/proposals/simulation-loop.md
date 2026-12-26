@@ -115,6 +115,16 @@ after, the times of the benchmarks, and the full run.
    a compare and a store, without the walk over the shapes. Aim: 18 to under
    10 for a staged signal, 34 to under 15 for one that changed.
 
+   Written in part: a signal that is assigned the value it has is not listed
+   for the commit, which would find it unchanged (`sx.process.mark.changed`).
+   Half of what a design stages is that: the codes of a vector that is
+   known, a register that keeps its value. The last write of a delta cycle
+   still counts: a signal that is listed stays listed, so a write that is
+   taken back is published as before, and a ranged signal is always listed,
+   since its range is checked when it commits. It is the step that shows in
+   the chains, where the commit lies between one process and the next (the
+   table under step 5). `old` and the event flag are as they were.
+
 4. **What every delta cycle pays.** Outside the runs, a delta cycle of the
    chain costs about 250 instructions: two passes over the ready set (the
    first only asks whether any hardware is ready, which matters when a timed
@@ -154,29 +164,38 @@ The last is held by the wrong guesses: 31 of its 33 calls a step.
    two, and is guessed right: 5.9 million wrong guesses of 6.0 million calls
    are 538.
 
-| Design | Before | Steps 1, 2, 4 | And 5 |
-| --- | --: | --: | --: |
-| 1,000 counters, a counter and clock cycle | 49.8 ns | 42.1 ns | 16.5 ns |
-| Chain of 256, a step | 6,386 ns | | 3,507 ns |
-| Chain of 64, a step | 1,364 ns | | 1,127 ns |
-| Chain of 16 with a copy in each stage, a step | 740 ns | 730 ns | 597 ns |
-| Chain of 16, a step | 292 ns | 223 ns | 348 ns |
-| Chain of 16 linked through variables, a step | 288 ns | 241 ns | 330 ns |
+| Design | Before | Steps 1, 2, 4 | And 5 | And 3 |
+| --- | --: | --: | --: | --: |
+| 1,000 counters, a counter and clock cycle | 49.8 ns | 42.1 ns | 16.7 ns | 15.9 ns |
+| Chain of 256, a step | 5,915 ns | | 3,489 ns | 3,301 ns |
+| Chain of 64, a step | 1,353 ns | | 1,105 ns | 773 ns |
+| Chain of 16 with a copy in each stage, a step | 737 ns | 730 ns | 600 ns | 434 ns |
+| Chain of 16, a step | 279 ns | 223 ns | 348 ns | 243 ns |
+| Chain of 16 linked through variables, a step | 285 ns | 241 ns | 329 ns | 248 ns |
 
-   The last two are slower, by 8 ns a delta cycle. Sixteen processes that
-   run one after another, each woken by the one before, are a pattern short
-   enough for the processor to learn, and with an entry each it ran the next
-   process before the scheduler had worked out which it was. Shared code
-   cannot be run ahead that way: which signals it works on comes out of the
-   ready set, through the wake-up of the commit before. Twice as many
-   processes in the same order (the fourth row) are already past what the
-   processor learns, and a design where several processes are ready at once
-   does not wait at all, since the ready set is known before they run.
+   With step 5 alone the last two were slower than before it, by 8 ns a
+   delta cycle. Sixteen processes that run one after another, each woken by
+   the one before, are a pattern short enough for the processor to learn, and
+   with an entry each it ran the next process before the scheduler had
+   worked out which it was. Shared code cannot be run ahead that way: which
+   signals it works on comes out of the ready set, through the wake-up of the
+   commit before. Twice as many processes in the same order (the fourth row)
+   are already past what the processor learns, and a design where several
+   processes are ready at once does not wait at all, since the ready set is
+   known before they run. Step 3 shortens the commit that the wait goes
+   through, and the two are faster than on main again, though not than with
+   an entry each and the guesses right.
 
-   What shortens that wait is what shortens the commit and the wake-up
-   (steps 3 and 4), and one load less in the body: the list can hold where a
-   signal lies beside its id, in place of the lookup in `sx.signal.offset`
-   for every read and write. Not written.
+   What shortens that wait further is what shortens the commit and the
+   wake-up, and one load less in the body: the list can hold where a signal
+   lies beside its id, in place of the lookup in `sx.signal.offset` for
+   every read and write. Not written.
+
+   Fewer instructions alone no longer show. A loop for plain processes in a
+   function of its own, without the values the loop of a test keeps around
+   the call, ran 8% fewer instructions for the 1,000 counters in the same
+   time, and more for a chain; it is not in. What is left is measured by
+   time, not by count.
 
    A shared entry is also what machine code for a compiled library needs
    (step 7 of `compiled-libraries.md`): code for an entity that does not

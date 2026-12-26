@@ -28,6 +28,7 @@ const STAGED: &str = "sx.process.staged";
 const STAGED_COUNT: &str = "sx.process.staged.count";
 /// Puts a signal among them.
 const MARK: &str = "sx.process.mark";
+const MARK_CHANGED: &str = "sx.process.mark.changed";
 
 /// Whether `sx_settle` has not run since the last reset.
 const SETTLE_FRESH: &str = "sx.settle.fresh";
@@ -1289,9 +1290,20 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// Emit what [`Self::mark_staged`] calls: once, for the helpers of every
     /// width. LLVM inlines it.
     fn emit_mark(&self) {
+        self.emit_mark_as(MARK, false);
+        self.emit_mark_as(MARK_CHANGED, true);
+    }
+
+    /// Emit a helper that notes a pending write: always, or (`changed`) if
+    /// its second parameter says the value differs or one is noted already.
+    fn emit_mark_as(&self, name: &str, changed: bool) {
         let (byte, word) = (self.ctx.i8_type(), self.ctx.i32_type());
-        let ty = self.ctx.void_type().fn_type(&[word.into()], false);
-        let function = (self.module).add_function(MARK, ty, Some(Linkage::Internal));
+        let bit = self.ctx.bool_type();
+        let ty = match changed {
+            false => self.ctx.void_type().fn_type(&[word.into()], false),
+            true => (self.ctx.void_type()).fn_type(&[word.into(), bit.into()], false),
+        };
+        let function = (self.module).add_function(name, ty, Some(Linkage::Internal));
         self.builder
             .position_at_end(self.ctx.append_basic_block(function, "entry"));
         let signal = function
@@ -1306,9 +1318,23 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .builder
             .build_int_compare(IntPredicate::EQ, noted, byte.const_zero(), "staged.first")
             .unwrap();
-        self.builder
-            .build_store(flag, byte.const_int(1, false))
-            .unwrap();
+        let (first, now) = match function.get_nth_param(1) {
+            None => (first, byte.const_int(1, false)),
+            Some(differs) => {
+                let differs = differs.into_int_value();
+                let wide = (self
+                    .builder
+                    .build_int_z_extend(differs, byte, "staged.differs"))
+                .unwrap();
+                (
+                    self.builder
+                        .build_and(first, differs, "staged.new")
+                        .unwrap(),
+                    self.builder.build_or(noted, wide, "staged.now").unwrap(),
+                )
+            }
+        };
+        self.builder.build_store(flag, now).unwrap();
         let count_pointer = self.array_ptr(STAGED_COUNT);
         let count = self.word_at(count_pointer, word.const_zero());
         let entry = self.element(word.into(), self.array_ptr(STAGED), count);
@@ -1373,7 +1399,25 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             let (_, slot, values) = self.stage_helper(&name, None, &[value_type], like);
             let signal = slot.at.expect("a run-time signal");
             self.store("pending", slot, values[0]);
-            self.mark_staged(signal);
+            // The value a signal has is no transaction to publish: a commit
+            // would find it unchanged. It is listed if it differs, or if a
+            // write before it in this delta cycle is to be taken back.
+            let differs = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    values[0],
+                    self.load("cur", slot),
+                    "staged.differs",
+                )
+                .unwrap();
+            let mark = self
+                .module
+                .get_function(MARK_CHANGED)
+                .expect("declared helper");
+            (self.builder)
+                .build_call(mark, &[signal.into(), differs.into()], "")
+                .unwrap();
             self.builder.build_return(None).unwrap();
 
             // One word of a wide signal at a run-time index: a write of an
@@ -1535,6 +1579,8 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .build_store(self.staged_ptr(name, ty, signal), value)
                     .unwrap();
             }
+            // Its range is checked when it commits, changed or not.
+            self.mark_staged(signal);
             self.builder.build_return(None).unwrap();
         }
 
