@@ -1,6 +1,7 @@
 # The simulation loop
 
-Status: **proposed** (2026-12-26). Nothing is implemented yet.
+Status: **in progress** (2026-12-26). Step 1 is written on `perf/sim-loop` and
+measured; it is not merged.
 
 A compiled process is short. The kernel around it is not: it decides which
 process runs, publishes what was written and wakes who waits for it. Today
@@ -53,6 +54,30 @@ waiters: about 180 instructions for one that copies a word. 353 of the 1,476
 reactive processes of the corpus are such copies. They stay processes with
 their delta cycle, as `q <= r;` in VHDL; they get cheaper as the kernel does.
 
+## What the processor adds
+
+Instructions are half of it. The scheduler calls a process through a table,
+and the processor has to guess where that call goes. Counted with the
+processor's own counters (Ryzen 9700X):
+
+| Design | Runs of a process | Calls guessed wrong |
+| --- | --: | --: |
+| 1,000 counters, 2,000 clock cycles | 6.0 million | 5.9 million |
+| Chain of 64, a step | 64 | 59 |
+| Chain of 16 with a copy in each stage, a step | 33 | 31 |
+| Chain of 16, a step | 19 | 2.5, or 8 after step 1 |
+| Chain of 16 linked through a test's variables, a step | 17 | 15, or 0 after step 1 |
+
+A wrong guess costs about 50 cycles, as much as 150 instructions. In the
+1,000 counters it is about half of the 260 cycles a counter's clock cycle
+takes. The cause is in the compiled design: each instance has its own copy
+of each process (2,000 functions of the same 110 bytes for the 1,000
+counters), so one call in the scheduler has 2,000 targets, more than a
+processor remembers. In the small chains it is luck: the same design guesses
+right or wrong as the code around the call moves, which is why a step of
+this proposal can make one chain slower and another faster while both run
+fewer instructions.
+
 ## Steps
 
 Each step is a pull request of its own, with these two counts before and
@@ -66,6 +91,14 @@ after, the times of the benchmarks, and the full run.
    is a word the loop reads (`range`, `index` and `arithmetic` errors or'ed
    where they are set, or three loads), not a call. Aim: 82 to under 20 for a
    run.
+
+   Written, except the failure word: the state of a process is one record of
+   eight bytes (`sx_process_state`), all zero for a plain process that may
+   run; the ready set is read a word at a time. The 1,000 counters: 590 to
+   452 instructions a counter and clock cycle, 49.6 to 43.8 ns. The chains
+   run 4% fewer instructions and are faster or slower by the guesses above
+   (16 adders 295 to 351 ns, 16 linked through variables 286 to 269). The
+   corpus prints the same and its waveforms hold the same values.
 
 2. **Wake by the same byte.** A waiter that is plain is made ready by setting
    its bit; the four tests of today are for the others. The lists of awaited
@@ -87,8 +120,21 @@ after, the times of the benchmarks, and the full run.
    a set by walking it, and the delta limit. Each is a test of a counter or a
    flag first. Aim: under 80.
 
-With all four, a counter's clock cycle is about 150 instructions instead of
-590, and a delta cycle of the chain about 130 instead of 514.
+5. **One body for a process of an entity.** The largest step, and one that
+   needs a design of its own. The processes of the instances of one entity
+   are the same code over different signals. Compiled once, with the
+   instance's signals reached through a base it is called with, the
+   scheduler's call has as many targets as the design has kinds of process,
+   not instances: the 1,000 counters have two. The guesses then hold, the
+   compiled design is a fraction of its size, and it compiles in a fraction
+   of the time. It is also what machine code for a compiled library needs
+   (step 7 of `compiled-libraries.md`): code for an entity that does not know
+   where it will be instantiated.
+
+With the first four, a counter's clock cycle is about 150 instructions
+instead of 590, and a delta cycle of the chain about 130 instead of 514.
+With the fifth, the calls of the 1,000 counters are guessed right, which is
+worth as much again.
 
 ## What each step must keep
 
