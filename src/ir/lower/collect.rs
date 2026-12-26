@@ -654,6 +654,7 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+        self.connect_bare_assignments(&impls, name, env);
         // `bindings` is a `HashMap`; link in name order so the drivers (and
         // every Process IR value numbered after them) come out the same in
         // every build.

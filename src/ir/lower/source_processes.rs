@@ -1808,13 +1808,26 @@ impl<'a> Procedures<'a> {
             // hoist a later initializer across an earlier statement/await. DUT
             // instance declarations are not Process storage and stay outside this
             // legacy ordering rule.
-            let wired = (design.test_connections.iter()).any(|item| item.path == root_path);
+            let connections = design.test_connections.iter();
+            let connections: Vec<_> = connections.filter(|item| item.path == root_path).collect();
+            let wired = !connections.is_empty();
+            // An assignment outside a process that is a connection.
+            let concurrent = |statement: &Stmt| {
+                let span = ast::stmt_span(statement);
+                let within = |item: &&crate::ir::ProceduralItem| {
+                    span.file == item.span.file
+                        && span.start <= item.span.start
+                        && item.span.end <= span.end
+                };
+                connections.iter().any(within)
+            };
             let mut saw_legacy_statement = false;
             let mut ordered_initializers = std::collections::HashSet::new();
             for item in &items {
                 match item {
                     ImplItem::Stmt(statement)
-                        if !crate::testbench::is_clock_statement(statement) =>
+                        if !crate::testbench::is_clock_statement(statement)
+                            && !concurrent(statement) =>
                     {
                         saw_legacy_statement = true;
                     }
@@ -1890,7 +1903,7 @@ impl<'a> Procedures<'a> {
 
             // The computed connections of its instances: concurrent
             // assignments, as an entity's are.
-            for item in (design.test_connections.iter()).filter(|item| item.path == root_path) {
+            for item in &connections {
                 let ItemBody::Connection {
                     assignment: connection,
                     wiring,
@@ -1989,6 +2002,7 @@ impl<'a> Procedures<'a> {
                         process_ir.processes.push(lowered);
                         test_processes.push(id);
                     }
+                    ImplItem::Stmt(statement) if concurrent(statement) => {}
                     ImplItem::Stmt(_) => legacy_items.push(*item),
                     ImplItem::Let(declaration)
                         if saw_legacy_statement
@@ -3306,18 +3320,7 @@ fn lower_legacy_process(
     let entity = context.hierarchy.instance(owner).entity_id;
     let all_items =
         crate::testbench::implementation_items(context.modules, context.resolved, entity);
-    let instance_arrays: std::collections::HashSet<String> = all_items
-        .iter()
-        .filter_map(|item| match item {
-            ImplItem::Let(declaration)
-                if matches!(declaration.ty, Some(ast::Type::Indexed { .. }))
-                    && declaration_is_entity(declaration, context.resolved) =>
-            {
-                Some(declaration.name.text.clone())
-            }
-            _ => None,
-        })
-        .collect();
+    let instance_arrays = instance_arrays(all_items.iter().copied(), context.resolved);
     let mut current = Some(ProcessBlockId(0));
     for item in items {
         let Some(block) = current else { break };
@@ -3344,11 +3347,29 @@ fn lower_legacy_process(
     process
 }
 
+/// The arrays of instances that `items` declare.
+pub(super) fn instance_arrays<'i>(
+    items: impl Iterator<Item = &'i ImplItem>,
+    resolved: &Resolved,
+) -> std::collections::HashSet<String> {
+    items
+        .filter_map(|item| match item {
+            ImplItem::Let(declaration)
+                if matches!(declaration.ty, Some(ast::Type::Indexed { .. }))
+                    && declaration_is_entity(declaration, resolved) =>
+            {
+                Some(declaration.name.text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// A testbench's instance arrays (`let stage: Cell[N];`) are hardware, so a
 /// `for` over constant bounds that touches one is a generate loop: unrolled,
 /// each slot named by its index. Building a slot (`stage[i] = Cell { .din =
 /// x }`, or `= { .. }`) writes the ports it names (#290).
-fn instance_array_statements(
+pub(super) fn instance_array_statements(
     statement: &Stmt,
     arrays: &std::collections::HashSet<String>,
 ) -> Vec<Stmt> {
@@ -3378,7 +3399,7 @@ fn instance_array_statements(
         }
         Stmt::Assign {
             target,
-            value: ast::Expr::Construct { ty: None, args, .. },
+            value: ast::Expr::Construct { args, .. },
             span,
             ..
         } if expr_path_root(target).is_some_and(|root| arrays.contains(&root)) => args
@@ -4586,7 +4607,7 @@ fn assignment_base(target: &ast::Expr) -> Option<&ast::Path> {
 /// Write into `statement` the names elaboration built a generate's
 /// `instances` under, which it reads by the names they are declared by:
 /// `s.y` in `for i in 0..N { let s: Sub = {}; y[i] = s.y; }` is `s_0.y`.
-fn name_built_instances(statement: &mut Stmt, instances: &[(String, String)]) {
+pub(super) fn name_built_instances(statement: &mut Stmt, instances: &[(String, String)]) {
     if instances.iter().all(|(declared, built)| declared == built) {
         return;
     }
