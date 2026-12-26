@@ -121,15 +121,23 @@ impl Resolving<'_, '_, '_> {
     }
 
     /// Give `to` the value of `from`: a vector's element by position, and a
-    /// number as its own range holds it, whatever that of `to` is.
+    /// number, also one of an array of structs, as its own range holds it,
+    /// whatever that of `to` is.
     fn copy(&mut self, to: SignalId, from: SignalId) -> Option<()> {
         let signals = &self.context.design.signals;
         let (target, source) = (&signals[to.0 as usize], &signals[from.0 as usize]);
-        let like = match target.width == source.width && !source.integer {
+        let layout = self.context.design.source_layouts.get(&source.path);
+        let numbers = layout.is_some_and(ranges::holds_numbers);
+        let like = match target.width == source.width && !numbers {
             true => to,
             false => from,
         };
-        let (target, value) = (self.whole(to, to), self.whole(from, like));
+        let (target, mut value) = (self.whole(to, to), self.whole(from, like));
+        // A signal of its own is checked as it commits; what an array of
+        // structs has in one signal, as it is written.
+        if let Some(layout) = self.layout(target).filter(SourceLayout::holds_composite) {
+            value = ranges::laid_out(value, &layout, &self.process, self.context);
+        }
         self.assign(target, value);
         Some(())
     }

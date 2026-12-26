@@ -735,30 +735,24 @@ impl<'a> Lowering<'a> {
             // A number whose range is not the port's changes on the way as in
             // any assignment (§3.26): the name is a net of its own type, and
             // the connection copies one to the other and checks the range.
+            // So does an array of structs that is one signal.
             let layout = self.out.source_layouts.get(&format!("{name}.{tbname}"));
-            let number = layout.cloned().and_then(|layout| match layout.kind {
-                LayoutKind::Scalar {
-                    width,
-                    domain: ScalarDomain::Integer | ScalarDomain::Natural,
-                    value_range,
-                    ..
-                } => Some((layout, width, value_range)),
-                _ => None,
-            });
+            let numbers = (layout.cloned()).filter(source_processes::holds_numbers);
             let kernels = ports.iter().map(|&(port, _, span)| (port, span));
             for (port, span) in kernels.collect::<Vec<_>>() {
                 self.check_kernels(port, &format!("{name}.{tbname}"), tbname, span);
             }
-            let converts = |signal: &SignalId, signals: &[Signal]| {
-                let port = &signals[signal.0 as usize];
-                (number.as_ref())
-                    .is_some_and(|(_, width, range)| (port.width, port.range) != (*width, *range))
+            let converts = |signal: &&SignalId| {
+                let port = &self.out.signals[signal.0 as usize].path;
+                let port = self.out.source_layouts.get(port);
+                (numbers.as_ref().zip(port))
+                    .is_some_and(|(own, port)| !source_processes::same_ranges(own, port))
             };
             let other: Vec<SignalId> = (outs.iter().chain(&ins))
-                .filter(|signal| converts(signal, &self.out.signals))
+                .filter(converts)
                 .copied()
                 .collect();
-            if let Some((layout, ..)) = number.filter(|_| !other.is_empty()) {
+            if let Some(layout) = numbers.filter(|_| !other.is_empty()) {
                 // The testbench reads the net of an output by its name. It
                 // writes its own storage, which drives the net of an input.
                 let net = match outs.is_empty() {

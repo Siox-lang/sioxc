@@ -53,7 +53,7 @@ const fn way(
 
 const THROUGH: &str = "let x: integer = 1; let z: integer; let e: E# = { .x = x, .z = z };";
 
-const WAYS: [Way; 12] = [
+const WAYS: [Way; 18] = [
     way(
         "test_to_port",
         "entity E# { p: B in, z: integer out } impl E# { z = p; }",
@@ -139,6 +139,60 @@ const WAYS: [Way; 12] = [
         "p[1] = V;",
         "z",
     ),
+    way(
+        "array_assigned",
+        "entity E# { x: integer in, z: integer out }
+         impl E# { let s: [A; 3] = [1, 1, 1]; let t: [B; 3];
+                   process { s[0] = 1; s[1] = x; s[2] = 1; } t = s; z = t[1]; }",
+        THROUGH,
+        "x = V;",
+        "z",
+    ),
+    way(
+        "array_assigned_in_a_test",
+        "",
+        "let s: [A; 3] = [1, 1, 1]; let t: [B; 3];",
+        "s[1] = V; t = s;",
+        "t[1]",
+    ),
+    way(
+        "structs_assigned",
+        "entity E# { x: integer in, z: integer out }
+         impl E# { let s: [Full<A>; 2]; let t: [Full<B>; 2];
+                   process { s[0].v = 1; s[1].v = x; s[1].u = 9; s[1].w = 2; s[0].u = 7; }
+                   t = s;
+                   z = if t[1].u == 9 and t[0].u == 7 and t[1].w == 2 { t[1].v } else { 99 }; }",
+        THROUGH,
+        "x = V;",
+        "z",
+    ),
+    way(
+        "structs_to_a_port",
+        "entity L# { p: Held<B> in, z: integer out }
+         impl L# { z = if p.xs[1].u == 9 and p.xs[0].w == 3 { p.xs[1].v } else { 99 }; }
+         entity E# { x: integer in, z: integer out }
+         impl E# { let s: Held<A>; process { s.xs[1].v = x; s.xs[1].u = 9; s.xs[0].w = 3; }
+                   let l: L# = { .p = s, .z = z }; }",
+        THROUGH,
+        "x = V;",
+        "z",
+    ),
+    way(
+        "structs_from_a_test",
+        "entity E# { p: [Full<B>; 2] in, z: integer out }
+         impl E# { z = if p[1].u == 9 and p[0].w == 3 { p[1].v } else { 99 }; }",
+        "let s: [Full<A>; 2]; let z: integer; let e: E# = { .p = s, .z = z };",
+        "s[1].v = V; s[1].u = 9; s[0].w = 3;",
+        "z",
+    ),
+    way(
+        "structs_in_a_test",
+        "",
+        "let s: [Full<A>; 2]; let t: [Full<B>; 2]; let z: integer;",
+        "s[1].v = V; s[1].u = 9; s[0].w = 3; t = s;
+         z = if t[1].u == 9 and t[0].w == 3 { t[1].v } else { 99 };",
+        "z",
+    ),
     Way {
         name: "inout",
         entities: "entity L# { p: B inout, x: integer in } impl L# { p = x; }
@@ -154,7 +208,11 @@ const WAYS: [Way; 12] = [
 /// Every pair of types: the values both hold arrive as they are, and each
 /// that only the first holds fails its test.
 fn program(way: &Way, kernel: &str, types: &[(&str, i64, i64)]) -> String {
-    let mut source = String::from("module m;\nstruct Pair<T> { pub v: T, pub w: T }\n");
+    let mut source = String::from(
+        "module m;\nstruct Pair<T> { pub v: T, pub w: T }\n\
+         struct Full<T> { pub v: T, pub u: unsigned<4>, pub w: T }\n\
+         struct Held<T> { pub tag: Bit, pub xs: [Full<T>; 2] }\n",
+    );
     for (a, (from, low, high)) in types.iter().enumerate() {
         for (b, (to, least, most)) in types.iter().enumerate() {
             let id = format!("{a}{b}");
@@ -392,6 +450,95 @@ impl E {{ let s: natural; s = n; let l: L = {{ .p = s, .z = z }}; }}
         assert!(said.contains(wanted), "{direction}: {said}");
         assert!(said.contains("m.siox:5:"), "{direction}: {said}");
     }
+}
+
+/// An array of structs is one signal, whose numbers have ranges in it.
+#[test]
+fn an_array_of_structs_is_converted() {
+    let wide = "Pair<integer>";
+    let small = "Pair<integer<-4..3>>";
+    for (name, entities, declared, read) in [
+        (
+            "assigned",
+            format!("entity E {{ x: integer in, z: integer out }} impl E {{ let s: [{wide}; 2]; let t: [{small}; 2]; FILL t = s; z = t[1].v; }}"),
+            "let z: integer; let e: E = { .x = x, .z = z };".to_string(),
+            "z",
+        ),
+        (
+            "nested",
+            "entity E { x: integer in, z: integer out } impl E { let g: [[integer; 2]; 2]; let h: [[integer<-4..3>; 2]; 2]; process { g[0][0] = 0; g[0][1] = 1; g[1][0] = 2; g[1][1] = x; } h = g; z = h[1][1]; }".to_string(),
+            "let z: integer; let e: E = { .x = x, .z = z };".to_string(),
+            "z",
+        ),
+        (
+            "between",
+            format!("entity L {{ p: [{small}; 2] in, z: integer out }} impl L {{ z = p[1].v; }} entity E {{ x: integer in, z: integer out }} impl E {{ let s: [{wide}; 2]; FILL let l: L = {{ .p = s, .z = z }}; }}"),
+            "let z: integer; let e: E = { .x = x, .z = z };".to_string(),
+            "z",
+        ),
+        (
+            "to_port",
+            format!("entity E {{ p: [{small}; 2] in, z: integer out }} impl E {{ z = p[1].v; }}"),
+            format!("let s: [{wide}; 2]; let z: integer; let e: E = {{ .p = s, .z = z }};"),
+            "s[1].v = x; await 1ns; z",
+        ),
+        (
+            "from_port",
+            format!("entity E {{ x: integer in, s: [{wide}; 2] out }} impl E {{ FILL }}"),
+            format!("let t: [{small}; 2]; let e: E = {{ .x = x, .s = t }};"),
+            "t[1].v",
+        ),
+        (
+            "in_a_test",
+            String::new(),
+            format!("let s: [{wide}; 2]; let t: [{small}; 2];"),
+            "s[1].v = x; t = s; t[1].v",
+        ),
+    ] {
+        let entities = entities.replace("FILL", "process { s[0].v = 1; s[1].v = x; s[1].w = '1'; }");
+        let (steps, read) = read.rsplit_once(' ').unwrap_or(("", read));
+        let source = format!(
+            "module m;
+struct Pair<T> {{ pub v: T, pub w: Bit }}
+{entities}
+#[test] entity Tb {{}}
+impl Tb {{
+    let x: integer = -2; {declared}
+    process {{
+        await 1ns; {steps} print!(\"{{}}\", {read});
+        x = 3; await 1ns; {steps} print!(\"{{}}\", {read});
+        x = 5; await 1ns; {steps} print!(\"came as {{}}\", {read});
+    }}
+}}
+"
+        );
+        let (built, ran) = run(&format!("structs_{name}"), &source, &["-A", "warnings"]);
+        let said = text(&ran.unwrap_or_else(|| panic!("{name}: {}", text(&built))));
+        assert!(said.contains("-2\n3\n"), "{name}: {said}");
+        assert!(!said.contains("came as 5") && !said.contains("came as -"), "{name}: {said}");
+        assert!(said.contains("range -4..3"), "{name}: {said}");
+    }
+}
+
+/// The codes of a vector beside the number stay with it.
+#[test]
+fn an_unknown_bit_goes_along() {
+    let source = "module m;
+struct Full<T> { pub v: T, pub u: unsigned<4> }
+entity L { p: [Full<integer<-4..3>>; 2] in, u: unsigned<4> out }
+impl L { let t: [Full<integer>; 2]; t = p; u = t[1].u; }
+#[test] entity Tb {}
+impl Tb {
+    let s: [Full<integer>; 2]; let u: unsigned<4>; let l: L = { .p = s, .u = u };
+    process {
+        s[1].u = \"1X0Z\"; await 1ns;
+        print!(\"{:?} {:?} {:?} {:?}\", u[3], u[2], u[1], u[0]);
+    }
+}
+";
+    let (built, ran) = run("codes", source, &[]);
+    let said = text(&ran.unwrap_or_else(|| panic!("{}", text(&built))));
+    assert!(said.contains("'1' 'X' '0' 'Z'"), "{said}");
 }
 
 /// Each element of a slice is converted, too, and a loop's write of one.

@@ -29,6 +29,7 @@ mod cfg_calls;
 mod constants;
 mod elements;
 mod ranges;
+pub(super) use ranges::{holds_numbers, same_ranges};
 mod wiring;
 
 #[derive(Clone, Copy)]
@@ -7684,7 +7685,9 @@ fn checked_range(
 
 /// A struct literal written to a struct of signals is each field written to
 /// its own: `w = TABLE[i]` stages each field's lookup, where the struct was
-/// built whole, values and codes apart, and taken apart into its signals.
+/// built whole, values and codes apart, and taken apart into its signals. So
+/// is a list of numbers written to an array of them, each in the bits and
+/// checked against the range of its element.
 fn split_struct_writes(process_ir: &mut ProcessIr, design: &Design) {
     if process_ir.value_layouts.len() != process_ir.values.len() {
         process_ir
@@ -7708,27 +7711,34 @@ fn split_struct_writes(process_ir: &mut ProcessIr, design: &Design) {
             else {
                 return None;
             };
-            if signals.len() < 2
-                || !matches!(
-                    process_ir.values.get(value.0 as usize)?.kind,
-                    ProcessValueKind::Construct { .. }
-                )
-            {
+            if signals.len() < 2 {
                 return None;
             }
-            let LayoutKind::Struct { fields, .. } =
-                &process_value_source_layout(target, process_ir)?.kind
-            else {
-                return None;
-            };
+            let layout = process_value_source_layout(target, process_ir)?;
+            let written: Vec<(&SourceLayout, ProcessValueId)> =
+                match (&process_ir.values.get(value.0 as usize)?.kind, &layout.kind) {
+                    (ProcessValueKind::Construct { .. }, LayoutKind::Struct { fields, .. }) => {
+                        (fields.iter())
+                            .map(|field| {
+                                let written = constructed_field(value, &field.name, process_ir)?;
+                                Some((&field.layout, written))
+                            })
+                            .collect::<Option<_>>()?
+                    }
+                    (ProcessValueKind::Array(elements), LayoutKind::Array { element, .. })
+                        if ranges::is_ranged_list(element) =>
+                    {
+                        elements.iter().map(|value| (&**element, *value)).collect()
+                    }
+                    _ => return None,
+                };
             let mut at = 0usize;
             let mut parts = Vec::new();
-            for field in fields {
-                let count = usize::try_from(field.layout.leaf_count()?).ok()?;
+            for (layout, written) in written {
+                let count = usize::try_from(layout.leaf_count()?).ok()?;
                 let leaves = signals.get(at..at + count)?.to_vec();
                 at += count;
-                let written = constructed_field(value, &field.name, process_ir)?;
-                parts.push((leaves, field.layout.clone(), written));
+                parts.push((leaves, layout.clone(), written));
             }
             (at == signals.len()).then_some((node.span, parts))
         })();

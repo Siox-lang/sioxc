@@ -122,11 +122,13 @@ fn plane_at<'ctx>(
     }
 }
 
-pub(super) fn integer_scalar(layout: &SourceLayout) -> bool {
+/// Whether `layout` is of an `integer` or a `natural`, which a range holds in
+/// fewer bits.
+pub(super) fn number_scalar(layout: &SourceLayout) -> bool {
     matches!(
         layout.kind,
         LayoutKind::Scalar {
-            domain: siox::ir::ScalarDomain::Integer,
+            domain: siox::ir::ScalarDomain::Integer | siox::ir::ScalarDomain::Natural,
             ..
         }
     )
@@ -320,7 +322,7 @@ fn process_value_in_layout_built<'ctx>(
                     design,
                     id,
                     (layout, width),
-                    integer_scalar(layout),
+                    number_scalar(layout),
                     active,
                     index_sites,
                     cache,
@@ -356,7 +358,7 @@ fn process_value_in_layout_built<'ctx>(
                     design,
                     id,
                     (layout, width),
-                    integer_scalar(layout),
+                    number_scalar(layout),
                     active,
                     index_sites,
                     cache,
@@ -402,7 +404,7 @@ fn process_value_in_layout_built<'ctx>(
                     design,
                     id,
                     (layout, width),
-                    integer_scalar(layout),
+                    number_scalar(layout),
                     active,
                     index_sites,
                     cache,
@@ -431,7 +433,7 @@ fn process_value_in_layout_built<'ctx>(
             let base_layout = process_value_layout(design, *base)?;
             let selected = field_slice(base_layout, field)?;
             if selected.width != width {
-                if !(integer_scalar(layout) && integer_scalar(selected.layout)) {
+                if !(number_scalar(layout) && number_scalar(selected.layout)) {
                     return None;
                 }
                 // A narrow constrained integer field widens by its own
@@ -518,7 +520,7 @@ fn process_value_in_layout_built<'ctx>(
                     design,
                     id,
                     (layout, width),
-                    integer_scalar(layout),
+                    number_scalar(layout),
                     active,
                     index_sites,
                     cache,
