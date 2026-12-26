@@ -500,7 +500,12 @@ impl<'a> Checker<'a> {
         let (1, _) = numeric_rung(self.resolved, *family)? else {
             return None;
         };
-        if self.constant_value(number).is_some() || Self::fit_literal(number).is_some() {
+        // A literal of any length is a constant, one past an `integer` too.
+        let literal = |e: &Expr| matches!(e, Expr::Int { .. });
+        if self.const_int(number).is_some()
+            || literal(number)
+            || matches!(number, Expr::Unary { rhs, .. } if literal(rhs))
+        {
             return None;
         }
         Some(Ty::Integer)

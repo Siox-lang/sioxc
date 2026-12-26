@@ -56,6 +56,8 @@ impl Places {
         print!("negative {} {} {}", a < k, a == k, a > k);
         let r: integer<0..500> = 300;
         print!("ranged {} {} {}", a < r, a == r, a > r);
+        let big: unsigned<81> = 18446744073709551617; let low: signed<81> = -2;
+        print!("long constant {} {} {}", big == 18446744073709551617, big < 18446744073709551618, low == -2);
     }
 }
 "#;
@@ -78,6 +80,7 @@ fn the_numbers_are_compared_wherever_the_comparison_stands() {
         "loop 200 2",
         "negative false false true",
         "ranged true false false",
+        "long constant true true true",
     ] {
         assert!(text.contains(line), "`{line}` in:\n{text}");
     }
@@ -100,6 +103,25 @@ fn a_short_vector_is_one_kernel_comparison() {
     );
     assert!(text.contains("operation: SignedLt"), "{text}");
     assert!(text.contains("operation: SignedGe"), "{text}");
+    let values = text
+        .lines()
+        .filter(|line| line.starts_with("value "))
+        .count();
+    assert!(values < 40, "{values} values:\n{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_constant_longer_than_an_integer_is_compared_in_the_bits_of_the_vector() {
+    let source = "module m;\nuse std::bits::{unsigned, signed};\n#[test] entity T {}\nimpl T {\n    \
+                  process {\n        let big: unsigned<81> = 18446744073709551617; let low: signed<81> = -2;\n        \
+                  await 1ns;\n        if big == 18446744073709551617 { print!(\"same\"); }\n        \
+                  if low == -2 { print!(\"low\"); }\n    }\n}\n";
+    let (ok, text, dir) = sioxc("constant", source, &["--test", "--emit", "ir"]);
+    assert!(ok, "{text}");
+    // A literal is no `integer` read at run time, however long it is: neither
+    // side is widened for it.
+    assert!(!text.contains("WordToNumber"), "{text}");
     let values = text
         .lines()
         .filter(|line| line.starts_with("value "))
