@@ -791,6 +791,7 @@ pub(super) fn process_entry<'ctx>(
                     target,
                     value,
                     delay,
+                    span,
                     ..
                 } => schedule_sites
                     .get(&(process.id, block.id, instruction_index))
@@ -804,6 +805,7 @@ pub(super) fn process_entry<'ctx>(
                             *target,
                             *value,
                             *delay,
+                            *span,
                             index_sites,
                             &mut cache,
                         )

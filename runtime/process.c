@@ -2019,6 +2019,24 @@ void sx_runtime_suspend_time(uint32_t process, uint32_t resume_block,
     sx_suspension_kind = SX_SUSPENSION_TIME;
 }
 
+/* `x = v after t` for a `time` computed at run time: signed, so a negative
+ * one is no delay, as VHDL's "illegal negative delay". A literal delay goes
+ * to `sx_runtime_schedule`, unsigned up to the end of the timeline. */
+void sx_runtime_schedule_signed(uint32_t site, uint64_t delay, const uint64_t *words,
+                                uint32_t word_count, uint32_t waveform,
+                                uint32_t offset, uint32_t width, uint8_t reverse,
+                                const uint32_t *lane_offsets,
+                                const uint32_t *lane_widths, uint32_t lane_count) {
+    if (sx_error) return;
+    if ((int64_t)delay < 0) {
+        sx_set_error("`after` was given a negative time (%lld fs)",
+                     (long long)(int64_t)delay);
+        return;
+    }
+    sx_runtime_schedule(site, delay, words, word_count, waveform, offset, width,
+                        reverse, lane_offsets, lane_widths, lane_count);
+}
+
 /* `await t` for a `time` computed at run time: signed, so a negative one
  * cannot be waited for. A literal delay goes to `sx_runtime_suspend_time`,
  * unsigned up to the end of the timeline. */

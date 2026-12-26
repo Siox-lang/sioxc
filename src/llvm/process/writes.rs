@@ -1093,6 +1093,7 @@ pub(super) fn emit_schedule_call<'ctx>(
     target: ProcessValueId,
     value: ProcessValueId,
     delay: ProcessValueId,
+    span: siox::diag::Span,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<()> {
@@ -1155,6 +1156,13 @@ pub(super) fn emit_schedule_call<'ctx>(
     if metadata.is_some() != site.metadata_width.is_some() {
         return None;
     }
+    // A computed delay is a signed `time`, which the runtime rejects when
+    // negative, as it does for an `await`.
+    let computed = computed_time(design, delay);
+    let schedule = match computed {
+        true => "sx_runtime_schedule_signed",
+        false => "sx_runtime_schedule",
+    };
     let delay = process_value_at(
         context,
         module,
@@ -1227,30 +1235,28 @@ pub(super) fn emit_schedule_call<'ctx>(
     let widths = descriptor("widths", site.lanes.iter().map(|lane| lane.width).collect())?;
     let lane_count = u32::try_from(site.lanes.len()).ok()?;
 
-    let function = module
-        .get_function("sx_runtime_schedule")
-        .unwrap_or_else(|| {
-            module.add_function(
-                "sx_runtime_schedule",
-                context.void_type().fn_type(
-                    &[
-                        i32.into(),
-                        i64.into(),
-                        pointer.into(),
-                        i32.into(),
-                        i32.into(),
-                        i32.into(),
-                        i32.into(),
-                        context.i8_type().into(),
-                        pointer.into(),
-                        pointer.into(),
-                        i32.into(),
-                    ],
-                    false,
-                ),
-                Some(Linkage::External),
-            )
-        });
+    let function = module.get_function(schedule).unwrap_or_else(|| {
+        module.add_function(
+            schedule,
+            context.void_type().fn_type(
+                &[
+                    i32.into(),
+                    i64.into(),
+                    pointer.into(),
+                    i32.into(),
+                    i32.into(),
+                    i32.into(),
+                    i32.into(),
+                    context.i8_type().into(),
+                    pointer.into(),
+                    pointer.into(),
+                    i32.into(),
+                ],
+                false,
+            ),
+            Some(Linkage::External),
+        )
+    });
     builder
         .build_call(
             function,
@@ -1274,6 +1280,11 @@ pub(super) fn emit_schedule_call<'ctx>(
             "",
         )
         .ok()?;
+    // The process stops at a write the runtime rejected, as VHDL stops at
+    // the assignment: nothing after it runs.
+    if computed {
+        emit_host_read_check(context, module, builder, design, span)?;
+    }
     Some(())
 }
 

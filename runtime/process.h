@@ -44,6 +44,13 @@ void sx_runtime_schedule(uint32_t site, uint64_t delay, const uint64_t *words,
                          const uint32_t *lane_offsets,
                          const uint32_t *lane_widths, uint32_t lane_count);
 
+/* The same for a delay computed at run time: a negative one fails the test. */
+void sx_runtime_schedule_signed(uint32_t site, uint64_t delay, const uint64_t *words,
+                                uint32_t word_count, uint32_t waveform,
+                                uint32_t offset, uint32_t width, uint8_t reverse,
+                                const uint32_t *lane_offsets,
+                                const uint32_t *lane_widths, uint32_t lane_count);
+
 /* Suspend the current process and enqueue its resume block after `delay`. */
 void sx_runtime_suspend_time(uint32_t process, uint32_t resume_block,
                              uint64_t delay);

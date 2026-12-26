@@ -585,8 +585,15 @@ pub(super) fn emit_source_locations<'ctx>(
         for process in &design.process_ir.processes {
             for block in &process.blocks {
                 for instruction in &block.instructions {
-                    if let ProcessInstruction::Runtime { span, .. } = instruction {
-                        insert(*span);
+                    match instruction {
+                        ProcessInstruction::Runtime { span, .. } => insert(*span),
+                        // A delayed write whose delay may turn out negative.
+                        ProcessInstruction::Schedule { delay, span, .. }
+                            if computed_time(design, *delay) =>
+                        {
+                            insert(*span)
+                        }
+                        _ => {}
                     }
                 }
             }

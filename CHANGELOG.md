@@ -480,6 +480,7 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- A delayed write with a negative delay (`x = 1 after b - a;`) is an error where the assignment is made, as in VHDL and as a negative `await` already was: the test fails with "`after` was given a negative time" and the line of the write, and the process does not go on. The write was dropped silently. A literal delay is scheduled as before, with nothing tested.
 - `rotate_left` and `rotate_right` of `unsigned` only move the elements, as numeric_std's: a vector with a metavalue came out all `'X'`, and a weak `'L'`/`'H'` as `'0'`/`'1'`, because the two halves were added.
 - `integer(v)` and `natural(v)` of an `unsigned` or `signed` that holds a metavalue give 0, as numeric_std's `to_integer`: each metavalue was read as `'0'` and the other elements kept, so "01X1" was 5 and a memory read at address "1X" read word 2. A vector that cannot hold a metavalue is read as before, with nothing tested.
 - A vector compared with an `integer` compares the numbers, as numeric_std does: `u < n`, `n == s` and the other comparisons no longer cut the integer to the vector's bits first, so 200 in an `unsigned<8>` is less than 300 and is not 456, and 100 in a `signed<8>` is no longer both equal to 356 and greater. A metavalue in the vector still makes the comparison false. A constant must fit the vector's bits as before.

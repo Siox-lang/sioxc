@@ -1,0 +1,30 @@
+// A delayed write whose delay is computed: a negative one is an error where the
+// assignment is made, and the process does not go on; zero and more are waited for.
+module m;
+use std::sim::now;
+use std::sim::time;
+
+#[test] entity NegativeDelay {}
+impl NegativeDelay {
+    let x: integer = 0;
+    writer: process {
+        let a: time = 3ns; let b: time = 1ns;
+        await 1ns; print!("before");
+        x = 1 after b - a; print!("after");
+    }
+    reader: process { await x::event for 7ns; print!("at {} x {}", now(), x); }
+}
+
+// A computed delay of nothing is a delta; a positive one is waited for.
+#[test] entity ComputedWait {}
+impl ComputedWait {
+    let x: integer = 0;
+    writer: process {
+        let a: time = 3ns; let b: time = 1ns;
+        await 1ns;
+        x = 1 after a - a;
+        await x::event; print!("at {} x {}", now(), x);
+        x = 2 after a - b;
+        await x::event; print!("at {} x {}", now(), x);
+    }
+}

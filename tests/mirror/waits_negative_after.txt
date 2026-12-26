@@ -1,0 +1,7 @@
+== NegativeDelay
+before
+-> failed
+== ComputedWait
+at 1000000 x 1
+at 3000000 x 2
+-> ok

@@ -418,6 +418,20 @@ pub(super) fn emit_timed_suspend<'ctx>(
     )
 }
 
+/// Whether a delay is computed at run time. A literal one is an unsigned
+/// femtosecond count up to the end of the timeline; a computed one is a
+/// signed `time`, which the runtime rejects when negative.
+pub(super) fn computed_time(design: &Design, delay: ProcessValueId) -> bool {
+    !matches!(
+        design
+            .process_ir
+            .values
+            .get(delay.0 as usize)
+            .map(|value| &value.kind),
+        Some(ProcessValueKind::Number(_) | ProcessValueKind::Suffixed { .. })
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn suspend_with_delay<'ctx>(
     context: &'ctx Context,
@@ -431,17 +445,7 @@ fn suspend_with_delay<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<()> {
-    // A literal delay is an unsigned femtosecond count up to the end of the
-    // timeline; one computed at run time is a signed `time`, which the
-    // runtime rejects when negative.
-    let computed = !matches!(
-        design
-            .process_ir
-            .values
-            .get(delay.0 as usize)
-            .map(|value| &value.kind),
-        Some(ProcessValueKind::Number(_) | ProcessValueKind::Suffixed { .. })
-    );
+    let computed = computed_time(design, delay);
     let delay = process_value_at(
         context,
         module,
