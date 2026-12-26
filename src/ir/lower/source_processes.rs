@@ -3102,7 +3102,7 @@ fn group_index_write(
 
 /// The layout declared for the signals `value` reads together, an array of
 /// rows or a struct: at the longest path every leaf's starts with, where it
-/// is as wide as they are.
+/// is as wide as they are, or, with payloads that share bits, has as many.
 fn signal_group_layout(
     value: ProcessValueId,
     context: &LoweringContext<'_>,
@@ -3128,7 +3128,11 @@ fn signal_group_layout(
         })
     })?;
     let layout = context.design.source_layouts.get(declared)?;
-    (layout.packed_width() == Some(width)).then(|| layout.clone())
+    let all = match layout.holds_overlay() {
+        true => layout.leaf_count() == Some(leaves.len() as u64),
+        false => layout.packed_width() == Some(width),
+    };
+    all.then(|| layout.clone())
 }
 
 /// The type the signals `target` names were declared with, by the path
@@ -7121,6 +7125,14 @@ fn lower_format_list(
     }
     parts.push(ProcessFormatPart::Text("]".to_owned()));
     Some(())
+}
+
+/// Whether `layout` is of a struct or a fixed array of whole values.
+fn is_aggregate(layout: &SourceLayout) -> bool {
+    matches!(
+        layout.kind,
+        LayoutKind::Struct { .. } | LayoutKind::Array { range: Some(_), .. }
+    ) || layout.composite_element().is_some()
 }
 
 /// The layout an element of an array has as a value of its own. `None` for a
@@ -23794,12 +23806,28 @@ fn source_value_width(
                 return Some(width);
             }
         }
-        // A fixed array field is in its struct's frame: `xs` of `struct S {
+        // An aggregate field is in its struct's frame: `xs` of `struct S {
         // xs: [integer<0..3>; 2] }` is 4 bits, not the 128 of its type.
         ProcessValueKind::Field { base, field } => {
             if let Some(width) = field_layout(*base, field, process, context.process_ir)
-                .filter(|layout| matches!(layout.kind, LayoutKind::Array { range: Some(_), .. }))
+                .filter(|layout| is_aggregate(layout))
                 .and_then(SourceLayout::packed_width)
+            {
+                return Some(width);
+            }
+        }
+        // So is an aggregate element in its array's: another array of
+        // `Pair<integer>` may have it in other bits.
+        ProcessValueKind::Index { base, index }
+            if !matches!(
+                (context.process_ir.values.get(index.0 as usize)).map(|index| &index.kind),
+                Some(ProcessValueKind::Range { .. })
+            ) =>
+        {
+            if let Some(width) = operand_source_layout(*base, process, context)
+                .and_then(|layout| array_element_layout(&layout))
+                .filter(is_aggregate)
+                .and_then(|layout| layout.packed_width())
             {
                 return Some(width);
             }

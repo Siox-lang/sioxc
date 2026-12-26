@@ -267,7 +267,7 @@ fn push_alike(
 
 /// `value` as a place of `layout` takes it: the parts of a literal and a
 /// scalar are each checked against the range declared for them, and the fields
-/// of an array of structs that is one signal are put where `layout` has them.
+/// of a struct, also in an array, are put where `layout` has them.
 pub(super) fn laid_out(
     value: ProcessValueId,
     layout: &SourceLayout,
@@ -275,14 +275,27 @@ pub(super) fn laid_out(
     context: &mut LoweringContext<'_>,
 ) -> ProcessValueId {
     let value = checked(value, layout, process, context);
-    match layout.holds_composite() {
+    match holds_struct(layout) {
         true => rebuilt(value, layout, process, context),
         false => value,
     }
 }
 
+/// Whether `layout` is of a struct, or of an array of them.
+fn holds_struct(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Struct { .. } => true,
+        LayoutKind::Array {
+            range: Some(_),
+            element,
+        } => holds_struct(element),
+        _ => layout.composite_element().is_some(),
+    }
+}
+
 /// `value`, which has the parts of `layout`, laid out as it: read field by
-/// field and element by element where their ranges give them other bits.
+/// field and element by element where their ranges give them other bits, or a
+/// local has the numbers in whole words that a signal has in fewer bits.
 fn rebuilt(
     value: ProcessValueId,
     layout: &SourceLayout,
@@ -290,11 +303,23 @@ fn rebuilt(
     context: &mut LoweringContext<'_>,
 ) -> ProcessValueId {
     let own = own_layout(value, process, context);
-    let differs = |own: &SourceLayout| !same_ranges(own, layout);
+    let differs = |own: &SourceLayout| {
+        !same_ranges(own, layout)
+            || holds_range(layout) && own.packed_width() != layout.packed_width()
+    };
     let Some(own) = own.filter(differs) else {
         return value;
     };
     let node = context.process_ir.values[value.0 as usize].clone();
+    let read = |held: &crate::ir::LayoutField, context: &mut LoweringContext<'_>| {
+        constructed_field(value, &held.name, context.process_ir).unwrap_or_else(|| {
+            let kind = ProcessValueKind::Field {
+                base: value,
+                field: held.name.clone(),
+            };
+            push_projection(node.span, kind, &held.layout, process, context)
+        })
+    };
     let kind = match (&layout.kind, &own.kind) {
         (
             LayoutKind::Packed {
@@ -333,14 +358,7 @@ fn rebuilt(
         {
             let parts = (fields.iter().zip(held))
                 .map(|(field, held)| {
-                    let part = constructed_field(value, &held.name, context.process_ir);
-                    let part = part.unwrap_or_else(|| {
-                        let kind = ProcessValueKind::Field {
-                            base: value,
-                            field: held.name.clone(),
-                        };
-                        push_projection(node.span, kind, &held.layout, process, context)
-                    });
+                    let part = read(held, context);
                     crate::ir::process::ProcessAggregateField {
                         name: Some(field.name.clone()),
                         value: Some(rebuilt(part, &field.layout, process, context)),
@@ -352,6 +370,59 @@ fn rebuilt(
                 ty: node.ty.clone(),
                 fields: parts,
                 spread: None,
+            }
+        }
+        // A sum: the payload its tag selects.
+        (LayoutKind::Struct { fields, .. }, LayoutKind::Struct { fields: held, .. })
+            if own.is_overlay() && fields.len() == held.len() =>
+        {
+            let Some(LayoutKind::Scalar {
+                domain: crate::ir::ScalarDomain::Enum(key),
+                ..
+            }) = held.first().map(|tag| &tag.layout.kind)
+            else {
+                return value;
+            };
+            let Some(codes) = context.design.enum_syms.get(key).cloned() else {
+                return value;
+            };
+            let tag = read(&held[0], context);
+            let shape = (node.ty.clone(), Some(layout), layout.packed_width());
+            let part = |name: &str, value| crate::ir::process::ProcessAggregateField {
+                name: Some(name.to_string()),
+                value: Some(value),
+                span: node.span,
+            };
+            let whole = |fields, context: &mut LoweringContext<'_>| {
+                let kind = ProcessValueKind::Construct {
+                    ty: node.ty.clone(),
+                    fields,
+                    spread: None,
+                };
+                push_laid_out(context.process_ir, node.span, kind, shape.clone())
+            };
+            let mut arms = Vec::new();
+            for (held, field) in held.iter().zip(fields).skip(1) {
+                let Some((code, _)) = codes.iter().find(|(_, name)| **name == held.name) else {
+                    continue;
+                };
+                let payload = read(held, context);
+                let payload = rebuilt(payload, &field.layout, process, context);
+                let fields = vec![part(&fields[0].name, tag), part(&field.name, payload)];
+                arms.push(ProcessValueMatchArm {
+                    pattern: ProcessPattern::Number(ProcessNumber::Integer(vec![*code])),
+                    value: whole(fields, context),
+                    span: node.span,
+                });
+            }
+            arms.push(ProcessValueMatchArm {
+                pattern: ProcessPattern::Wildcard,
+                value: whole(vec![part(&fields[0].name, tag)], context),
+                span: node.span,
+            });
+            ProcessValueKind::Match {
+                scrutinee: tag,
+                arms,
             }
         }
         _ => return value,
@@ -521,8 +592,10 @@ fn payload_in_range(
     let Some(codes) = context.design.enum_syms.get(key).cloned() else {
         return value;
     };
+    // The signals of a sum are wider together than its value is.
+    let bit_width = own.packed_width();
     let node = &context.process_ir.values[value.0 as usize];
-    let (span, ty, bit_width) = (node.span, node.ty.clone(), node.bit_width);
+    let (span, ty) = (node.span, node.ty.clone());
     let read = |field: &crate::ir::LayoutField, context: &mut LoweringContext<'_>| {
         let kind = ProcessValueKind::Field {
             base: value,
@@ -585,10 +658,11 @@ fn fields_in_range(
     context: &mut LoweringContext<'_>,
 ) -> ProcessValueId {
     let node = &context.process_ir.values[value.0 as usize];
-    let (span, ty, bit_width) = (node.span, node.ty.clone(), node.bit_width);
+    let (span, ty) = (node.span, node.ty.clone());
     let Some(own) = own_layout(value, process, context) else {
         return value;
     };
+    let bit_width = own.packed_width();
     let LayoutKind::Struct { fields: held, .. } = &own.kind else {
         return value;
     };
