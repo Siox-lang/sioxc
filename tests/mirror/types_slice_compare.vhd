@@ -1,4 +1,4 @@
--- The twin of open/types_slice_compare.siox: see there what differs.
+-- Two slices of an array compared with `=`, and a slice with an aggregate.
 entity slicecompare is end;
 architecture t of slicecompare is
   type ints is array (natural range <>) of integer;

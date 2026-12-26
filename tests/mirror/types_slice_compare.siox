@@ -1,0 +1,12 @@
+// A slice of an array as the left operand of `==`: two slices, and a slice with an aggregate.
+module m;
+
+// Two slices are equal when they are as long and their elements match in order.
+#[test] entity SliceCompare {}
+impl SliceCompare {
+    process {
+        let a: [integer; 6] = [40, 50, 20, 30, 40, 50];
+        print!("slice with slice {} {}", a[0..1] == a[4..5], a[1..2] == a[4..5]);
+        print!("slice with aggregate {}", a[2..3] == [20, 30]);
+    }
+}
