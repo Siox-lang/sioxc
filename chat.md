@@ -2107,6 +2107,24 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
   on the way, not changed: an `integer` variable of a test on an `integer<0..5>` port
   stops with "no native lowering for this process code yet" at its initializer.
 
+## 2026-12-25 - Jeb: pattern names, let scope, lints in written code
+
+- `imports::name_patterns` (`syntax/imports.rs`) resolves a pattern's names
+  through the module's import plan at the end of macro expansion: a variant or
+  constant in scope is matched, anything else binds. `Pattern::constant` is the
+  one value a constant pattern matches.
+- `syntax/locals.rs` (was `unused.rs`) walks locals once: the `unused_variable`
+  lint, and a `let` whose name is mentioned above it in its block gets an internal
+  name (`x#s1`), so `let x: T = x + 1;` reads the outer `x`. Messages print the
+  written name; the debugger still shows `x#s1`.
+- `generated_files` (`compiler.rs`): every file the compiler wrote (its name
+  starts with `<`) and every unit checked earlier is on the list of files that
+  get no lints.
+
+Open: `match Some(7) { .. }` on a constructor call, an untyped constructor nested
+in a tuple in a constructor, and a `static let` read above its declaration have
+no native lowering.
+
 ## 2026-12-26 - Bob: an array of wires is a signal per element (`perf/wire-bundles`)
 
 - `ir/bundles.rs` (new): `split_wire_bundles`, called first in
@@ -2122,4 +2140,15 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
   leaves below. `ports::copy` now gives the pairs of a struct-to-struct connection
   (`Signal` group to `Signal` group), shared where every pair can be.
 - Nothing in lowering, `llvm/` or the runtime changed.
+
+## 2026-12-26 - Bob: a test's variable between instances only observes (`perf/observed-variables`)
+
+- `ir/ports.rs`: `observed_inputs` drops the `In` bindings of a storage that also has an
+  `Out` binding, where a connection copies that output to the input and no process
+  writes the storage (`written_storages`: assignment targets outside the declarations,
+  anything a call or a runtime operation other than print, assert and warn can reach).
+- Same file: a connection whose port has a companion and whose source has none is
+  shared now. The source takes the port's companion (renamed, starts clean), and what
+  woke for the source wakes for it.
+- Stacked on `perf/wire-bundles` (#1078).
 

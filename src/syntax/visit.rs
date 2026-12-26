@@ -140,6 +140,10 @@ macro_rules! walk {
 
             fn pattern(pattern: & $($mutable)? Pattern, types: &mut impl FnMut(& $($mutable)? Type), expressions: &mut impl FnMut(& $($mutable)? Expr)) {
                 match pattern {
+                    Pattern::Variant { fields, .. } => match fields {
+                        VariantPatterns::Tuple(elems) => for elem in elems { self::pattern(elem, types, expressions); },
+                        VariantPatterns::Struct { fields, .. } => for (_, field) in fields { self::pattern(field, types, expressions); },
+                    },
                     Pattern::Bounds { lo, hi, .. } => for bound in [lo, hi].into_iter().flatten() { expr(bound, types, expressions); },
                     Pattern::Or { alts, .. } | Pattern::Tuple { elems: alts, .. } => for alt in alts { self::pattern(alt, types, expressions); },
                     _ => {}
