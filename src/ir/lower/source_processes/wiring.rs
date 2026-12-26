@@ -120,17 +120,98 @@ impl Resolving<'_, '_, '_> {
         });
     }
 
-    /// Give `to` the value of `from`, element by position: of a range of its
-    /// own only where it is stored in other bits.
+    /// Give `to` the value of `from`: a vector's element by position, and a
+    /// number, also one of an array of structs, as its own range holds it,
+    /// whatever that of `to` is.
     fn copy(&mut self, to: SignalId, from: SignalId) -> Option<()> {
-        let width = |signal: SignalId| self.context.design.signals[signal.0 as usize].width;
-        let like = match width(to) == width(from) {
+        let signals = &self.context.design.signals;
+        let (target, source) = (&signals[to.0 as usize], &signals[from.0 as usize]);
+        let layout = self.context.design.source_layouts.get(&source.path);
+        let numbers = layout.is_some_and(ranges::holds_numbers);
+        let like = match target.width == source.width && !numbers {
             true => to,
             false => from,
         };
-        let (target, value) = (self.whole(to, to), self.whole(from, like));
+        let checked = (target.range).filter(|range| source.range != Some(*range));
+        let (target, mut value) = (self.whole(to, to), self.whole(from, like));
+        if let Some((low, _)) = checked {
+            value = self.where_active(value, to, from, low);
+        }
+        // A signal of its own is checked as it commits; what an array of
+        // structs has in one signal, as it is written.
+        if let Some(layout) = self.layout(target).filter(SourceLayout::holds_composite) {
+            value = ranges::laid_out(value, &layout, &self.process, self.context);
+        }
         self.assign(target, value);
         Some(())
+    }
+
+    /// `value`, which `from` gives `to`, where each variant of a payload enum
+    /// that they are in is the active one, else `inside`: what a payload that
+    /// is not there holds need not be in the range of `to`.
+    fn where_active(
+        &mut self,
+        mut value: ProcessValueId,
+        to: SignalId,
+        from: SignalId,
+        inside: i64,
+    ) -> ProcessValueId {
+        for (tag, code) in self
+            .variants(from)
+            .or_else(|| self.variants(to))
+            .unwrap_or_default()
+        {
+            let ty = self.context.process_ir.values[value.0 as usize].ty.clone();
+            let shape = || (ty.clone(), None, Some(64));
+            let number = ProcessValueKind::Number(ProcessNumber::Integer(vec![inside as u64]));
+            let inside = push_laid_out(self.context.process_ir, self.span, number, shape());
+            let arm = |pattern, value| ProcessValueMatchArm {
+                pattern,
+                value,
+                span: self.span,
+            };
+            let code = ProcessPattern::Number(ProcessNumber::Integer(vec![code]));
+            let arms = vec![arm(code, value), arm(ProcessPattern::Wildcard, inside)];
+            let scrutinee = self.whole(tag, tag);
+            let kind = ProcessValueKind::Match { scrutinee, arms };
+            value = push_laid_out(self.context.process_ir, self.span, kind, shape());
+        }
+        value
+    }
+
+    /// The tag of each payload enum that `signal` is in a variant of, and the
+    /// value it has where that is the active one. `None` for a net of a test
+    /// beside a tag that is no signal.
+    fn variants(&self, signal: SignalId) -> Option<Vec<(SignalId, u64)>> {
+        let design = self.context.design;
+        let path = &design.signals[signal.0 as usize].path;
+        let mut found = Vec::new();
+        for (at, _) in path.match_indices('.') {
+            let Some(sum) = design.place_layout(&path[..at]) else {
+                continue;
+            };
+            let LayoutKind::Struct { fields, .. } = &sum.kind else {
+                continue;
+            };
+            let (Some(tag), true) = (fields.first(), sum.is_overlay()) else {
+                continue;
+            };
+            let LayoutKind::Scalar {
+                domain: crate::ir::ScalarDomain::Enum(key),
+                ..
+            } = &tag.layout.kind
+            else {
+                continue;
+            };
+            let variant = path[at + 1..].split(['.', '[']).next();
+            let mut codes = design.enum_syms.get(key)?.iter();
+            let code = codes.find(|(_, name)| Some(name.as_str()) == variant);
+            let Some((code, _)) = code else { continue };
+            let tag = format!("{}.{}", &path[..at], tag.name);
+            let tag = (design.signals.iter()).position(|signal| signal.path == tag)?;
+            found.push((SignalId(tag as u32), *code));
+        }
+        Some(found)
     }
 
     /// Drive a signal from what the items that write it drive. First all of it

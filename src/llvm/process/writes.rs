@@ -943,10 +943,15 @@ pub(super) fn emit_place_assignment<'ctx>(
         // A storage of a ranged type checks the value before it is narrowed
         // to the storage: `s = 100` into `integer<0..5>` stored -4 in
         // silence (#165). One bound to a ranged port leaves it to the port's
-        // check above, which names the port.
+        // check above, which names the port, but not one whose connection
+        // converts to another range.
+        let converted = |signal: &SignalId| {
+            let mut nets = design.testbench_drives.values();
+            nets.any(|net| net.as_ref() == Some(signal))
+        };
         let own_range_check = match place.root {
             root @ (StaticPlaceRoot::Storage(_) | StaticPlaceRoot::Local(..))
-                if storage_range_checks.is_empty()
+                if (storage_range_checks.iter()).all(|(signal, _)| converted(signal))
                     && place.offset == 0
                     && place.width == place.root_width
                     && super::metadata::ranged_places(design)

@@ -195,8 +195,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let op_str = crate::syntax::pretty::bin_op(op);
-                let contextual_rhs =
-                    Self::is_contextual_literal(rhs) && self.assignable(&lhs_ty, rhs, sym);
+                let contextual_rhs = self.is_literal_of(&lhs_ty, rhs, sym);
                 let numeric_kernel_coercion = matches!(
                     (&lhs_ty, &rhs_ty),
                     (
@@ -487,6 +486,21 @@ impl<'a> Checker<'a> {
                         consteval::Source::new(&self.declarations).default_target(callee, type_args)
                     {
                         return self.ast_ty(&target);
+                    }
+                }
+                // `S(1)`, `G<8>(1)`, `model::S(1)` of a newtype, whose
+                // operators are looked up by it.
+                if let Expr::Path(path) = callee.as_ref() {
+                    if (self.resolved.resolved(path.span)).is_some_and(|id| self.is_newtype(id)) {
+                        let head = Type::Path(path.clone());
+                        return self.ast_ty(&match type_args.is_empty() {
+                            true => head,
+                            false => Type::Generic {
+                                base: Box::new(head),
+                                args: type_args.clone(),
+                                span: *span,
+                            },
+                        });
                     }
                 }
                 match callee.as_ref() {
@@ -841,7 +855,10 @@ impl Checker<'_> {
                     .unwrap_or((i64::MIN, i64::MAX));
                 (i128::from(low), i128::from(high), Ty::Integer)
             }
-            Ty::Natural => (0, i128::from(u64::MAX), Ty::Natural),
+            Ty::Natural => match self.declared_range(resolved.as_ref()) {
+                Some((low, high)) => (i128::from(low), i128::from(high), Ty::Natural),
+                None => (0, i128::from(u64::MAX), Ty::Natural),
+            },
             Ty::Array { len, low, .. } if len > 0 => {
                 // A written range keeps its direction; a width counts up.
                 let range = match resolved.as_ref() {

@@ -259,6 +259,10 @@ impl<'a> Checker<'a> {
         let Some(element) = self.array_elements.get(&owner).copied() else {
             return false;
         };
+        // A newtype has the operators it defines or derives, none of its base.
+        if self.is_newtype(owner) && operator_derive(key).is_some() {
+            return false;
+        }
         let Some(capability) = self.blanket_array_impls.get(key).copied() else {
             return false;
         };
@@ -576,6 +580,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `owner` is a `struct` newtype (`struct Celsius(signed<8>);`), and
+    /// no `#[vector]` family, which is declared with its operators.
+    pub(super) fn is_newtype(&self, owner: DefId) -> bool {
+        self.declarations
+            .structure(owner)
+            .is_some_and(|structure| !structure.vector && newtype_base(structure).is_some())
+    }
+
+    /// The declaration of a value's newtype.
+    pub(super) fn newtype_of(&self, ty: &Ty) -> Option<DefId> {
+        self.checked_nominal_owner(ty)
+            .filter(|owner| self.is_newtype(*owner) && !self.is_string(ty))
+    }
+
     /// Whether a nominal array family is represented by one packed word
     /// sequence rather than flattened aggregate fields. These newtypes retain
     /// the backend's intrinsic arithmetic fallback.
@@ -604,10 +622,10 @@ impl<'a> Checker<'a> {
         let Type::Path(p) = base.as_ref() else {
             return None;
         };
-        if !self
-            .resolved
-            .resolved(p.span)
-            .is_some_and(|owner| self.resolved.builtin("integer") == Some(owner))
+        let kernel = self.resolved.resolved(p.span)?;
+        if !["integer", "natural"]
+            .map(|name| self.resolved.builtin(name))
+            .contains(&Some(kernel))
         {
             return None;
         }
@@ -630,4 +648,30 @@ pub(super) fn is_type_kind(kind: DefKind) -> bool {
             | DefKind::Trait
             | DefKind::TypeAlias
     )
+}
+
+/// The type a newtype is declared over. One over an array holds it as its
+/// position `.0`.
+pub(super) fn newtype_base(structure: &StructDecl) -> Option<&Type> {
+    match &structure.fields[..] {
+        [] => structure.base.as_ref(),
+        // One of no length lacks its `#[vector]`, reported as that.
+        [only] if only.name.text == "0" => {
+            (!matches!(only.ty, Type::Indexed { index: None, .. })).then_some(&only.ty)
+        }
+        _ => None,
+    }
+}
+
+/// What `#[derive(..)]` calls the trait of an operator, by its symbol: `Eq`
+/// and `Ord` for the comparisons, whose key is `==` or `<`.
+pub(super) fn operator_derive(symbol: &str) -> Option<&'static str> {
+    match symbol {
+        "==" => Some("Eq"),
+        "<" => Some("Ord"),
+        "xor" => Some("Xor"),
+        // A unary `-`: the symbol alone is the binary one.
+        "neg" => Some("Neg"),
+        symbol => crate::syntax::ast::operator_symbol_trait(symbol),
+    }
 }

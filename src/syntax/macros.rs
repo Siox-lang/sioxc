@@ -1709,9 +1709,17 @@ fn derive_text(
         |spelled: &str, role: &str| derive.text == spelled || names.types.is(at, &written, role);
     let ordering = derives("Ord", "ord");
     if !ordering && !derives("Eq", "eq") {
+        let operator = (crate::syntax::ast::OPERATOR_TRAITS.iter())
+            .find(|(spelled, _, method)| derives(spelled, method))
+            .map(|(spelled, symbol, method)| (*spelled, *symbol, *method))
+            // The one operator core has no trait of its own for.
+            .or_else(|| (derive.text == "Xor").then_some(("Xor", "xor", "apply")));
+        if let Some(operator) = operator {
+            return derive_operator(declaration, derive, operator, at, names, sink);
+        }
         sink.emit(
             Diagnostic::error(format!(
-                "cannot derive `{}`: only `Eq` and `Ord` derive",
+                "cannot derive `{}`: `Eq`, `Ord` and the operators (`Add`, `Neg`, ..) derive",
                 derive.text
             ))
             .with_code(codes::INVALID_DERIVE)
@@ -1912,6 +1920,94 @@ fn derive_text(
             lexicographic(&operands, "<="),
         ),
     })
+}
+
+/// The source of the operator impl a newtype derives: its base's operator on
+/// the values, the result wrapped again. A shift's count is an `integer`.
+fn derive_operator(
+    declaration: &StructDecl,
+    derive: &Ident,
+    (spelled, symbol, method): (&str, &str, &str),
+    at: &str,
+    names: &Names,
+    sink: &mut DiagnosticSink,
+) -> Option<String> {
+    let name = &declaration.name.text;
+    // A `struct Mask([Bit; 8]);` holds its array as the position `.0`.
+    let one = match &declaration.base {
+        // A `#[vector]` family is declared with its operators.
+        Some(base) => {
+            !declaration.vector && !matches!(names.resolve(at, base).1, Type::Tuple { .. })
+        }
+        None => matches!(&declaration.fields[..], [only] if only.name.text == "0"),
+    };
+    if !one {
+        sink.emit(
+            Diagnostic::error(format!(
+                "cannot derive `{spelled}` for `{name}`: it is no newtype"
+            ))
+            .with_code(codes::INVALID_DERIVE)
+            .at(derive.span)
+            .help(format!(
+                "`{symbol}` derives from the one value of a `struct {name}(..);`; \
+                 write the impl by hand"
+            )),
+        );
+        return None;
+    }
+    let core = |role: &str, spelled: &str| {
+        (names.types.path(at, role)).map_or_else(|| spelled.to_string(), |path| path.join("::"))
+    };
+    let unary = matches!(spelled, "Not" | "Neg");
+    // The trait as `ty` implements it.
+    let contract = |ty: &str| match spelled {
+        "Xor" => format!(
+            "{}<\"xor\", {ty}, {ty}>",
+            core("binary_operator", "BinaryOperator")
+        ),
+        "Not" | "Neg" => format!("{}<{ty}>", core(method, spelled)),
+        "Shl" | "Shr" => format!("{}<integer, {ty}>", core(method, spelled)),
+        _ => format!("{}<{ty}, {ty}>", core(method, spelled)),
+    };
+    let params = &declaration.params.params;
+    let list = |of: &dyn Fn(&Param) -> String| match params.as_slice() {
+        [] => String::new(),
+        params => format!("<{}>", params.iter().map(of).collect::<Vec<_>>().join(", ")),
+    };
+    let binder = list(&|param| {
+        let name = &param.name.text;
+        let bound =
+            (param.bound.as_ref()).map_or_else(|| contract(name), crate::syntax::pretty::type_str);
+        format!("{name}: {bound}")
+    });
+    let applied = format!("{name}{}", list(&|param| param.name.text.clone()));
+    let read = |value: &str| match &declaration.base {
+        Some(base) => format!("{}({value})", crate::syntax::pretty::type_str(base)),
+        None => format!("{value}.0"),
+    };
+    let shift = matches!(spelled, "Shl" | "Shr");
+    let rhs = if shift { "integer" } else { &applied };
+    let (parameters, value) = match (unary, shift) {
+        (true, _) => (String::new(), format!("{symbol} {}", read("self"))),
+        (_, true) => (
+            format!("rhs: {rhs}"),
+            format!("{} {symbol} rhs", read("self")),
+        ),
+        _ => (
+            format!("rhs: {rhs}"),
+            format!("{} {symbol} {}", read("self"), read("rhs")),
+        ),
+    };
+    let precedence = if spelled == "Xor" {
+        "attr precedence = 35; "
+    } else {
+        ""
+    };
+    Some(format!(
+        "impl{binder} {} for {applied} {{ {precedence}#[track_caller] \
+         fn {method}({parameters}) -> {applied} {{ return {applied}({value}); }} }}",
+        contract(&applied)
+    ))
 }
 
 /// The indices of a plain array of a kernel or logic element with a literal

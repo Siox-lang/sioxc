@@ -170,16 +170,25 @@ impl<'a> Lowering<'a> {
                 let Some(have) = have.filter(|have| *have > 0 && want > 0 && *have != want) else {
                     continue;
                 };
-                // Ranged integers are subtypes of one type: their storage
-                // may differ, and the value's range is what is checked.
-                let integer = matches!(
+                // Ranged numbers are subtypes of one type: their storage may
+                // differ, and the value's range is what is checked.
+                let is_number = |signal: &crate::ir::Signal| {
+                    let layout = self.out.source_layouts.get(&signal.path);
+                    signal.integer
+                        || matches!(
+                            layout.map(|layout| &layout.kind),
+                            Some(LayoutKind::Scalar {
+                                domain: ScalarDomain::Natural,
+                                ..
+                            })
+                        )
+                };
+                let number = matches!(
                     ir.values[value.0 as usize].ty,
                     Some(crate::types::Ty::Integer | crate::types::Ty::Natural)
-                ) || self.out.signals[source.0 as usize].integer;
+                ) || is_number(&self.out.signals[source.0 as usize]);
                 let written = signal.map(|signal| &self.out.signals[signal.0 as usize]);
-                if written.is_some_and(|written| written.integer) && integer
-                    || !said.insert((*span, want, have))
-                {
+                if written.is_some_and(is_number) && number || !said.insert((*span, want, have)) {
                     continue;
                 }
                 let (what, at) = match written {
