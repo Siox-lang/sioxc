@@ -2165,3 +2165,12 @@ no native lowering.
   names an element.
 - Nothing else changed; `ir/ports.rs` only exposes `copy`. Not on main until Jeb's
   ranged set is in (Jeb asked for main to stay still).
+
+
+## 2026-12-26 - Bob: house rule 10, VHDL is the mirror
+
+- The owner asked for it as a rule (2026-12-26: "Always keep vhdl as test mirror. Do not
+  deviate from it's logic", then "Add the vhdl parallel as a rule as well"). It is
+  `HOUSERULES.md` section 10, on `perf/array-ports` with #1080: behaviour is VHDL's, delta
+  cycles included; how it is compiled is free; a deliberate difference is the owner's and
+  is documented, anything else is a bug.

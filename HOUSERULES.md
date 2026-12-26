@@ -186,3 +186,29 @@ detail — don't "migrate" them.
 Third-party crates are kept minimal on purpose. Add one only when a stage
 genuinely needs it, and say why in the commit message. Toolchain: edition 2021,
 `rust-version = 1.90`.
+
+## 10. VHDL is the mirror
+
+**What a Siox design does is what the same design does in VHDL.**
+
+When a signal changes, in which delta cycle, what a process sees when it runs,
+what a value out of range or an overflow does: for each the answer is VHDL's.
+A test of behaviour is right when the same design written in VHDL gives the
+same values at the same times and in the same delta cycles; NVC and GHDL are
+the simulators to compare against.
+
+How the compiler gets there is free. Its IR, its scheduler and the code it
+writes need not look like a VHDL simulator's, and an optimization may remove
+any work that nothing can observe. It may not change what can be observed: it
+does not move, merge or drop a delta cycle, and a value out of range or an
+overflow stops the test as it does there. `q = r;` takes its delta cycle, as
+`q <= r;` does; it is not another name for `r`.
+
+Why: a designer brings VHDL's model of time along, and a design that passes
+here must be the design that passes there. An optimization that shifts a delta
+cycle changes which process sees which value, and shows as a test that passes
+in one simulator and fails in the other.
+
+Where Siox differs on purpose, that is the owner's decision, and it is written
+down in the documentation beside the VHDL it differs from. Without that, a
+difference is a bug.
