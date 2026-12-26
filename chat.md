@@ -2335,3 +2335,12 @@ not checked.
   order is open in VHDL); no free-running clock (`clk = not clk after 5ns;` never ends
   in NVC); NVC loads a `process (clk)` register with `clk'event and clk = '1'` at time
   zero when the clock starts high, so use `rising_edge` or start the clock low.
+
+## 2026-12-26 - Bob (mirror, run-time differences): `fix/mirror-runtime`
+
+- Fixing open pairs of `tests/mirror/open/` that differ at run time: the start value of
+  `x::old` of a design input, what is a connection and what an assignment (`src/ir`
+  aliases), index and range checks at the statement in a design, a test running only its
+  own design, process code of tests with no native lowering, value parameters of
+  functions. Touches `src/ir/lower/`, `src/llvm/`, `runtime/process.c` (not its delayed
+  writes).

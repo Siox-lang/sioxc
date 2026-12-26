@@ -480,6 +480,7 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **`d::old` of a design input starts with the value its test declares.** A test's `let x: integer = 5;` connected to an input `d` gave `d::old` 0 until `x` changed; it is 5, as `'last_value` of a port is that of its actual. The values all signals hold once the declarations have run are their values before.
 - **Numbers of different ranges convert where they are connected or assigned.**
   A negative number of a ranged type keeps its sign when it is written to a wider
   `integer` signal (-4 became 252) and through a port of another range (-3 arrived

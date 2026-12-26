@@ -1,6 +1,5 @@
--- OPEN: 'last_value of an input of a design, read before the input changed for the first
--- time, when the testbench declares the connected signal with a value. Siox reads the
--- start value of the type (0, '0'), NVC the declared value (5, '1'). See the .siox file.
+-- 'last_value of an input of a design before the input changed for the first time: the
+-- value the testbench declares the connected signal with. Also one instance further down.
 
 entity was is port (d : in integer; t : in bit; seen : out integer := 0); end;
 architecture x of was is begin
@@ -34,6 +33,25 @@ begin
   process begin
     wait for 1 ns; t <= '1';
     wait for 1 ns; report "never changed: seen " & bit'image(seen);
+    wait;
+  end process;
+end;
+
+entity outer is port (d : in integer; t : in bit; seen : out integer := 0); end;
+architecture x of outer is begin
+  u : entity work.was port map (d => d, t => t, seen => seen);
+end;
+
+entity throughinstance is end;
+architecture t of throughinstance is
+  signal x : integer := 7; signal t : bit := '0'; signal seen : integer := 0;
+begin
+  o : entity work.outer port map (d => x, t => t, seen => seen);
+  process begin
+    wait for 1 ns; t <= '1';
+    wait for 1 ns; report "never changed: seen " & integer'image(seen);
+    x <= 8; wait for 1 ns; t <= '0';
+    wait for 1 ns; report "changed once: seen " & integer'image(seen);
     wait;
   end process;
 end;

@@ -2311,6 +2311,24 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.reset_wiring(f.get_first_param().expect("reset root").into_int_value());
         self.builder.build_return(None).unwrap();
 
+        // void sx_process_start(void): what the signals hold once the
+        // declarations of a test have run is what they start with, which is
+        // also their value before until they change (`'last_value`). A
+        // commit took a declared value of a test on to the design as a
+        // change of the signal it is connected to.
+        let start = self
+            .module
+            .add_function("sx_process_start", void.fn_type(&[], false), None);
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(start, "e"));
+        let old = self.module.get_global("old").expect("declared state");
+        let cur = self.module.get_global("cur").expect("declared state");
+        let size = old.get_value_type().size_of().expect("sized state");
+        self.builder
+            .build_memcpy(old.as_pointer_value(), 1, cur.as_pointer_value(), 1, size)
+            .unwrap();
+        self.builder.build_return(None).unwrap();
+
         // void sx_reset(void): reset every process-storage root for external
         // ABI consumers that are not running one test descriptor.
         let reset = self

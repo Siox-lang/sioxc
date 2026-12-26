@@ -77,6 +77,8 @@ extern const int64_t sx_range_signal_natural[];
 extern const char *const sx_range_signal_locations[];
 
 extern void sx_reset_test(uint32_t root);
+/* The signals have the values they start with: also their values before. */
+extern void sx_process_start(void);
 extern uint8_t sx_process_commit(void);
 /* What the last commit changed, by index into the waiters: a signal, or the
  * signal count plus a storage. */
@@ -2913,6 +2915,7 @@ int sx_runtime_run_test(uint32_t test) {
                 result = 1;
                 goto done;
             }
+            sx_process_start();
             // Bootstrap nested hardware for every reset root as before, but
             // only now, after all source initializer CFGs have completed.
             for (uint32_t process = 0; process < sx_process_count; ++process) {
