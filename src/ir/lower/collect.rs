@@ -592,6 +592,7 @@ impl<'a> Lowering<'a> {
                     // reads what the test declares.
                     if connection_value_is_static(value, self.resolved)
                         || !connection_is_place(value)
+                        || self.is_vector_element(name, value)
                     {
                         let mut leaves: Vec<_> = (sub_ports.iter())
                             .filter(|(name, _)| {
@@ -819,6 +820,50 @@ impl<'a> Lowering<'a> {
             }
         }
         self.cur_instance_path = path;
+    }
+
+    /// The layout of the place `place` of the test `test`, through the fields
+    /// and the elements it names.
+    fn test_place_layout(&self, test: &str, place: &ast::Expr) -> Option<&SourceLayout> {
+        match place {
+            ast::Expr::Path(path) if path.segments.len() == 1 => {
+                let name = &path.segments[0].text;
+                self.out.source_layouts.get(&format!("{test}.{name}"))
+            }
+            ast::Expr::Field { base, field, .. } => {
+                match &self.test_place_layout(test, base)?.kind {
+                    LayoutKind::Struct { fields, .. } => (fields.iter())
+                        .find(|member| member.name == field.text)
+                        .map(|member| &member.layout),
+                    _ => None,
+                }
+            }
+            ast::Expr::Index { base, .. } => match &self.test_place_layout(test, base)?.kind {
+                LayoutKind::Array { element, .. }
+                | LayoutKind::Packed {
+                    element: Some(element),
+                    ..
+                } => Some(element),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether `value` is one element of a vector of the test `test` whose
+    /// elements share one register (`v[2]` of a `[Bit; 4]` or of an
+    /// `unsigned<4>`). It has no storage of its own for a port to be bound
+    /// to, as a slice of the vector has none: the connection is an
+    /// assignment between the port and that element.
+    fn is_vector_element(&self, test: &str, value: &ast::Expr) -> bool {
+        let ast::Expr::Index { base, .. } = value else {
+            return false;
+        };
+        matches!(
+            self.test_place_layout(test, base)
+                .map(|layout| &layout.kind),
+            Some(LayoutKind::Packed { element: None, .. })
+        )
     }
 
     /// The elements that a slice of a test's array (`.p = xs[1..2]`) connects

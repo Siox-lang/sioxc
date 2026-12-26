@@ -482,6 +482,7 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A test connects a port to one element of a vector.** `.a = v[2]` or `.y = v[0]` on an instance in a test, with `v` a `[Bit; N]`, a `[Logic; N]` or an `unsigned<N>` (also as a field of a struct or an element of an array), did not build ("no native lowering for this process code yet", at the `let` of the vector). The element has no storage of its own to bind the port to; the connection is now an assignment between the port and the element in the same delta cycle, as that of a slice is.
 - **Two array slices compare.** `a[0..1] == a[4..5]`, `a[2..3] == [20, 30]` and `[k, 30] == [20, k]` in a process did not build ("no native lowering for this process code yet", at the first statement of the process): a comparison of two element lists found no frame to compare them in. They compare in the frame of their type.
 - **A test reads the event and the old value of a part of its signal.** `xs[0]::event`, `xs[0]::old`, `p.a::event`, `p.a::old` and `await a[1]::event;` in a process of a test did not build ("no native lowering for this process code yet"); they are the signal's event and that part of its old value, as in a design.
 - **A design write through an index out of range stops the test.** `r[k] = d` in a process of a design, with `k` outside the array's labels, wrote nothing and went on; it fails at the statement as a read with that index does, and as a write in a test did (language 3.23).

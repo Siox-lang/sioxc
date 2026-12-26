@@ -2320,6 +2320,15 @@ pub(super) fn testbench_bindings(
             if storage_prefix.contains("<expr>") {
                 continue;
             }
+            // One element of a vector whose elements share one register
+            // (`v[2]` of a `[Bit; 4]`) has no storage of its own to bind: the
+            // connection is an assignment, as that of a slice of it is.
+            if (design.source_layouts)
+                .get(&format!("{root_path}.{storage}"))
+                .is_some_and(|layout| names_vector_element(layout, storage_prefix))
+            {
+                continue;
+            }
             let port_path = format!("{root_path}.{}.{}", child.name, connection.port);
             // `.inp = ai[2..]`: port position `p` is the slice's `p`-th label
             // (#358). An open end is as far from the other as the port is
@@ -2470,6 +2479,29 @@ fn slice_projection(projection: &str) -> Option<(&str, Option<i64>, Option<i64>)
         }
     };
     Some((&projection[..open], bound(lo)?, bound(hi)?))
+}
+
+/// Whether `projection` names, in a value laid out as `layout`, one element
+/// of a vector whose elements share one register.
+fn names_vector_element(layout: &SourceLayout, projection: &str) -> bool {
+    let element = || Some(projection.strip_prefix('[')?.split_once(']')?.1);
+    match &layout.kind {
+        LayoutKind::Struct { fields, .. } => {
+            let Some(path) = projection.strip_prefix('.') else {
+                return false;
+            };
+            let (name, rest) = path.split_at(path.find(['.', '[']).unwrap_or(path.len()));
+            (fields.iter().find(|field| field.name == name))
+                .is_some_and(|field| names_vector_element(&field.layout, rest))
+        }
+        LayoutKind::Array { element: inner, .. }
+        | LayoutKind::Packed {
+            element: Some(inner),
+            ..
+        } => element().is_some_and(|rest| names_vector_element(inner, rest)),
+        LayoutKind::Packed { element: None, .. } => element().is_some(),
+        LayoutKind::Scalar { .. } | LayoutKind::Opaque { .. } => false,
+    }
 }
 
 /// Suffix of a connected source path relative to a storage root.
