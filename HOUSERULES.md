@@ -243,9 +243,11 @@ Decided so far:
   `0..2` is 0, 1, 2 and `2..0` is 2, 1, 0, so `0..n` with `n` below 0 counts
   down where VHDL's `0 to n` is a null range.
 - `integer` has 64 bits, as in VHDL-2019; in VHDL-2008 it has 32.
-- An `unsigned` and a `signed` meet in one operation without a conversion, and
-  the result is the right number in a vector one bit wider; `numeric_std` has
-  no such operator. An `integer` beside a vector may be negative (`u + n`).
+- An `unsigned` and a `signed` meet in one operation without a conversion;
+  `numeric_std` has no such operator. The result is a `signed` one bit wider
+  and wraps as other vector arithmetic does, for a vector is bits, not a
+  range: 200 + 100 on 8 bits is -212. A comparison compares the numbers. An
+  `integer` beside a vector may be negative (`u + n`).
 - `a * b` has the width of its operands, as `a + b` has; storing it in a wider
   vector is a type error, not a silent loss. `numeric_std` gives the sum of
   the widths.
