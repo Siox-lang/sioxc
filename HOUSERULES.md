@@ -212,3 +212,13 @@ in one simulator and fails in the other.
 Where Siox differs on purpose, that is the owner's decision, and it is written
 down in the documentation beside the VHDL it differs from. Without that, a
 difference is a bug.
+
+Decided so far:
+
+- `/` and `%` by zero on `unsigned`, `signed`, `ufixed` and `sfixed` stop the
+  test, as a panic in Rust does; `numeric_std` reports and goes on.
+- A call evaluates every argument once, in source order, before its body, and
+  a `let` runs where it is written; VHDL leaves the order open.
+- A struct newtype has the operators it defines or derives and no others; a
+  VHDL derived type inherits those of its base. `type` is the alias that keeps
+  them.
