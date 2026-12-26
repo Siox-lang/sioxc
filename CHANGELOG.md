@@ -275,6 +275,26 @@ assertions, and VCD export — predates this changelog. See
   statement such as `await` also stands there; two that drive the same bits are
   E-P014. An instance placed in an array slot in a process or under a run-time
   `if` is E-P020; it was connected wrongly or not at all.
+- **The instances of an entity run one copy of its code.** The processes of the
+  instances shared a body, but each had an entry of its own that LLVM filled with
+  that body again: 2,000 functions for 1,000 counters. They share the entry now
+  (`sx.process.run.N`), which the scheduler hands the signals of the process it
+  runs (`sx_process_contexts`). A processor guesses a call with two targets right
+  and one with 2,000 wrong: 1,000 counters take 16.5 ns a counter and clock cycle,
+  from 49.8. A process entry of the runtime ABI takes that list as a second
+  argument.
+- **A signal that is assigned the value it has is not listed for the commit.**
+  The commit would find it unchanged; half of what a design stages is that. The
+  last write of a delta cycle still counts, and a ranged signal is checked as
+  before. A chain of 16 stages takes 243 ns a step, from 279, and one of 64 takes
+  773, from 1,353.
+- **The scheduler runs a plain process plainly.** What a test knows of a process
+  is one record (`sx_process_state`), all zero for hardware of the running test
+  that may run: the loop over the ready set calls it and looks at its status, and
+  a wake-up sets its bit. Every other process takes the tests it took. Whether
+  hardware is ready and whether an event is due are asked when they can matter,
+  not in every delta cycle. No delta cycle moved: the corpus prints the same and
+  its waveforms hold the same values.
 - **A call evaluates every argument once, in source order, before its body**,
   however it is compiled, and a `let` runs where it is written, used or not, as in
   Rust: `pick(z, 7 / z)` with `z` 0 always stops. `and`, `or`, `nand` and `nor` of

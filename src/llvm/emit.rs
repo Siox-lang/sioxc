@@ -28,6 +28,7 @@ const STAGED: &str = "sx.process.staged";
 const STAGED_COUNT: &str = "sx.process.staged.count";
 /// Puts a signal among them.
 const MARK: &str = "sx.process.mark";
+const MARK_CHANGED: &str = "sx.process.mark.changed";
 
 /// Whether `sx_settle` has not run since the last reset.
 const SETTLE_FRESH: &str = "sx.settle.fresh";
@@ -1291,9 +1292,20 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// Emit what [`Self::mark_staged`] calls: once, for the helpers of every
     /// width. LLVM inlines it.
     fn emit_mark(&self) {
+        self.emit_mark_as(MARK, false);
+        self.emit_mark_as(MARK_CHANGED, true);
+    }
+
+    /// Emit a helper that notes a pending write: always, or (`changed`) if
+    /// its second parameter says the value differs or one is noted already.
+    fn emit_mark_as(&self, name: &str, changed: bool) {
         let (byte, word) = (self.ctx.i8_type(), self.ctx.i32_type());
-        let ty = self.ctx.void_type().fn_type(&[word.into()], false);
-        let function = (self.module).add_function(MARK, ty, Some(Linkage::Internal));
+        let bit = self.ctx.bool_type();
+        let ty = match changed {
+            false => self.ctx.void_type().fn_type(&[word.into()], false),
+            true => (self.ctx.void_type()).fn_type(&[word.into(), bit.into()], false),
+        };
+        let function = (self.module).add_function(name, ty, Some(Linkage::Internal));
         self.builder
             .position_at_end(self.ctx.append_basic_block(function, "entry"));
         let signal = function
@@ -1304,13 +1316,27 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let noted = (self.builder.build_load(byte, flag, "staged.noted"))
             .unwrap()
             .into_int_value();
-        let first = self
-            .builder
-            .build_int_compare(IntPredicate::EQ, noted, byte.const_zero(), "staged.first")
-            .unwrap();
-        self.builder
-            .build_store(flag, byte.const_int(1, false))
-            .unwrap();
+        // Whether it is put on the list, and what is noted of it from now on.
+        let (first, now) = match function.get_nth_param(1) {
+            None => (
+                self.builder
+                    .build_int_compare(IntPredicate::EQ, noted, byte.const_zero(), "staged.first")
+                    .unwrap(),
+                byte.const_int(1, false),
+            ),
+            // Listed if it differs and was not: what is noted changes.
+            Some(differs) => {
+                let differs = (self.builder)
+                    .build_int_z_extend(differs.into_int_value(), byte, "staged.differs")
+                    .unwrap();
+                let now = self.builder.build_or(noted, differs, "staged.now").unwrap();
+                (
+                    self.builder.build_xor(now, noted, "staged.new").unwrap(),
+                    now,
+                )
+            }
+        };
+        self.builder.build_store(flag, now).unwrap();
         let count_pointer = self.array_ptr(STAGED_COUNT);
         let count = self.word_at(count_pointer, word.const_zero());
         let entry = self.element(word.into(), self.array_ptr(STAGED), count);
@@ -1375,7 +1401,29 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             let (_, slot, values) = self.stage_helper(&name, None, &[value_type], like);
             let signal = slot.at.expect("a run-time signal");
             self.store("pending", slot, values[0]);
-            self.mark_staged(signal);
+            // The value a signal has is no transaction to publish: a commit
+            // would find it unchanged. It is listed if it differs, or if a
+            // write before it in this delta cycle is to be taken back.
+            // Compared as it is held: above the signal are zeros, and a
+            // cut to its width would be a mask LLVM cannot drop.
+            #[cfg(not(feature = "bitpack"))]
+            let (staged, held) = {
+                let held = self.load_held("cur", slot);
+                (self.fit(values[0], held.get_type()), held)
+            };
+            #[cfg(feature = "bitpack")]
+            let (staged, held) = (values[0], self.load("cur", slot));
+            let differs = self
+                .builder
+                .build_int_compare(IntPredicate::NE, staged, held, "staged.differs")
+                .unwrap();
+            let mark = self
+                .module
+                .get_function(MARK_CHANGED)
+                .expect("declared helper");
+            (self.builder)
+                .build_call(mark, &[signal.into(), differs.into()], "")
+                .unwrap();
             self.builder.build_return(None).unwrap();
 
             // One word of a wide signal at a run-time index: a write of an
@@ -1537,6 +1585,8 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .build_store(self.staged_ptr(name, ty, signal), value)
                     .unwrap();
             }
+            // Its range is checked when it commits, changed or not.
+            self.mark_staged(signal);
             self.builder.build_return(None).unwrap();
         }
 
@@ -2875,11 +2925,19 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .unwrap()
                     .into_pointer_value();
                 let block = self.word_at(table("sx_process_initial_blocks"), process);
+                let list = self
+                    .builder
+                    .build_load(
+                        pointer,
+                        self.element(pointer.into(), table("sx_process_contexts"), process),
+                        "list",
+                    )
+                    .unwrap();
                 self.builder
                     .build_indirect_call(
-                        byte.fn_type(&[word.into()], false),
+                        byte.fn_type(&[word.into(), pointer.into()], false),
                         entry,
-                        &[block.into()],
+                        &[block.into(), list.into()],
                         "",
                     )
                     .unwrap();
