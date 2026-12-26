@@ -7549,8 +7549,8 @@ fn checked_range(
         )
     };
     let (low, high) = (range.left.min(range.right), range.left.max(range.right));
-    // A ranged integer signal holds a value of its range: a settled value
-    // outside it fails the run as it commits (spec 3.26).
+    // A ranged integer signal holds a value of its range: a write of one
+    // outside it fails the run (spec 3.26).
     let declared = match &context.process_ir.values[index.0 as usize].kind {
         ProcessValueKind::Signal {
             signals,

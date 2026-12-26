@@ -1378,12 +1378,12 @@ pub(super) fn latch_emitted() {
     LATCHES.with(|latches| latches.set(latches.get().wrapping_add(1)));
 }
 
-/// Set by a write to a ranged local or testbench storage that left the
-/// range, which takes effect at once, so its process stops after it; and by an
-/// assert that failed in a body, for what called it.
+/// Set by a write to a ranged signal, local or testbench storage that left
+/// the range, so its process stops after it; and by an assert that failed in
+/// a body, for what called it.
 const PROCESS_STOP: &str = "process_stop";
 
-pub(super) fn process_stop<'ctx>(module: &Module<'ctx>) -> PointerValue<'ctx> {
+pub(in crate::llvm) fn process_stop<'ctx>(module: &Module<'ctx>) -> PointerValue<'ctx> {
     let stop = module.get_global(PROCESS_STOP).unwrap_or_else(|| {
         let i32 = module.get_context().i32_type();
         let stop = module.add_global(i32, None, PROCESS_STOP);
@@ -1425,8 +1425,7 @@ pub(super) fn reset_process_stop(context: &Context, module: &Module<'_>) {
 /// Leave the entry through `failed` when an index or arithmetic check has
 /// latched, or a write that takes effect at once left its range: a later
 /// write, print or loop test would run on the stand-in value, and a `while`
-/// over it never reached the scheduler that reports it (#903). A ranged
-/// signal's check waits for its commit and does not stop a process.
+/// over it never reached the scheduler that reports it (#903).
 pub(super) fn exit_on_latched_failure<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -1677,9 +1676,10 @@ pub(super) fn range_candidate<'ctx>(
     }
 }
 
-/// Stage a ranged signal's pre-narrowed value and source site. The commit
-/// helper performs the actual check after all writes in the delta, so a later
-/// assignment that overwrites this one also overwrites its candidate failure.
+/// Check the number `value` written to the ranged `signal` against its
+/// range, where it is written at `span`: outside it, the first such failure
+/// is recorded and the process stops at its next effect, whatever it would
+/// have assigned after (`sx.process.check.range`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn latch_range_failure<'ctx>(
     context: &'ctx Context,
@@ -1694,10 +1694,10 @@ pub(super) fn latch_range_failure<'ctx>(
     design.signals.get(signal.0 as usize)?.range?;
     let value = fit_signed(builder, value, 64)?;
     let site = range_site(context, builder, design, span, range_sites);
-    let stage = module.get_function("sx.process.stage.range")?;
+    let check = module.get_function(crate::llvm::emit::RANGE_CHECK)?;
     builder
         .build_call(
-            stage,
+            check,
             &[
                 signal_operand(builder, signal).into(),
                 value.into(),
@@ -1706,6 +1706,7 @@ pub(super) fn latch_range_failure<'ctx>(
             "",
         )
         .ok()?;
+    latch_emitted();
     Some(())
 }
 

@@ -28,6 +28,8 @@ const STAGED: &str = "sx.process.staged";
 const STAGED_COUNT: &str = "sx.process.staged.count";
 /// Puts a signal among them.
 const MARK: &str = "sx.process.mark";
+/// Checks the number written to a ranged signal (`emit_range_check`).
+pub(super) const RANGE_CHECK: &str = "sx.process.check.range";
 const MARK_CHANGED: &str = "sx.process.mark.changed";
 
 /// Whether `sx_settle` has not run since the last reset.
@@ -447,9 +449,8 @@ impl From<SignalId> for Slot<'_> {
 /// What wrote a signal that a commit publishes.
 #[derive(Clone, Copy)]
 enum Publish<'ctx> {
-    /// A process. `failed` says whether a range had failed before this commit;
-    /// a design without ranges has none.
-    Staged { failed: Option<IntValue<'ctx>> },
+    /// A process.
+    Staged,
     /// A wire. `woken` says whether a change is an event: the signal may have
     /// had one in this commit already.
     Wired { woken: IntValue<'ctx> },
@@ -1182,8 +1183,8 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     }
 
     /// What decides the code that commits or reads a signal: how its state is
-    /// held, and whether it has a range to check.
-    fn shape(&self, id: SignalId) -> (u32, bool) {
+    /// held.
+    fn shape(&self, id: SignalId) -> u32 {
         #[cfg(not(feature = "bitpack"))]
         let held = self.slot_ty(id).get_bit_width();
         // Every signal inside one word is a field of it, whatever its width.
@@ -1192,7 +1193,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             0..=super::ABI_WORD_BITS => 0,
             wide => wide,
         };
-        (held, self.design.signals[id.0 as usize].range.is_some())
+        held
     }
 
     /// One signal of each shape in the design, in the order of `sx.signal.shape`.
@@ -1272,22 +1273,9 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         global.set_initializer(&word.const_zero());
         global.set_linkage(Linkage::Internal);
         self.declare_wiring();
-        let values = self.ctx.i64_type().array_type(self.n.max(1));
-        let global = self
-            .module
-            .add_global(values, None, "sx.process.range.value");
-        global.set_initializer(&values.const_zero());
-        global.set_linkage(Linkage::Internal);
-        let sites = self.ctx.i32_type().array_type(self.n.max(1));
-        let global = self.module.add_global(sites, None, "sx.process.range.site");
-        global.set_initializer(&sites.const_zero());
-        global.set_linkage(Linkage::Internal);
     }
 
-    /// The entry of `signal` in one of the arrays of what is staged: its flag,
-    /// or the pre-narrowed value and source site of a ranged signal. Those
-    /// follow the pending write: only the last one in a delta is checked, when
-    /// its value commits.
+    /// The entry of `signal` in one of the arrays of what is staged.
     fn staged_ptr(
         &self,
         name: &str,
@@ -1588,27 +1576,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.mark_staged(signal);
             self.builder.build_return(Some(&merged)).unwrap();
         }
-        if let Some(ranged) = self
-            .stored_signals()
-            .map(SignalId)
-            .find(|id| self.shape(*id).1)
-        {
-            let (word, i64) = (self.ctx.i32_type(), self.i64t());
-            let (_, slot, values) =
-                self.stage_helper("sx.process.stage.range", None, &[i64, word], ranged);
-            let signal = slot.at.expect("a run-time signal");
-            for (name, ty, value) in [
-                ("sx.process.range.value", i64, values[0]),
-                ("sx.process.range.site", word, values[1]),
-            ] {
-                self.builder
-                    .build_store(self.staged_ptr(name, ty, signal), value)
-                    .unwrap();
-            }
-            // Its range is checked when it commits, changed or not.
-            self.mark_staged(signal);
-            self.builder.build_return(None).unwrap();
-        }
+        self.emit_range_check();
 
         // uint8_t sx_process_commit(void)
         let commit = self
@@ -1644,15 +1612,6 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.builder.position_at_end(settled);
         });
         self.builder.build_store(change_count, none).unwrap();
-        // Of several failures in one commit the one of the first signal is
-        // reported, in whatever order the processes wrote them.
-        let failed = self.any_range(|| {
-            let error = self.word_at(self.range_error_ptr(), none);
-            (self
-                .builder
-                .build_int_compare(IntPredicate::NE, error, none, "failed"))
-            .unwrap()
-        });
         let staged_count = self.array_ptr(STAGED_COUNT);
         let staged = self.array_ptr(STAGED);
         self.each(commit, none, self.word_at(staged_count, none), |entry| {
@@ -1661,7 +1620,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .builder
                 .build_store(self.valid_ptr(signal), byte.const_zero()))
             .unwrap();
-            self.commit_signal(commit, signal, Publish::Staged { failed });
+            self.commit_signal(commit, signal, Publish::Staged);
         });
         self.builder.build_store(staged_count, none).unwrap();
         self.commit_storages_and_wiring();
@@ -1687,14 +1646,78 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.builder.build_return(Some(&result)).unwrap();
     }
 
-    /// `value`, if the design has a signal with a range.
-    fn any_range(&self, value: impl FnOnce() -> IntValue<'ctx>) -> Option<IntValue<'ctx>> {
-        let ranged = self
-            .design
-            .signals
-            .iter()
-            .any(|signal| signal.range.is_some());
-        ranged.then(value)
+    /// Emit `sx.process.check.range(signal, value, site)`, which the write
+    /// of a ranged signal calls with the number written, before it is
+    /// narrowed to the signal: outside the range, it records the first such
+    /// failure and stops the process, as VHDL fails at the assignment
+    /// whatever is assigned after it. A process names the signal as a
+    /// constant, and LLVM folds the tables away where it inlines this.
+    fn emit_range_check(&self) {
+        let ranged = |signal: &siox::ir::Signal| signal.range.is_some();
+        if !self.design.signals.iter().any(ranged) {
+            return;
+        }
+        let (i32, i64) = (self.ctx.i32_type(), self.i64t());
+        let ty = (self.ctx.void_type()).fn_type(&[i32.into(), i64.into(), i32.into()], false);
+        let function = (self.module).add_function(RANGE_CHECK, ty, Some(Linkage::Internal));
+        let block = |name| self.ctx.append_basic_block(function, name);
+        let (entry, outside, first, stop, done) = (
+            block("entry"),
+            block("outside"),
+            block("first"),
+            block("stop"),
+            block("done"),
+        );
+        let parameter = |at| function.get_nth_param(at).unwrap().into_int_value();
+        let (signal, value, site) = (parameter(0), parameter(1), parameter(2));
+        self.builder.position_at_end(entry);
+        let end = |name| {
+            let table = self.module.get_global(name).expect("a signal table");
+            let pointer = self.element(i64.into(), table.as_pointer_value(), signal);
+            (self.builder.build_load(i64, pointer, "end"))
+                .unwrap()
+                .into_int_value()
+        };
+        let compare = |predicate, end| {
+            (self
+                .builder
+                .build_int_compare(predicate, value, end, "past"))
+            .unwrap()
+        };
+        let below = compare(IntPredicate::SLT, end("sx.signal.low"));
+        let above = compare(IntPredicate::SGT, end("sx.signal.high"));
+        let past = self.builder.build_or(below, above, "outside").unwrap();
+        (self.builder.build_conditional_branch(past, outside, done)).unwrap();
+
+        self.builder.position_at_end(outside);
+        let error = (self.builder)
+            .build_load(i32, self.range_error_ptr(), "error")
+            .unwrap()
+            .into_int_value();
+        let none = (self.builder)
+            .build_int_compare(IntPredicate::EQ, error, i32.const_zero(), "none")
+            .unwrap();
+        (self.builder.build_conditional_branch(none, first, stop)).unwrap();
+
+        self.builder.position_at_end(first);
+        let one = i32.const_int(1, false);
+        let id = self.builder.build_int_add(signal, one, "id").unwrap();
+        for (pointer, recorded) in [
+            (self.range_error_ptr(), id),
+            (self.range_value_ptr(), value),
+            (self.range_site_ptr(), site),
+        ] {
+            self.builder.build_store(pointer, recorded).unwrap();
+        }
+        self.builder.build_unconditional_branch(stop).unwrap();
+
+        self.builder.position_at_end(stop);
+        let stopped = super::process::process_stop(&self.module);
+        self.builder.build_store(stopped, one).unwrap();
+        self.builder.build_unconditional_branch(done).unwrap();
+
+        self.builder.position_at_end(done);
+        self.builder.build_return(None).unwrap();
     }
 
     /// Publish what was staged for `signal`, and record whether it changed.
@@ -1705,13 +1728,10 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         by: Publish<'ctx>,
     ) {
         self.for_shape(commit, signal, &self.shapes(), |slot| {
-            if self.shape(slot.like).1 {
-                self.check_staged_range(signal, by);
-            }
             let changed = self.advance("cur", slot, "pending");
             // Event is one bit regardless of the signal's packed width.
             let event = match by {
-                Publish::Staged { .. } => self.zext(changed),
+                Publish::Staged => self.zext(changed),
                 Publish::Wired { woken } => {
                     // The value a signal starts with is also its value
                     // before, until it changes.
@@ -1869,7 +1889,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// Give `slot` its present value as the value before, if `quiet`.
     fn settle_old(&self, slot: Slot<'ctx>, quiet: IntValue<'ctx>) {
         #[cfg(feature = "bitpack")]
-        if let (0, Some(id)) = (self.shape(slot.like).0, slot.at) {
+        if let (0, Some(id)) = (self.shape(slot.like), slot.at) {
             let i64 = self.i64t();
             let (word, _) = self.place("old", slot);
             let mask = self.field_mask(slot, id);
@@ -1925,7 +1945,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         // A field of a word is told apart by its mask alone, so that signals
         // of every width in one word share this.
         #[cfg(feature = "bitpack")]
-        if let (0, Some(id)) = (self.shape(slot.like).0, slot.at) {
+        if let (0, Some(id)) = (self.shape(slot.like), slot.at) {
             let i64 = self.i64t();
             let (word, _) = self.place(to, slot);
             let mask = self.field_mask(slot, id);
@@ -1981,92 +2001,6 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .into_int_value();
         self.store("old", slot, before);
         changed
-    }
-
-    /// Record the value staged for the ranged `signal` if it is outside the
-    /// range and no failure before it is recorded.
-    fn check_staged_range(&self, signal: IntValue<'ctx>, by: Publish<'ctx>) {
-        let (i32, i64) = (self.ctx.i32_type(), self.i64t());
-        let load = |ty: inkwell::types::IntType<'ctx>, pointer, name: &str| {
-            self.builder
-                .build_load(ty, pointer, name)
-                .unwrap()
-                .into_int_value()
-        };
-        let staged = |name, ty| {
-            load(
-                ty,
-                self.staged_ptr(name, ty, signal),
-                "process.range.staged",
-            )
-        };
-        let end = |name| {
-            let table = self.module.get_global(name).expect("a signal table");
-            let pointer = self.element(i64.into(), table.as_pointer_value(), signal);
-            load(i64, pointer, "process.range.end")
-        };
-        let checked = staged("sx.process.range.value", i64);
-        let compare = |predicate, end, name| {
-            self.builder
-                .build_int_compare(predicate, checked, end, name)
-                .unwrap()
-        };
-        let below = compare(
-            IntPredicate::SLT,
-            end("sx.signal.low"),
-            "process.range.below",
-        );
-        let above = compare(
-            IntPredicate::SGT,
-            end("sx.signal.high"),
-            "process.range.above",
-        );
-        let violation = self
-            .builder
-            .build_or(below, above, "process.range.violation")
-            .unwrap();
-        let previous = load(i32, self.range_error_ptr(), "process.range.previous");
-        let empty = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                previous,
-                i32.const_zero(),
-                "process.range.empty",
-            )
-            .unwrap();
-        let error = self
-            .builder
-            .build_int_add(signal, i32.const_int(1, false), "process.range.signal")
-            .unwrap();
-        let first = match by {
-            Publish::Wired { .. } => empty,
-            Publish::Staged { failed } => {
-                let failed = failed.expect("a design with ranges");
-                let before = (self.builder)
-                    .build_int_compare(IntPredicate::ULT, error, previous, "before")
-                    .unwrap();
-                let sooner = (self.builder.build_or(empty, before, "sooner")).unwrap();
-                let open = self.builder.build_not(failed, "open").unwrap();
-                self.builder.build_and(open, sooner, "first").unwrap()
-            }
-        };
-        let record = self
-            .builder
-            .build_and(first, violation, "process.range.record")
-            .unwrap();
-        for (pointer, value) in [
-            (self.range_error_ptr(), error),
-            (self.range_value_ptr(), checked),
-            (self.range_site_ptr(), staged("sx.process.range.site", i32)),
-        ] {
-            let held = load(value.get_type(), pointer, "process.range.held");
-            let next = self
-                .builder
-                .build_select(record, value, held, "process.range.next")
-                .unwrap();
-            self.builder.build_store(pointer, next).unwrap();
-        }
     }
 
     /// Call the integer intrinsic `name` on `value`.
@@ -2283,8 +2217,6 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             ("pending", true),
             ("sx.process.valid", false),
             (STAGED_COUNT, false),
-            ("sx.process.range.value", false),
-            ("sx.process.range.site", false),
         ] {
             let plane = self.module.get_global(name).expect("declared state");
             let size = plane.get_value_type().size_of().expect("sized state");
@@ -2755,7 +2687,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             if !has(self.signal_width(like)) {
                 continue;
             }
-            let block = *blocks.entry(self.shape(like).0).or_insert_with(|| {
+            let block = *blocks.entry(self.shape(like)).or_insert_with(|| {
                 let block = self.ctx.append_basic_block(f, "r");
                 self.builder.position_at_end(block);
                 let value = read(Slot { like, at: Some(id) });

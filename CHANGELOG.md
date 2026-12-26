@@ -274,6 +274,7 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A ranged signal of a design is checked at the assignment**, as a test's own is and as VHDL does: `r = n; r = 3;` with `n` outside the range of `r` stops the test at `r = n`, where the later write in the same delta cycle hid it. The commit no longer checks ranges: `sx.process.check.range` at the write replaces the staged candidate of each ranged signal.
 - **`x::old` is the value of `x` before its last change, as VHDL's
   `'last_value`.** It stays until `x` changes again. It was the value before
   the present delta cycle, so a delta cycle after a change it read as `x`
