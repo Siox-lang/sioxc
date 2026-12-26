@@ -265,6 +265,15 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **`unsigned` and `signed` convert only where it is written** (owner,
+  2026-12-26): `let s: signed<8> = u;` reread the bits, so 200 became -56. It is
+  a type mismatch in assignments, initial values, arguments, returns, fields,
+  elements and connections, with the edit `signed<8>(u)`. A written conversion
+  costs nothing. A concatenation has the type of its parts.
+- **A connection compares types as an assignment does.** A port of another
+  fixed-point format (`ufixed<4,4>` on `ufixed<4,2>`: 0.5 arrived as 2) or of a
+  struct with other type arguments (`[F<integer>; 2]` on `[F<natural>; 2]`) is a
+  type mismatch. `Bit`, `Logic` and vectors of them still connect to one another.
 - **`x::old` is the value of `x` before its last change, as VHDL's
   `'last_value`.** It stays until `x` changes again. It was the value before
   the present delta cycle, so a delta cycle after a change it read as `x`

@@ -2312,3 +2312,19 @@ not checked.
   of any element. NVC keeps one for each part that is written on its own, GHDL (as I
   read the standard) one for each scalar. Siox agrees with NVC for a scalar, a vector
   written whole, a struct and an array of wires.
+
+## 2026-12-26 - Jeb: connections compare types; signed and unsigned convert where written
+
+- A block connection is checked by the assignment's rule in the type checker
+  (`types/assignments.rs`, `members.rs`), for in, out and inout; elaboration's
+  message carries the place and the conversion as help. A struct on a port of its
+  own view and an array on a newtype port through `Into` stay legal, and so do
+  `Bit`/`Logic` and vectors of them (#651).
+- `unsigned` against `signed` is a mismatch everywhere a value is stored (owner,
+  2026-12-26). The checker types a concatenation by its parts. std's own
+  rereading goes through a private vector type in `std::bits`, so
+  `signed<N>(u)` is still free.
+
+Open, for the owner: `ufixed` against `sfixed`, fixed point with no fraction
+bits against `unsigned`/`signed`, a user's `#[vector]` type and `[Logic; N]`
+against the numeric vectors still assign to one another.
