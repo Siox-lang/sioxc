@@ -313,7 +313,10 @@ fn share_a_place(arguments: &[ProcessValueId], built: &Built, ir: &ProcessIr) ->
 }
 
 /// The locals and storages `value` reads.
-fn places_read(value: ProcessValueId, ir: &ProcessIr) -> std::collections::HashSet<(bool, u32)> {
+pub(super) fn places_read(
+    value: ProcessValueId,
+    ir: &ProcessIr,
+) -> std::collections::HashSet<(bool, u32)> {
     let mut places = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
     let mut pending = vec![value];
@@ -337,7 +340,7 @@ fn places_read(value: ProcessValueId, ir: &ProcessIr) -> std::collections::HashS
 }
 
 /// Whether a value laid out so names an array that lives apart from it.
-fn holds_an_array(layout: &SourceLayout) -> bool {
+pub(super) fn holds_an_array(layout: &SourceLayout) -> bool {
     match &layout.kind {
         LayoutKind::Array { range: None, .. } => true,
         LayoutKind::Array { element, .. } => holds_an_array(element),

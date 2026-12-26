@@ -1,4 +1,4 @@
--- The twin of open/types_param_copy.siox: see there what differs.
+-- A parameter of mode in is the value at the call, also when the actual is written through another.
 -- (A VHDL function has no parameter it may write: clear_then is a procedure.)
 entity copyvariable is end;
 architecture t of copyvariable is

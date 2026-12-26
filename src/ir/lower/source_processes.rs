@@ -5587,7 +5587,15 @@ fn inline_process_procedure_call(
     // element place to alias, so the parameter is a copy, written back
     // element by element when the call returns (#446).
     let mut write_backs = Vec::new();
+    let formals: Vec<_> = (function.params.iter())
+        .filter(|parameter| !parameter.is_self)
+        .collect();
+    let given: Vec<_> = (bindings.iter().take(formals.len()))
+        .map(|(_, value)| *value)
+        .collect();
+    let mut held = arguments_to_hold(function, &formals, &given, receiver, context).into_iter();
     for (name, value) in &mut bindings {
+        let held = held.next().unwrap_or(false);
         if shrinks {
             *value = elements::own_result(*value, *value, process, block, context);
         }
@@ -5623,7 +5631,10 @@ fn inline_process_procedure_call(
                 context,
             );
         }
-        *value = capture_parameter_argument(*value, written, context, process, block);
+        *value = match held && !written {
+            true => capture_into_local(*value, context, process, block),
+            false => capture_parameter_argument(*value, written, context, process, block),
+        };
     }
     let bindings = bindings.into_iter().collect();
     let resume = process.push_block();
@@ -5965,19 +5976,29 @@ fn capture_process_operand(
 /// Whether `function`'s body assigns its parameter `parameter` (`s = ..`,
 /// `s[0] = ..`), anywhere.
 fn function_writes_parameter(function: &ast::FnDecl, parameter: Option<&ast::FnParam>) -> bool {
-    fn root(target: &ast::Expr) -> Option<&str> {
-        match target {
-            ast::Expr::Path(path) => match path.segments.as_slice() {
-                [name] => Some(name.text.as_str()),
-                _ => None,
-            },
-            ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. } => root(base),
+    parameter
+        .and_then(|parameter| parameter.name.as_ref())
+        .is_some_and(|name| function_writes_name(function, &name.text))
+}
+
+/// The name a written place or an argument starts with: `s` of `s.x[0]`.
+fn place_root_name(place: &ast::Expr) -> Option<&str> {
+    match place {
+        ast::Expr::Path(path) => match path.segments.as_slice() {
+            [name] => Some(name.text.as_str()),
             _ => None,
-        }
+        },
+        ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. } => place_root_name(base),
+        _ => None,
     }
+}
+
+/// Whether `function`'s body assigns `name`, a parameter of it or `self`
+/// (`s = ..`, `s[0] = ..`, `self.n = ..`), anywhere.
+fn function_writes_name(function: &ast::FnDecl, name: &str) -> bool {
     fn writes(statements: &[Stmt], name: &str) -> bool {
         statements.iter().any(|statement| match statement {
-            Stmt::Assign { target, .. } => root(target) == Some(name),
+            Stmt::Assign { target, .. } => place_root_name(target) == Some(name),
             Stmt::If(chain) => {
                 let mut link = Some(chain);
                 let mut found = false;
@@ -5996,13 +6017,169 @@ fn function_writes_parameter(function: &ast::FnDecl, parameter: Option<&ast::FnP
             _ => false,
         })
     }
-    let (Some(parameter), Some(body)) = (parameter, function.body.as_ref()) else {
-        return false;
+    (function.body.as_ref()).is_some_and(|body| writes(&body.stmts, name))
+}
+
+/// Whether `function` may change what `name`, a parameter of it or `self`,
+/// stands for: it assigns it, or gives it to a call that may. A function of
+/// the module called by its name is read in its turn, `depth` calls deep;
+/// any other call (a method, a receiver) may. The compiler's own operations
+/// change nothing.
+fn function_may_write(
+    function: &ast::FnDecl,
+    name: &str,
+    depth: u32,
+    context: &LoweringContext<'_>,
+) -> bool {
+    if function_writes_name(function, name) {
+        return true;
+    }
+    const READING: [&str; 9] = [
+        "await",
+        "stop",
+        "finish",
+        "assert",
+        "warn",
+        "print",
+        "seed",
+        "assert_eq",
+        "assert_ne",
+    ];
+    let mut given = false;
+    crate::syntax::visit::read::function(function, &mut |_| {}, &mut |expression| {
+        let ast::Expr::Call { callee, args, .. } = expression else {
+            return;
+        };
+        if given || (READING.iter()).any(|it| builtin_callee_is(callee, it, context)) {
+            return;
+        }
+        let called = match callee.as_ref() {
+            ast::Expr::Field { base, .. } => {
+                given = place_root_name(base) == Some(name);
+                None
+            }
+            ast::Expr::Path(path) if path.segments.len() == 1 && depth > 0 => (context.resolved)
+                .resolved(path.span)
+                .filter(|_| !context.typed.specialized_calls().contains_key(&path.span))
+                .and_then(|id| context.functions.get_definition(id)),
+            _ => None,
+        };
+        let formals: Vec<_> = (called.iter())
+            .flat_map(|called| called.params.iter().filter(|parameter| !parameter.is_self))
+            .collect();
+        for (position, argument) in args.iter().enumerate() {
+            if place_root_name(argument) != Some(name) {
+                continue;
+            }
+            given |= match (
+                called,
+                formals.get(position).and_then(|it| it.name.as_ref()),
+            ) {
+                (Some(called), Some(formal)) => {
+                    function_may_write(called, &formal.text, depth - 1, context)
+                }
+                _ => true,
+            };
+        }
+    });
+    given
+}
+
+/// How many calls deep [`function_may_write`] reads what a function calls.
+const WRITE_DEPTH: u32 = 6;
+
+/// The variables that the place `value` is, or is a part of.
+fn place_root_locals(value: ProcessValueId, ir: &ProcessIr, roots: &mut Vec<ProcessLocalId>) {
+    match &ir.values[value.0 as usize].kind {
+        ProcessValueKind::Local { local, .. } => roots.push(*local),
+        ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => place_root_locals(*base, ir, roots),
+        ProcessValueKind::Concat(parts) | ProcessValueKind::Array(parts) => {
+            for part in parts {
+                place_root_locals(*part, ir, roots);
+            }
+        }
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::StringIndex,
+            arguments,
+        } => {
+            if let Some(handle) = arguments.first() {
+                place_root_locals(*handle, ir, roots);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Which of `arguments`, given to `parameters` of `function` in this order,
+/// the call takes a copy of: a parameter that the function only reads holds
+/// the value its argument has at the call (VHDL's parameter of class
+/// constant). An argument is the caller's place and stays one, which costs
+/// nothing, unless the call can change that place while it runs: the same
+/// variable is given to a parameter, or is the receiver, that the function
+/// may write (`add(a, a)` with `fn add(n: integer, v: integer) { n = n + v;
+/// n = n + v; }` adds 10 twice to an `a` of 10).
+fn arguments_to_hold(
+    function: &ast::FnDecl,
+    parameters: &[&ast::FnParam],
+    arguments: &[ProcessValueId],
+    receiver: Option<ProcessValueId>,
+    context: &LoweringContext<'_>,
+) -> Vec<bool> {
+    let ir = &*context.process_ir;
+    let mut places = Vec::with_capacity(arguments.len());
+    for argument in arguments {
+        let mut roots = Vec::new();
+        place_root_locals(*argument, ir, &mut roots);
+        places.push(roots);
+    }
+    // Nothing is given twice: the usual call, decided without reading the
+    // function.
+    let mut own = Vec::new();
+    if let Some(receiver) = receiver {
+        place_root_locals(receiver, ir, &mut own);
+    }
+    let shared = |index: usize| {
+        (places[index].iter()).any(|root| {
+            own.contains(root)
+                || (places.iter().enumerate())
+                    .any(|(other, roots)| other != index && roots.contains(root))
+        })
     };
-    parameter
-        .name
-        .as_ref()
-        .is_some_and(|name| writes(&body.stmts, &name.text))
+    if !(0..places.len()).any(shared) {
+        return vec![false; arguments.len()];
+    }
+    let name = |parameter: &ast::FnParam| parameter.name.as_ref().map(|name| name.text.clone());
+    let may_write: Vec<bool> = (parameters.iter())
+        .map(|parameter| {
+            name(parameter)
+                .is_none_or(|name| function_may_write(function, &name, WRITE_DEPTH, context))
+        })
+        .collect();
+    let mut written = Vec::new();
+    if function_may_write(function, "self", WRITE_DEPTH, context) {
+        written.extend(own.iter().copied());
+    }
+    for (index, roots) in places.iter().enumerate() {
+        if may_write.get(index).copied().unwrap_or(true) {
+            written.extend(roots.iter().copied());
+        }
+    }
+    (arguments.iter().enumerate())
+        .map(|(index, argument)| {
+            if may_write.get(index).copied().unwrap_or(true) {
+                return false;
+            }
+            // A runtime array is held by its handle: no copy of that is one
+            // of the array.
+            let copies = process_value_source_layout(*argument, ir)
+                .is_some_and(|layout| !bodies::holds_an_array(layout));
+            copies
+                && (bodies::places_read(*argument, ir).iter())
+                    .any(|(local, id)| *local && written.contains(&ProcessLocalId(*id)))
+        })
+        .collect()
 }
 
 /// `argument` bound to `parameter`, captured as [`capture_call_argument`]
