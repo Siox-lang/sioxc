@@ -3128,6 +3128,20 @@ fn declared_signal_type(
     Some(ty)
 }
 
+/// The signals `value` is an element or field of.
+fn projected_signals(value: ProcessValueId, ir: &ProcessIr) -> Option<Vec<SignalId>> {
+    match &ir.values.get(value.0 as usize)?.kind {
+        ProcessValueKind::Signal {
+            signals,
+            state: ProcessSignalState::Current,
+        } => Some(signals.clone()),
+        ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => projected_signals(*base, ir),
+        _ => None,
+    }
+}
+
 /// `value`, an element or field of a signal's current value, as it was in
 /// the signal's old value: the same projection of it.
 fn projected_old(
@@ -21391,14 +21405,32 @@ fn value_ref_with_type_inner(
                 } else if let Some(old) = state.and_then(|_| projected_old(base, context)) {
                     // An element or field of a signal (`xs[0]::event`, which
                     // has no signal of its own): `::old` is that of the
-                    // signal's old value, and `::event` whether it differs
-                    // from it, as the signal's own does.
-                    match state {
-                        Some(ProcessSignalState::Event) => ProcessValueKind::Binary {
-                            operation: ProcessBinaryOp::Ne,
-                            left: base,
-                            right: old,
-                        },
+                    // signal's old value, and `::event` whether the signal
+                    // changed in this delta cycle and this part of it with
+                    // it. The old value stays after the change, so that it
+                    // differs says nothing of this delta cycle by itself.
+                    match (state, projected_signals(base, context.process_ir)) {
+                        (Some(ProcessSignalState::Event), Some(signals)) => {
+                            let truth = bool_type(context.resolved);
+                            let mut push = |kind| push_value(span, truth.clone(), Some(1), kind, context);
+                            let changed = push(ProcessValueKind::Signal {
+                                signals,
+                                state: ProcessSignalState::Event,
+                            });
+                            let differs = push(ProcessValueKind::Binary {
+                                operation: ProcessBinaryOp::Ne,
+                                left: base,
+                                right: old,
+                            });
+                            let never = push(ProcessValueKind::Number(ProcessNumber::Integer(
+                                vec![0],
+                            )));
+                            ProcessValueKind::Select {
+                                condition: changed,
+                                then_value: differs,
+                                else_value: never,
+                            }
+                        }
                         _ => return old,
                     }
                 } else {

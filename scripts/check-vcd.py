@@ -242,9 +242,9 @@ def check_profile(
             [(0, 0), (reset, 0), (reset + 1_000_000, 1),
              (reset + 2_000_000, 2), (reset + 4_000_000, 3)]
         ]
-        assert changes[root + "previous.payload.data"] == [
-            (0, zero), (reset, zero), (reset + 2_000_000, f"{21:0128b}")
-        ]
+        # Each field of the old value is the one before its own last change:
+        # the data was 0 before it became 21, and does not change again.
+        assert changes[root + "previous.payload.data"] == [(0, zero), (reset, zero)]
     elif profile == "stream_bus":
         root = "StreamBusExampleTest.dut."
         # The first stimulus is written at time zero.

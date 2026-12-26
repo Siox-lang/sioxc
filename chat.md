@@ -2246,3 +2246,30 @@ no native lowering.
   and between a stimulus and its check. About 40 tests here and 30 programs of siox-tests
   were brought in line; Jeb's agent does the same for the tests of their open set.
 
+## 2026-12-26 - Bob: `::old` is VHDL's `'last_value` (`fix/old-as-last-value`)
+
+- The owner, asked whether `x::old` should follow `'last_value` or stay the value before
+  the present delta cycle: "yes pls" (follow VHDL). `tests/old_as_last_value.rs` with
+  `tests/mirror/old_as_last_value.{siox,vhd}`, compared with NVC.
+- `src/llvm/emit.rs`: the commit no longer copies `cur` to `old` for what the last commit
+  changed; `advance` (was `replace`) publishes a signal and, where it changes, puts what
+  it held in `old`. The reset fills `pending` from the initial values: `sx_settle` takes
+  what differs from `pending` as an event of `sx_set`, where it compared with `old`.
+- `src/llvm/process/flags.rs`: the storage commit writes a signal's `.old` only when the
+  commit changes it; a declaration's value is also its value before.
+- `src/ir/lower/source_processes.rs`: the event of an element or field that has no signal
+  of its own (`xs[0]::event`) was "differs from its old value". That holds for good now,
+  so it is the signal's event and that.
+- A value several signals hold together has one value before: a vector's value plane
+  with its codes (`meta_of`), and all of a payload enum. `value_groups` in `emit.rs` finds
+  them (the enum by the name of its layout, `is_overlay`), `sx.signal.group.{first,count,
+  members}` list them, and `keep_values_whole` at the end of a commit (and of the events of
+  `sx_settle`) gives those that did not change with the rest their present value as the
+  value before. A design without such a value has neither tables nor the pass. A struct
+  is not such a value: each field has its own, as a record's in VHDL.
+- A wire that a reset runs gives its target the value it starts with, which is then also
+  its value before (`Publish::Wired`, not woken).
+- Open: an array held as one signal has one old value, the array before the last change
+  of any element. NVC keeps one for each part that is written on its own, GHDL (as I
+  read the standard) one for each scalar. Siox agrees with NVC for a scalar, a vector
+  written whole, a struct and an array of wires.

@@ -253,6 +253,16 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **`x::old` is the value of `x` before its last change, as VHDL's
+  `'last_value`.** It stays until `x` changes again. It was the value before
+  the present delta cycle, so a delta cycle after a change it read as `x`
+  itself; at the change the two agree, and `clk.rising()` is as it was.
+  `x != x::old` is therefore true from the first change on: ask `x::event`
+  whether `x` changed. A struct is a signal for each field, so each field of
+  `p::old` is the one before that field's own last change, as a record's is in
+  VHDL. A vector with metavalues and an enum with a payload are each one
+  value, whole also before. NVC reports the same for
+  `tests/mirror/old_as_last_value.vhd`.
 - **The processes of a test run as those of a VHDL testbench.** Four things
   differed, and a test saw a design that had settled where VHDL shows one that
   has not yet:
