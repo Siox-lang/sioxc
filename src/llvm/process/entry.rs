@@ -646,7 +646,9 @@ pub(super) fn process_entry<'ctx>(
                                 design,
                                 *value,
                                 checked_width,
-                                ranged,
+                                // A negative number of a range of its own is
+                                // held in fewer bits than the signal has.
+                                ranged || design.signals[signal.0 as usize].integer,
                                 None,
                                 index_sites,
                                 &mut cache,

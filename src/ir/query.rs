@@ -18,6 +18,8 @@ pub struct IndexSite {
     pub right: i64,
     /// Whether a value of a ranged type is checked, not an index.
     pub value: bool,
+    /// Whether what is checked is a `natural`, which has no sign to report.
+    pub natural: bool,
 }
 
 impl Design {
@@ -293,6 +295,7 @@ impl Design {
         let mut seen = HashSet::new();
         for value in &self.process_ir.values {
             if let crate::ir::process::ProcessValueKind::CheckedIndex {
+                index,
                 left,
                 right,
                 span,
@@ -305,6 +308,7 @@ impl Design {
                     left,
                     right,
                     value,
+                    natural: self.is_natural(index),
                 };
                 if seen.insert(site) {
                     match self.process_ir.tracked.reported(span) {
@@ -315,6 +319,40 @@ impl Design {
             }
         }
         sites
+    }
+
+    /// The layout of the place at `path`, also of a part of what has one:
+    /// `Tb.s[1].v` in an array of structs.
+    pub fn place_layout(&self, path: &str) -> Option<&SourceLayout> {
+        if let Some(layout) = self.source_layouts.get(path) {
+            return Some(layout);
+        }
+        let (whole, part) = path.split_at(path.rfind(['.', '['])?);
+        match (&self.place_layout(whole)?.kind, part.strip_prefix('.')) {
+            (LayoutKind::Struct { fields, .. }, Some(name)) => (fields.iter())
+                .find(|field| field.name == name)
+                .map(|field| &field.layout),
+            (
+                LayoutKind::Array { element, .. }
+                | LayoutKind::Packed {
+                    element: Some(element),
+                    ..
+                },
+                None,
+            ) => Some(element),
+            _ => None,
+        }
+    }
+
+    /// Whether the value `id` is a `natural`.
+    pub fn is_natural(&self, id: crate::ir::process::ProcessValueId) -> bool {
+        let index = id.0 as usize;
+        let layout = self.process_ir.value_layouts.get(index);
+        layout.is_some_and(|layout| layout.as_ref().is_some_and(SourceLayout::is_natural))
+            || matches!(
+                self.process_ir.values[index].ty,
+                Some(crate::types::Ty::Natural)
+            )
     }
 
     /// Semantic width presented to backends for one flattened signal. When a

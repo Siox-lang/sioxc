@@ -133,6 +133,9 @@ pub struct Design {
     /// read what a test declares: simulated as every other connection, but
     /// lowered with the tests.
     pub test_connections: Vec<ProceduralItem>,
+    /// The statements outside a test's processes that its connections are:
+    /// no process runs these.
+    pub test_connected: std::collections::HashSet<crate::diag::Span>,
     /// A generic root was lowered without values for its parameters (`check`
     /// analysing a library on its own), so parts of it may not fold.
     pub parametric: bool,
@@ -191,7 +194,7 @@ pub struct Design {
     /// the operand once per element, which is what stopped nested metavalue
     /// expressions from growing as `width^depth`. They are an implementation
     /// plane like `meta_of`'s companions, so consumers that hide companions
-    /// (waveforms) hide these too.
+    /// (waveforms) hide these too, as they do a net of `testbench_drives`.
     pub metavalue_temps: std::collections::HashSet<u32>,
     /// A signal that only a port connection wrote, or an `inout` port's own
     /// -> the signal it is connected to, which holds its value: see
@@ -201,6 +204,10 @@ pub struct Design {
     /// tristate drivers), keyed by its path: the net their drivers resolve
     /// on, which the testbench reads in place of any one output.
     pub testbench_nets: HashMap<String, SignalId>,
+    /// A DUT input that a connection converts for: the signal the testbench
+    /// drives in its place (`Tb.step#`, of the type of its own `step`), or
+    /// `None` where another DUT's output drives it.
+    pub testbench_drives: HashMap<u32, Option<SignalId>>,
     /// Packed-array signal -> enum used by each element. This is declaration
     /// metadata (`struct F([E])`), not a std type-name
     /// convention. Consumers use it to render metavalue companions.

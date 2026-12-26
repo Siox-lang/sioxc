@@ -921,6 +921,8 @@ pub(super) fn stage_storage_value<'ctx>(
             let target = signal_layout(design, &[signal])?;
             adapt_binding_value(context, builder, design, source, target, part)?
         };
+        let tags = written_tags(builder, design, metadata, &binding.projection, value)?;
+        let part = variant_written(context, module, builder, design, signal, part, tags)?;
         let ranged = design.signals.get(signal.0 as usize)?.range.is_some();
         let staged = if ranged {
             let checked = range_candidate(builder, design.signals.get(signal.0 as usize)?, part)?;
@@ -1115,6 +1117,34 @@ pub(super) fn where_active<'ctx>(
     Some(value.ok()?.into_int_value())
 }
 
+/// What a write of `part` gives `signal`, a leaf in variants of payload enums
+/// whose tags are written the first of each of `tags`, and which are the
+/// active ones where they are the second. The bits of another variant are no
+/// value of this one, nor in its range: then it keeps its own.
+pub(super) fn variant_written<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    signal: SignalId,
+    part: IntValue<'ctx>,
+    tags: Vec<(IntValue<'ctx>, u64)>,
+) -> Option<IntValue<'ctx>> {
+    if tags.is_empty() {
+        return Some(part);
+    }
+    let width = design.signal_width(signal)?;
+    let state = ProcessSignalState::Current;
+    let held = signal_value(context, module, builder, design, &[signal], state, width)?;
+    tags.into_iter().try_fold(part, |part, (tag, code)| {
+        let code = tag.get_type().const_int(code, false);
+        let active = builder
+            .build_int_compare(IntPredicate::EQ, tag, code, "pv.variant.written")
+            .ok()?;
+        where_active(builder, Some(active), part, held)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage_signal_group<'ctx>(
     context: &'ctx Context,
@@ -1128,10 +1158,18 @@ pub(super) fn stage_signal_group<'ctx>(
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
     let mut end = 0u32;
-    for (signal, &GroupLeaf { offset, .. }) in signals.iter().zip(leaves) {
-        let width = design.signal_width(*signal)?;
+    for (signal, GroupLeaf { offset, guards }) in signals.iter().zip(leaves) {
+        let (offset, width) = (*offset, design.signal_width(*signal)?);
         end = end.max(offset.checked_add(width)?);
         let part = extract_region(builder, value, offset, width)?;
+        let tags = (guards.iter())
+            .map(|&(tag, code)| {
+                let width = design.signal_width(*signals.get(tag)?)?;
+                let tag = extract_region(builder, value, leaves.get(tag)?.offset, width)?;
+                Some((tag, code))
+            })
+            .collect::<Option<_>>()?;
+        let part = variant_written(context, module, builder, design, *signal, part, tags)?;
         if design.signals.get(signal.0 as usize)?.range.is_some() {
             let checked = range_candidate(builder, design.signals.get(signal.0 as usize)?, part)?;
             latch_range_failure(
