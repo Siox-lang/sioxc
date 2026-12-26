@@ -1,0 +1,85 @@
+// A signal declared inside a generate body (`if` or `for`) and connected to a port of an
+// instance of that body.
+module m;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Dbl { a: integer in, y: integer out }
+impl Dbl { y = a * 2; }
+
+entity Maybe<K: integer> { a: integer in, y: integer out }
+impl<K: integer> Maybe<K> {
+    if K > 0 {
+        let m: integer = 0;
+        let s1: Dbl = { .a = a, .y = m };
+        let s2: Inc = { .a = m, .y = y };
+    } else {
+        y = a;
+    }
+}
+
+// A signal of a generate block connects two instances of that block.
+#[test] entity BlockSignal {}
+impl BlockSignal {
+    let a: integer = 5; let y: integer = 0;
+    let u: Maybe<K = 1> = { .a = a, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        await 0fs; print!("d2 {}", y);
+        a = 8;
+        await 0fs; await 0fs; print!("w2 {}", y);
+        await 0fs; print!("w3 {}", y);
+    }
+}
+
+entity Driven<K: integer> { a: integer in, y: integer out }
+impl<K: integer> Driven<K> {
+    if K > 0 {
+        let m: integer = 0;
+        m = a * 2;
+        let s2: Inc = { .a = m, .y = y };
+    } else {
+        y = a;
+    }
+}
+
+// An assignment of the block drives its signal and an instance of the block reads it.
+#[test] entity BlockAssigned {}
+impl BlockAssigned {
+    let a: integer = 5; let y: integer = 0;
+    let u: Driven<K = 1> = { .a = a, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        await 0fs; print!("d2 {}", y);
+        a = 8;
+        await 0fs; await 0fs; print!("w2 {}", y);
+        await 0fs; print!("w3 {}", y);
+    }
+}
+
+entity Chain { a: integer in, y: integer out }
+impl Chain {
+    let w: [integer; 3];
+    st: for k in 0..2 {
+        let m: integer;
+        let s1: Dbl = { .a = a, .y = m };
+        let s2: Inc = { .a = m, .y = w[k] };
+    }
+    y = w[0] + w[1] + w[2];
+}
+
+// Each turn of a loop has its own signal between its own two instances.
+#[test] entity LoopSignal {}
+impl LoopSignal {
+    let a: integer = 5; let y: integer = 0;
+    let u: Chain = { .a = a, .y = y };
+    process {
+        await 1ns; print!("settled {}", y);
+        a = 6;
+        await 0fs; await 0fs; await 0fs; print!("w3 {}", y);
+        await 0fs; print!("w4 {}", y);
+    }
+}
