@@ -92,14 +92,18 @@ Each step is a pull request of its own, with its measurement and tests.
      the same type and range, are one signal. The variable is bound to it
      once. 100 counters in a test: 49.5 to 44.2 ns per counter; 100 adders:
      17.1 to 14.6. Both are now as fast as in an entity.
-   - A variable that an output drives and inputs read: the inputs are the
-     output, and the variable only observes. Only where no process of the test
-     writes the variable. A test that writes it puts its value on the inputs
-     until the output next changes, and that must stay. Every way a test can
-     write a variable has to be found first: an assignment, a call that writes
-     its argument back, a foreign call.
-
-   Expected for the second: the chain in a test as fast as in an entity.
+   - Done. A variable that an output drives and inputs read only observes
+     where no process writes it: its bindings to the inputs go, and the
+     connection from the output to each input is shared as any other. A chain
+     of 16 adders linked through variables of the test: 512 to 280 ns, as in
+     an entity. A test that writes such a variable puts its value on the
+     inputs until the output next changes, so there nothing changes. A
+     variable counts as written where a process assigns it after the
+     declarations, or hands it, or anything computed from it, to a call or to
+     the runtime other than to print or check it (`ports::written_storages`):
+     more than can write it, never less.
+   - With it, a port that has codes is shared with a source that has none
+     yet, the reverse of step 1: the source takes the port's companion.
 
 3. **Array elements.** Done for arrays of vectors and of structs in a test
    (`src/ir/bundles.rs`). An array signal that is a bundle of wires is a

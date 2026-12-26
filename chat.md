@@ -2123,3 +2123,14 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
   (`Signal` group to `Signal` group), shared where every pair can be.
 - Nothing in lowering, `llvm/` or the runtime changed.
 
+## 2026-12-26 - Bob: a test's variable between instances only observes (`perf/observed-variables`)
+
+- `ir/ports.rs`: `observed_inputs` drops the `In` bindings of a storage that also has an
+  `Out` binding, where a connection copies that output to the input and no process
+  writes the storage (`written_storages`: assignment targets outside the declarations,
+  anything a call or a runtime operation other than print, assert and warn can reach).
+- Same file: a connection whose port has a companion and whose source has none is
+  shared now. The source takes the port's companion (renamed, starts clean), and what
+  woke for the source wakes for it.
+- Stacked on `perf/wire-bundles` (#1078).
+

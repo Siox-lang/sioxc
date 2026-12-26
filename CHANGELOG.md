@@ -43,6 +43,12 @@ assertions, and VCD export — predates this changelog. See
   holds for the ports a testbench variable drives: a clock for 100 instances is staged
   and committed once, not 100 times (10% faster for 100 counters). What else is to
   become one signal is in `docs/proposals/signal-aliases.md`.
+- **A test's variable between two instances is the output it shows.** With `.y = w` on
+  one instance and `.a = w` on the next, the test's `w` drove the input itself and a
+  connection copied the output to it as well. Where no process writes `w`, the input is
+  now the output and `w` only observes: a chain of 16 adders linked this way simulates
+  45% faster (512 to 280 ns per step), as fast as inside an entity. A test that writes
+  `w` behaves as before.
 - **An array of wires is a signal for each wire.** `let w: [unsigned<8>; 65]` between
   generated instances was one signal, as a memory is: a change of one element woke every
   reader of any element, and each writer put the whole array back. In a test, an array
