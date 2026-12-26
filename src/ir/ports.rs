@@ -10,7 +10,8 @@
 //! a copy of another whole signal becomes that signal: every process reads
 //! and is woken by the one that is written, and the copy is gone. Its name
 //! stays, for waveforms, debuggers and the design ABI, which find its value
-//! where [`Design::stored`] says.
+//! where [`Design::stored`] says. `docs/proposals/signal-aliases.md` has what
+//! else is to become one signal.
 //!
 //! A connection that converts, selects a part or computes keeps its process,
 //! as does a port whose own range must be checked. See `wiring` for when
@@ -110,25 +111,35 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
     }
 
     // Each process that is a connection, with what it copies: `(to, from)`. A
-    // vector is shared with its companion of codes or not at all.
+    // vector with a companion of codes is shared with one that has one too.
+    // One without takes the other's: the copy would have brought it the codes,
+    // and its own companion is only decided after this.
     let mut connections: HashMap<usize, (u32, u32)> = HashMap::new();
     for (index, process) in design.process_ir.processes.iter().enumerate() {
         let coded = |signal: u32| design.meta_of.contains_key(&signal);
         let copy = copy(process, &design.process_ir).filter(|&(to, from)| {
-            writes[to as usize] == 1 && alike(design, to, from) && coded(to) == coded(from)
+            writes[to as usize] == 1 && alike(design, to, from) && (coded(from) || !coded(to))
         });
         if let Some(copy) = copy {
             connections.insert(index, copy);
         }
     }
 
+    // The inputs one variable of a test drives are bound to it once.
+    let bound = bound_together(design, &writes);
+    let extra: HashSet<u32> = bound.iter().map(|&(to, _)| to).collect();
+    for storage in &mut design.process_ir.storages {
+        (storage.bindings).retain(|binding| !extra.contains(&binding.signal.0));
+    }
+
     // An `inout` port shares its net from the start; its own signal is unused.
     let mut nets = std::mem::take(&mut design.connected);
     nets.retain(|&port, net| alike(design, port, *net));
-    let copies: HashMap<u32, u32> = connections.values().copied().collect();
+    let mut copies: HashMap<u32, u32> = connections.values().copied().collect();
+    copies.extend(bound.iter().copied());
     connections.retain(|_, (to, _)| source(&copies, *to).is_some());
     let mut connected = HashMap::new();
-    for &(to, _) in connections.values() {
+    for &(to, _) in connections.values().chain(&bound) {
         let from = source(&copies, to).expect("a connection that comes back is not shared");
         connected.insert(to, from);
         if let (Some(&to), Some(&from)) = (design.meta_of.get(&to), design.meta_of.get(&from)) {
@@ -146,6 +157,33 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
     let gone: HashSet<usize> = connections.into_keys().collect();
     redirect(design);
     remove_processes(&mut design.process_ir, &gone);
+}
+
+/// The input ports that a variable of a test drives as it drives an earlier
+/// one, each with that one: `(to, from)`. They get the same part of the
+/// variable in the same write, have the same type and check, and nothing else
+/// writes them, so they never differ.
+fn bound_together(design: &Design, writes: &[u32]) -> Vec<(u32, u32)> {
+    let coded = |signal: u32| design.meta_of.contains_key(&signal);
+    let same = |one: u32, other: u32| {
+        alike(design, one, other) && alike(design, other, one) && coded(one) == coded(other)
+    };
+    let mut together = Vec::new();
+    for storage in &design.process_ir.storages {
+        let mut firsts: HashMap<&str, Vec<u32>> = HashMap::new();
+        for binding in &storage.bindings {
+            let signal = binding.signal.0;
+            if binding.direction != LayoutDirection::In || writes[signal as usize] != 1 {
+                continue;
+            }
+            let firsts = firsts.entry(&binding.projection).or_default();
+            match firsts.iter().find(|&&first| same(signal, first)) {
+                Some(&first) => together.push((signal, first)),
+                None => firsts.push(signal),
+            }
+        }
+    }
+    together
 }
 
 /// The signal at the end of the connections from `signal`, or `None` where
@@ -218,7 +256,7 @@ fn alike(design: &Design, to: u32, from: u32) -> bool {
 
 /// Name the signal that is written wherever one connected to it is named.
 fn redirect(design: &mut Design) {
-    let connected = &design.connected;
+    let (connected, meta_of) = (&design.connected, &design.meta_of);
     let stored = |signal: &mut SignalId| {
         let from = connected.get(&signal.0).copied();
         *signal = SignalId(from.unwrap_or(signal.0));
@@ -247,11 +285,19 @@ fn redirect(design: &mut Design) {
             continue;
         };
         let mut moved = false;
+        // What wakes for a signal wakes for its codes. A port that had none
+        // of its own is now a signal that may.
+        let mut codes = Vec::new();
         for entry in sensitivity.iter_mut() {
             if let ProcessSensitivity::Signal(signal) = entry {
-                moved |= stored(signal);
+                if stored(signal) {
+                    moved = true;
+                    let companion = meta_of.get(&signal.0).copied().map(SignalId);
+                    codes.extend(companion.map(ProcessSensitivity::Signal));
+                }
             }
         }
+        sensitivity.extend(codes);
         if moved {
             let mut seen = Vec::with_capacity(sensitivity.len());
             sensitivity.retain(|entry| {
