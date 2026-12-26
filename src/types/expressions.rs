@@ -537,7 +537,12 @@ impl<'a> Checker<'a> {
                     BinOp::Custom { .. } | BinOp::And | BinOp::Or | BinOp::Shl | BinOp::Shr
                 ) {
                     let (left, right) = (self.type_of(lhs, sym), self.type_of(rhs, sym));
-                    if let Some(promoted) = self.numeric_promotion(&left, &right) {
+                    let compared = || match is_comparison(op) {
+                        true => self.compared_integer_promotion(lhs, rhs, &left, &right),
+                        false => None,
+                    };
+                    if let Some(promoted) = self.numeric_promotion(&left, &right).or_else(compared)
+                    {
                         for (operand, ty) in [(lhs, left), (rhs, right)] {
                             if ty != promoted {
                                 self.promotions.insert(expr_span(operand), promoted.clone());

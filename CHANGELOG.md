@@ -480,6 +480,7 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- A vector compared with an `integer` compares the numbers, as numeric_std does: `u < n`, `n == s` and the other comparisons no longer cut the integer to the vector's bits first, so 200 in an `unsigned<8>` is less than 300 and is not 456, and 100 in a `signed<8>` is no longer both equal to 356 and greater. A metavalue in the vector still makes the comparison false. A constant must fit the vector's bits as before.
 - A real literal may have an exponent, as in Rust and VHDL: `1.5e3`, `2.5e-1`, and `1e3` (a real too); a unit may follow (`1.5e3ns`). It was "unknown literal suffix `e3`". An `e` with no digit behind it is still a suffix, a hex digit `e` a digit, and an exponent of more than four digits is an error.
 - `Bit(l)` of a `Logic` or a `ULogic` and `Logic(b)` of a `Bit` convert, as the language documentation writes them: std has the `From` implementations, `Bit(l)` as std_logic_1164's `to_bit` (`'1'` for `'1'` and `'H'`, `'0'` for every other value) and `Logic(b)` as `to_stdulogic`. Both were "no conversion" (E-P003).
 - `m::event`, `m::old` and the other attributes of a port or a field `m` are read in a module that is named `m` too; the read was taken as a path into the module ("unknown value `m::event`").

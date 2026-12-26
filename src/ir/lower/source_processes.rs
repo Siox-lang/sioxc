@@ -186,6 +186,10 @@ struct LoweringContext<'a> {
     /// Operands being widened now (spec 3.17): their source value is
     /// lowered as written.
     widening: std::collections::HashSet<crate::diag::Span>,
+    /// The sides of a comparison of a long vector with an `integer`, being
+    /// lowered now, and the `signed` both widen to
+    /// (`compare_vector_with_integer`).
+    compared_wide: std::collections::HashMap<crate::diag::Span, crate::types::Ty>,
     inline_self_values: Vec<Option<ProcessValueId>>,
     inline_return_types: Vec<Option<crate::types::Ty>>,
     /// Procedure returns resume the enclosing caller, not the whole process.
@@ -1587,6 +1591,7 @@ impl<'a> Procedures<'a> {
             unwrapped: std::collections::HashMap::new(),
             self_formats: Vec::new(),
             widening: std::collections::HashSet::new(),
+            compared_wide: std::collections::HashMap::new(),
             inline_self_values: Vec::new(),
             inline_return_types: Vec::new(),
             inline_return_blocks: Vec::new(),
@@ -8275,7 +8280,13 @@ fn operand_type(
         return Some(base.clone());
     }
     if !context.widening.contains(&span) {
-        if let Some(promoted) = context.typed.promotion(span) {
+        if let Some(wide) = context.compared_wide.get(&span) {
+            return Some(wide.clone());
+        }
+        // `integer` marks a vector compared as its number, which
+        // `compare_vector_with_integer` reads: the operand itself is the vector.
+        let number = crate::types::Ty::Integer;
+        if let Some(promoted) = (context.typed.promotion(span)).filter(|ty| **ty != number) {
             return Some(promoted.clone());
         }
     }
@@ -8447,7 +8458,9 @@ fn process_promoted_operand(
     if context.widening.contains(&span) {
         return None;
     }
-    let target = context.typed.promotion(span)?.clone();
+    let target = (context.compared_wide.get(&span))
+        .or_else(|| context.typed.promotion(span))?
+        .clone();
     context.widening.insert(span);
     let result = widen_operand(expression, &target, span, process, context);
     context.widening.remove(&span);
@@ -18577,6 +18590,134 @@ fn selected_operator_value<'a>(
     Some(call)
 }
 
+/// `u < n` for a vector and an `integer`: the numbers are compared, as
+/// numeric_std compares them, so 200 in an `unsigned<8>` is less than 300 and
+/// is not 456. The checker marks the vector as promoted to `integer`. One
+/// whose every number an `integer` has is read as that number, which is the
+/// whole of it: one kernel comparison. A longer one and the integer widen to
+/// a `signed` that holds both, through std's `From`, and compare as that.
+/// Either way a metavalue in the vector makes the comparison false.
+fn compare_vector_with_integer(
+    (operator, at): (&ast::BinOp, crate::diag::Span),
+    lhs: &ast::Expr,
+    rhs: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    use crate::types::Ty;
+    let operation = match operator {
+        ast::BinOp::Eq => ProcessBinaryOp::Eq,
+        ast::BinOp::Ne => ProcessBinaryOp::Ne,
+        ast::BinOp::Lt => ProcessBinaryOp::SignedLt,
+        ast::BinOp::Le => ProcessBinaryOp::SignedLe,
+        ast::BinOp::Gt => ProcessBinaryOp::SignedGt,
+        ast::BinOp::Ge => ProcessBinaryOp::SignedGe,
+        _ => return None,
+    };
+    let marked = |expression: &ast::Expr, context: &LoweringContext<'_>| {
+        let span = ast::expr_span(expression);
+        matches!(context.typed.promotion(span), Some(Ty::Integer))
+            && !context.widening.contains(&span)
+            && !context.compared_wide.contains_key(&span)
+    };
+    let vector_left = marked(lhs, context);
+    let (vector, number) = match vector_left {
+        true => (lhs, rhs),
+        false if marked(rhs, context) => (rhs, lhs),
+        false => return None,
+    };
+    let first_value = context.process_ir.values.len();
+    let span = ast::expr_span(vector);
+    context.widening.insert(span);
+    let source = operand_type(vector, process, context);
+    let raw = value_ref_with_type(vector, process, context, source.as_ref());
+    context.widening.remove(&span);
+    // A parameter of no written length (`x: unsigned`) is as long as its value.
+    let held = [source, process_value_type(raw, context)]
+        .into_iter()
+        .flatten()
+        .find(|ty| {
+            matches!(
+                ty,
+                Ty::Array {
+                    len: 1..,
+                    family: Some(_),
+                    ..
+                }
+            )
+        });
+    let Some(Ty::Array {
+        elem,
+        len,
+        family: Some(family),
+        low,
+    }) = held
+    else {
+        truncate_process_values(context, first_value);
+        return None;
+    };
+    let Some((1, signed)) = crate::types::numeric_rung(context.resolved, family) else {
+        truncate_process_values(context, first_value);
+        return None;
+    };
+    if len > if signed { 64 } else { 63 } {
+        // Neither side holds the other's numbers: compare as a `signed` that
+        // holds both, which each side becomes through std.
+        truncate_process_values(context, first_value);
+        let signed_family = crate::types::numeric_family(context.resolved, 1, true)?;
+        let wide = Ty::Array {
+            elem,
+            len: len.checked_add(u32::from(!signed))?,
+            family: Some(signed_family),
+            low: 0,
+        };
+        let spans = [ast::expr_span(lhs), ast::expr_span(rhs)];
+        for span in spans {
+            context.compared_wide.insert(span, wide.clone());
+        }
+        let result = inline_process_comparison(
+            (operator, at),
+            lhs,
+            rhs,
+            &wide,
+            Some(&wide),
+            process,
+            context,
+        );
+        for span in spans {
+            context.compared_wide.remove(&span);
+        }
+        return result;
+    }
+    let held = Ty::Array {
+        elem,
+        len,
+        family: Some(family),
+        low,
+    };
+    let kind = match signed {
+        true => ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::WordToNumber { width: len, signed },
+            operand: raw,
+        },
+        false => ProcessValueKind::RawResize { operand: raw },
+    };
+    let read = push_value(span, Some(Ty::Integer), Some(64), kind, context);
+    let other = value_ref_with_type(number, process, context, Some(&Ty::Integer));
+    let (left, right) = match vector_left {
+        true => (read, other),
+        false => (other, read),
+    };
+    let kind = ProcessValueKind::Binary {
+        operation,
+        left,
+        right,
+    };
+    let inner = push_value(at, bool_type(context.resolved), Some(1), kind, context);
+    let spans = (ast::expr_span(lhs), ast::expr_span(rhs));
+    metavalue_comparison(operator, spans, [raw], &held, Some(inner), process, context)
+}
+
 /// Lower a binary operator as its selected source trait method
 /// ([`selected_operator_value`]). Inside that method its symbol is the
 /// kernel's operation, as in std wrappers such as `unsigned + unsigned`.
@@ -18588,6 +18729,9 @@ fn inline_process_binary_operator(
     context: &mut LoweringContext<'_>,
     return_type: Option<&crate::types::Ty>,
 ) -> Option<ProcessValueId> {
+    if let Some(value) = compare_vector_with_integer((operator, at), lhs, rhs, process, context) {
+        return Some(value);
+    }
     let right_type = operand_type(rhs, process, context);
     // A literal on the left takes the right operand's type, as one on the
     // right takes the left's: `255 xor a`, and `102 / (c and c)`, which
@@ -19171,8 +19315,31 @@ fn inline_process_comparison(
             return Some(store_comparison(left, right, method, span, context));
         }
     }
-    // A numeric family compared against a metavalue is false (`!=` true),
-    // as hardware marks it: `"01X1" == "0101"` compared value planes only.
+    let spans = (ast::expr_span(lhs), ast::expr_span(rhs));
+    metavalue_comparison(
+        operator,
+        spans,
+        [left, right],
+        left_type,
+        result,
+        process,
+        context,
+    )
+}
+
+/// `result`, the comparison of `operands`, under the rule of a numeric
+/// family: compared against a metavalue it is false (`!=` true), as hardware
+/// marks it. `"01X1" == "0101"` compared value planes only. `lhs` and `rhs`
+/// are where its sides are written, and `left_type` is the family's type.
+fn metavalue_comparison<const N: usize>(
+    operator: &ast::BinOp,
+    (lhs, rhs): (crate::diag::Span, crate::diag::Span),
+    operands: [ProcessValueId; N],
+    left_type: &crate::types::Ty,
+    result: Option<ProcessValueId>,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
     // Not inside an inlined body: an operator impl compares kernel words
     // (`signed`'s sign test), whose wrapped form had no lowering.
     // ponytail: user functions don't get the rule either; marking only
@@ -19184,7 +19351,7 @@ fn inline_process_comparison(
     let written = context.inline_scope.map_or(process.span, |scope| {
         process.inline_calls[scope as usize].function
     });
-    let own = ast::expr_span(lhs).file == written.file;
+    let own = lhs.file == written.file;
     // ponytail: an operand holding a call with an unsized result (`s.
     // saturating_sub(100)`, `-> signed`) keeps the plain comparison: the
     // CFG expands that call once, for the inner comparison, and the rule's
@@ -19194,7 +19361,7 @@ fn inline_process_comparison(
     // A call with an unsized family result whose width is known (`s.
     // saturating_sub(0)` of a `signed<4>`) is that sized family, laid out
     // as one, so the rule can read its companion (#709).
-    for root in [left, right] {
+    for root in operands {
         let mut seen = std::collections::HashSet::new();
         let mut pending = vec![root];
         while let Some(id) = pending.pop() {
@@ -19251,14 +19418,14 @@ fn inline_process_comparison(
         }
         false
     };
-    let own = own && !holds_unsized_call(left) && !holds_unsized_call(right);
+    let own = own && !operands.into_iter().any(holds_unsized_call);
     let numeric_family = own
         && matches!(left_type, crate::types::Ty::Array { family: Some(family), .. }
         if context.design.array_element_of_family.contains_key(family));
     // The rule reads each operand's companion through its layout; a computed
     // one (`(a or b) != a`) has none of its own.
     if numeric_family {
-        for operand in [left, right] {
+        for operand in operands {
             // Only the narrowing copy: the operand values themselves are the
             // comparison's receiver and argument too.
             let narrowed = matches!(
@@ -19275,12 +19442,12 @@ fn inline_process_comparison(
     }
     match result {
         Some(inner) if numeric_family => Some(push_value(
-            ast::expr_span(lhs).to(ast::expr_span(rhs)),
+            lhs.to(rhs),
             bool_type(context.resolved),
             Some(1),
             ProcessValueKind::MetaCompare {
                 not_equal: matches!(operator, ast::BinOp::Ne),
-                operands: vec![left, right],
+                operands: operands.to_vec(),
                 inner,
             },
             context,
@@ -24534,6 +24701,7 @@ mod tests {
             qualified_arguments: vec![],
             self_formats: vec![],
             widening: Default::default(),
+            compared_wide: Default::default(),
             inline_self_values: vec![],
             inline_return_types: vec![],
             inline_return_blocks: vec![],
@@ -25216,6 +25384,7 @@ mod tests {
             self_formats: vec![],
 
             widening: std::collections::HashSet::new(),
+            compared_wide: std::collections::HashMap::new(),
             inline_self_values: vec![],
             inline_return_types: vec![],
             inline_return_blocks: vec![],
