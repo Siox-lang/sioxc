@@ -148,10 +148,15 @@ pub(super) fn block_is_supported(
         | ProcessTerminator::Finish { .. } => true,
         ProcessTerminator::Branch { condition, .. } => value(*condition),
         ProcessTerminator::Suspend {
+            operation: siox::ir::ProcessSuspendOp::AwaitMet,
+            arguments,
+            ..
+        } if arguments.is_empty() => true,
+        ProcessTerminator::Suspend {
             operation:
                 siox::ir::ProcessSuspendOp::AwaitTime
                 | siox::ir::ProcessSuspendOp::AwaitConditionFor { .. }
-                | siox::ir::ProcessSuspendOp::SettleAwait,
+                | siox::ir::ProcessSuspendOp::AwaitMet,
             arguments,
             ..
         } => {
@@ -549,20 +554,20 @@ pub(super) fn emit_condition_suspend<'ctx>(
     Some(())
 }
 
-/// The settle that ends an `await … for`: `sx_runtime_settle_await`, which
+/// The met condition of an `await … for`: `sx_runtime_await_met`, which
 /// disarms the timer, with the timeout's sign checked when it was computed.
+/// Gives whether the test failed there.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn emit_settle_await<'ctx>(
+pub(super) fn emit_await_met<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     design: &Design,
     process: ProcessId,
-    resume: siox::ir::ProcessBlockId,
     delay: ProcessValueId,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
-) -> Option<()> {
+) -> Option<IntValue<'ctx>> {
     let computed = !matches!(
         design
             .process_ir
@@ -587,31 +592,38 @@ pub(super) fn emit_settle_await<'ctx>(
     let i32 = context.i32_type();
     let i64 = context.i64_type();
     let name = if computed {
-        "sx_runtime_settle_await_signed"
+        "sx_runtime_await_met_signed"
     } else {
-        "sx_runtime_settle_await"
+        "sx_runtime_await_met"
     };
     let function = module.get_function(name).unwrap_or_else(|| {
         module.add_function(
             name,
-            context
-                .void_type()
-                .fn_type(&[i32.into(), i32.into(), i64.into()], false),
+            i32.fn_type(&[i32.into(), i64.into()], false),
             Some(Linkage::External),
         )
     });
-    builder
+    let failed = builder
         .build_call(
             function,
             &[
                 i32.const_int(u64::from(process.0), false).into(),
-                i32.const_int(u64::from(resume.0), false).into(),
                 delay.into(),
             ],
-            "",
+            "await.failed",
         )
         .ok()?;
-    Some(())
+    let inkwell::values::ValueKind::Basic(failed) = failed.try_as_basic_value() else {
+        return None;
+    };
+    builder
+        .build_int_compare(
+            inkwell::IntPredicate::NE,
+            failed.into_int_value(),
+            i32.const_zero(),
+            "await.failed",
+        )
+        .ok()
 }
 
 pub(super) fn emit_settle_suspend<'ctx>(

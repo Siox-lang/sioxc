@@ -83,14 +83,15 @@ fn text(output: &Output) -> String {
 
 /// Counters that only run on their clock, beside a process that waits for
 /// time, one that waits for a value, and one that waits for an edge and ends:
-/// each sees what the counters hold when it goes on.
+/// each sees what the counters hold when it goes on. After an edge that is
+/// what they held before it, as in VHDL: the third edge finds two counted.
 #[test]
 fn hardware_runs_beside_processes_that_wait() {
     let ran = Command::new(build(&[])).output().unwrap();
     let out = text(&ran);
     assert!(out.contains("counts 6 12 30"), "{out}");
     assert!(out.contains("reached with 3 15"), "{out}");
-    assert!(out.contains("edges with 15"), "{out}");
+    assert!(out.contains("edges with 10"), "{out}");
     assert!(out.contains("test m::Mixed ... ok"), "{out}");
 }
 

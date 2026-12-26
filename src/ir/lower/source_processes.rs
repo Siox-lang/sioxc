@@ -5048,11 +5048,22 @@ fn lower_call(
             let condition = *lowered_arguments.first()?;
             let check = process.push_block();
             let wait = process.push_block();
-            let settle = process.push_block();
             let resume = process.push_block();
+            // A met condition goes on in the delta cycle that met it, as a
+            // process of VHDL does after `wait until`: what it reads next is
+            // what the processes woken with it read. The condition ends at a
+            // block of its own, so that what the process reads after the
+            // wait does not wake it; with a timeout that block disarms the
+            // timer.
+            let met = process.push_block();
+            process.blocks[met.0 as usize].terminator = ProcessTerminator::Suspend {
+                operation: ProcessSuspendOp::AwaitMet,
+                arguments: lowered_arguments.get(1).copied().into_iter().collect(),
+                resume,
+                span,
+            };
             // `await c for t`: the first suspension arms the timer, which
-            // resumes straight past the check; later ones wait as usual and
-            // the settle after a met condition disarms it.
+            // resumes straight past the check; later ones wait as usual.
             let first = match lowered_arguments.get(1) {
                 Some(&delay) => {
                     let first = process.push_block();
@@ -5065,7 +5076,7 @@ fn lower_call(
                     };
                     process.blocks[first_check.0 as usize].terminator = ProcessTerminator::Branch {
                         condition,
-                        then_block: settle,
+                        then_block: met,
                         else_block: first,
                     };
                     Some((first, first_check))
@@ -5083,26 +5094,13 @@ fn lower_call(
             process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(entry);
             process.blocks[check.0 as usize].terminator = ProcessTerminator::Branch {
                 condition,
-                then_block: settle,
+                then_block: met,
                 else_block: wait,
             };
             process.blocks[wait.0 as usize].terminator = ProcessTerminator::Suspend {
                 operation: ProcessSuspendOp::AwaitCondition,
                 arguments: Vec::new(),
                 resume: check,
-                span,
-            };
-            // An `await … for` settles with its own operation: it disarms the
-            // timer and checks the timeout's sign, even when the condition
-            // held at once.
-            let (operation, arguments) = match lowered_arguments.get(1) {
-                Some(&delay) => (ProcessSuspendOp::SettleAwait, vec![delay]),
-                None => (ProcessSuspendOp::Settle, Vec::new()),
-            };
-            process.blocks[settle.0 as usize].terminator = ProcessTerminator::Suspend {
-                operation,
-                arguments,
-                resume,
                 span,
             };
             Some(resume)
