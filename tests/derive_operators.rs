@@ -233,11 +233,7 @@ fn a_newtype_has_no_operator_of_its_base() {
         ("match a { -3 => {} _ => {} }", "no `==` for `S`", "Eq"),
         ("match a { -5..0 => {} _ => {} }", "no `<` for `S`", "Ord"),
         ("let q: S = S(1) + S(2);", "no `+` for `S`", "Add"),
-        (
-            "let q: G<8> = G<8>(1) + G<8>(2);",
-            "no `+` for `G`",
-            "Add",
-        ),
+        ("let q: G<8> = G<8>(1) + G<8>(2);", "no `+` for `G`", "Add"),
         (
             "let l: [S; 1] = [a]; let q: Bool = l == l;",
             "no `==` for `S`",
