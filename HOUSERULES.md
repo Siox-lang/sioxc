@@ -219,6 +219,6 @@ Decided so far:
   test, as a panic in Rust does; `numeric_std` reports and goes on.
 - A call evaluates every argument once, in source order, before its body, and
   a `let` runs where it is written; VHDL leaves the order open.
-- A struct newtype has the operators it defines or derives and no others; a
-  VHDL derived type inherits those of its base. `type` is the alias that keeps
-  them.
+- A newtype is a completely new type: it has what it defines, and `#[derive]`
+  reuses an implementation of its base. A VHDL derived type inherits the
+  operators of its base. `type` is the alias that keeps them.
