@@ -253,6 +253,9 @@ Decided so far:
   the widths.
 - Narrowing a `signed` keeps the low bits, as wrapping arithmetic does;
   `numeric_std.resize` keeps the sign bit.
+- A shift is total: a count at or above the width gives zero, and so does a
+  negative one. `shift_left(a, -1)` fails in VHDL and `a sll -1` shifts the
+  other way.
 - A stored number must fit: `let u: unsigned<8> = n;` stops the test for 300,
   where `to_unsigned` truncates with a warning; `unsigned<8>(n)` truncates.
 - `and` binds tighter than `xor`, and `xor` tighter than `or`; VHDL forbids

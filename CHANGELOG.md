@@ -16,11 +16,12 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
-  59 files with 519 tests agree: waits and time, signals and events, clocked
+  80 files with 578 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
-  statements. 85 pairs that do not agree, or that one side refuses, wait in
-  `tests/mirror/open/`, each with what both sides report at its top; they are
-  not run. House rule 10 names the suite.
+  statements. 40 pairs that do not agree yet, or that one side refuses, wait
+  in `tests/mirror/open/`, each with what both sides report at its top, and 21
+  pairs for differences that are decided in `tests/mirror/decided/`; neither
+  is run. House rule 10 names the suite and lists what is decided.
 - **`#[derive]` writes operators** for a newtype: `Add`, `Sub`, `Mul`, `Div`,
   `Rem`, `Neg`, `Not`, `And`, `Or`, `Xor`, `Shl`, `Shr`, beside `Eq` and `Ord`;
   generic newtypes and newtypes of newtypes included. A failure in one is
