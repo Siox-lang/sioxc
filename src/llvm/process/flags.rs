@@ -783,6 +783,10 @@ pub(super) fn emit_state_helpers<'ctx>(
             )
             .expect("declared storage metadata snapshot")
         });
+        // A signal keeps the value before its last change, as VHDL's
+        // `'last_value`: its snapshot is written below, once it is known
+        // whether this commit changed it.
+        let kept = seen_before.map(|_| previous);
         let dirty_pointer =
             storage_dirty_ptr(context, module, &builder, storage_count, storage.id.0);
         let dirty = builder
@@ -810,16 +814,19 @@ pub(super) fn emit_state_helpers<'ctx>(
             Some((before, _)) => before,
             None => previous,
         };
-        store_state(
-            module,
-            &builder,
-            &storage_old_name(storage.id),
-            width,
-            previous,
-        )
-        .expect("declared storage snapshot");
+        if kept.is_none() {
+            store_state(
+                module,
+                &builder,
+                &storage_old_name(storage.id),
+                width,
+                previous,
+            )
+            .expect("declared storage snapshot");
+        }
         let meta_previous = match (meta_width, meta_previous, meta_before_observation) {
             (Some(meta_width), Some(previous), Some(before_observation)) => {
+                let kept = previous;
                 let previous = builder
                     .build_select(
                         was_written,
@@ -833,18 +840,22 @@ pub(super) fn emit_state_helpers<'ctx>(
                     Some((_, Some(before))) => before,
                     _ => previous,
                 };
-                store_state(
-                    module,
-                    &builder,
-                    &storage_meta_old_name(storage.id),
-                    meta_width,
-                    previous,
-                )
-                .expect("declared storage metadata snapshot");
-                Some(previous)
+                if seen_before.is_none() {
+                    store_state(
+                        module,
+                        &builder,
+                        &storage_meta_old_name(storage.id),
+                        meta_width,
+                        previous,
+                    )
+                    .expect("declared storage metadata snapshot");
+                }
+                Some((previous, kept, meta_width))
             }
             _ => None,
         };
+        let meta_kept = meta_previous;
+        let meta_previous = meta_previous.map(|(previous, _, _)| previous);
         builder
             .build_store(dirty_pointer, byte.const_zero())
             .unwrap();
@@ -876,6 +887,19 @@ pub(super) fn emit_state_helpers<'ctx>(
             }
             _ => value_changed,
         };
+        if let Some(kept) = kept {
+            let keep = |before: IntValue<'ctx>, kept: IntValue<'ctx>, name: &str, width: u32| {
+                let old = builder
+                    .build_select(changed, before, kept, "process.storage.last")
+                    .unwrap()
+                    .into_int_value();
+                store_state(module, &builder, name, width, old).expect("declared storage snapshot");
+            };
+            keep(previous, kept, &storage_old_name(storage.id), width);
+            if let Some((before, kept, meta_width)) = meta_kept {
+                keep(before, kept, &storage_meta_old_name(storage.id), meta_width);
+            }
+        }
         builder
             .build_store(
                 storage_changed_ptr(context, module, &builder, storage_count, storage.id.0),
@@ -1065,7 +1089,8 @@ pub(super) fn storage_seen(module: &Module<'_>, storage: ProcessStorageId) -> bo
 }
 
 /// Bring the seen value of `storage` up to date with the written one at
-/// once: a declaration gives the value a signal starts with.
+/// once: a declaration gives the value a signal starts with, which is also
+/// its value before until it changes.
 pub(super) fn publish_storage<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -1084,7 +1109,11 @@ pub(super) fn publish_storage<'ctx>(
         &storage_state_name(storage),
         width,
     )?;
+    let snapshot = storage_snapshot(module, storage);
     store_state(module, builder, &storage_seen_name(storage), width, value)?;
+    if snapshot {
+        store_state(module, builder, &storage_old_name(storage), width, value)?;
+    }
     if let Some(width) = storage_meta_width(design, storage) {
         let value = state_value(context, module, builder, &storage_meta_name(storage), width)?;
         store_state(
@@ -1094,6 +1123,15 @@ pub(super) fn publish_storage<'ctx>(
             width,
             value,
         )?;
+        if snapshot {
+            store_state(
+                module,
+                builder,
+                &storage_meta_old_name(storage),
+                width,
+                value,
+            )?;
+        }
     }
     Some(())
 }

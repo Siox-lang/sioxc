@@ -655,9 +655,10 @@ impl T {
 }
 "#,
     );
-    // When `v` changes, `a` had already settled at 'L' ('old = 'L' -> '0'),
-    // `v::old` = 0111 has three ones, and 1X01 xor 0111 = 1X10.
-    assert!(report.contains("|HW '0' 3 '1''X''1''0'"), "{report}");
+    // When `v` changes, `a` has been 'L' for a while: its value before is
+    // still 'H' (-> '1'), as `'last_value` in VHDL. `v::old` = 0111 has three
+    // ones, and 1X01 xor 0111 = 1X10.
+    assert!(report.contains("|HW '1' 3 '1''X''1''0'"), "{report}");
 }
 
 #[cfg(feature = "llvm")]

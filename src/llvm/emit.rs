@@ -33,6 +33,12 @@ const MARK_CHANGED: &str = "sx.process.mark.changed";
 /// Whether `sx_settle` has not run since the last reset.
 const SETTLE_FRESH: &str = "sx.settle.fresh";
 
+/// Where in `GROUP_MEMBERS` the signals are that hold one value with a
+/// signal, and how many.
+const GROUP_FIRST: &str = "sx.signal.group.first";
+const GROUP_COUNT: &str = "sx.signal.group.count";
+const GROUP_MEMBERS: &str = "sx.signal.group.members";
+
 /// Run LLVM's `-O1` pipeline before codegen. The emitter shares dominating
 /// values directly; `-O1` handles the remaining folding,
 /// simplification, and dead-code removal without a redundant final GVN pass.
@@ -1154,6 +1160,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.signal_table("sx.signal.shape", word, |id| {
             word.const_int(shapes[&self.shape(id)], false)
         });
+        self.group_tables();
         if self
             .design
             .signals
@@ -1204,21 +1211,34 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         function: FunctionValue<'ctx>,
         id: IntValue<'ctx>,
         shapes: &[SignalId],
+        body: impl FnMut(Slot<'ctx>),
+    ) {
+        let shapes: Vec<_> = shapes.iter().copied().enumerate().collect();
+        self.for_shape_of(function, id, &shapes, body);
+    }
+
+    /// As `for_shape`, for an `id` that has one of these shapes, each with
+    /// its place in `sx.signal.shape`.
+    fn for_shape_of(
+        &self,
+        function: FunctionValue<'ctx>,
+        id: IntValue<'ctx>,
+        shapes: &[(usize, SignalId)],
         mut body: impl FnMut(Slot<'ctx>),
     ) {
         let slot = |like| Slot { like, at: Some(id) };
-        if let [only] = shapes {
+        if let [(_, only)] = shapes {
             return body(slot(*only));
         }
         let from = self.builder.get_insert_block().unwrap();
         let after = self.ctx.append_basic_block(function, "shape.done");
         let mut cases = Vec::new();
-        for (index, like) in shapes.iter().enumerate() {
+        for (index, like) in shapes {
             let block = self.ctx.append_basic_block(function, "shape");
             self.builder.position_at_end(block);
             body(slot(*like));
             self.builder.build_unconditional_branch(after).unwrap();
-            cases.push((self.ctx.i32_type().const_int(index as u64, false), block));
+            cases.push((self.ctx.i32_type().const_int(*index as u64, false), block));
         }
         self.builder.position_at_end(from);
         let shape = self.signal_word("sx.signal.shape", id);
@@ -1599,10 +1619,10 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         let word = self.ctx.i32_type();
         let none = word.const_zero();
         let change_count = self.array_ptr("sx_process_change_count");
-        // `old` is the state immediately before this commit, for every
-        // signal; nothing changed until a staged write says so. Only what the
-        // last commit changed differs from that: a design pays for what
-        // changes in it, not for its size.
+        // Nothing changed until a staged write says so. Only what the last
+        // commit changed has an event to take back: a design pays for what
+        // changes in it, not for its size. `old` stays: it is the value
+        // before the last change, as VHDL's `'last_value`.
         let changes = self.array_ptr("sx_process_changes");
         self.each(commit, none, self.word_at(change_count, none), |change| {
             let source = self.word_at(changes, change);
@@ -1618,7 +1638,6 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .unwrap();
             self.builder.position_at_end(settle);
             self.for_shape(commit, source, &self.shapes(), |slot| {
-                self.replace("old", slot, "cur");
                 self.store("event", slot, self.i64t().const_zero());
             });
             self.builder.build_unconditional_branch(settled).unwrap();
@@ -1646,6 +1665,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         });
         self.builder.build_store(staged_count, none).unwrap();
         self.commit_storages_and_wiring();
+        self.keep_values_whole(commit);
         let count = self
             .builder
             .build_load(word, change_count, "process.change.total")
@@ -1688,11 +1708,15 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             if self.shape(slot.like).1 {
                 self.check_staged_range(signal, by);
             }
-            let changed = self.replace("cur", slot, "pending");
+            let changed = self.advance("cur", slot, "pending");
             // Event is one bit regardless of the signal's packed width.
             let event = match by {
                 Publish::Staged { .. } => self.zext(changed),
                 Publish::Wired { woken } => {
+                    // The value a signal starts with is also its value
+                    // before, until it changes.
+                    let start = self.builder.build_not(woken, "start").unwrap();
+                    self.settle_old(slot, start);
                     let event = self.builder.build_and(changed, woken, "event").unwrap();
                     let before = self.fit(self.load("event", slot), self.i64t());
                     (self.builder.build_or(before, self.zext(event), "event")).unwrap()
@@ -1703,25 +1727,208 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         });
     }
 
-    /// Give `slot` in the plane `to` its value in `from`: whether it is another.
-    /// The slot may be narrower or wider than the signal that stands for its
-    /// shape.
-    fn replace(&self, to: &str, slot: Slot<'ctx>, from: &str) -> IntValue<'ctx> {
+    /// The signals that hold one value with each signal: the companion of a
+    /// vector's codes with its value plane, and all a payload enum is held
+    /// in. Such a value has one value before, so what did not change with
+    /// the rest has its present value there.
+    fn value_groups(&self) -> Vec<Vec<u32>> {
+        let design = self.design;
+        let stored = |signal: u32| design.stored(SignalId(signal)).0;
+        let mut root: Vec<u32> = (0..self.n).collect();
+        fn find(root: &mut [u32], mut at: u32) -> u32 {
+            while root[at as usize] != at {
+                root[at as usize] = root[root[at as usize] as usize];
+                at = root[at as usize];
+            }
+            at
+        }
+        let mut join = |a: u32, b: u32| {
+            let (a, b) = (find(&mut root, stored(a)), find(&mut root, stored(b)));
+            root[a.max(b) as usize] = a.min(b);
+        };
+        for (&signal, &companion) in &design.meta_of {
+            if signal < self.n && companion < self.n {
+                join(signal, companion);
+            }
+        }
+        // The outermost payload enum a signal is in, by its name.
+        let mut enums: HashMap<&str, u32> = HashMap::new();
+        for signal in 0..self.n {
+            let path = design.signals[signal as usize].path.as_str();
+            let ends = (path.match_indices(['.', '[', '$']).map(|(at, _)| at)).chain([path.len()]);
+            let held = (ends.map(|end| &path[..end])).find(|name| {
+                design
+                    .source_layouts
+                    .get(*name)
+                    .is_some_and(|l| l.is_overlay())
+            });
+            if let Some(name) = held {
+                let first = *enums.entry(name).or_insert(signal);
+                join(first, signal);
+            }
+        }
+        let mut members: HashMap<u32, Vec<u32>> = HashMap::new();
+        for signal in self.stored_signals() {
+            members
+                .entry(find(&mut root, signal))
+                .or_default()
+                .push(signal);
+        }
+        let mut groups = vec![Vec::new(); self.n as usize];
+        for group in members.into_values().filter(|group| group.len() > 1) {
+            for &signal in &group {
+                groups[signal as usize] = (group.iter().copied())
+                    .filter(|other| *other != signal)
+                    .collect();
+            }
+        }
+        groups
+    }
+
+    /// The tables of `value_groups`, if the design has such a value.
+    fn group_tables(&self) {
+        let groups = self.value_groups();
+        if groups.iter().all(Vec::is_empty) {
+            return;
+        }
+        let word = self.ctx.i32_type();
+        let constant = |value: usize| word.const_int(value as u64, false);
+        let mut first = vec![0; groups.len()];
+        let mut members = Vec::new();
+        for (signal, group) in groups.iter().enumerate() {
+            first[signal] = members.len();
+            members.extend(group.iter().map(|member| constant(*member as usize)));
+        }
+        self.signal_table(GROUP_FIRST, word, |id| constant(first[id.0 as usize]));
+        self.signal_table(GROUP_COUNT, word, |id| {
+            constant(groups[id.0 as usize].len())
+        });
+        let table = word.const_array(&members);
+        let global = self
+            .module
+            .add_global(table.get_type(), None, GROUP_MEMBERS);
+        global.set_initializer(&table);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Internal);
+    }
+
+    /// For each signal the commit changed that holds a value with others:
+    /// give those that did not change with it their present value as the
+    /// value before, so that the value before is one the whole had.
+    fn keep_values_whole(&self, function: FunctionValue<'ctx>) {
+        let Some(members) = self.module.get_global(GROUP_MEMBERS) else {
+            return;
+        };
+        // Only the shapes such a signal has.
+        let held: std::collections::HashSet<_> = (self.value_groups().iter().enumerate())
+            .filter(|(_, group)| !group.is_empty())
+            .map(|(signal, _)| self.shape(SignalId(signal as u32)))
+            .collect();
+        let shapes: Vec<_> = (self.shapes().into_iter().enumerate())
+            .filter(|(_, like)| held.contains(&self.shape(*like)))
+            .collect();
+        let word = self.ctx.i32_type();
+        let none = word.const_zero();
+        let count = self.word_at(self.array_ptr("sx_process_change_count"), none);
+        let changes = self.array_ptr("sx_process_changes");
+        self.each(function, none, count, |change| {
+            let source = self.word_at(changes, change);
+            // A storage of a test is listed as well, past the signals.
+            let signals = word.const_int(u64::from(self.n), false);
+            let signal = (self.builder)
+                .build_int_compare(IntPredicate::ULT, source, signals, "is.signal")
+                .unwrap();
+            let held = self.ctx.append_basic_block(function, "held");
+            let after = self.ctx.append_basic_block(function, "held.done");
+            (self.builder.build_conditional_branch(signal, held, after)).unwrap();
+            self.builder.position_at_end(held);
+            let first = self.signal_word(GROUP_FIRST, source);
+            let end = (self.builder)
+                .build_int_add(first, self.signal_word(GROUP_COUNT, source), "end")
+                .unwrap();
+            self.each(function, first, end, |at| {
+                let member = self.word_at(members.as_pointer_value(), at);
+                self.for_shape_of(function, member, &shapes, |slot| {
+                    let event = self.load("event", slot);
+                    let quiet = (self.builder)
+                        .build_int_compare(
+                            IntPredicate::EQ,
+                            event,
+                            event.get_type().const_zero(),
+                            "quiet",
+                        )
+                        .unwrap();
+                    self.settle_old(slot, quiet);
+                });
+            });
+            self.builder.build_unconditional_branch(after).unwrap();
+            self.builder.position_at_end(after);
+        });
+    }
+
+    /// Give `slot` its present value as the value before, if `quiet`.
+    fn settle_old(&self, slot: Slot<'ctx>, quiet: IntValue<'ctx>) {
+        #[cfg(feature = "bitpack")]
+        if let (0, Some(id)) = (self.shape(slot.like).0, slot.at) {
+            let i64 = self.i64t();
+            let (word, _) = self.place("old", slot);
+            let mask = self.field_mask(slot, id);
+            let read = |arr| {
+                (self.builder)
+                    .build_load(i64, self.word_ptr(arr, word), "w")
+                    .unwrap()
+                    .into_int_value()
+            };
+            let (before, present) = (read("old"), read("cur"));
+            let taken = (self.builder)
+                .build_select(quiet, mask, i64.const_zero(), "taken")
+                .unwrap()
+                .into_int_value();
+            let moved = self.builder.build_xor(before, present, "moved").unwrap();
+            let moved = self.builder.build_and(moved, taken, "moved").unwrap();
+            let before = self.builder.build_xor(before, moved, "old").unwrap();
+            (self.builder)
+                .build_store(self.word_ptr("old", word), before)
+                .unwrap();
+            return;
+        }
+        #[cfg(not(feature = "bitpack"))]
+        let read = |arr| self.load_held(arr, slot);
+        #[cfg(feature = "bitpack")]
+        let read = |arr| self.load(arr, slot);
+        let before = (self.builder)
+            .build_select(quiet, read("cur"), read("old"), "old")
+            .unwrap()
+            .into_int_value();
+        self.store("old", slot, before);
+    }
+
+    /// The bits of its word that the run-time signal `id` of `slot` has.
+    #[cfg(feature = "bitpack")]
+    fn field_mask(&self, slot: Slot<'ctx>, id: IntValue<'ctx>) -> IntValue<'ctx> {
+        let i64 = self.i64t();
+        let (_, shift) = self.place("cur", slot);
+        let width = self.fit(self.signal_word("sx.signal.width", id), i64);
+        let past = i64.const_int(u64::from(super::ABI_WORD_BITS), false);
+        let unused = self.builder.build_int_sub(past, width, "unused").unwrap();
+        let field = (self.builder)
+            .build_right_shift(i64.const_all_ones(), unused, false, "field")
+            .unwrap();
+        self.builder.build_left_shift(field, shift, "mask").unwrap()
+    }
+
+    /// Give `slot` in the plane `to` its value in `from`, and if that is
+    /// another, in `old` what `to` held: the value before the last change.
+    /// Whether it is another. The slot may be narrower or wider than the
+    /// signal that stands for its shape.
+    fn advance(&self, to: &str, slot: Slot<'ctx>, from: &str) -> IntValue<'ctx> {
         // A field of a word is told apart by its mask alone, so that signals
         // of every width in one word share this.
         #[cfg(feature = "bitpack")]
-        if self.shape(slot.like).0 == 0 {
+        if let (0, Some(id)) = (self.shape(slot.like).0, slot.at) {
             let i64 = self.i64t();
-            let (word, shift) = self.place(to, slot);
-            let id = slot.at.expect("a run-time signal");
-            let width = self.fit(self.signal_word("sx.signal.width", id), i64);
-            let past = i64.const_int(u64::from(super::ABI_WORD_BITS), false);
-            let unused = self.builder.build_int_sub(past, width, "unused").unwrap();
-            let field = self
-                .builder
-                .build_right_shift(i64.const_all_ones(), unused, false, "field")
-                .unwrap();
-            let mask = self.builder.build_left_shift(field, shift, "mask").unwrap();
+            let (word, _) = self.place(to, slot);
+            let mask = self.field_mask(slot, id);
             let pointer = self.word_ptr(to, word);
             let read = |pointer| {
                 self.builder
@@ -1735,7 +1942,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             let differs = self.builder.build_and(differs, mask, "differs").unwrap();
             let next = self.builder.build_xor(previous, differs, "next").unwrap();
             self.builder.build_store(pointer, next).unwrap();
-            return self
+            let changed = self
                 .builder
                 .build_int_compare(
                     IntPredicate::NE,
@@ -1744,6 +1951,18 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     "process.changed",
                 )
                 .unwrap();
+            // The whole field of `old`, not only the bits that differ.
+            let pointer = self.word_ptr("old", word);
+            let before = read(pointer);
+            let taken = (self.builder)
+                .build_select(changed, mask, i64.const_zero(), "taken")
+                .unwrap()
+                .into_int_value();
+            let moved = self.builder.build_xor(before, previous, "moved").unwrap();
+            let moved = self.builder.build_and(moved, taken, "moved").unwrap();
+            let before = self.builder.build_xor(before, moved, "old").unwrap();
+            self.builder.build_store(pointer, before).unwrap();
+            return changed;
         }
         // All that holds the signal, as signals of several widths are held so.
         #[cfg(not(feature = "bitpack"))]
@@ -1756,6 +1975,11 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .build_int_compare(IntPredicate::NE, previous, next, "process.changed")
             .unwrap();
         self.store(to, slot, next);
+        let before = (self.builder)
+            .build_select(changed, previous, read("old"), "old")
+            .unwrap()
+            .into_int_value();
+        self.store("old", slot, before);
         changed
     }
 
@@ -2055,7 +2279,8 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             ("cur", true),
             ("old", true),
             ("event", false),
-            ("pending", false),
+            // What `sx_settle` last saw, for a signal nothing has staged.
+            ("pending", true),
             ("sx.process.valid", false),
             (STAGED_COUNT, false),
             ("sx.process.range.value", false),
@@ -2825,25 +3050,20 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             }
         }
 
-        // `sx_set` writes the present state: what it changed is an event.
+        // `sx_set` writes the present state: what it changed since the last
+        // settle is an event. `pending` holds what that settle left, as
+        // nothing is staged between two of them.
         self.builder
             .build_store(table("sx_process_change_count"), word.const_zero())
             .unwrap();
         for signal in self.stored_signals() {
             let id = SignalId(signal);
-            let changed = self
-                .builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    self.load("cur", id),
-                    self.load("old", id),
-                    "input.changed",
-                )
-                .unwrap();
+            let changed = self.advance("pending", id.into(), "cur");
             self.store("event", id, self.zext(changed));
             let signal = word.const_int(u64::from(signal), false);
             super::process::record_change(self.ctx, &self.module, &self.builder, signal, changed);
         }
+        self.keep_values_whole(f);
         if let Some(wiring) = self.module.get_function("sx.process.wiring") {
             self.builder.build_call(wiring, &[], "").unwrap();
         }
