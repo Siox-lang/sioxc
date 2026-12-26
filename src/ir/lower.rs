@@ -356,6 +356,13 @@ struct Lowering<'a> {
     /// own signal and that net's: its procedural items write and read the
     /// net, as its drivers do.
     port_aliases: HashMap<String, Vec<(SignalId, SignalId)>>,
+    /// The ports of each instance lowered so far, by its path, with their
+    /// directions.
+    instance_ports: HashMap<String, HashMap<String, Option<ast::Direction>>>,
+    /// What each output of an instance is connected to, by the port's path:
+    /// the part of it, and the target as written, or nothing where the
+    /// instance is built (`port_connection`).
+    connected_outputs: HashMap<String, Vec<(Vec<diagnostics::PlaceStep>, String)>>,
     /// Loop bounds already warned about (one W-P019 per bound).
     procedural_bounds: HashSet<crate::diag::Span>,
     /// Recursive calls already reported to have no end (one E-P015 a call).

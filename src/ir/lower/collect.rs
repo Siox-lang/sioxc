@@ -59,6 +59,8 @@ impl<'a> Lowering<'a> {
             item_contexts: Vec::new(),
             item_facts: Vec::new(),
             port_aliases: HashMap::new(),
+            instance_ports: HashMap::new(),
+            connected_outputs: HashMap::new(),
             procedural_bounds: HashSet::new(),
             endless_calls: HashSet::new(),
             source_values: std::cell::RefCell::new(source_values::SourceValues::default()),
@@ -564,6 +566,7 @@ impl<'a> Lowering<'a> {
                 let sub_ports =
                     self.lower_body(sub, &sub_path, &sub_env, &sub_tenv, &HashMap::new(), false);
                 for (port, value) in self.norm_conns(&args, sub) {
+                    self.connect_where_built(&sub_path, &port);
                     let mut children = sub_ports
                         .keys()
                         .filter_map(|name| name.strip_prefix(&port))

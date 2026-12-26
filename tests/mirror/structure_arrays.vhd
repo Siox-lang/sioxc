@@ -68,12 +68,11 @@ end;
 
 entity spare is port (a : in integer; y : out integer := 0; idle : out integer := 0); end;
 architecture a of spare is
-  signal m : integer := 0; signal y2 : integer := 0;
+  signal m : integer := 0;
 begin
   stage0 : entity work.inc port map (a => a, y => m);
   stage1 : entity work.inc port map (a => m, y => y);
-  stage2 : entity work.inc port map (a => open, y => y2);
-  idle <= y2;
+  stage2 : entity work.inc port map (a => open, y => idle);
 end;
 
 entity inarow is end;

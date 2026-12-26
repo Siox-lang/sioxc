@@ -79,7 +79,7 @@ impl Spare {
     let m: integer = 0;
     stage[0] = { .a = a, .y = m };
     stage[1] = { .a = m, .y = y };
-    idle = stage[2].y;
+    idle = stage[2].y; // the output's only connection: `y => idle`
 }
 
 // A row of instances: one delta cycle for each stage, the tap one more than its wire.
