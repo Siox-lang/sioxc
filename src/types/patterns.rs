@@ -241,6 +241,26 @@ impl<'a> Checker<'a> {
         if matches!(ty, Ty::Error) {
             return;
         }
+        // A newtype compares with a pattern by the comparison it has.
+        let comparison = match pattern {
+            Pattern::Range { lo, hi, span } => Some((lo == hi, *span)),
+            // `(N - 1)` is its own two bounds.
+            Pattern::Bounds { lo, hi, span } => Some((
+                (lo.as_ref().zip(hi.as_ref()))
+                    .is_some_and(|(lo, hi)| expr_span(lo) == expr_span(hi)),
+                *span,
+            )),
+            _ => None,
+        };
+        if let Some((equality, span)) = comparison {
+            let (role, symbol) = if equality { ("eq", "==") } else { ("ord", "<") };
+            if self.newtype_of(ty).is_some()
+                && !self.implements_role(ty, role)
+                && self.report_missing_operator(symbol, symbol, ty, span)
+            {
+                return;
+            }
+        }
         match pattern {
             Pattern::Variant { .. } => {}
             Pattern::Wildcard | Pattern::CharLit { .. } => {}

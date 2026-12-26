@@ -1080,6 +1080,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether an operand is a literal to be read as the `ty` beside it: of a
+    /// newtype `-3` too, which other types meet as an `integer`.
+    pub(super) fn is_literal_of(&self, ty: &Ty, operand: &Expr, sym: &HashMap<String, Ty>) -> bool {
+        let negated = matches!(operand, Expr::Unary { op: UnOp::Neg, rhs, .. }
+            if matches!(rhs.as_ref(), Expr::Int { .. }));
+        (Self::is_contextual_literal(operand) || negated && self.newtype_of(ty).is_some())
+            && self.assignable(ty, operand, sym)
+    }
+
     fn is_literal(expression: &Expr) -> bool {
         matches!(
             expression,
@@ -1109,11 +1118,20 @@ impl<'a> Checker<'a> {
             return self.implements_trait(ty, trait_id);
         }
         self.implements_trait(ty, trait_id) && self.meets_impl_bounds(ty, trait_id)
-            || (!matches!(ty, Ty::Named(..)) && builtin)
+            || (!matches!(ty, Ty::Named(..))
+                && builtin
+                && !(self.newtype_of(ty).is_some() && self.is_operator_trait(trait_id)))
             // `==` compares text and an enum's variants without an impl.
             || (self.is_string(ty)
                 || matches!(ty, Ty::Named(id, _) if self.resolved.kind_of(*id) == Some(DefKind::Enum)))
                 && self.resolved.lang_of(trait_id) == Some("eq")
+    }
+
+    /// Whether `trait_id` is one an operator or a comparison answers to.
+    fn is_operator_trait(&self, trait_id: DefId) -> bool {
+        crate::resolve::compiler_trait_key(self.resolved, trait_id).is_some_and(|key| {
+            matches!(key, "Eq" | "Ord") || crate::syntax::ast::operator_trait_symbol(key).is_some()
+        })
     }
 
     /// Whether the arguments of the generic `ty` meet the bounds of an impl of
