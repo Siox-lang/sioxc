@@ -86,6 +86,9 @@ impl CustomOperatorTest {
     let dut: OperatorDut = { .a = a, .b = b, .xor_y = xor_y, .nand_y = nand_y, .nor_y = nor_y, .xnor_y = xnor_y, .not_y = not_y };
     a = 10;
     b = 12;
+    // The operands are signals of the test: the design sees them, and its
+    // outputs follow, once the process waits.
+    await 1ns;
     local_not = not a;
     assert!(xor_y == 6, "std xor");
     assert!(nand_y == 7, "std nand");

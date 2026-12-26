@@ -365,7 +365,7 @@ static int changed(uint32_t source) {
 }
 
 int main(void) {
-    if (sx_process_abi_version != 26 || sx_process_count == 0) return 5;
+    if (sx_process_abi_version != 27 || sx_process_count == 0) return 5;
     if (!sx_process_entries[0]) return 6;
     sx_reset();
     sx_set(V, 7);

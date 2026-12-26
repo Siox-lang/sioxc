@@ -95,7 +95,9 @@ impl TestBench {
 
     check: process {
         inp = 0x12; // 0b0001_0010
-        await 0ns;
+        // One delta cycle (`await 0ns`) only hands `inp` to the design: its
+        // outputs follow a cycle later, as after `wait for 0 ns` in VHDL.
+        await 1ns;
         print!("inp = {:x}, out_slice = {:x}, out_full = {:x}\n", inp, out_slice, out_full);
         assert!(out_slice == 0x12);
         assert!(out_full == 0x12);

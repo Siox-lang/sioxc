@@ -305,8 +305,8 @@ fn observed_storages_keep_their_changes() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(
-            "event at s = 5 old 5\n\
-             event at s = 7 old 7\n\
+            "event at s = 5 old 0\n\
+             event at s = 7 old 5\n\
              condition at c = 3 quiet = 3\n\
              rising clk, quiet = 3\n\
              test observed::Observed ... ok\n"

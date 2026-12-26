@@ -477,7 +477,9 @@ impl T { process { await 1ns;
     );
 }
 
-/// Awaiting a user `rising` awaits its value.
+/// Awaiting a user `rising` awaits its value. As `wait until` in VHDL, the
+/// wait needs an event on what the condition reads, so `b` changes at 4 ns:
+/// its `rising()` is true before and after, which an edge would not take.
 #[test]
 fn await_a_user_rising() {
     assert_eq!(
@@ -490,7 +492,7 @@ impl Btn { pub fn rising() -> Bool { return self.n > 3; } pub fn falling() -> Bo
 #[test]
 entity T {}
 impl T { let b: Btn = { .n = 9 }; let clk: Bit; let step: integer = 0;
- process { await 10ns; step = 1; await 10ns; step = 2; }
+ process { await 4ns; b.n = 8; await 6ns; step = 1; await 10ns; step = 2; }
  process { await 1ns; let c: Btn = { .n = 5 };
   print!("{}", c.rising());
   await b.rising() for 15ns; print!("{}", step);

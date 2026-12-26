@@ -3155,6 +3155,20 @@ fn declared_signal_type(
     Some(ty)
 }
 
+/// The signals `value` is an element or field of.
+fn projected_signals(value: ProcessValueId, ir: &ProcessIr) -> Option<Vec<SignalId>> {
+    match &ir.values.get(value.0 as usize)?.kind {
+        ProcessValueKind::Signal {
+            signals,
+            state: ProcessSignalState::Current,
+        } => Some(signals.clone()),
+        ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => projected_signals(*base, ir),
+        _ => None,
+    }
+}
+
 /// `value`, an element or field of a signal's current value, as it was in
 /// the signal's old value: the same projection of it.
 fn projected_old(
@@ -3335,8 +3349,9 @@ fn lower_legacy_process(
                 block
             }
             ImplItem::Stmt(statement) => lower_statement(statement, context, &mut process, block),
+            // An instance is there from the start, as in VHDL.
             ImplItem::Let(declaration) if declaration_is_entity(declaration, context.resolved) => {
-                Some(settle_after_instance(declaration.span, &mut process, block))
+                Some(block)
             }
             ImplItem::Let(declaration) => {
                 lower_ordered_storage_initializer(declaration, context, &mut process, block)
@@ -3479,23 +3494,6 @@ fn process_connection_is_place(expression: &ast::Expr) -> bool {
     }
 }
 
-/// Building an instance wires it, by processes of their own: what a statement
-/// after it reads has settled.
-fn settle_after_instance(
-    span: crate::diag::Span,
-    process: &mut ProcessCfg,
-    block: ProcessBlockId,
-) -> ProcessBlockId {
-    let resume = process.push_block();
-    process.blocks[block.0 as usize].terminator = ProcessTerminator::Suspend {
-        operation: ProcessSuspendOp::Settle,
-        arguments: Vec::new(),
-        resume,
-        span,
-    };
-    resume
-}
-
 fn lower_ordered_storage_initializer(
     declaration: &ast::LetDecl,
     context: &mut LoweringContext<'_>,
@@ -3503,23 +3501,12 @@ fn lower_ordered_storage_initializer(
     block: ProcessBlockId,
 ) -> Option<ProcessBlockId> {
     let definition = context.resolved.declared(declaration.name.span)?;
-    let (storage, ty, drives_design) = context
+    let (storage, ty) = context
         .process_ir
         .storages
         .iter()
         .find(|storage| storage.owner == process.owner && storage.source == Some(definition))
-        .map(|storage| {
-            (
-                storage.id,
-                storage.ty.clone(),
-                storage.bindings.iter().any(|binding| {
-                    matches!(
-                        binding.direction,
-                        LayoutDirection::In | LayoutDirection::InOut
-                    )
-                }),
-            )
-        })?;
+        .map(|storage| (storage.id, storage.ty.clone()))?;
     let initializer = declaration.value.as_ref()?;
     let target_kind = ProcessValueKind::Storage(storage);
     let target_width = source_value_width(&target_kind, ty.as_ref(), process, context);
@@ -3566,17 +3553,7 @@ fn lower_ordered_storage_initializer(
             value,
             span: declaration.span,
         });
-    if !drives_design || matches!(process.activation, ProcessActivation::Initialization) {
-        return Some(block);
-    }
-    let resume = process.push_block();
-    process.blocks[block.0 as usize].terminator = ProcessTerminator::Suspend {
-        operation: ProcessSuspendOp::Settle,
-        arguments: Vec::new(),
-        resume,
-        span: declaration.span,
-    };
-    Some(resume)
+    Some(block)
 }
 
 /// Returns the still-open tail block. `None` means control terminated and
@@ -3698,7 +3675,7 @@ fn lower_statement_inner(
                     .at(*span),
                 );
             }
-            Some(settle_after_instance(*span, process, block))
+            Some(block)
         }
         // The checker rejects a generate-built process in a testbench.
         Stmt::Process(_) => None,
@@ -4679,39 +4656,6 @@ fn generate_leaf(
     }
 }
 
-/// Whether an immediate foreground assignment drives at least one DUT input.
-/// The fixed runtime must publish that storage and reach a reactive fixed
-/// point before the next source statement observes connected outputs.
-fn assignment_drives_design_source(
-    target: &ast::Expr,
-    process: &ProcessCfg,
-    context: &LoweringContext<'_>,
-) -> bool {
-    if let ast::Expr::Concat { parts, .. } = target {
-        return parts
-            .iter()
-            .any(|part| assignment_drives_design_source(part, process, context));
-    }
-    // A direct instance-port place is already a flattened hardware signal,
-    // rather than testbench storage with an explicit binding. A foreground
-    // write to it still needs the same commit/reactive fixed point before the
-    // next source statement observes a dependent output.
-    if signal_reference(target, process, context).is_some() {
-        return true;
-    }
-    assignment_base(target)
-        .and_then(|path| testbench_storage(path, process.owner, context))
-        .and_then(|storage| context.process_ir.storages.get(storage.0 as usize))
-        .is_some_and(|storage| {
-            storage.bindings.iter().any(|binding| {
-                matches!(
-                    binding.direction,
-                    LayoutDirection::In | LayoutDirection::InOut
-                )
-            })
-        })
-}
-
 /// Classify an already-lowered assignment place. This is authoritative for
 /// an inlined procedure, where `self` or a formal parameter aliases the
 /// caller's local/storage place and the callee AST no longer names that root.
@@ -4770,23 +4714,6 @@ fn await_is_time(argument: &ast::Expr, context: &LoweringContext<'_>) -> bool {
         context.typed.expr_type(ast::expr_span(argument)),
         context.resolved,
     )
-}
-
-/// Edge waits differ from level conditions in one important way: they must
-/// suspend before testing the event predicate, even if the process itself was
-/// resumed during the current event. The CFG shape records that distinction;
-/// the fixed scheduler only needs a generic "wake after state change" record.
-/// Whether an awaited condition depends on an edge, anywhere in it:
-/// `await (clk.rising() and ready == '1')` waits for the next edge, as
-/// `await clk.rising()` does, rather than testing the one that has passed.
-fn await_is_event(argument: &ast::Expr, context: &LoweringContext<'_>) -> bool {
-    let mut event = false;
-    crate::syntax::visit::read::expr(argument, &mut |_| {}, &mut |part| match part {
-        ast::Expr::SysAttr { attr, .. } => event |= attr.text == "event",
-        ast::Expr::Call { span, .. } => event |= context.typed.reads_change(*span),
-        _ => {}
-    });
-    event
 }
 
 /// Lower a call: either a runtime operation (`assert!`, `print!`) or an
@@ -5079,64 +5006,68 @@ fn lower_call(
                 return Some(resume);
             }
 
+            // The wait a call of an entity's method adds before its result
+            // is read: until the design has settled at this time.
+            let added = context
+                .modules
+                .iter()
+                .any(|module| module.derived_files.contains(&span.file));
+            if added {
+                let resume = process.push_block();
+                process.blocks[block.0 as usize].terminator = ProcessTerminator::Suspend {
+                    operation: ProcessSuspendOp::Settle,
+                    arguments: Vec::new(),
+                    resume,
+                    span,
+                };
+                return Some(resume);
+            }
+
             let condition = *lowered_arguments.first()?;
             let check = process.push_block();
             let wait = process.push_block();
-            let settle = process.push_block();
             let resume = process.push_block();
-            // `await c for t`: the first suspension arms the timer, which
-            // resumes straight past the check; later ones wait as usual and
-            // the settle after a met condition disarms it.
-            let first = match lowered_arguments.get(1) {
+            // A met condition goes on in the delta cycle that met it, as a
+            // process of VHDL does after `wait until`: what it reads next is
+            // what the processes woken with it read. The condition ends at a
+            // block of its own, so that what the process reads after the
+            // wait does not wake it; with a timeout that block disarms the
+            // timer.
+            let met = process.push_block();
+            process.blocks[met.0 as usize].terminator = ProcessTerminator::Suspend {
+                operation: ProcessSuspendOp::AwaitMet,
+                arguments: lowered_arguments.get(1).copied().into_iter().collect(),
+                resume,
+                span,
+            };
+            // The process waits before it tests the condition, as at
+            // `wait until`: a condition that holds already is waited for
+            // until something it reads changes. `await c for t`: the first
+            // suspension arms the timer, which resumes straight past the
+            // check; later ones wait as usual.
+            let entry = match lowered_arguments.get(1) {
                 Some(&delay) => {
                     let first = process.push_block();
-                    let first_check = process.push_block();
                     process.blocks[first.0 as usize].terminator = ProcessTerminator::Suspend {
                         operation: ProcessSuspendOp::AwaitConditionFor { timeout: resume },
                         arguments: vec![delay],
                         resume: check,
                         span,
                     };
-                    process.blocks[first_check.0 as usize].terminator = ProcessTerminator::Branch {
-                        condition,
-                        then_block: settle,
-                        else_block: first,
-                    };
-                    Some((first, first_check))
+                    first
                 }
-                None => None,
-            };
-            let event =
-                (arguments.first()).is_some_and(|argument| await_is_event(argument, context));
-            let entry = match first {
-                Some((first, _)) if event => first,
-                Some((_, first_check)) => first_check,
-                None if event => wait,
-                None => check,
+                None => wait,
             };
             process.blocks[block.0 as usize].terminator = ProcessTerminator::Goto(entry);
             process.blocks[check.0 as usize].terminator = ProcessTerminator::Branch {
                 condition,
-                then_block: settle,
+                then_block: met,
                 else_block: wait,
             };
             process.blocks[wait.0 as usize].terminator = ProcessTerminator::Suspend {
                 operation: ProcessSuspendOp::AwaitCondition,
                 arguments: Vec::new(),
                 resume: check,
-                span,
-            };
-            // An `await … for` settles with its own operation: it disarms the
-            // timer and checks the timeout's sign, even when the condition
-            // held at once.
-            let (operation, arguments) = match lowered_arguments.get(1) {
-                Some(&delay) => (ProcessSuspendOp::SettleAwait, vec![delay]),
-                None => (ProcessSuspendOp::Settle, Vec::new()),
-            };
-            process.blocks[settle.0 as usize].terminator = ProcessTerminator::Suspend {
-                operation,
-                arguments,
-                resume,
                 span,
             };
             Some(resume)
@@ -9347,10 +9278,6 @@ fn assign_process_value(
     };
     let semantics =
         process_place_assignment(target, context.process_ir).unwrap_or(source_semantics);
-    let settle = after.is_none()
-        && matches!(process.activation, ProcessActivation::TimeZero)
-        && (assignment_drives_design_value(target, context.process_ir)
-            || assignment_drives_design_source(source_target, process, context));
     let value = match value {
         AssignedValue::Source(value) => {
             let ty = literal_type(value, target_type.as_ref());
@@ -9512,18 +9439,7 @@ fn assign_process_value(
             copy_store_fields(target, &layout, span, process, block, context);
         }
     }
-    if settle {
-        let resume = process.push_block();
-        process.blocks[block.0 as usize].terminator = ProcessTerminator::Suspend {
-            operation: ProcessSuspendOp::Settle,
-            arguments: Vec::new(),
-            resume,
-            span,
-        };
-        Some(resume)
-    } else {
-        Some(block)
-    }
+    Some(block)
 }
 
 /// `(q, r) = e;` in a process: `e` is evaluated once into a hidden local of
@@ -21500,14 +21416,32 @@ fn value_ref_with_type_inner(
                 } else if let Some(old) = state.and_then(|_| projected_old(base, context)) {
                     // An element or field of a signal (`xs[0]::event`, which
                     // has no signal of its own): `::old` is that of the
-                    // signal's old value, and `::event` whether it differs
-                    // from it, as the signal's own does.
-                    match state {
-                        Some(ProcessSignalState::Event) => ProcessValueKind::Binary {
-                            operation: ProcessBinaryOp::Ne,
-                            left: base,
-                            right: old,
-                        },
+                    // signal's old value, and `::event` whether the signal
+                    // changed in this delta cycle and this part of it with
+                    // it. The old value stays after the change, so that it
+                    // differs says nothing of this delta cycle by itself.
+                    match (state, projected_signals(base, context.process_ir)) {
+                        (Some(ProcessSignalState::Event), Some(signals)) => {
+                            let truth = bool_type(context.resolved);
+                            let mut push = |kind| push_value(span, truth.clone(), Some(1), kind, context);
+                            let changed = push(ProcessValueKind::Signal {
+                                signals,
+                                state: ProcessSignalState::Event,
+                            });
+                            let differs = push(ProcessValueKind::Binary {
+                                operation: ProcessBinaryOp::Ne,
+                                left: base,
+                                right: old,
+                            });
+                            let never = push(ProcessValueKind::Number(ProcessNumber::Integer(
+                                vec![0],
+                            )));
+                            ProcessValueKind::Select {
+                                condition: changed,
+                                then_value: differs,
+                                else_value: never,
+                            }
+                        }
                         _ => return old,
                     }
                 } else {
@@ -25521,16 +25455,40 @@ mod tests {
                         if words == &[74]
                 )
         )));
+        // A drive into the DUT is a signal's write, seen when the process
+        // waits as in VHDL: the next statement follows it in its block, and
+        // nothing in the process settles the design.
         assert!(
-            process.blocks.iter().any(|block| matches!(
+            process.blocks.iter().any(|block| {
+                block.instructions.iter().any(|instruction| {
+                    matches!(
+                        instruction,
+                        ProcessInstruction::Assign { target, .. }
+                            if matches!(
+                                &design.process_ir.values[target.0 as usize].kind,
+                                ProcessValueKind::Storage(storage) if *storage == flag_storage
+                            )
+                    )
+                }) && matches!(
+                    &block.terminator,
+                    ProcessTerminator::Suspend {
+                        operation: ProcessSuspendOp::AwaitTime,
+                        ..
+                    }
+                )
+            }),
+            "a drive into the DUT goes on to the next statement in its block: {:#?}",
+            process.blocks
+        );
+        assert!(
+            !process.blocks.iter().any(|block| matches!(
                 &block.terminator,
                 ProcessTerminator::Suspend {
                     operation: ProcessSuspendOp::Settle,
-                    arguments,
                     ..
-                } if arguments.is_empty()
+                }
             )),
-            "a foreground drive into the DUT must yield until reactive settling"
+            "a write does not settle the design"
         );
         let hardware = &design.process_ir.processes[3];
         let input = design

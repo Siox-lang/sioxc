@@ -18,10 +18,11 @@ use super::{
 /// The processes a commit runs, in order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WiringOrder {
-    /// Those that read only signals and what a test writes itself.
+    /// Those that read only signals.
     pub signals: Vec<ProcessId>,
-    /// Those that read a test's storage that has the value of an output, so
-    /// after the storages have theirs.
+    /// Those that read a test's storage, so after the storages have their
+    /// values: what a test wrote is seen from the commit on, and one may
+    /// have the value of an output.
     pub storages: Vec<ProcessId>,
 }
 
@@ -51,9 +52,8 @@ impl Design {
         let mut wires: Vec<Wire> = (self.process_ir.processes.iter())
             .filter_map(|process| self.wire(process))
             .collect();
-        // Each output a test's storage has the value of, and that storage.
+        // Each output a test's storage has the value of.
         let mut observed = HashSet::new();
-        let mut observing = HashSet::new();
         for storage in &self.process_ir.storages {
             for binding in &storage.bindings {
                 if matches!(
@@ -61,7 +61,6 @@ impl Design {
                     LayoutDirection::Out | LayoutDirection::InOut
                 ) {
                     observed.insert(self.stored(binding.signal).0);
-                    observing.insert(storage.id);
                 }
             }
         }
@@ -75,7 +74,7 @@ impl Design {
                 let wire = &wires[at];
                 let after = wire.reads.iter().any(|read| match read {
                     ProcessSensitivity::Signal(signal) => late.contains(&signal.0),
-                    ProcessSensitivity::Storage(storage) => observing.contains(storage),
+                    ProcessSensitivity::Storage(_) => true,
                 });
                 if !after {
                     order.signals.push(wire.id);

@@ -93,6 +93,7 @@ impl CounterTest {
         await 10ns;                  // hold reset for one edge
         rst = '0';
         for i in 0..9 { await clk.rising(); } // let ten more edges pass
+        await clk.falling();         // the tenth is counted a delta later
         assert!(count == 10, "counter should reach 10");
     }
 }

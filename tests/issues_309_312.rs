@@ -86,6 +86,8 @@ impl TestInstDynWrite {
     run: process {
         let i: unsigned<2> = 2;
         rx.data[i] = 42;
+        // A port of an instance is a signal: the write is there after a wait.
+        await 1ns;
         assert!(rx.data[2] == 42);
     }
 }

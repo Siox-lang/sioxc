@@ -150,8 +150,9 @@ fn a_commit_visits_what_was_written() {
     assert!(ir.contains("@sx_process_waiters = constant"));
 }
 
-/// `old` and `event` are of the last change alone: a signal that then stays as
-/// it is has no event, and its old value is its value, all of it.
+/// `event` is of the last change alone: a signal that then stays as it is has
+/// no event. Its old value stays the value before that change, all of it,
+/// as `'last_value` in VHDL.
 #[test]
 fn a_change_is_an_event_once() {
     let source = "module m;\n\
@@ -172,6 +173,7 @@ fn a_change_is_an_event_once() {
          .rises = rises, .sum = sum };\n\
          process {\n\
          one = '1'; v = 101; w = 0x10_0000_0000; x = 0x1000_0000_0000_0000_0000; await 1ns;\n\
+         v = 102; w = 0x10_0000_0001; x = 0x1000_0000_0000_0000_0001; await 1ns;\n\
          a = '1'; await 1ns; print!(\"first {} {:x}\", rises, sum);\n\
          for i in 1..3 { v = v + 1; await 1ns; }\n\
          a = '0'; await 1ns; print!(\"then {} {:x}\", rises, sum);\n\

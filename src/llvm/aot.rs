@@ -822,12 +822,14 @@ signed main(void) {
     }
 
     #[test]
-    /// Scalar process locals update immediately, persistent storage survives
-    /// entry calls, and an input binding reaches the DUT only at commit.
-    fn process_locals_and_storage_execute_with_immediate_semantics() {
+    /// Scalar process locals update immediately and persistent storage
+    /// survives entry calls. A storage bound to the DUT is a signal, as in
+    /// VHDL: what a process writes to it reaches the DUT, and the process's
+    /// own reads, only at commit.
+    fn process_locals_are_immediate_and_bound_storage_is_seen_at_commit() {
         if Command::new("clang").arg("--version").output().is_err() {
             eprintln!(
-                "skipping process_locals_and_storage_execute_with_immediate_semantics: clang not found"
+                "skipping process_locals_are_immediate_and_bound_storage_is_seen_at_commit: clang not found"
             );
             return;
         }
@@ -975,12 +977,15 @@ signed main(void) {
                                 value: ProcessValueId(5),
                                 span,
                             },
+                            // A statement of its own: a write at the span
+                            // of the storage is its declaration, whose
+                            // value is seen at once.
                             ProcessInstruction::Assign {
                                 semantics: ProcessAssignment::ImmediateStorage,
                                 driver_context: None,
                                 target: ProcessValueId(2),
                                 value: ProcessValueId(1),
-                                span,
+                                span: Span::new(FileId(0), 1..2),
                             },
                         ],
                         terminator: ProcessTerminator::Branch {
@@ -1040,10 +1045,13 @@ signed main(void) {
     if (sx_process_commit() != 1 || sx_read(0) != 3) return 2;
     if (!changed(0) || changed(1)) return 3;
 
-    if (sx_process_entries[0](sx_process_initial_blocks[0], sx_process_contexts[0]) != 2) return 4;
+    /* The process writes 6, the local's value, and still reads 3: it finishes. */
+    if (sx_process_entries[0](sx_process_initial_blocks[0], sx_process_contexts[0]) != 3) return 4;
     if (sx_read(0) != 3) return 5;
     if (sx_process_commit() != 1 || sx_read(0) != 6) return 6;
     if (!changed(0) || !changed(1)) return 7;
+    /* After the commit it reads the 6 it wrote, and stops. */
+    if (sx_process_entries[0](sx_process_initial_blocks[0], sx_process_contexts[0]) != 2) return 11;
     if (sx_process_commit() != 0) return 8;
     if (changed(0) || changed(1)) return 9;
 

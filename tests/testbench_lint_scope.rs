@@ -1,11 +1,12 @@
-//! W-P014 is a hardware driver-context lint. Sequential native stimulus
-//! settles after every connected-signal write, so adjacent writes may be
-//! deliberately observable and must not be diagnosed as dead assignments.
+//! W-P014 is a hardware driver-context lint: it is not reported for the
+//! sequential stimulus of a test. Adjacent writes there are no pulse, though:
+//! as in VHDL a write is seen when the process waits, and the last one wins.
+//! A pulse needs a wait between its writes.
 
 use std::process::Command;
 
 #[test]
-fn adjacent_testbench_writes_are_observable_and_not_linted() {
+fn adjacent_testbench_writes_are_no_pulse_and_not_linted() {
     if Command::new("clang").arg("--version").output().is_err() {
         eprintln!("skipping: clang not found");
         return;

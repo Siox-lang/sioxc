@@ -115,6 +115,9 @@ impl Loops {
         let edges: integer = 0;
         while count != 6 {
             await clk.rising();
+            // `count` is clocked by this edge and still old in its delta
+            // cycle, as a VHDL register is: read it after the edge.
+            await 1ns;
             edges = edges + 1;
         }
         print!("count reached 6 after {} edges", edges);

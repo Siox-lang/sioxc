@@ -1164,8 +1164,10 @@ fn bit_counts_of_64_elements_compile_in_a_moment() {
         for (at, code) in *set {
             body.push_str(&format!("        a[{at}] = '{code}';\n"));
         }
+        // `a` is a signal: `s` copies it once it holds what was written.
         body.push_str(&format!(
-            "        for k in 0..63 {{ s[k] = a[k]; }}\n\
+            "        await 1ns;\n\
+             \x20       for k in 0..63 {{ s[k] = a[k]; }}\n\
              \x20       await 1ns;\n\
              \x20       print!(\"hw{n} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}\", co, lz, tz, lo, to, f, slz, sto);\n\
              \x20       print!(\"tb{n} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}\", a.count_ones(), a.leading_zeros(),\n\

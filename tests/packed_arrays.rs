@@ -533,7 +533,8 @@ impl T {
         print!("| {}", y); print!("| {} {}", up, down); print!("| {}", parts);
         print!("| {} {} {}", d, d[2], d[-4]); print!("| {} {} {}", c, first, same);
         for k in 0..7 { i = k; await 1ns; print!("| {}", read); }
-        i = 3; a[i] = @c; a[7] = @a; await 1ns;
+        // `i` is a signal: it picks the element once the process has waited.
+        i = 3; await 1ns; a[i] = @c; a[7] = @a; await 1ns;
         print!("| {} {}", y, read);
     }
 }
@@ -810,7 +811,9 @@ impl T {
     let a: [@T; 70]; let i: integer<0..69>; let y: [@T; 70]; let read: @T;
     let e: E = { .a = a, .i = i, .y = y, .read = read };
     run: process {
-        a[0] = @b; a[7] = @c; a[8] = @b; a[15] = @c; a[16] = @b; a[69] = @c; a = mark(a); await 1ns;
+        a[0] = @b; a[7] = @c; a[8] = @b; a[15] = @c; a[16] = @b; a[69] = @c; await 1ns;
+        // After the wait: `a` is a signal, and `mark` is to read what was written.
+        a = mark(a); await 1ns;
         print!("| {}", a); print!("| {} {}", y, a[62..65]);
         for k in 0..69 { if a[k] != @a { i = k; await 1ns; print!("| {} {}", k, read); } }
     }

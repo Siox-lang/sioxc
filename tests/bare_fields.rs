@@ -90,6 +90,7 @@ impl Bare {
         m.bump();
         m.bump();
         assert!(m.value == 5, "two bare writes reached the receiver");
+        await 1ns;
         assert!(y == 13, "a bare-field method in hardware");
         print!("bare fields done");
     }

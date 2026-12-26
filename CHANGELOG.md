@@ -265,6 +265,52 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **`x::old` is the value of `x` before its last change, as VHDL's
+  `'last_value`.** It stays until `x` changes again. It was the value before
+  the present delta cycle, so a delta cycle after a change it read as `x`
+  itself; at the change the two agree, and `clk.rising()` is as it was.
+  `x != x::old` is therefore true from the first change on: ask `x::event`
+  whether `x` changed. A struct is a signal for each field, so each field of
+  `p::old` is the one before that field's own last change, as a record's is in
+  VHDL. A vector with metavalues and an enum with a payload are each one
+  value, whole also before. NVC reports the same for
+  `tests/mirror/old_as_last_value.vhd`.
+- **The processes of a test run as those of a VHDL testbench.** Four things
+  differed, and a test saw a design that had settled where VHDL shows one that
+  has not yet:
+  - They start with the hardware, in the first delta cycle of time zero. The
+    design had settled before a test began; at its first statement an output
+    now holds what it starts with.
+  - A `let` of a test that the design or a second process sees is a signal: a
+    write takes effect a delta cycle later, for the design, for the other
+    processes and for the writer. Each write settled the design at once, so
+    `p = '1'; p = '0';` was a pulse (it is one write now, the last), and what a
+    process read of another's write depended on which ran first. A `let` that
+    one process alone uses, a process-local `let` and a `static let` stay
+    variables, read at once.
+  - `await <time>` that ends where an edge is due runs in the first delta cycle
+    of that time: the clock has changed, what it clocks has not. The hardware
+    settled first.
+  - `await <condition>` waits before it tests: a condition that holds already
+    is waited for until something it reads changes (with `for <time>`, until
+    the timeout). It went on at once.
+
+  A test therefore waits (`await 1ns;`) before it reads the design at time
+  zero and between a stimulus and its check, and reads a register away from
+  the edge, as a VHDL testbench does. The result of an entity method called
+  from a test is still read once the design has settled. NVC reports the same
+  for the testbenches of `tests/mirror/tests_as_vhdl.vhd`. A waveform shows
+  no value between two writes without a wait, and stimulus written at time
+  zero is what it holds at `#0`.
+- **A process goes on after `await` in the delta cycle that met its edge or
+  condition**, as a process of VHDL does after `wait until`. It went on once the
+  design had settled, so after `await clk.rising();` it read a register after
+  that edge; it now reads the value from before it, and what it writes next is
+  sampled at the edge after. A test that reads a registered value right after
+  an edge waits for it (`await clk.falling();`, or one edge more).
+  `await … for <time>` does the same and still disarms its timer. NVC reports
+  the same for the design of `tests/mirror/await_in_its_delta.vhd`. The process
+  ABI is 27 (`sx_runtime_await_met` replaces `sx_runtime_settle_await`).
 - **A `struct` newtype has only the operators and comparisons it defines or
   derives.** `a / b` on `struct Celsius(signed<8>);` divided the raw words (126
   for -3 / 2). It is E-P003 now, with the edit that derives the operator;

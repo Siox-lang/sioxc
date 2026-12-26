@@ -20,10 +20,17 @@ impl TestbenchLintScopeFixture {
     let pulses: unsigned<8>;
     let counter: EdgeCounter = { .clk = clk, .pulses = pulses };
 
-    // Each write settles the native scheduler. Although adjacent assignments
-    // to one target are an override in hardware, these are three observable
-    // stimulus pulses and therefore must not receive W-P014.
+    // Adjacent assignments to one target are an override in a test as they
+    // are in hardware: as in VHDL the last write before a wait wins, and the
+    // design sees no pulse. W-P014 is a lint of hardware drivers all the same
+    // and is not reported for stimulus.
     clk = '1'; clk = '0';
     for i in 0..1 { clk = '1'; clk = '0'; }
-    assert!(pulses == 3, "every adjacent stimulus pulse reaches the DUT");
+    await 1ns;
+    assert!(pulses == 0, "adjacent writes without a wait are no pulse");
+
+    // A pulse needs a wait between its writes.
+    clk = '1'; await 1ns; clk = '0'; await 1ns;
+    for i in 0..1 { clk = '1'; await 1ns; clk = '0'; await 1ns; }
+    assert!(pulses == 3, "every pulse with a wait reaches the DUT");
 }

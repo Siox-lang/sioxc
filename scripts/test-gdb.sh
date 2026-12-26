@@ -15,8 +15,10 @@ import gdb, os
 
 design = os.environ['SIOX_GDB_DESIGN']
 debug = os.environ['SIOX_GDB_DEBUG'] == '1'
+# What a test writes reaches the design when its process waits, so the wide
+# design is read at the second wait: its first stimulus has settled by then.
 wait = gdb.Breakpoint('sx_runtime_suspend_time')
-wait.ignore_count = 2 if design == 'fifo' else 0
+wait.ignore_count = 2 if design == 'fifo' else 1
 gdb.execute('run')
 assert gdb.selected_frame().name() == 'sx_runtime_suspend_time'
 trace = gdb.execute('backtrace', to_string=True)
@@ -28,7 +30,7 @@ def value(expression):
     return int(gdb.parse_and_eval(expression))
 
 time = value('(unsigned long long)sx_runtime_now()')
-assert time == (11000000 if design == 'fifo' else 0), time
+assert time == (11000000 if design == 'fifo' else 1000000), time
 count = value('*(unsigned int*)&sx_wave_signal_count')
 signals = {}
 for index in range(count):
@@ -76,7 +78,7 @@ assert value('$pc') != entry
 process_break.delete()
 if debug:
     # A real source breakpoint, not a breakpoint on an ABI symbol.
-    line = 26 if design == 'fifo' else 67
+    line = 26 if design == 'fifo' else 76
     source_break = gdb.Breakpoint(os.environ['SIOX_GDB_SOURCE'] + ':' + str(line))
     gdb.execute('continue')
     location = gdb.selected_frame().find_sal()

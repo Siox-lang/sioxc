@@ -295,6 +295,8 @@ impl T {
         assert!(dut.pick == 18446744073709551617, "second arm");
         assert!(dut.matched == 2, "hardware range pattern");
         a = 0xFFFF_FFFF_FFFF_FFFF;
+        // `a` drives the design: a signal, which has the value after a wait.
+        await 1ns;
 
         let w: unsigned<64> = 0xFFFF_FFFF_FFFF_FFFF;
         assert!(w + 1 == 0 and w == a, "initializer");

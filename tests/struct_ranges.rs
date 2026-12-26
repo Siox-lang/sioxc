@@ -293,7 +293,7 @@ impl Tb {{
     let e: E = {{ .u = u, .y = y }}; let l: L = {{ .p = t, .y = w }};
     process {{
         t{place} = P::Two(u); await 1ns; print!(\"got {{}} {{}}\", y, w);
-        u = 15; t{place} = P::Two(u); await 1ns; print!(\"got {{}} {{}}\", y, w);
+        u = 15; await 1ns; t{place} = P::Two(u); await 1ns; print!(\"got {{}} {{}}\", y, w);
         t{place} = P::One(x); await 1ns; print!(\"got {{}}\", w);
         x = 7; t{place} = P::One(x); await 1ns; print!(\"after\");
     }}
@@ -341,7 +341,7 @@ impl Tb {{
     process {{
         await 1ns; print!(\"got {{}} {{}}\", y, w);
         t = P::Two(u); await 1ns; print!(\"got {{}} {{}}\", y, w);
-        u = 15; t = P::Two(u); await 1ns; print!(\"got {{}} {{}}\", y, w);
+        u = 15; await 1ns; t = P::Two(u); await 1ns; print!(\"got {{}} {{}}\", y, w);
         u = 0; t = P::One(x); await 1ns; print!(\"got {{}} {{}}\", y, w);
     }}
 }}

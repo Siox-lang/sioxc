@@ -29,6 +29,17 @@ fn values_hold_across_blocks(process: &ProcessCfg) -> bool {
     })
 }
 
+/// The storage a place is in, or is.
+fn written_storage(design: &Design, target: ProcessValueId) -> Option<ProcessStorageId> {
+    match &design.process_ir.values.get(target.0 as usize)?.kind {
+        ProcessValueKind::Storage(storage) => Some(*storage),
+        ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => written_storage(design, *base),
+        _ => None,
+    }
+}
+
 /// The pure values (reading no mutable place, no checked access) that two
 /// or more instruction or branch operands of `process` reach, largest arena
 /// id first, so each emission finds its operands already emitted. Emitted
@@ -826,6 +837,27 @@ pub(super) fn process_entry<'ctx>(
                 failed = true;
                 break;
             }
+            // What a declaration writes is the value its storage starts
+            // with, as a signal's initial value in VHDL: seen at once.
+            if let ProcessInstruction::Assign {
+                semantics: ProcessAssignment::ImmediateStorage,
+                target,
+                span,
+                ..
+            } = instruction
+            {
+                let declared = written_storage(design, *target).filter(|storage| {
+                    matches!(process.activation, ProcessActivation::Initialization)
+                        || (design.process_ir.storages.get(storage.0 as usize))
+                            .is_some_and(|storage| storage.span == *span)
+                });
+                if let Some(storage) = declared {
+                    if publish_storage(context, module, &builder, design, storage).is_none() {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
             if matches!(
                 instruction,
                 ProcessInstruction::Declare { .. }
@@ -1070,34 +1102,50 @@ pub(super) fn process_entry<'ctx>(
                     .unwrap();
             }
             ProcessTerminator::Suspend {
-                operation: siox::ir::ProcessSuspendOp::SettleAwait,
+                operation: siox::ir::ProcessSuspendOp::AwaitMet,
+                arguments,
+                resume,
+                ..
+            } if arguments.is_empty() => {
+                // Nothing to disarm: the process goes on.
+                builder
+                    .build_unconditional_branch(blocks[resume.0 as usize])
+                    .unwrap();
+            }
+            ProcessTerminator::Suspend {
+                operation: siox::ir::ProcessSuspendOp::AwaitMet,
                 arguments,
                 resume,
                 ..
             } => {
-                let emitted = arguments.first().copied().and_then(|delay| {
-                    emit_settle_await(
+                let failed = arguments.first().copied().and_then(|delay| {
+                    emit_await_met(
                         context,
                         module,
                         &builder,
                         design,
                         process.id,
-                        *resume,
                         delay,
                         index_sites,
                         &mut cache,
                     )
                 });
-                builder
-                    .build_return(Some(&i8.const_int(
-                        u64::from(if emitted.is_some() {
-                            PROCESS_SETTLING
-                        } else {
-                            PROCESS_UNSUPPORTED
-                        }),
-                        false,
-                    )))
-                    .unwrap();
+                match failed {
+                    // The process goes on where it would have resumed. A
+                    // timeout below zero failed the test: it stops, and the
+                    // scheduler finds the failure.
+                    Some(failed) => {
+                        let stop = context.append_basic_block(function, "await.stop");
+                        builder
+                            .build_conditional_branch(failed, stop, blocks[resume.0 as usize])
+                            .unwrap();
+                        builder.position_at_end(stop);
+                        builder
+                            .build_return(Some(&i8.const_int(u64::from(PROCESS_COMPLETED), false)))
+                            .unwrap();
+                    }
+                    None => unsupported(&builder),
+                }
             }
             ProcessTerminator::Suspend {
                 operation: siox::ir::ProcessSuspendOp::Settle,

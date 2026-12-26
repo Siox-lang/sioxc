@@ -1,0 +1,60 @@
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+// What a signal was before its last change, read when another changes.
+entity Watch { d: integer in, b: Bit in, t: Bit in, seen: integer out, was: Bit out }
+impl Watch { process { if t::event { seen = d::old; was = b::old; } } }
+
+// A signal of the test: its value before stays until it changes again.
+#[test] entity Kept {}
+impl Kept {
+    let a: integer = 1; let t: integer = 0;
+    process { await 1ns; a = 2; await 1ns; t = 1; await 1ns; a = 5; await 1ns; t = 2; }
+    process {
+        print!("at first old {}", a::old);
+        await a::event; print!("at the change old {}", a::old);
+        await t::event; print!("a time later old {}", a::old);
+        await a::event; print!("at the next change old {}", a::old);
+        await t::event; print!("a time later old {}", a::old);
+    }
+}
+
+// A signal of the design: the same.
+#[test] entity Design {}
+impl Design {
+    let d: integer = 0; let b: Bit = '0'; let t: Bit = '0';
+    let seen: integer; let was: Bit;
+    let u: Watch = { .d = d, .b = b, .t = t, .seen = seen, .was = was };
+    process {
+        await 1ns; d = 4; b = '1';
+        await 1ns; t = '1';
+        await 1ns; print!("in the design old {} {}", seen, was);
+        d = 9; b = '0';
+        await 1ns; t = '0';
+        await 1ns; print!("after the next change old {} {}", seen, was);
+    }
+}
+
+// A vector with a metavalue is held in two signals and is one value: its
+// value before is whole, also when only the metavalue came or went.
+entity WatchVector { v: unsigned<4> in, t: Bit in, seen: unsigned<4> out }
+impl WatchVector { process { if t::event { seen = v::old; } } }
+
+#[test] entity Vector {}
+impl Vector {
+    let v: unsigned<4> = "0000"; let t: Bit = '0'; let seen: unsigned<4>;
+    let u: WatchVector = { .v = v, .t = t, .seen = seen };
+    process {
+        await 1ns; v = "0001";
+        await 1ns; v = "00X1";
+        await 1ns; t = '1';
+        await 1ns; print!("with a metavalue old {}{}{}{}", seen[3], seen[2], seen[1], seen[0]);
+        v = "0011";
+        await 1ns; t = '0';
+        await 1ns; print!("without it again old {}{}{}{}", seen[3], seen[2], seen[1], seen[0]);
+    }
+    process {
+        await t::event; print!("in the test old {}{}{}{}", v::old[3], v::old[2], v::old[1], v::old[0]);
+    }
+}

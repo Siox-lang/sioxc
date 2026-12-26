@@ -77,6 +77,8 @@ impl TestBench {
     let rf: RomFull = { .data = f_data };
 
     check: process {
+        // The test starts with the hardware: `data = rom` has not run yet.
+        await 1ns;
         print!("RomBare:      [{}, {}, {}, {}]\n", b_data[0], b_data[1], b_data[2], b_data[3]);
         print!("RomQualified: [{}, {}, {}, {}]\n", q_data[0], q_data[1], q_data[2], q_data[3]);
         assert!(b_data[0] == 0x41);

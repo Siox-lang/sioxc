@@ -15,7 +15,9 @@ fn keep_storage_snapshot<'ctx>(
     current: IntValue<'ctx>,
     width: u32,
 ) -> Option<Option<(PointerValue<'ctx>, IntValue<'ctx>)>> {
-    if !storage_snapshot(module, storage) {
+    // A signal's value before is the one the processes still see: the commit
+    // keeps it.
+    if !storage_snapshot(module, storage) || storage_seen(module, storage) {
         return Some(None);
     }
     let dirty_pointer = storage_dirty_ptr(

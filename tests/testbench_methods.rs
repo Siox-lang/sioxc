@@ -93,7 +93,11 @@ fn reset_initializers_use_ordered_cfgs_before_hardware_and_stimulus() {
                 assert!(empty == "", "zero-element initializer");
                 print!("empty <{}>", empty);
                 assert!(base == 6 and derived == 8 and confirmed == 9 and ready == '1', "source order");
-                assert!(packet.n == 14 and dut.n == 14 and packet.mark == 'Z', "startup barrier");
+                assert!(packet.n == 14 and packet.mark == 'Z', "startup barrier");
+                // The design starts together with the stimulus, as in VHDL:
+                // what it computes from `packet` is there after a wait.
+                await 1ns;
+                assert!(dut.n == 14, "the design starts from the initialized packet");
                 assert!(dut.data[63] == 'Z' and dut.data[0] == 'X', "returned multiword metadata");
             }
         }"#;

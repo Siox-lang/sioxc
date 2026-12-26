@@ -182,7 +182,10 @@ impl T {
         for i in 0..7 { c[i] = '0'; } await 1ns;
         for i in 0..7 { c[i] = '1'; } await 1ns;
         for k in 0..11 {
-            c[(k * 3) % 8] = not c[(k * 3) % 8]; d[(k * 5) % 8] = not d[(k * 5) % 8]; await 1ns;
+            // The data changes after the clock's edge, not with it: written in one
+            // delta cycle the register would take the new data, as in VHDL.
+            c[(k * 3) % 8] = not c[(k * 3) % 8]; await 1ns;
+            d[(k * 5) % 8] = not d[(k * 5) % 8]; await 1ns;
             print!("| {}{}{}{}{}{}{}{} {}{}{}{}{}{}{}{} {}{}{}{}{}{}{}{} {}", q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], n);
         }
     }

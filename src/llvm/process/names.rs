@@ -14,6 +14,34 @@ pub(super) fn storage_old_name(storage: ProcessStorageId) -> String {
     format!("sx.process.storage.old.{}", storage.0)
 }
 
+/// The value of a storage that is a signal, as the processes see it: what
+/// the last commit left. `storage_state_name` is then what they write.
+pub(super) fn storage_seen_name(storage: ProcessStorageId) -> String {
+    format!("sx.process.storage.seen.{}", storage.0)
+}
+
+pub(super) fn storage_meta_seen_name(storage: ProcessStorageId) -> String {
+    format!("sx.process.storage.meta.seen.{}", storage.0)
+}
+
+/// Where a process reads `storage`: its seen value where it is a signal,
+/// see [`signal_storages`].
+pub(super) fn storage_read_name(module: &Module<'_>, storage: ProcessStorageId) -> String {
+    let seen = storage_seen_name(storage);
+    match module.get_global(&seen) {
+        Some(_) => seen,
+        None => storage_state_name(storage),
+    }
+}
+
+pub(super) fn storage_meta_read_name(module: &Module<'_>, storage: ProcessStorageId) -> String {
+    let seen = storage_meta_seen_name(storage);
+    match module.get_global(&seen) {
+        Some(_) => seen,
+        None => storage_meta_name(storage),
+    }
+}
+
 pub(super) fn storage_meta_name(storage: ProcessStorageId) -> String {
     format!("sx.process.storage.meta.{}", storage.0)
 }
