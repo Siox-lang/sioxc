@@ -23,6 +23,7 @@ use crate::resolve::{DefId, Resolved};
 use crate::syntax::ast;
 use crate::syntax::Module;
 
+mod bundles;
 mod companions;
 pub(crate) mod design;
 pub(crate) mod expr;

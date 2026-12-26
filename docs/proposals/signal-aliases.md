@@ -101,9 +101,14 @@ Each step is a pull request of its own, with its measurement and tests.
 
    Expected for the second: the chain in a test as fast as in an entity.
 
-3. **Array elements.** An array signal that is a bundle of wires is kept as
-   one signal per element. A connection to `w[3]` is then a connection to a
-   whole signal, which is shared as any other. See "Bundles of wires" below.
+3. **Array elements.** Done for arrays of vectors in a test
+   (`src/ir/bundles.rs`). An array signal that is a bundle of wires is a
+   signal per element. A connection to `w[3]` is then a connection to a whole
+   signal, which is shared as any other. Measured on the chains above: 16
+   stages 3,100 to 286 ns, 64 stages 33,000 to 1,105 ns (17 per stage); the
+   memory compiles to the same LLVM text as before. Of the corpus, 23 arrays
+   in 11 programs are split; every output and every waveform is as it was.
+   What is left is under "Bundles of wires" below.
 
 4. **Outputs a test observes.** Measured, and dropped. With 1,000 counters the
    copies into the test's variables do not show in the profile: of about 600
@@ -142,49 +147,48 @@ compared; an array inside a struct or a payload enum; a test's variable bound
 to it. The decision is made over the whole design after calls are expanded.
 
 In the lowered design an element is `Index { base: Signal(w), index: Number }`
-for reads and writes alike. A pass beside `share_connected_signals`, before it,
-replaces each with the element's signal. No change to lowering itself.
+for reads and writes alike. `split_wire_bundles` runs before
+`share_connected_signals` and replaces each with the element's signal. Lowering
+itself is unchanged, and the values of a build keep their order.
+
+How it is built:
+
+- An element's signal is named `w[3]`, as the leaves of an array of views are
+  (`storage::kept_apart`), and starts with what the array's first value had
+  there. Its codes are a companion: from the start where they do not start
+  clean, otherwise when `settle_procedural_companions` finds a writer.
+- The array's layout becomes `LayoutKind::Array`, so a waveform names the
+  elements `w[0]`, `w[1]` as it did; only their identifiers change.
+- An item that drove bits of the array (`ProceduralItem::parts`) drives the
+  elements those bits are; one that clocked it registers the elements its
+  process assigns. What wakes a process is found again from what it reads.
+- The array's own signal is left without a reader or a writer, renamed
+  `w$packed` and hidden as a signal of the implementation
+  (`Design::metavalue_temps`).
 
 Of the 108 arrays the corpus keeps as one signal, 34 are only named by a
-constant index and would be split; 26 are assigned or copied whole, 20 are
-indexed at run time, 17 are part of a group of signals and 5 are bound to a
-variable of a test.
+constant index; 26 are assigned or copied whole, 20 are indexed at run time,
+17 are part of a group of signals and 5 are bound to a variable of a test.
 
-What is there to build on:
+What is left:
 
-- An array whose leaves stay signals of their own exists already: an array of
-  views or of directed fields (`storage::kept_apart`, `LayoutKind::Array`,
-  signals named `down[2].valid`). Waveforms and the debugger show those from
-  the leaf signals. `SourceLayout::spread` turns a packed layout into that
-  form.
-- `storage::stored_leaves` and `composite_field` say where an element's value
-  and codes sit in its field, for cutting the array's first value apart.
-- A waveform already names the elements `w[0]`, `w[1]`: only their identifiers
-  change.
-- Signals of the implementation are hidden from waveforms and the debugger by
-  `Design::metavalue_temps`. The array's own signal, left without a reader,
-  goes the same way.
-
-To settle before code:
-
-- **Names.** A waveform shows `w[3]` as it does now, a debugger shows `w` as an
-  array, and the C interface finds `w` by name. The split signals are stored
-  apart, so each of the three has to put them together again.
-- **The array's own signal** has no value left. It is not stored, as an
-  `inout` port's own signal is not.
-- **Codes.** An element keeps its codes in its field today. A signal of its own
-  keeps them in a companion.
-- **What each item writes** (`ProceduralItem::writes` and `parts`) and what
-  wakes each process name the elements after the split.
-- **Order.** The values of a build keep their order; only which exist changes.
-
-Measured first, quietly: the wire array chains above, and a memory with a
-run-time index, which must not change.
+- **Arrays of structs** (`w[2].valid`): 18 connections in the corpus. An
+  element is then a signal per field, as `stored_leaves` lists them.
+- **A whole array in a port connection** that meets an array port element by
+  element counts as a use of the whole today.
+- **A design built as an object** is not split: `sx_set` and `sx_read` name a
+  signal by its number, which the outside holds. A test has no outside.
+- **The array's own signal** is still stored, though nothing reads it.
+  Dropping it means numbering the signals again.
+- **The debugger** lists the elements as `w[0]`, `w[1]`, each a variable, as
+  it does for an array of views, and no longer one array `w`. One variable
+  over signals stored apart needs a location in pieces, which the LLVM C
+  interface does not build for a global.
 
 ## What each step must keep
 
-- Every name in a VCD, in the debugger and in the design ABI, with its own
-  type and labels.
+- Every name in a VCD and in the design ABI, with its own type and labels.
+  In the debugger too, except the elements of a split array (above).
 - A port with a range of its own keeps its check and its message.
 - A signal with several drivers is resolved as before.
 - A shared port starts with the value of its source. A declared value is no

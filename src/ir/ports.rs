@@ -77,6 +77,8 @@ fn size_payload_enums(design: &mut Design) {
 /// Make each signal that only a port connection writes the signal it is
 /// connected to.
 pub(crate) fn share_connected_signals(design: &mut Design) {
+    // First, so that a port on an element is one on a whole signal.
+    super::bundles::split_wire_bundles(design);
     size_payload_enums(design);
     let mut writes = vec![0u32; design.signals.len()];
     // What a hardware item writes is known by the signal: the place

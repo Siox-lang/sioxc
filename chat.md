@@ -2106,3 +2106,16 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
   the same part of itself are one signal; the variable keeps one binding to it. Found
   on the way, not changed: an `integer` variable of a test on an `integer<0..5>` port
   stops with "no native lowering for this process code yet" at its initializer.
+
+## 2026-12-26 - Bob: an array of wires is a signal per element (`perf/wire-bundles`)
+
+- `ir/bundles.rs` (new): `split_wire_bundles`, called first in
+  `share_connected_signals` (`ir/ports.rs`). In a test, an array of vectors that every
+  value names as `Index { base: Signal, index: Number }` gets a signal per element;
+  those values become the element's `Signal`. `ProceduralItem::writes`, `registers`
+  and `parts` and the sensitivity of the readers name the elements afterwards.
+- The array's own signal stays, renamed `w$packed`, in `metavalue_temps`; its layout is
+  `LayoutKind::Array`. Not split: arrays of structs, arrays in a design built as an
+  object, anything named whole or by a run-time index.
+- Nothing in lowering, `llvm/` or the runtime changed.
+
