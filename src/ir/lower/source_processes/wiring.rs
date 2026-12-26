@@ -120,11 +120,12 @@ impl Resolving<'_, '_, '_> {
         });
     }
 
-    /// Give `to` the value of `from`, element by position: of a range of its
-    /// own only where it is stored in other bits.
+    /// Give `to` the value of `from`: a vector's element by position, and a
+    /// number as its own range holds it, whatever that of `to` is.
     fn copy(&mut self, to: SignalId, from: SignalId) -> Option<()> {
-        let width = |signal: SignalId| self.context.design.signals[signal.0 as usize].width;
-        let like = match width(to) == width(from) {
+        let signals = &self.context.design.signals;
+        let (target, source) = (&signals[to.0 as usize], &signals[from.0 as usize]);
+        let like = match target.width == source.width && !source.integer {
             true => to,
             false => from,
         };

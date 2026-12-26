@@ -2402,6 +2402,18 @@ pub(super) fn testbench_bindings(
             }
         }
     }
+    // An input of another range is driven by its connection, from the net of
+    // the testbench's own type.
+    bindings.retain_mut(
+        |binding| match design.testbench_drives.get(&binding.signal.0) {
+            Some(Some(net)) if binding.direction == LayoutDirection::In => {
+                binding.signal = *net;
+                true
+            }
+            Some(None) if binding.direction == LayoutDirection::In => false,
+            _ => true,
+        },
+    );
     // Several outputs onto one projection read their shared, resolved net.
     let shared: Vec<(String, SignalId)> = bindings
         .iter()
@@ -23715,6 +23727,19 @@ fn source_value_width(
         // So is an element of a fixed array of them, `[String; 2]` (#871).
         ProcessValueKind::Index { base, index } if holds_handles(*base, *index, context) => {
             return Some(64);
+        }
+        // A literal is as wide as its own type's fields: a storage of the
+        // type may hold narrower ones (`Pair<integer<0..5>>`).
+        ProcessValueKind::Construct { .. }
+            if matches!(ty, Some(crate::types::Ty::Named(_, Some(_)))) =>
+        {
+            let span = crate::diag::Span::new(crate::diag::FileId(0), 0..0);
+            if let Some(width) = ty
+                .and_then(|ty| process_aggregate_layout_for_type(ty, span, context))
+                .and_then(|layout| layout.packed_width())
+            {
+                return Some(width);
+            }
         }
         // A fixed array field is in its struct's frame: `xs` of `struct S {
         // xs: [integer<0..3>; 2] }` is 4 bits, not the 128 of its type.

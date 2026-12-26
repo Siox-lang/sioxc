@@ -711,7 +711,8 @@ pub(super) fn emit_source_locations<'ctx>(
     let mut signal_names = design
         .signals
         .iter()
-        .map(|signal| signal.path.clone())
+        // `Tb.step#` is what a testbench's `step` drives.
+        .map(|signal| signal.path.trim_end_matches('#').to_string())
         .collect::<Vec<_>>();
     let mut signal_left = design
         .signals

@@ -3,6 +3,9 @@
 use super::*;
 use crate::types::consteval::Reason;
 
+/// A port's leaf: its signal and direction.
+type Port = (SignalId, Option<ast::Direction>);
+
 impl<'a> Lowering<'a> {
     /// Record which children of the instance at `path`, and of those in it,
     /// elaboration built.
@@ -573,6 +576,13 @@ impl<'a> Lowering<'a> {
                     let unwrap = inner.is_some();
                     let written = &value;
                     let value = inner.unwrap_or(&value);
+                    if let Some(elements) = self.sliced_numbers(name, &port, value, &sub_ports) {
+                        for (tbname, (signal, direction)) in elements {
+                            let binding = (signal, direction, ast::expr_span(value));
+                            bindings.entry(tbname).or_default().push(binding);
+                        }
+                        continue;
+                    }
                     // A place binds the test's storage to the port. Any other
                     // value is an assignment to the port, simulated as an
                     // entity's connection is: lowered with the test where it
@@ -721,6 +731,63 @@ impl<'a> Lowering<'a> {
                 .filter(|(_, d, _)| *d == Some(ast::Direction::In))
                 .map(|&(s, _, _)| s)
                 .collect();
+            // A number whose range is not the port's changes on the way as in
+            // any assignment (§3.26): the name is a net of its own type, and
+            // the connection copies one to the other and checks the range.
+            let layout = self.out.source_layouts.get(&format!("{name}.{tbname}"));
+            let number = layout.cloned().and_then(|layout| match layout.kind {
+                LayoutKind::Scalar {
+                    width,
+                    domain: ScalarDomain::Integer,
+                    value_range,
+                    ..
+                } => Some((layout, width, value_range)),
+                _ => None,
+            });
+            let kernels = ports.iter().map(|&(port, _, span)| (port, span));
+            for (port, span) in kernels.collect::<Vec<_>>() {
+                self.check_kernels(port, &format!("{name}.{tbname}"), tbname, span);
+            }
+            let converts = |signal: &SignalId, signals: &[Signal]| {
+                let port = &signals[signal.0 as usize];
+                (number.as_ref()).is_some_and(|(_, width, range)| {
+                    port.integer && (port.width, port.range) != (*width, *range)
+                })
+            };
+            let other: Vec<SignalId> = (outs.iter().chain(&ins))
+                .filter(|signal| converts(signal, &self.out.signals))
+                .copied()
+                .collect();
+            if let Some((layout, ..)) = number.filter(|_| !other.is_empty()) {
+                // The testbench reads the net of an output by its name. It
+                // writes its own storage, which drives the net of an input.
+                let net = match outs.is_empty() {
+                    true => format!("{tbname}#"),
+                    false => tbname.clone(),
+                };
+                let net = self.testbench_net(name, &net, &layout, ports[0].2);
+                for &out in &outs {
+                    self.next_ctx_at(ports[0].2);
+                    self.connect_whole(net, out);
+                }
+                match outs.is_empty() {
+                    true => drop(self.out.metavalue_temps.insert(net.0)),
+                    false => {
+                        let path = format!("{name}.{tbname}");
+                        self.out.testbench_nets.insert(path, net);
+                    }
+                }
+                // An output drives each input; else the testbench does, those
+                // of its own type directly.
+                let driven = if outs.is_empty() { &other } else { &ins };
+                for &(port, _, span) in ports.iter().filter(|port| driven.contains(&port.0)) {
+                    self.next_ctx_at(span);
+                    self.connect_whole(port, net);
+                    let driver = outs.is_empty().then_some(net);
+                    self.out.testbench_drives.insert(port.0, driver);
+                }
+                continue;
+            }
             // Several outputs onto one testbench name share a net, which the
             // testbench reads: bound to each output in turn, the storage held
             // whichever came last, so a disabled tristate driver's `'Z'`
@@ -755,6 +822,114 @@ impl<'a> Lowering<'a> {
             }
         }
         self.cur_instance_path = path;
+    }
+
+    /// The elements that a slice of a test's array (`.p = xs[1..2]`) connects
+    /// to those of `port`, where the two are numbers of different ranges, so
+    /// that each is a connection of its own.
+    fn sliced_numbers(
+        &self,
+        test: &str,
+        port: &str,
+        value: &ast::Expr,
+        ports: &HashMap<String, Port>,
+    ) -> Option<Vec<(String, Port)>> {
+        let ast::Expr::Index { base, index, .. } = value else {
+            return None;
+        };
+        let ast::Expr::Range { lo, hi, .. } = index.as_ref() else {
+            return None;
+        };
+        let base = expr_path(base)?;
+        let bound = |bound| self.eval_const(bound, &self.cur_env);
+        let own = &self.out.signals[ports.iter().find_map(|(name, (signal, _))| {
+            let first = name.strip_prefix(port)?.starts_with('[');
+            first.then_some(signal.0 as usize)
+        })?];
+        let array = own.path.rsplit_once('[')?.0;
+        let range = self.out.source_layouts.get(array)?.index_range()?;
+        let labels = loop_range(range.left, range.right);
+        let selected = loop_range(bound(lo)?, bound(hi)?);
+        let elements = (labels.iter().zip(&selected))
+            .map(|(label, selected)| {
+                let element = ports.get(&format!("{port}[{label}]"))?;
+                Some((format!("{base}[{selected}]"), *element))
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|elements| elements.len() == labels.len() && labels.len() == selected.len())?;
+        let converts = |(name, (signal, _)): &(String, Port)| {
+            let layout = self.out.source_layouts.get(&format!("{test}.{name}"));
+            let port = &self.out.signals[signal.0 as usize];
+            port.integer
+                && matches!(layout.map(|layout| &layout.kind),
+                    Some(LayoutKind::Scalar { width, value_range, .. })
+                        if (*width, *value_range) != (port.width, port.range))
+        };
+        elements.iter().any(converts).then_some(elements)
+    }
+
+    /// Report a connection between `integer` and `natural`, in whatever array
+    /// or struct and with whatever range they are: only a conversion that is
+    /// written changes one to the other.
+    pub(super) fn check_kernels(
+        &mut self,
+        port: SignalId,
+        path: &str,
+        name: &str,
+        span: crate::diag::Span,
+    ) {
+        let kernel = |path: &str| match self.out.source_layouts.get(path)?.kind {
+            LayoutKind::Scalar {
+                ref domain,
+                nominal: None,
+                ..
+            } => match domain {
+                ScalarDomain::Integer => Some("integer"),
+                ScalarDomain::Natural => Some("natural"),
+                ScalarDomain::Real => Some("real"),
+                _ => None,
+            },
+            _ => None,
+        };
+        let port = &self.out.signals[port.0 as usize].path;
+        let (Some(wanted), Some(own)) = (kernel(port), kernel(path)) else {
+            return;
+        };
+        if wanted == own {
+            return;
+        }
+        let article = |kernel: &str| if kernel == "integer" { "an" } else { "a" };
+        let message = format!(
+            "type mismatch on port `{port}`: the port is {} `{wanted}`, but `{name}` is {} `{own}`",
+            article(wanted),
+            article(own)
+        );
+        self.sink.emit(
+            crate::diag::Diagnostic::error(message)
+                .with_code(crate::diag::codes::TYPE_MISMATCH)
+                .at(span)
+                .help(format!(
+                    "convert it where it is connected, `{wanted}({name})`"
+                )),
+        );
+    }
+
+    /// A signal for the testbench's own `tbname`, laid out as it is declared.
+    fn testbench_net(
+        &mut self,
+        test: &str,
+        tbname: &str,
+        layout: &SourceLayout,
+        span: crate::diag::Span,
+    ) -> SignalId {
+        let net = SignalId(self.out.signals.len() as u32);
+        let known = self.locals.remove(tbname);
+        self.add_layout_signal(test, tbname, layout, span);
+        self.locals.remove(tbname);
+        if let Some(known) = known {
+            self.locals.insert(tbname.to_string(), known);
+        }
+        net
     }
 
     /// Lower entity `ename`'s body, naming signals under `path` (the instance

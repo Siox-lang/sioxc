@@ -133,6 +133,13 @@ impl<'a> Lowering<'a> {
             if self.locals.contains_key(name) {
                 if let Some(own) = self.locals.insert(name.clone(), net) {
                     (self.port_aliases.entry(path.to_string()).or_default()).push((own, net));
+                    // What the net has must be in the port's range too.
+                    let signals = &self.out.signals;
+                    let (port, shared) = (&signals[own.0 as usize], &signals[net.0 as usize]);
+                    if port.integer && (port.width, port.range) != (shared.width, shared.range) {
+                        self.next_ctx();
+                        self.connect_whole(own, net);
+                    }
                 }
             }
         }
@@ -717,6 +724,12 @@ impl<'a> Lowering<'a> {
                 // Each leaf of the port is wired to the matching leaf of the
                 // parent's signal (`.s = link`: `s.valid` to `link.valid`).
                 for ((_, child, dir), parent) in leaves.into_iter().zip(parents) {
+                    let shared = (self.port_aliases.get(&sub_path).into_iter().flatten())
+                        .find(|(_, net)| parent == child && *net == child);
+                    let port = shared.map_or(child, |(own, _)| *own);
+                    let path = self.out.signals[parent.0 as usize].path.clone();
+                    let name = path.strip_prefix(&format!("{}.", self.cur_instance_path));
+                    self.check_kernels(port, &path, name.unwrap_or(&path), span);
                     // An `inout` leaf is already aliased to this parent net.
                     if parent == child {
                         continue;

@@ -85,6 +85,7 @@ mod bitpack_tests {
             metavalue_temps: Default::default(),
             connected: Default::default(),
             testbench_nets: Default::default(),
+            testbench_drives: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
             signed_families: Default::default(),
