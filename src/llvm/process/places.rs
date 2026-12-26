@@ -1,6 +1,7 @@
 //! Assignment places and staged storage.
 
 use super::*;
+use std::collections::HashSet;
 
 /// Resolve a whole current-signal place. Keeping this fast path preserves the
 /// source expression's wider mathematical value for range checking before it
@@ -208,20 +209,70 @@ pub(super) fn delayed_place(design: &Design, target: ProcessValueId) -> Option<S
     }
 }
 
+/// The drivers that write a root with a delay. Each has a projected waveform
+/// for it.
+fn delayed_waveforms(design: &Design) -> HashSet<ScheduleWaveform> {
+    let mut delayed = HashSet::new();
+    for process in &design.process_ir.processes {
+        for node in process.blocks.iter().flat_map(|block| &block.instructions) {
+            let ProcessInstruction::Schedule {
+                driver_context,
+                target,
+                ..
+            } = node
+            else {
+                continue;
+            };
+            if let Some(place) = delayed_place(design, *target) {
+                delayed.insert(ScheduleWaveform {
+                    driver: driver_context.map_or(
+                        ScheduleDriver::Process(process.id),
+                        ScheduleDriver::Compatibility,
+                    ),
+                    root: place.root,
+                });
+            }
+        }
+    }
+    delayed
+}
+
+/// The delayed writes of a design, and the plain writes that are edits of a
+/// projected waveform too. `x = 7;` of a signal is `x = 7 after 0fs;`, as
+/// `x <= 7;` is in VHDL: where its process also writes `x` with a delay, it
+/// deletes the writes of `x` that process has pending, and a delayed write
+/// after it in the same delta cycle rejects it by the inertial rule. Such a
+/// plain write is queued as a delayed one of no delay. Every other plain
+/// write has no waveform to edit and stays a store.
 pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
     let mut sites = Vec::new();
     let mut waveforms = HashMap::new();
+    let delayed = delayed_waveforms(design);
+    // A variable of a test that one process alone uses is written at once.
+    let signals = match delayed.is_empty() {
+        true => Vec::new(),
+        false => signal_storages(design),
+    };
     for process in &design.process_ir.processes {
+        // The declarations give the values the storages start with.
+        let declares = matches!(process.activation, ProcessActivation::Initialization);
         for block in &process.blocks {
             for (instruction, node) in block.instructions.iter().enumerate() {
-                let ProcessInstruction::Schedule {
-                    driver_context,
-                    target,
-                    span,
-                    ..
-                } = node
-                else {
-                    continue;
+                let (driver_context, target, span, plain) = match node {
+                    ProcessInstruction::Schedule {
+                        driver_context,
+                        target,
+                        span,
+                        ..
+                    } => (driver_context, target, span, false),
+                    ProcessInstruction::Assign {
+                        semantics: ProcessAssignment::ImmediateStorage,
+                        driver_context,
+                        target,
+                        span,
+                        ..
+                    } if !declares && !delayed.is_empty() => (driver_context, target, span, true),
+                    _ => continue,
                 };
                 let Some(place) = delayed_place(design, *target) else {
                     continue;
@@ -234,6 +285,19 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
                     driver,
                     root: place.root,
                 };
+                if plain {
+                    let signal = match place.root {
+                        StaticPlaceRoot::Storage(storage) => {
+                            signals.get(storage.0 as usize).copied().unwrap_or(false)
+                                || (design.process_ir.storages.get(storage.0 as usize))
+                                    .is_some_and(|storage| !storage.bindings.is_empty())
+                        }
+                        _ => false,
+                    };
+                    if !signal || !delayed.contains(&key) {
+                        continue;
+                    }
+                }
                 let Some(next) = u32::try_from(waveforms.len()).ok() else {
                     continue;
                 };

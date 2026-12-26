@@ -1,0 +1,90 @@
+// A plain write to a signal its process also writes with a delay: `x = 7;` is
+// `x = 7 after 0fs;`, so it deletes that process's pending writes of `x`, and a
+// delayed write of another value right after it rejects it (inertial).
+module m;
+use std::sim::now;
+use std::bits::unsigned;
+
+entity Inner { a: integer in, y: integer out }
+impl Inner { y = a + 1; }
+
+// A plain write a time step after the delayed one.
+#[test] entity PlainLater {}
+impl PlainLater {
+    let x: integer = 0;
+    writer: process { x = 1 after 5ns; await 1ns; x = 7; }
+    reader: process { for i in 0..2 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// A plain write in the same step as the delayed one.
+#[test] entity PlainSameStep {}
+impl PlainSameStep {
+    let x: integer = 0;
+    writer: process { x = 1 after 5ns; x = 7; }
+    reader: process { for i in 0..2 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// A delayed write of another value right after a plain one: the plain one
+// is rejected.
+#[test] entity PlainThenDelayed {}
+impl PlainThenDelayed {
+    let x: integer = 0;
+    writer: process { await 1ns; x = 7; x = 1 after 5ns; }
+    reader: process { for i in 0..2 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// The same as PlainLater with the delay of no time written out.
+#[test] entity ZeroDelayLater {}
+impl ZeroDelayLater {
+    let x: integer = 0;
+    writer: process { x = 1 after 5ns; await 1ns; x = 7 after 0fs; }
+    reader: process { for i in 0..2 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// An element written plainly deletes only that element's pending write.
+#[test] entity PlainElement {}
+impl PlainElement {
+    let v: unsigned<4> = "0000";
+    writer: process { v = "1111" after 5ns; await 1ns; v[0] = '0'; await 1ns; v[3] = '1'; }
+    reader: process { for i in 0..3 { await v::event for 6ns; print!("{} at {} v {}{}{}{}", i, now(), v[3], v[2], v[1], v[0]); } }
+}
+
+// The writer reads the signal right after its plain write: the value before.
+#[test] entity ReadBack {}
+impl ReadBack {
+    let x: integer = 0;
+    writer: process {
+        x = 1 after 5ns; await 1ns; x = 7; print!("right after {}", x);
+        await 0fs; print!("a delta on {}", x);
+        x = 8; x = 9; print!("twice {}", x); await 0fs; print!("then {}", x);
+    }
+    reader: process { for i in 0..3 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// A plain write of the value that is pending, and a delayed write of the
+// value just written: the equal value stays.
+#[test] entity EqualValues {}
+impl EqualValues {
+    let x: integer = 0; let y: integer = 0;
+    writer: process { x = 1 after 5ns; await 1ns; x = 1; y = 7; y = 7 after 5ns; }
+    rx: process { for i in 0..2 { await x::event for 6ns; print!("x {} at {} is {}", i, now(), x); } }
+    ry: process { for i in 0..2 { await y::event for 6ns; print!("y {} at {} is {}", i, now(), y); } }
+}
+
+// The input of a design: its pending write is deleted, and its plain write
+// rejected, in the same way.
+#[test] entity DesignInput {}
+impl DesignInput {
+    let a: integer = 0; let y: integer = 0;
+    let dut: Inner = { .a = a, .y = y };
+    writer: process { a = 1 after 5ns; await 1ns; a = 7; await 1ns; a = 3; a = 4 after 2ns; }
+    reader: process { for i in 0..3 { await y::event for 6ns; print!("{} at {} y {}", i, now(), y); } }
+}
+
+// A pulse written as a plain write and a delayed one in one step never shows.
+#[test] entity PulseInOneStep {}
+impl PulseInOneStep {
+    let x: integer = 0;
+    writer: process { for i in 0..1 { x = 1; x = 0 after 2ns; await 5ns; print!("round {} x {}", i, x); } }
+    reader: process { for i in 0..1 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}

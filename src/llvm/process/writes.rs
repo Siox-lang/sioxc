@@ -1092,7 +1092,7 @@ pub(super) fn emit_schedule_call<'ctx>(
     site: &ScheduleSite,
     target: ProcessValueId,
     value: ProcessValueId,
-    delay: ProcessValueId,
+    delay: Option<ProcessValueId>,
     span: siox::diag::Span,
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
@@ -1158,23 +1158,27 @@ pub(super) fn emit_schedule_call<'ctx>(
     }
     // A computed delay is a signed `time`, which the runtime rejects when
     // negative, as it does for an `await`.
-    let computed = computed_time(design, delay);
+    let computed = delay.is_some_and(|delay| computed_time(design, delay));
     let schedule = match computed {
         true => "sx_runtime_schedule_signed",
         false => "sx_runtime_schedule",
     };
-    let delay = process_value_at(
-        context,
-        module,
-        builder,
-        design,
-        delay,
-        64,
-        false,
-        None,
-        index_sites,
-        cache,
-    )?;
+    let delay = match delay {
+        Some(delay) => process_value_at(
+            context,
+            module,
+            builder,
+            design,
+            delay,
+            64,
+            false,
+            None,
+            index_sites,
+            cache,
+        )?,
+        // A plain write: a transaction of no delay.
+        None => context.i64_type().const_zero(),
+    };
 
     let i32 = context.i32_type();
     let i64 = context.i64_type();
