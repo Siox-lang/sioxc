@@ -43,6 +43,20 @@ assertions, and VCD export — predates this changelog. See
   holds for the ports a testbench variable drives: a clock for 100 instances is staged
   and committed once, not 100 times (10% faster for 100 counters). What else is to
   become one signal is in `docs/proposals/signal-aliases.md`.
+- **A test's variable between two instances is the output it shows.** With `.y = w` on
+  one instance and `.a = w` on the next, the test's `w` drove the input itself and a
+  connection copied the output to it as well. Where no process writes `w`, the input is
+  now the output and `w` only observes: a chain of 16 adders linked this way simulates
+  45% faster (512 to 280 ns per step), as fast as inside an entity. A test that writes
+  `w` behaves as before.
+- **An array of wires is a signal for each wire.** `let w: [unsigned<8>; 65]` between
+  generated instances was one signal, as a memory is: a change of one element woke every
+  reader of any element, and each writer put the whole array back. In a test, an array
+  of vectors or structs that the design only names by a constant index (`w[3]`, `w[i]`
+  of a generate loop, `w[i].valid`, the stages of a shift register) is now a signal for
+  each element, or each field of one, and a port on an element is that element. A chain of 64 stages simulates 30 times faster (33
+  to 1.1 us per step). An array indexed at run time stays one signal. A waveform shows
+  the same names and values; a debugger lists the elements of such an array one by one.
 - **A clocked process wakes for its clock alone.** What a process reads only under an
   event (`d` and `q` of `if clk.rising() { q = q + d; }`) is sampled at that event and no
   longer wakes it, as VHDL's `process (clk)`; a reset tested outside the edge still does.
@@ -369,6 +383,19 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A pattern's name that is a variant or constant in scope matches it**, as in
+  Rust: `Some(Idle)` after `use self::State::Idle` took every `Some`, because
+  `Idle` was read as a new name. `LIMIT => ..` matches the constant's value; a
+  parameter or local of the name still binds.
+- **`let x: integer = x + 1;` reads the outer `x`.** In a process it silently
+  read the new variable's default value: a port holding 4 gave 1. A name read
+  above its only declaration is "unknown value".
+- No lint is reported in `std` or in code the compiler wrote when `std` is
+  stored: `Some(3)` gave an `incomplete_struct_literal` warning in
+  `<sum types of core::option>`.
+- A tuple type may hold applied types as a generic argument:
+  `Option<(Option<integer>, integer)>`.
+- A macro of another module can `match` on a call.
 - **A newtype's constructor is as wide as the newtype and converts as its base
   does.** `W(1)` of `struct W(unsigned<8>)` was one bit wide, so a selection
   between it and another `W` was cut; `S(x)` over `signed<8>` took the bits of a

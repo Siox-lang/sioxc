@@ -21,9 +21,11 @@ use std::collections::{HashMap, HashSet};
 
 use crate::types::Ty;
 
+use super::process::for_each_process_value_dependency;
 use super::{
-    Design, LayoutDirection, LayoutKind, ProcessCfg, ProcessId, ProcessInstruction, ProcessIr,
-    ProcessRegion, ProcessSensitivity, ProcessSignalState, ProcessValueId, ProcessValueKind,
+    Design, LayoutDirection, LayoutKind, ProcessActivation, ProcessCfg, ProcessId,
+    ProcessInstruction, ProcessIr, ProcessRegion, ProcessRuntimeOp, ProcessSensitivity,
+    ProcessSignalState, ProcessStorage, ProcessStorageId, ProcessValueId, ProcessValueKind,
     SignalId,
 };
 
@@ -77,6 +79,8 @@ fn size_payload_enums(design: &mut Design) {
 /// Make each signal that only a port connection writes the signal it is
 /// connected to.
 pub(crate) fn share_connected_signals(design: &mut Design) {
+    // First, so that a port on an element is one on a whole signal.
+    super::bundles::split_wire_bundles(design);
     size_payload_enums(design);
     let mut writes = vec![0u32; design.signals.len()];
     // What a hardware item writes is known by the signal: the place
@@ -110,16 +114,29 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
         }
     }
 
-    // Each process that is a connection, with what it copies: `(to, from)`. A
-    // vector with a companion of codes is shared with one that has one too.
-    // One without takes the other's: the copy would have brought it the codes,
-    // and its own companion is only decided after this.
-    let mut connections: HashMap<usize, (u32, u32)> = HashMap::new();
-    for (index, process) in design.process_ir.processes.iter().enumerate() {
-        let coded = |signal: u32| design.meta_of.contains_key(&signal);
-        let copy = copy(process, &design.process_ir).filter(|&(to, from)| {
-            writes[to as usize] == 1 && alike(design, to, from) && (coded(from) || !coded(to))
+    // A variable of a test that an output drives and that no process writes
+    // only observes: the inputs it is connected to have the output's value
+    // from the connection, and nothing for the variable to add.
+    let observing = observed_inputs(design);
+    for storage in &mut design.process_ir.storages {
+        (storage.bindings).retain(|binding| {
+            let observed = binding.direction == LayoutDirection::In
+                && observing.contains(&(storage.id, binding.signal.0));
+            if observed {
+                writes[binding.signal.0 as usize] -= 1;
+            }
+            !observed
         });
+    }
+
+    // Each process that is a connection, with what it copies: `(to, from)`.
+    // Their companions of codes are shared with them. Where only one side
+    // has one, the other takes it: the copy would have carried the codes
+    // across, and a companion of its own is only decided after this.
+    let mut connections: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();
+    for (index, process) in design.process_ir.processes.iter().enumerate() {
+        let shared = |&(to, from): &(u32, u32)| writes[to as usize] == 1 && alike(design, to, from);
+        let copy = copy(process, &design.process_ir).filter(|copy| copy.iter().all(shared));
         if let Some(copy) = copy {
             connections.insert(index, copy);
         }
@@ -135,15 +152,61 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
     // An `inout` port shares its net from the start; its own signal is unused.
     let mut nets = std::mem::take(&mut design.connected);
     nets.retain(|&port, net| alike(design, port, *net));
-    let mut copies: HashMap<u32, u32> = connections.values().copied().collect();
-    copies.extend(bound.iter().copied());
-    connections.retain(|_, (to, _)| source(&copies, *to).is_some());
+    // A connection that comes back to itself stays a process, and with it
+    // whatever it would have been the source of.
+    let copies = loop {
+        let mut copies: HashMap<u32, u32> = connections.values().flatten().copied().collect();
+        copies.extend(bound.iter().copied());
+        let before = connections.len();
+        connections.retain(|_, copy| copy.iter().all(|(to, _)| source(&copies, *to).is_some()));
+        if connections.len() == before {
+            break copies;
+        }
+    };
+    // In the order of the signals, so that every build shares alike.
+    let mut shared: Vec<u32> = (connections.values().flatten().chain(&bound))
+        .map(|&(to, _)| to)
+        .collect();
+    shared.sort_unstable();
     let mut connected = HashMap::new();
-    for &(to, _) in connections.values().chain(&bound) {
+    let mut adopted: HashMap<u32, u32> = HashMap::new();
+    for to in shared {
         let from = source(&copies, to).expect("a connection that comes back is not shared");
         connected.insert(to, from);
-        if let (Some(&to), Some(&from)) = (design.meta_of.get(&to), design.meta_of.get(&from)) {
-            connected.insert(to, from);
+        match (
+            design.meta_of.get(&to).copied(),
+            design.meta_of.get(&from).copied(),
+        ) {
+            (Some(to), Some(from)) => drop(connected.insert(to, from)),
+            // The source had no codes yet and the port did: the port's
+            // companion is the source's from here on, and starts clean as the
+            // source does.
+            (Some(codes), None) => {
+                let path = format!("{}$meta", design.signals[from as usize].path);
+                let companion = &mut design.signals[codes as usize];
+                (companion.path, companion.init) = (path, vec![0]);
+                design.meta_of.insert(from, codes);
+                adopted.insert(from, codes);
+            }
+            (None, _) => {}
+        }
+    }
+    // What woke for such a source wakes for its codes too.
+    for process in &mut design.process_ir.processes {
+        let ProcessActivation::Reactive { sensitivity } = &mut process.activation else {
+            continue;
+        };
+        let codes: Vec<ProcessSensitivity> = (sensitivity.iter())
+            .filter_map(|entry| match entry {
+                ProcessSensitivity::Signal(signal) => adopted.get(&signal.0).copied(),
+                ProcessSensitivity::Storage(_) => None,
+            })
+            .map(|codes| ProcessSensitivity::Signal(SignalId(codes)))
+            .collect();
+        for entry in codes {
+            if !sensitivity.contains(&entry) {
+                sensitivity.push(entry);
+            }
         }
     }
     for (port, net) in nets {
@@ -157,6 +220,100 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
     let gone: HashSet<usize> = connections.into_keys().collect();
     redirect(design);
     remove_processes(&mut design.process_ir, &gone);
+}
+
+/// The input ports a variable of a test is bound to beside an output that a
+/// connection copies to them, where no process writes the variable: each with
+/// the variable. A test that writes such a variable puts its value on the
+/// inputs until the output next changes, so there the binding stays.
+fn observed_inputs(design: &Design) -> HashSet<(ProcessStorageId, u32)> {
+    let ir = &design.process_ir;
+    let between = |storage: &&ProcessStorage| {
+        let has =
+            |direction| (storage.bindings.iter()).any(|binding| binding.direction == direction);
+        has(LayoutDirection::In) && has(LayoutDirection::Out)
+    };
+    if !ir.storages.iter().any(|storage| between(&storage)) {
+        return HashSet::new();
+    }
+    let written = written_storages(ir);
+    let copied: HashSet<(u32, u32)> = (ir.processes.iter())
+        .filter_map(|process| copy(process, ir))
+        .flatten()
+        .collect();
+    let mut observed = HashSet::new();
+    for storage in ir.storages.iter().filter(between) {
+        if written.contains(&storage.id) {
+            continue;
+        }
+        let of = |direction| {
+            (storage.bindings.iter())
+                .filter(move |binding| binding.direction == direction)
+                .map(|binding| binding.signal.0)
+        };
+        for input in of(LayoutDirection::In) {
+            if of(LayoutDirection::Out).any(|output| copied.contains(&(input, output))) {
+                observed.insert((storage.id, input));
+            }
+        }
+    }
+    observed
+}
+
+/// The variables of tests that a process may write: one it assigns after the
+/// declarations have given theirs a value, or that it hands to a call or to
+/// the runtime, which may write an argument back.
+fn written_storages(ir: &ProcessIr) -> HashSet<ProcessStorageId> {
+    let mut roots: Vec<ProcessValueId> = Vec::new();
+    for (id, value) in (0u32..).zip(&ir.values) {
+        if matches!(
+            value.kind,
+            ProcessValueKind::InlineCall { .. }
+                | ProcessValueKind::SharedCall { .. }
+                | ProcessValueKind::Call { .. }
+                | ProcessValueKind::BodyCall { .. }
+                | ProcessValueKind::ForeignCall { .. }
+        ) {
+            roots.push(ProcessValueId(id));
+        }
+    }
+    for process in &ir.processes {
+        let declares = matches!(process.activation, ProcessActivation::Initialization);
+        for instruction in process.blocks.iter().flat_map(|block| &block.instructions) {
+            match instruction {
+                ProcessInstruction::Assign { target, .. }
+                | ProcessInstruction::Schedule { target, .. } => {
+                    if !declares {
+                        roots.push(*target);
+                    }
+                }
+                ProcessInstruction::Runtime {
+                    operation:
+                        ProcessRuntimeOp::Assert | ProcessRuntimeOp::Warn | ProcessRuntimeOp::Print,
+                    ..
+                }
+                | ProcessInstruction::Declare { .. } => {}
+                ProcessInstruction::Runtime { arguments, .. } => roots.extend(arguments),
+            }
+        }
+    }
+    // Whatever a root names, however deep: more than can be written, never
+    // less.
+    let mut written = HashSet::new();
+    let mut seen: HashSet<ProcessValueId> = HashSet::new();
+    while let Some(value) = roots.pop() {
+        if !seen.insert(value) {
+            continue;
+        }
+        let kind = &ir.values[value.0 as usize].kind;
+        if let ProcessValueKind::Storage(storage) | ProcessValueKind::StorageState { storage, .. } =
+            kind
+        {
+            written.insert(*storage);
+        }
+        for_each_process_value_dependency(kind, |child| roots.push(child));
+    }
+    written
 }
 
 /// The input ports that a variable of a test drives as it drives an earlier
@@ -220,9 +377,9 @@ pub(super) fn count_written(ir: &ProcessIr, target: ProcessValueId, writes: &mut
     }
 }
 
-/// What `process` copies, `(to, from)`, if it is a connection of a whole
-/// signal to a whole signal.
-fn copy(process: &ProcessCfg, ir: &ProcessIr) -> Option<(u32, u32)> {
+/// What `process` copies, each `(to, from)`, if it is a connection of a whole
+/// signal to a whole signal, or of a struct's signals to those of another.
+fn copy(process: &ProcessCfg, ir: &ProcessIr) -> Option<Vec<(u32, u32)>> {
     let [block] = process.blocks.as_slice() else {
         return None;
     };
@@ -230,15 +387,24 @@ fn copy(process: &ProcessCfg, ir: &ProcessIr) -> Option<(u32, u32)> {
         return None;
     };
     let whole = |value: ProcessValueId| match &ir.values[value.0 as usize].kind {
-        ProcessValueKind::Signal { signals, .. } => match signals.as_slice() {
-            [signal] => Some(signal.0),
-            _ => None,
-        },
+        ProcessValueKind::Signal {
+            signals,
+            state: ProcessSignalState::Current,
+        } => Some(signals.as_slice()),
         _ => None,
     };
-    (process.region == ProcessRegion::Wiring)
-        .then(|| Some((whole(*target)?, whole(*value)?)))
-        .flatten()
+    if process.region != ProcessRegion::Wiring {
+        return None;
+    }
+    let (to, from) = (whole(*target)?, whole(*value)?);
+    // Each signal of the target once: one written twice has two sources.
+    let apart = (to.iter().enumerate()).all(|(index, signal)| !to[..index].contains(signal));
+    (!to.is_empty() && to.len() == from.len() && apart).then(|| {
+        to.iter()
+            .zip(from)
+            .map(|(to, from)| (to.0, from.0))
+            .collect()
+    })
 }
 
 /// Whether the value of `from` is one of `to` as it is stored, with nothing

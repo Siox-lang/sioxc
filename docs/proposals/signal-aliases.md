@@ -1,7 +1,7 @@
 # Signal aliases
 
 Status: **in progress** (owner, 2026-12-25). Step 1 and the first half of step 2
-are implemented.
+are implemented (#1076). Step 3 is being implemented.
 
 Two names that always hold the same value at the same moment are one signal. The
 simulator keeps one copy, commits it once and wakes its readers once. Whatever
@@ -61,14 +61,14 @@ Measured on `perf/delta-cost` (adbd52f3), nanoseconds per step, best of 7.
 
 | Chain through a wire array `w[i]` to `w[i+1]` | Whole chain | Per stage |
 | --- | --: | --: |
-| 16 stages, signals of their own (above) | 343 | 21 |
-| 16 stages, wire array | about 4,200 | about 260 |
-| 64 stages, wire array | about 96,000 | about 1,500 |
+| 16 stages, signals of their own (above) | 283 | 18 |
+| 16 stages, wire array | 3,100 | 194 |
+| 64 stages, wire array | 33,000 | 516 |
+| A memory of 64 bytes, one write and one read per clock cycle | 223 | |
 
-The wire array numbers were taken while tests ran and are measured again before
-step 3 starts. The shape is not in doubt: every stage wakes for every element
-and writes its own element back into the whole, so the cost grows with the
-square of the length.
+Measured on e562bdcb with nothing else running. Every stage wakes for every
+element and writes its own element back into the whole, so the cost grows with
+the square of the length. The memory is the case that must not change.
 
 - **Adders in an entity** are slower than in the test: the entity's input has
   codes, the adders' ports do not have theirs yet, so 100 copies run per step.
@@ -92,18 +92,28 @@ Each step is a pull request of its own, with its measurement and tests.
      the same type and range, are one signal. The variable is bound to it
      once. 100 counters in a test: 49.5 to 44.2 ns per counter; 100 adders:
      17.1 to 14.6. Both are now as fast as in an entity.
-   - A variable that an output drives and inputs read: the inputs are the
-     output, and the variable only observes. Only where no process of the test
-     writes the variable. A test that writes it puts its value on the inputs
-     until the output next changes, and that must stay. Every way a test can
-     write a variable has to be found first: an assignment, a call that writes
-     its argument back, a foreign call.
+   - Done. A variable that an output drives and inputs read only observes
+     where no process writes it: its bindings to the inputs go, and the
+     connection from the output to each input is shared as any other. A chain
+     of 16 adders linked through variables of the test: 512 to 280 ns, as in
+     an entity. A test that writes such a variable puts its value on the
+     inputs until the output next changes, so there nothing changes. A
+     variable counts as written where a process assigns it after the
+     declarations, or hands it, or anything computed from it, to a call or to
+     the runtime other than to print or check it (`ports::written_storages`):
+     more than can write it, never less.
+   - With it, a port that has codes is shared with a source that has none
+     yet, the reverse of step 1: the source takes the port's companion.
 
-   Expected for the second: the chain in a test as fast as in an entity.
-
-3. **Array elements.** An array signal that is a bundle of wires is kept as
-   one signal per element. A connection to `w[3]` is then a connection to a
-   whole signal, which is shared as any other. See "Bundles of wires" below.
+3. **Array elements.** Done for arrays of vectors and of structs in a test
+   (`src/ir/bundles.rs`). An array signal that is a bundle of wires is a
+   signal per element, or per field of a struct element. A connection to
+   `w[3]` is then a connection to a whole signal, or of a struct's signals to
+   a struct's, which is shared as any other. Measured on the chains above: 16
+   stages 3,100 to 286 ns, 64 stages 33,000 to 1,105 ns (17 per stage); the
+   memory compiles to the same LLVM text as before. Of the corpus, 32 arrays
+   in 14 programs are split; every output and every waveform is as it was.
+   What is left is under "Bundles of wires" below.
 
 4. **Outputs a test observes.** Measured, and dropped. With 1,000 counters the
    copies into the test's variables do not show in the profile: of about 600
@@ -142,29 +152,51 @@ compared; an array inside a struct or a payload enum; a test's variable bound
 to it. The decision is made over the whole design after calls are expanded.
 
 In the lowered design an element is `Index { base: Signal(w), index: Number }`
-for reads and writes alike. A pass beside `share_connected_signals`, before it,
-replaces each with the element's signal. No change to lowering itself.
+for reads and writes alike. `split_wire_bundles` runs before
+`share_connected_signals` and replaces each with the element's signal. Lowering
+itself is unchanged, and the values of a build keep their order.
 
-To settle before code:
+How it is built:
 
-- **Names.** A waveform shows `w[3]` as it does now, a debugger shows `w` as an
-  array, and the C interface finds `w` by name. The split signals are stored
-  apart, so each of the three has to put them together again.
-- **The array's own signal** has no value left. It is not stored, as an
-  `inout` port's own signal is not.
-- **Codes.** An element keeps its codes in its field today. A signal of its own
-  keeps them in a companion.
-- **What each item writes** (`ProceduralItem::writes` and `parts`) and what
-  wakes each process name the elements after the split.
-- **Order.** The values of a build keep their order; only which exist changes.
+- An element's signal is named `w[3]`, and that of a field `w[3].valid`, as
+  the leaves of an array of views are (`storage::kept_apart`). It is made as
+  lowering makes a signal of that kind, and starts with what the array's first
+  value had there. `w[3].valid` (`Field` of the `Index`) names the field's
+  signal, `w[3]` all of the element's.
+- A connection of a struct to a struct is one assignment of a group of signals
+  to a group. `ports::copy` takes it as the pairs it is, and shares it where
+  every pair can be. Its codes are a companion: from the start where they do not start
+  clean, otherwise when `settle_procedural_companions` finds a writer.
+- The array's layout becomes `LayoutKind::Array`, so a waveform names the
+  elements `w[0]`, `w[1]` as it did; only their identifiers change.
+- An item that drove bits of the array (`ProceduralItem::parts`) drives the
+  elements those bits are; one that clocked it registers the elements its
+  process assigns. What wakes a process is found again from what it reads.
+- The array's own signal is left without a reader or a writer, renamed
+  `w$packed` and hidden as a signal of the implementation
+  (`Design::metavalue_temps`).
 
-Measured first, quietly: the wire array chains above, and a memory with a
-run-time index, which must not change.
+Of the 108 arrays the corpus keeps as one signal, 34 are only named by a
+constant index; 26 are assigned or copied whole, 20 are indexed at run time,
+17 are part of a group of signals and 5 are bound to a variable of a test.
+
+What is left:
+
+- **A whole array in a port connection** that meets an array port element by
+  element counts as a use of the whole today.
+- **A design built as an object** is not split: `sx_set` and `sx_read` name a
+  signal by its number, which the outside holds. A test has no outside.
+- **The array's own signal** is still stored, though nothing reads it.
+  Dropping it means numbering the signals again.
+- **The debugger** lists the elements as `w[0]`, `w[1]`, each a variable, as
+  it does for an array of views, and no longer one array `w`. One variable
+  over signals stored apart needs a location in pieces, which the LLVM C
+  interface does not build for a global.
 
 ## What each step must keep
 
-- Every name in a VCD, in the debugger and in the design ABI, with its own
-  type and labels.
+- Every name in a VCD and in the design ABI, with its own type and labels.
+  In the debugger too, except the elements of a split array (above).
 - A port with a range of its own keeps its check and its message.
 - A signal with several drivers is resolved as before.
 - A shared port starts with the value of its source. A declared value is no
