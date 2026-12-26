@@ -296,7 +296,7 @@ impl Tb {
     let take: Bit = '0';
     let q: unsigned<8>;
     let pipe: Pipe = { .clk = clk, .take = take, .q = q };
-    clock: process { clk = not clk after 5ns; }
+    clk = not clk after 5ns;
     check: process {
         await 1ns;
         await clk.rising(); await 1ns;
@@ -346,7 +346,7 @@ impl Tb {
     let data: unsigned<8> = 0;
     let tot: unsigned<8>;
     let dut: Parent = { .clk = clk, .valid = valid, .data = data, .tot = tot };
-    clock: process { clk = not clk after 5ns; }
+    clk = not clk after 5ns;
     check: process {
         await 1ns;
         valid = '1'; data = 10;

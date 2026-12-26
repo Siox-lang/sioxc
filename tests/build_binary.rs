@@ -222,7 +222,7 @@ fn direct_process_runtime_links_without_generated_design_c() {
                    .signed_widened = signed_widened,
                    .signed_shifted = signed_shifted
                };
-               clock_source: process { clock = not clock after 1ns; }
+               clock = not clock after 1ns;
                run: process {
                    await 100ps;
                    assert!(widened == 200 and signed_widened == 0 - 16,
@@ -724,7 +724,7 @@ fn native_waveforms_are_reproducible_across_builds() {
                let clk: Bit = '0';
                let count: unsigned<4>;
                let counter: Counter = { .clk = clk, .count = count };
-               clock_source: process { clk = not clk after 5ns; }
+               clk = not clk after 5ns;
                await 27ns;
                assert!(count == 3, "counter observes three rising edges");
            }"#,
@@ -1328,9 +1328,7 @@ fn process_local_keeps_its_declared_index_range() {
                    assert!(observed == '1',
                            "a later-declared clock starts concurrently at time zero");
                }
-               clock: process {
-                   clk = not clk after 1ns;
-               }
+               clk = not clk after 1ns;
            }"#,
     )
     .unwrap();

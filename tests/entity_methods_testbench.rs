@@ -74,7 +74,7 @@ entity Tb {}
 impl Tb {
     let clk: Bit = '0';
     let fifo: Fifo = { .clk = clk };
-    clock: process { clk = not clk after 5ns; }
+    clk = not clk after 5ns;
     check: process {
         await clk.falling();
         let e0: Bit = fifo.is_empty();

@@ -2363,3 +2363,14 @@ not checked.
   own design, process code of tests with no native lowering, value parameters of
   functions. Touches `src/ir/lower/`, `src/llvm/`, `runtime/process.c` (not its delayed
   writes).
+
+## 2026-12-27 - Bob (mirror, small differences): `fix/mirror-small`
+
+- Open pairs with a small cause, one commit each: `process { clk = not clk after 5ns; }`
+  toggles once (only the statement outside a process runs free; tests, README and the
+  corpus programs `counter_test`, `slice_write_test` now write the concurrent form, the
+  corpus on its branch `fix/mirror-small`), `integer(r)` rounds, a slice against the
+  vector's direction, an unconnected input, the start value of `unsigned`/`signed`, and
+  `mem[addr]` with a metavalue in `addr`. Touches `src/ir/lower/source_processes.rs`,
+  `src/testbench.rs`, `src/types`, `std/bits.siox`. The driver model (resolution, held
+  drivers, `inout`) is another agent's, in its own worktree.

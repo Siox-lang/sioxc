@@ -857,8 +857,8 @@ pub enum Stmt {
     Use(Using),
     /// `target = expr;` — meaning resolved by context (spec 3.12).
     /// `x = v;`, optionally delayed VHDL-style: `clk = !clk after 5ns;`
-    /// (`after` is testbench-only in Phase 1; the self-toggle idiom is the
-    /// canonical clock generator).
+    /// (`after` is testbench-only in Phase 1; the self-toggle outside a
+    /// process is the canonical clock generator).
     Assign {
         /// Optional VHDL-style label: `sum: y = a + b;`. It names the
         /// assignment for diagnostics and never changes behavior.

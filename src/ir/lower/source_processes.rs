@@ -2014,14 +2014,10 @@ impl<'a> Procedures<'a> {
                             .label
                             .as_ref()
                             .map(|label| format!("{root_path}::{}", label.text));
-                        let activation = process_activation(
-                            &process.body.stmts,
-                            &root_path,
-                            design,
-                            resolved,
-                            test.root,
-                            &process_ir,
-                        );
+                        // A process runs its statements once, from time zero,
+                        // whatever they are: `process { clk = not clk after
+                        // 5ns; }` is one delayed write, as in VHDL. Only the
+                        // statement outside a process runs free (below).
                         let lowered = {
                             let mut context =
                                 self.context(design, &mut process_ir, &root_path, &parameters);
@@ -2030,7 +2026,7 @@ impl<'a> Procedures<'a> {
                                 test.root,
                                 label,
                                 process.span,
-                                activation,
+                                ProcessActivation::TimeZero,
                                 &process.body.stmts,
                                 &mut context,
                             )
@@ -2047,8 +2043,8 @@ impl<'a> Procedures<'a> {
                         // Give it an ordinary reactive CFG now.
                         let id = ProcessId(process_ir.processes.len() as u32);
                         let statements = std::slice::from_ref(statement);
-                        let activation = process_activation(
-                            statements,
+                        let activation = clock_activation(
+                            statement,
                             &root_path,
                             design,
                             resolved,
@@ -3353,21 +3349,19 @@ fn whole_signal_place(
     }
 }
 
-/// How a test process is activated: a canonical clock process becomes
-/// reactive on the signal it toggles, everything else starts at time zero.
-fn process_activation(
-    statements: &[Stmt],
+/// How the concurrent clock statement (`clk = not clk after 5ns;` outside a
+/// process) is activated: as VHDL's `clk <= not clk after 5 ns;`, a process
+/// sensitive to the signal it toggles.
+fn clock_activation(
+    statement: &Stmt,
     root_path: &str,
     design: &Design,
     resolved: &Resolved,
     owner: crate::elab::InstanceId,
     process_ir: &ProcessIr,
 ) -> ProcessActivation {
-    if !crate::testbench::is_clock_process(statements) {
-        return ProcessActivation::TimeZero;
-    }
-    let Stmt::Assign { target, .. } = &statements[0] else {
-        unreachable!("is_clock_process accepted a non-assignment")
+    let Stmt::Assign { target, .. } = statement else {
+        unreachable!("is_clock_statement accepted a non-assignment")
     };
     if let Some(storage) = assignment_base(target)
         .and_then(|path| resolved.resolved(path.span))
@@ -25827,7 +25821,7 @@ mod tests {
                let cells: [Cell; 2] = [Cell::Low, Cell::High];\n\
                let flipped: [Cell; 2] = not cells;\n\
                let dut: Device = { .input = flag, .output = observed };\n\
-               clock: process { flag = not flag after 1ns; }\n\
+               flag = not flag after 1ns;\n\
                stimulus: process {\n\
                  let seen: Bool = flag;\n\
                  let mode: Mode = Mode::On;\n\
@@ -25948,14 +25942,14 @@ mod tests {
             .iter()
             .any(|block| !block.instructions.is_empty()));
         let clock = &design.process_ir.processes[1];
-        assert_eq!(clock.label.as_deref(), Some("Smoke::clock"));
+        assert_eq!(clock.label.as_deref(), Some("Smoke::<clock:1>"));
         assert_eq!(clock.region, ProcessRegion::Procedural);
         assert_eq!(
             clock.activation,
             ProcessActivation::Reactive {
                 sensitivity: vec![ProcessSensitivity::Storage(flag_storage)]
             },
-            "a self-toggle clock wakes on its persistent testbench storage"
+            "the concurrent self-toggle wakes on its persistent testbench storage"
         );
         assert!(clock
             .blocks
