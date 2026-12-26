@@ -39,8 +39,11 @@ The compiler already has the continuation model this proposal needs:
 The existing native entry has this ABI shape:
 
 ```c
-uint8_t entry(uint32_t resume_block);
+uint8_t entry(uint32_t resume_block, const uint32_t *signals);
 ```
+
+`signals` is the list of the signals of the process, where the processes of
+the instances of an entity share the entry, and null otherwise.
 
 Its status distinguishes completed, suspended, stopped, finished, settling and
 unsupported execution. Timed, condition and settle resumes register through

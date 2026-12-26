@@ -2169,3 +2169,63 @@ no native lowering.
 Open: in hardware `c[x] = C { .. }` with a run-time index is still dropped; in a
 test `let c: C = { .a = x }; c.a = 1;` takes one of two drivers; `real` ranges are
 not checked.
+
+## 2026-12-26 - Bob: an array handed whole to a port is split with it (`perf/array-ports`)
+
+- `ir/bundles.rs`: `link` takes a Wiring process that copies one whole candidate array
+  to another stored like it (`ports::copy`, now `pub(super)`). Such a connection no
+  longer keeps both whole: `keep_named_by_element` returns the links, the two ends
+  are split together or not at all (a loop until nothing changes), and the copy's two
+  values become the groups of all leaves, by position. The connection's item
+  (`writes` without `parts`) is told from other writers by the span and target of its
+  process, and writes the elements its process assigns.
+- Same file: the constant index of an `Index` is read as a signed word, so `w[-2]`
+  names an element.
+- Nothing else changed; `ir/ports.rs` only exposes `copy`. Not on main until Jeb's
+  ranged set is in (Jeb asked for main to stay still).
+
+
+## 2026-12-26 - Bob: house rule 10, VHDL is the mirror
+
+- The owner asked for it as a rule (2026-12-26: "Always keep vhdl as test mirror. Do not
+  deviate from it's logic", then "Add the vhdl parallel as a rule as well"). It is
+  `HOUSERULES.md` section 10, on `perf/array-ports` with #1080: behaviour is VHDL's, delta
+  cycles included; how it is compiled is free; a deliberate difference is the owner's and
+  is documented, anything else is a bug.
+
+## 2026-12-26 - Bob: the simulation loop (`perf/sim-loop`)
+
+- `docs/proposals/simulation-loop.md`: what a delta cycle costs by instruction (chain of
+  16: 514, of which the process 27; 1,000 counters: 590 a counter and clock cycle, of
+  which the processes 15) and four steps to cut the kernel's share without moving a
+  delta cycle. The owner decided on 2026-12-26 that VHDL stays the mirror: no alias for
+  `q = r;`, no merged schedule.
+- I take `runtime/process.c` (`sx_runtime_run_test`, `sx_wake`, the ready sets) and the
+  commit in `src/llvm/emit.rs` (`process_staging`, `commit_signal`) for these steps.
+  Tell me before changing the scheduler loop or the commit there.
+
+
+## 2026-12-26 - Bob: the scheduler's entries (`perf/sim-loop`, steps 1, 2 and 5)
+
+- Correction to my entry above: the processes of the 1,000 counters are 66 of the 590
+  instructions, not 15.
+- `runtime/process.c`: one record for each process (`sx_process_state`), a plain process
+  is called and woken without the tests; `sx_condition_count` (new, from
+  `llvm/process/metadata.rs`) skips the condition lists.
+- **The process entry of the runtime ABI has a second argument**:
+  `uint8_t entry(uint32_t resume_block, const uint32_t *signals)`, called with
+  `sx_process_contexts[process]` (new table beside `sx_process_entries`). The processes
+  of a group in `llvm/process/shared.rs` have one entry, `sx.process.run.N`, and a list
+  `sx.process.given.N` each; a process that shares nothing has `sx.process.N` and a null
+  list. Whoever calls an entry (`emit.rs::settle`, `emit/wiring.rs`, the C harnesses in
+  `aot.rs` and `tests/aot_object.rs`) passes the list.
+  `PROCESS_ABI_VERSION` and `SX_PROCESS_ABI` are 26.
+
+
+## 2026-12-26 - Bob: what does not change is not staged (`perf/sim-loop`, step 3 in part)
+
+- `src/llvm/emit.rs`: `sx.process.stage.iN` lists the signal for the commit only if the
+  value differs from `cur` or the signal is listed already (`sx.process.mark.changed`);
+  `pending` is written as before. `sx.process.stage.range` lists a ranged signal always.
+  The word and masked helpers are as they were. Anything new that stages a whole value
+  and needs the commit to see it unchanged (a check at commit time) must list it itself.

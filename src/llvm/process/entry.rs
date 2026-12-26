@@ -1576,27 +1576,48 @@ pub(super) fn process_entry_table<'ctx>(
         write(body, function, None);
         shared::clear_slots(context, function);
     }
-    let values = (scheduled.iter())
+    // A process that shares its body shares its entry: it has none of its
+    // own.
+    let own = (scheduled.iter())
         .map(|process| {
-            let entry = module.add_function(
-                &shared::entry_name(process.id),
-                (context.i8_type()).fn_type(&[context.i32_type().into()], false),
-                Some(Linkage::Internal),
-            );
+            let entry = (!bodies.shares(process.id)).then(|| {
+                module.add_function(
+                    &shared::entry_name(process.id),
+                    shared::entry_type(context),
+                    Some(Linkage::Internal),
+                )
+            });
             if let Some(function) = bodies.body(context, module, process) {
                 write(process, function, debug);
             }
-            entry.as_global_value().as_pointer_value()
+            entry.map(|entry| entry.as_global_value().as_pointer_value())
         })
         .collect::<Vec<_>>();
-    bodies.emit_entries(context, module);
-    let fallback = [pointer.const_null()];
-    let initializer = pointer.const_array(if values.is_empty() {
-        &fallback
-    } else {
-        &values
-    });
-    let global = module.add_global(initializer.get_type(), None, "sx_process_entries");
-    global.set_initializer(&initializer);
-    global.set_constant(true);
+    let shared = bodies.emit_entries(context, module);
+    let (mut values, mut contexts) = (Vec::new(), Vec::new());
+    for (process, own) in scheduled.iter().zip(own) {
+        let (entry, list) = match (own, shared.get(&process.id)) {
+            (Some(entry), _) => (entry, pointer.const_null()),
+            (None, Some(shared)) => *shared,
+            (None, None) => unreachable!("a process has an entry of its own or a shared one"),
+        };
+        values.push(entry);
+        contexts.push(list);
+    }
+    // What each entry is called with: the list of the signals of a process
+    // that shares its entry, nothing for one that has its own.
+    for (name, values) in [
+        ("sx_process_entries", values),
+        ("sx_process_contexts", contexts),
+    ] {
+        let fallback = [pointer.const_null()];
+        let initializer = pointer.const_array(if values.is_empty() {
+            &fallback
+        } else {
+            &values
+        });
+        let global = module.add_global(initializer.get_type(), None, name);
+        global.set_initializer(&initializer);
+        global.set_constant(true);
+    }
 }

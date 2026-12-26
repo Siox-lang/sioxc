@@ -1566,7 +1566,7 @@ fn emits_runtime_discovery_metadata() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(llvm.contains("@sx_process_abi_version = constant i32 25"));
+    assert!(llvm.contains("@sx_process_abi_version = constant i32 26"));
     assert!(llvm.contains("define i8 @sx_process_commit()"));
     assert!(llvm.contains("@sx_process_change_count = global i32 0"));
     assert!(llvm.contains("@sx_process_changes = global [1 x i32]"));
@@ -1867,7 +1867,7 @@ fn process_entries_dispatch_control_only_cfgs() {
         .split_once("@sx.process.0(")
         .map(|(_, rest)| rest.split_once("\n}").map_or(rest, |(body, _)| body))
         .expect("emitted process");
-    assert!(process.starts_with("i32 %0) {\nbb0:"), "{llvm}");
+    assert!(process.starts_with("i32 %0, ptr %1) {\nbb0:"), "{llvm}");
     assert!(!process.contains("dispatch"), "{llvm}");
     assert!(!process.contains("switch"), "{llvm}");
     assert!(!process.contains("runtime.failed"), "{llvm}");

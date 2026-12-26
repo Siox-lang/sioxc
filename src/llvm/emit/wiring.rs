@@ -365,12 +365,15 @@ impl<'ctx> Codegen<'ctx, '_> {
             .unwrap()
             .into_pointer_value();
         let first = self.word_at(self.wiring_global("sx_process_initial_blocks"), process);
+        let lists = self.wiring_global("sx_process_contexts");
+        let given = self.element(pointer.into(), lists, process);
+        let given = self.builder.build_load(pointer, given, "given").unwrap();
         let byte = self.ctx.i8_type();
         (self.builder)
             .build_indirect_call(
-                byte.fn_type(&[word.into()], false),
+                byte.fn_type(&[word.into(), pointer.into()], false),
                 code,
-                &[first.into()],
+                &[first.into(), given.into()],
                 "",
             )
             .unwrap();

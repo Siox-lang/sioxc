@@ -379,7 +379,7 @@ pub(super) fn count_written(ir: &ProcessIr, target: ProcessValueId, writes: &mut
 
 /// What `process` copies, each `(to, from)`, if it is a connection of a whole
 /// signal to a whole signal, or of a struct's signals to those of another.
-fn copy(process: &ProcessCfg, ir: &ProcessIr) -> Option<Vec<(u32, u32)>> {
+pub(super) fn copy(process: &ProcessCfg, ir: &ProcessIr) -> Option<Vec<(u32, u32)>> {
     let [block] = process.blocks.as_slice() else {
         return None;
     };

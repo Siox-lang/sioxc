@@ -2,8 +2,12 @@
 //!
 //! The instances of an entity have a process each, equal up to the signals
 //! they use. Such processes share one function, `sx.process.body.N`, which is
-//! given the signals that differ. The entry of each, `sx.process.N`, calls it
-//! with its own.
+//! given the signals that differ. They share their entry too,
+//! `sx.process.run.N`, which reads those signals from the list the scheduler
+//! hands it for the process it runs (`sx_process_contexts`). So the
+//! scheduler's call has one target for all the instances of an entity, which
+//! a processor can guess; an entry for each had as many as the design has
+//! instances, and nearly every call of 1,000 counters was guessed wrong.
 //!
 //! A function with control flow of its own is such a body too
 //! ([`ProcessActivation::Called`]), for the calls of it.
@@ -222,33 +226,80 @@ impl SharedBodies {
         Some(function)
     }
 
-    /// Write the entries of the processes that share a body.
-    pub(super) fn emit_entries<'ctx>(&self, context: &'ctx Context, module: &Module<'ctx>) {
+    /// Whether `process` shares its body, and with it its entry.
+    pub(super) fn shares(&self, process: ProcessId) -> bool {
+        self.group.contains_key(&process)
+    }
+
+    /// Write the entry of each group of processes that share a body, and
+    /// for each of its processes the list of what the body is given: the
+    /// entry and the list of each process.
+    pub(super) fn emit_entries<'ctx>(
+        &self,
+        context: &'ctx Context,
+        module: &Module<'ctx>,
+    ) -> HashMap<ProcessId, (PointerValue<'ctx>, PointerValue<'ctx>)> {
         let builder = context.create_builder();
+        let i32 = context.i32_type();
+        let mut entries = HashMap::new();
         for group in &self.groups {
+            let first = group.members[0].process;
             let body = module
-                .get_function(&body_name(group.members[0].process))
+                .get_function(&body_name(first))
                 .expect("the body of a group is written");
             clear_slots(context, body);
+            let run = module.add_function(
+                &format!("sx.process.run.{}", first.0),
+                entry_type(context),
+                Some(Linkage::Internal),
+            );
+            builder.position_at_end(context.append_basic_block(run, "entry"));
+            let list = run
+                .get_nth_param(1)
+                .expect("an entry is given the list of its process")
+                .into_pointer_value();
+            let arguments: Vec<_> = (0..u64::from(body.count_params()))
+                .map(|at| {
+                    let at = i32.const_int(at, false);
+                    // SAFETY: the list of a member has a word for each
+                    // argument of the body.
+                    let slot = unsafe { builder.build_in_bounds_gep(i32, list, &[at], "slot") };
+                    (builder.build_load(i32, slot.unwrap(), "given").unwrap()).into()
+                })
+                .collect();
+            let call = builder.build_call(body, &arguments, "status").unwrap();
+            call.set_tail_call(true);
+            let inkwell::values::ValueKind::Basic(status) = call.try_as_basic_value() else {
+                unreachable!("a process returns its status");
+            };
+            builder.build_return(Some(&status)).unwrap();
+            let run = run.as_global_value().as_pointer_value();
             for member in &group.members {
-                let entry = module
-                    .get_function(&entry_name(member.process))
-                    .expect("the entry of a member is declared");
-                builder.position_at_end(context.append_basic_block(entry, "entry"));
                 let signals = group.differing.iter().map(|&at| member.signals[at].0);
                 let ranges = self.ranged.locals(member.process).iter().map(|(_, id)| *id);
-                let arguments: Vec<_> = (signals.chain(ranges))
-                    .map(|argument| number(&builder, argument).into())
+                let given: Vec<_> = (signals.chain(ranges))
+                    .map(|argument| i32.const_int(u64::from(argument), false))
                     .collect();
-                let call = builder.build_call(body, &arguments, "status").unwrap();
-                call.set_tail_call(true);
-                let inkwell::values::ValueKind::Basic(status) = call.try_as_basic_value() else {
-                    unreachable!("a process returns its status");
-                };
-                builder.build_return(Some(&status)).unwrap();
+                let list = module.add_global(
+                    i32.array_type(given.len() as u32),
+                    None,
+                    &format!("sx.process.given.{}", member.process.0),
+                );
+                list.set_initializer(&i32.const_array(&given));
+                list.set_constant(true);
+                list.set_linkage(Linkage::Internal);
+                entries.insert(member.process, (run, list.as_pointer_value()));
             }
         }
+        entries
     }
+}
+
+/// What the scheduler calls for a process: it is given the block to resume
+/// at and, where processes share the entry, the list of this one's signals.
+pub(super) fn entry_type<'ctx>(context: &'ctx Context) -> inkwell::types::FunctionType<'ctx> {
+    let list = context.ptr_type(inkwell::AddressSpace::default());
+    (context.i8_type()).fn_type(&[context.i32_type().into(), list.into()], false)
 }
 
 const BODY: &str = "sx.process.body.";

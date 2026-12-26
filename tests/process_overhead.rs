@@ -88,8 +88,11 @@ fn a_copy_has_no_dispatch() {
     let code = process_code("copy", COPY);
     let copy = &code[0];
     // Seven of them put the signal on the list of what is written, which spares
-    // the commit a look at every signal.
-    assert!(copy.len() <= 12, "a copy takes {}: {copy:#?}", copy.len());
+    // the commit a look at every signal, and four more leave it off the list
+    // when it is given the value it has, which spares the commit that signal.
+    // Where signals share a word, two more take the one it has out of it.
+    let most = if cfg!(feature = "bitpack") { 18 } else { 16 };
+    assert!(copy.len() <= most, "a copy takes {}: {copy:#?}", copy.len());
     assert!(
         !copy.iter().any(|line| line.contains("%edi")),
         "a copy tests its resume block: {copy:#?}"

@@ -684,13 +684,19 @@ fn resolved_cost(width: u32, drivers: usize) -> usize {
             Emit::TestExecutable,
         );
         let ir = siox::llvm::emit_module_ir(&design).unwrap();
-        let body = |process: usize| {
-            let start = ir.find(&format!("define internal i8 @sx.process.{process}("))?;
+        let body = |start: usize| {
             let body = &ir[start..];
-            Some(instructions(&body[..body.find("\n}").unwrap()]))
+            instructions(&body[..body.find("\n}").unwrap()])
         };
-        // The stimulus is one process; every other one drives hardware.
-        (0..).map_while(body).sum::<usize>() - body(0).unwrap()
+        // The stimulus is one process; every other one drives hardware, in
+        // a function of its own or in the body it shares. The entry of a
+        // shared body only hands it its signals.
+        let stimulus = ir.find("define internal i8 @sx.process.0(").unwrap();
+        (ir.match_indices("define internal i8 @sx.process."))
+            .filter(|(start, _)| !ir[*start..].starts_with("define internal i8 @sx.process.run."))
+            .map(|(start, _)| body(start))
+            .sum::<usize>()
+            - body(stimulus)
     };
     cost(drivers) - cost(1)
 }
