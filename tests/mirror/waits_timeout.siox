@@ -1,0 +1,130 @@
+// `wait until ... for`: the timeout alone, the event first, a timeout that
+// falls on the time of the event, a zero timeout, a timer that is not
+// restarted by an event that leaves the condition false, a condition over
+// variables only.
+module m;
+use std::logic::Bit;
+use std::sim::now;
+use std::sim::time;
+
+// Nothing happens: the wait ends at its timeout, the condition still false.
+#[test] entity TimesOut {}
+impl TimesOut {
+    let x: integer = 0;
+    writer: process { await 9ns; x = 1; }
+    waiter: process {
+        await 1ns;
+        await x == 1 for 5ns; print!("ended at {} x {}", now(), x);
+        await x == 1 for 5ns; print!("ended at {} x {}", now(), x);
+    }
+}
+
+// The event comes first: the wait ends there, and its timer does not end a
+// later wait.
+#[test] entity EventFirst {}
+impl EventFirst {
+    let x: integer = 0;
+    writer: process { await 2ns; x = 1; await 8ns; x = 2; }
+    waiter: process {
+        await x == 1 for 5ns; print!("ended at {} x {}", now(), x);
+        await x == 2; print!("then at {} x {}", now(), x);
+        await x == 3 for 1ns; print!("last at {} x {}", now(), x);
+    }
+}
+
+// A condition that holds already does not end the wait: the timeout does.
+#[test] entity HoldsUntilTimeout {}
+impl HoldsUntilTimeout {
+    let n: integer = 5;
+    other: process { await 1ns; n = 5; }
+    waiter: process { await n == 5 for 10ns; print!("ended at {} n {}", now(), n); }
+}
+
+// The writer writes at the time the timeout falls: the waiter is woken by
+// the timeout a delta cycle before the write shows.
+#[test] entity WriteAtTimeout {}
+impl WriteAtTimeout {
+    let x: integer = 0;
+    writer: process { await 5ns; x = 1; }
+    waiter: process {
+        await x == 1 for 5ns; print!("ended at {} x {}", now(), x);
+        await x == 1 for 5ns; print!("ended at {} x {}", now(), x);
+    }
+}
+
+// A delayed write lands at the time the timeout falls: the waiter is woken
+// once, in the delta cycle of both, and reads the new value.
+#[test] entity EventAtTimeout {}
+impl EventAtTimeout {
+    let x: integer = 0;
+    writer: process { x = 1 after 5ns; }
+    waiter: process {
+        await x == 1 for 5ns; print!("ended at {} x {}", now(), x);
+        await x == 1 for 5ns; print!("ended at {} x {}", now(), x);
+    }
+}
+
+// A timeout of no time ends the wait a delta cycle later, whatever the
+// condition is by then.
+#[test] entity ZeroTimeout {}
+impl ZeroTimeout {
+    let x: integer = 0;
+    writer: process { await 1ns; x = 1; await 0fs; await 0fs; x = 2; }
+    waiter: process {
+        await 1ns;
+        await x == 7 for 0fs; print!("ended at {} x {}", now(), x);
+        await x == 7 for 0fs; print!("ended at {} x {}", now(), x);
+        await x == 2 for 0fs; print!("ended at {} x {}", now(), x);
+        await x == 2 for 0fs; print!("ended at {} x {}", now(), x);
+    }
+}
+
+// An event that leaves the condition false does not restart the timer.
+#[test] entity TimerNotRestarted {}
+impl TimerNotRestarted {
+    let x: integer = 0;
+    writer: process { await 3ns; x = 2; await 1ns; x = 3; }
+    waiter: process { await x == 1 for 5ns; print!("ended at {} x {}", now(), x); }
+}
+
+// The timeout is a value of type time: a variable, a product, a sum.
+#[test] entity TimeoutValue {}
+impl TimeoutValue {
+    let x: integer = 0;
+    writer: process { await 20ns; x = 1; }
+    waiter: process {
+        let t: time = 1500ps;
+        await x == 1 for t; print!("ended at {}", now());
+        await x == 1 for t * 2; print!("ended at {}", now());
+        await x == 1 for t + 500ps; print!("ended at {}", now());
+        t = t / 3;
+        await x == 1 for t; print!("ended at {}", now());
+    }
+}
+
+// An edge with a timeout, in a loop: the edges that come in time and the
+// timeouts between them.
+#[test] entity EdgeOrTimeout {}
+impl EdgeOrTimeout {
+    let clk: Bit = '0';
+    gen: process { await 2ns; clk = '1'; await 1ns; clk = '0'; await 6ns; clk = '1'; await 1ns; clk = '0'; }
+    waiter: process {
+        for i in 0..4 {
+            await clk.rising() for 3ns; print!("{} ended at {} clk {}", i, now(), clk);
+        }
+    }
+}
+
+// A condition over variables only has no signal to wake it: the wait lasts
+// until its timeout, although the condition holds.
+#[test] entity VariableOnly {}
+impl VariableOnly {
+    let tick: integer = 0; let own: integer = 1;
+    stuck: process {
+        let v: integer = 1;
+        print!("before the wait v {} own {}", v, own);
+        await v == 1 for 3ns; print!("after the first at {} tick {}", now(), tick);
+        await own == 1 for 3ns; print!("after the second at {} tick {}", now(), tick);
+    }
+    other: process { await 2ns; tick = 1; await 2ns; tick = 2; }
+}

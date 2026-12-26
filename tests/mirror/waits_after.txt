@@ -1,0 +1,49 @@
+== DelayedWrite
+writer at 1000000 reads 0
+at 2999999 x 0 event false
+at 3000000 x 5 event true
+a delta later x 5 event false
+-> ok
+== ValueWhenWritten
+at 2000000 x 2 s 200
+-> ok
+== NoDelay
+at 1000000 x 0 y 0
+a delta later x 1 y 1
+-> ok
+== LaterReplaces
+0 at 3000000 x 2
+1 at 7000000 x 2
+2 at 11000000 x 2
+-> ok
+== SameValueKept
+0 at 2000000 x 1
+1 at 6000000 x 1
+2 at 10000000 x 1
+-> ok
+== EarlierDeletes
+0 at 2000000 x 2
+1 at 6000000 x 2
+2 at 10000000 x 2
+-> ok
+== KeptRun
+0 at 2000000 x 2
+1 at 6000000 x 2
+2 at 10000000 x 2
+-> ok
+== BrokenRun
+0 at 3000000 x 2
+1 at 7000000 x 2
+2 at 11000000 x 2
+-> ok
+== ShortPulse
+0 at 7000000 y '1'
+1 at 10000000 y '0'
+2 at 30000000 y '0'
+-> ok
+== ExactPulse
+0 at 3000000 y '1'
+1 at 5000000 y '0'
+2 at 25000000 y '0'
+3 at 45000000 y '0'
+-> ok

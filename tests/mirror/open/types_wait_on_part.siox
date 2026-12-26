@@ -1,0 +1,42 @@
+// OPEN: a test process cannot wait on one element of an array signal or on one
+// field of a record signal in Siox; VHDL waits on any part of a signal.
+// Siox does not build (each of the two waits fails alone):
+//   sioxc: no native lowering for this process code yet (process 1 block 1): ...
+//   pointing at the waiting process.
+// NVC reports:
+//   WaitElement: element 1 changed at 3000000 to 7 / done 5 7 9 / -> ok
+//   WaitField:   field y changed at 2000000 to 7 / done 5 7 / -> ok
+// The same gap as open/signals_part_event_in_test (reading `xs[0]::event` in a
+// test). Waiting on the whole (`await a::event;`) and on a condition over one
+// element (`await a[2] == 9;`) build and agree with NVC.
+// VHDL rule: a sensitivity list of a wait statement holds signal names, which
+// may denote an element or a field of a signal (LRM 10.2).
+module m;
+use std::sim::now;
+
+struct Pt { pub x: integer, pub y: integer }
+
+// A wait on one element wakes only when that element changes.
+#[test] entity WaitElement {}
+impl WaitElement {
+    let a: [integer; 3] = [1, 2, 3];
+    w: process { await a[1]::event; print!("element 1 changed at {} to {}", now(), a[1]); }
+    process {
+        await 1ns; a[0] = 5;
+        await 1ns; a[2] = 9;
+        await 1ns; a[1] = 7;
+        await 1ns; print!("done {} {} {}", a[0], a[1], a[2]);
+    }
+}
+
+// A wait on one field wakes only when that field changes.
+#[test] entity WaitField {}
+impl WaitField {
+    let p: Pt = Pt { .x = 1, .y = 2 };
+    w: process { await p.y::event; print!("field y changed at {} to {}", now(), p.y); }
+    process {
+        await 1ns; p.x = 5;
+        await 1ns; p.y = 7;
+        await 1ns; print!("done {} {}", p.x, p.y);
+    }
+}

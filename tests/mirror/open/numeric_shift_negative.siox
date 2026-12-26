@@ -1,0 +1,29 @@
+// open (numeric): a shift by a negative count.
+// Siox reports: ByFunction `before`, `shifted 0`, ok. ByOperator `left by -1 0`, `right by -1 0`, ok.
+// NVC reports: ByFunction `before`, failed: `value -1 outside of NATURAL range ... for parameter
+//   COUNT` (shift_left). ByOperator `left by -1 90`, `right by -1 106`, ok: "sll" and "srl" of
+//   numeric_std shift the other way for a negative count.
+// Siox's `<<` is neither: it gives zero.
+module m;
+use std::bits::unsigned;
+
+// VHDL: shift_left takes a natural count: a negative one is an error.
+#[test] entity ByFunction {}
+impl ByFunction {
+    process {
+        let a: unsigned<8> = 0xB5; let n: integer = -1;
+        print!("before");
+        let s: unsigned<8> = a << n;
+        print!("shifted {}", s);
+    }
+}
+
+// VHDL: the operator "sll" with a negative count shifts the other way: 181 becomes 90.
+#[test] entity ByOperator {}
+impl ByOperator {
+    process {
+        let a: unsigned<8> = 0xB5; let n: integer = -1;
+        let s: unsigned<8> = a << n; print!("left by -1 {}", s);
+        s = a >> n; print!("right by -1 {}", s);
+    }
+}

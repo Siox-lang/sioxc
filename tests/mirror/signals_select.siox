@@ -1,0 +1,201 @@
+// Conditional and selected concurrent assignments (`if` and `match` as expressions, and a
+// `match` in a process): which inputs wake them, how many delta cycles they take, what
+// they give at time zero, and the same with a register before or behind the choice.
+module m;
+use std::logic::Bit;
+
+enum Mode { idle, run, stop }
+
+// Counts the events of an integer.
+entity Events { x: integer in, n: integer out }
+impl Events { process { if x::event { n = n + 1; } } }
+
+// y <= a when s = '1' else b: one delta cycle behind the select and behind the chosen
+// input; the input that is not chosen wakes the assignment but gives no event.
+entity Mux { s: Bit in, a: integer in, b: integer in, y: integer out }
+impl Mux { y = if s == '1' { a } else { b }; }
+
+#[test] entity Conditional {}
+impl Conditional {
+    let s: Bit = '0'; let a: integer = 1; let b: integer = 2; let y: integer; let n: integer;
+    let u: Mux = { .s = s, .a = a, .b = b, .y = y };
+    let e: Events = { .x = y, .n = n };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("delta 1 y {}", y);
+        await 1ns; print!("settled y {} events {}", y, n);
+        s = '1';
+        await 0fs; print!("select, delta 1 y {}", y);
+        await 0fs; print!("select, delta 2 y {}", y);
+        await 1ns; b = 20;
+        await 1ns; print!("the other input y {} events {}", y, n);
+        a = 10;
+        await 1ns; print!("the chosen input y {} events {}", y, n);
+        s = '0'; a = 11; b = 21;
+        await 1ns; print!("all three at once y {} events {}", y, n);
+    }
+}
+
+// A chain of conditions takes the first that holds.
+entity Clamp { x: integer in, y: integer out }
+impl Clamp { y = if x > 200 { 200 } else if x < 10 { 10 } else { x }; }
+
+#[test] entity FirstThatHolds {}
+impl FirstThatHolds {
+    let x: integer = 0; let y: integer;
+    let u: Clamp = { .x = x, .y = y };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("delta 1 y {}", y);
+        x = 50; await 1ns; print!("x 50 y {}", y);
+        x = 500; await 1ns; print!("x 500 y {}", y);
+        x = 200; await 1ns; print!("x 200 y {}", y);
+        x = 10; await 0fs; await 0fs; print!("x 10, delta 2 y {}", y);
+        x = 9; await 0fs; await 0fs; print!("x 9, delta 2 y {}", y);
+    }
+}
+
+// with s select y <= ...: a selected assignment over an enumeration.
+entity Pick { s: Mode in, a: integer in, b: integer in, y: integer out }
+impl Pick { y = match s { Mode::idle => a, Mode::run => b, Mode::stop => 0 - 1 }; }
+
+#[test] entity SelectedByEnum {}
+impl SelectedByEnum {
+    let s: Mode = Mode::run; let a: integer = 1; let b: integer = 2; let y: integer; let n: integer;
+    let u: Pick = { .s = s, .a = a, .b = b, .y = y };
+    let e: Events = { .x = y, .n = n };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("delta 1 y {}", y);
+        await 1ns; s = Mode::idle;
+        await 0fs; print!("idle, delta 1 y {}", y);
+        await 0fs; print!("idle, delta 2 y {}", y);
+        await 1ns; s = Mode::stop; a = 5;
+        await 1ns; print!("stop y {} events {}", y, n);
+        a = 6; b = 7;
+        await 1ns; print!("inputs while stopped y {} events {}", y, n);
+        s = Mode::run;
+        await 1ns; print!("run y {} events {}", y, n);
+    }
+}
+
+// A selected assignment over an integer with a choice for all the others.
+entity Table { i: integer in, y: integer out }
+impl Table { y = match i { 0 => 11, 1 => 22, 2 => 33, _ => 99 }; }
+
+#[test] entity SelectedOthers {}
+impl SelectedOthers {
+    let i: integer = 2; let y: integer;
+    let u: Table = { .i = i, .y = y };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("delta 1 y {}", y);
+        i = 0; await 1ns; print!("i 0 y {}", y);
+        i = 1; await 1ns; print!("i 1 y {}", y);
+        i = 7; await 1ns; print!("i 7 y {}", y);
+        i = 0 - 1; await 1ns; print!("i -1 y {}", y);
+    }
+}
+
+// A case statement in a process: a branch that assigns nothing holds the value.
+entity Keep { s: Mode in, a: integer in, y: integer out }
+impl Keep {
+    process {
+        match s {
+            Mode::idle => { y = 0; }
+            Mode::run => { y = a; }
+            Mode::stop => { }
+        }
+    }
+}
+
+#[test] entity CaseHolds {}
+impl CaseHolds {
+    let s: Mode = Mode::idle; let a: integer = 3; let y: integer;
+    let u: Keep = { .s = s, .a = a, .y = y };
+    process {
+        await 1ns; print!("idle y {}", y);
+        s = Mode::run; await 0fs; print!("run, delta 1 y {}", y);
+        await 0fs; print!("run, delta 2 y {}", y);
+        a = 4; await 1ns; print!("run, a changed y {}", y);
+        s = Mode::stop; a = 5; await 1ns; print!("stop with new a y {}", y);
+        a = 6; await 1ns; print!("stopped y {}", y);
+        s = Mode::idle; await 1ns; print!("idle y {}", y);
+    }
+}
+
+// A choice in front of a register: a select written with the clock edge comes a delta
+// cycle too late for that edge; the register loads what the choice gave before.
+entity MuxReg { clk: Bit in, s: Bit in, a: integer in, b: integer in, q: integer out }
+impl MuxReg {
+    let y: integer = 0;
+    y = if s == '1' { a } else { b };
+    process { if clk.rising() { q = y; } }
+}
+
+#[test] entity ChoiceThenRegister {}
+impl ChoiceThenRegister {
+    let clk: Bit = '0'; let s: Bit = '0'; let a: integer = 1; let b: integer = 2; let q: integer;
+    let u: MuxReg = { .clk = clk, .s = s, .a = a, .b = b, .q = q };
+    process {
+        await 1ns; clk = '1'; s = '1';
+        await 0fs; print!("edge with select, delta 1 q {}", q);
+        await 0fs; print!("edge with select, delta 2 q {}", q);
+        await 1ns; print!("settled q {}", q);
+        clk = '0'; await 1ns; clk = '1';
+        await 1ns; print!("next edge q {}", q);
+        clk = '0'; a = 8; await 0fs; clk = '1';
+        await 1ns; print!("data a delta before the edge q {}", q);
+        clk = '0'; await 1ns; clk = '1';
+        await 1ns; print!("an edge later q {}", q);
+    }
+}
+
+// A register in front of a choice: the choice follows the registered select a delta cycle
+// after the register changed, three after the edge was written.
+entity RegMux { clk: Bit in, d: Bit in, a: integer in, b: integer in, y: integer out }
+impl RegMux {
+    let r: Bit = '0';
+    process { if clk.rising() { r = d; } }
+    y = if r == '1' { a } else { b };
+}
+
+#[test] entity RegisterThenChoice {}
+impl RegisterThenChoice {
+    let clk: Bit = '0'; let d: Bit = '1'; let a: integer = 1; let b: integer = 2; let y: integer;
+    let u: RegMux = { .clk = clk, .d = d, .a = a, .b = b, .y = y };
+    process {
+        await 1ns; print!("before y {}", y);
+        clk = '1';
+        await 0fs; print!("delta 1 y {}", y);
+        await 0fs; print!("delta 2 y {}", y);
+        await 0fs; print!("delta 3 y {}", y);
+        a = 5;
+        await 0fs; print!("a written, delta 1 y {}", y);
+        await 0fs; print!("a written, delta 2 y {}", y);
+    }
+}
+
+// A choice whose select arrives a delta cycle after its data: for one delta the output
+// shows the new data under the old select.
+entity LateSelect { s: Bit in, a: integer in, b: integer in, y: integer out }
+impl LateSelect {
+    let t: Bit = '0';
+    t = s;
+    y = if t == '1' { a } else { b };
+}
+
+#[test] entity SelectBehindData {}
+impl SelectBehindData {
+    let s: Bit = '0'; let a: integer = 1; let b: integer = 2; let y: integer; let n: integer;
+    let u: LateSelect = { .s = s, .a = a, .b = b, .y = y };
+    let e: Events = { .x = y, .n = n };
+    process {
+        await 1ns; print!("before y {} events {}", y, n);
+        s = '1'; b = 30;
+        await 0fs; print!("delta 1 y {}", y);
+        await 0fs; print!("delta 2 y {}", y);
+        await 0fs; print!("delta 3 y {}", y);
+        await 1ns; print!("settled y {} events {}", y, n);
+    }
+}

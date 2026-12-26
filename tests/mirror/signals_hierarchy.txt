@@ -1,0 +1,64 @@
+== NoDeltaAtPorts
+start 0 0 0
+delta 1 1 1 1
+written, delta 1 1 1 1
+written, delta 2 5 5 5
+written, delta 3 5 5 5
+-> ok
+== DeltaForACopy
+delta 1 1 1
+delta 2 5 1
+delta 3 5 1
+delta 4 5 1
+delta 5 5 1
+delta 6 5 5
+delta 7 5 5
+-> ok
+== ReadersTogether
+seen 10 10 10 was 1 1 1
+seen 30 30 30 was 2 2 2
+seen 30 30 30 was 2 2 2
+-> ok
+== OutputToAll
+delta 1 y 1 event false
+delta 2 y 7 event true
+delta 3 y 7 seen 20 20 was 1 1
+settled seen 20 20 was 1 1
+-> ok
+== ExpressionAtPort
+start plain '0' 0 expr '0' 0
+delta 1 plain '1' 0 expr '1' 0
+delta 2 plain '1' 0 expr '0' 1
+delta 3 plain '1' 0 expr '0' 1
+written, delta 1 plain '1' 0 expr '0' 1
+written, delta 2 plain '0' 1 expr '0' 1
+written, delta 3 plain '0' 1 expr '1' 2
+written, delta 4 plain '0' 1 expr '1' 2
+-> ok
+== ActualDeclared
+start same 0 other 0
+delta 1 same 9 other 4 events 0 0
+delta 2 same 9 other 4 events 1 1
+settled same 9 other 4 events 1 1
+-> ok
+== OutputReadInside
+start y 0 twice 0
+delta 1 y 1 twice 0
+delta 2 y 1 twice 2
+written, delta 1 y 1 twice 2
+written, delta 2 y 5 twice 2
+written, delta 3 y 5 twice 10
+-> ok
+== ClockDownTwoLevels
+edge 1, delta 1 q 0 0 0
+edge 1, delta 2 q 7 0 0
+edge 1 q 7 0 0
+edge 2 q 8 7 0
+edge 3 q 8 8 7
+-> ok
+== GlitchCrossesPort
+rose at 1000000 y '1'
+a delta later y '0' falling true
+high again at 3000000
+low at 3000000 event true
+-> ok

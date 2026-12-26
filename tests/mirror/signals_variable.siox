@@ -1,0 +1,152 @@
+// A signal against a variable: what a process reads after its own write, what another
+// process and the design read, in a test and in a hardware process.
+module m;
+use std::logic::Bit;
+
+// A signal (a second process reads it) keeps its value until the writer waits;
+// a variable (only this process uses it) has the new value at once.
+#[test] entity ReadAfterWrite {}
+impl ReadAfterWrite {
+    let s: integer = 1; let v: integer = 1; let seen: integer = 0;
+    process {
+        s = 5; v = 5; print!("written s {} v {}", s, v);
+        s = s + 1; v = v + 1; print!("again s {} v {}", s, v);
+        await 0fs; print!("delta 1 s {} v {}", s, v);
+        s = s + 1; v = v + 1; print!("third s {} v {}", s, v);
+        await 0fs; print!("delta 2 s {} v {} seen {}", s, v, seen);
+        await 0fs; print!("delta 3 s {} v {} seen {}", s, v, seen);
+    }
+    process { await s::event; seen = s; await s::event; seen = seen * 10 + s; }
+}
+
+// A signal incremented twice without a wait goes up by one; a variable by two.
+#[test] entity TwoIncrements {}
+impl TwoIncrements {
+    let s: integer = 0; let v: integer = 0; let copy: integer = 0;
+    copy = s;
+    process {
+        await 1ns;
+        s = s + 1; s = s + 1; v = v + 1; v = v + 1;
+        await 1ns; print!("first round s {} v {} copy {}", s, v, copy);
+        s = s + 1; await 0fs; s = s + 1; v = v + 1; v = v + 1;
+        await 1ns; print!("second round s {} v {} copy {}", s, v, copy);
+    }
+}
+
+// A signal takes the value the variable had at the assignment, not what it holds at the wait.
+#[test] entity ValueAtAssignment {}
+impl ValueAtAssignment {
+    let s: integer = 0; let t: integer = 0; let both: integer = 0;
+    both = s * 100 + t;
+    process {
+        let v: integer = 3;
+        s = v; v = v + 4; t = v; v = 50;
+        print!("before the wait s {} t {} v {}", s, t, v);
+        await 0fs; print!("delta 1 s {} t {} v {} both {}", s, t, v, both);
+        await 0fs; print!("delta 2 s {} t {} v {} both {}", s, t, v, both);
+    }
+}
+
+// Two processes exchange through signals: each reads what the other held before the delta.
+#[test] entity Exchange {}
+impl Exchange {
+    let p: integer = 1; let q: integer = 2;
+    one: process {
+        await 1ns; p = q; print!("one wrote, p {} q {}", p, q);
+        await 0fs; print!("one a delta later, p {} q {}", p, q);
+    }
+    two: process {
+        await 1ns; q = p; print!("two wrote, p {} q {}", p, q);
+        await 0fs; print!("two a delta later, p {} q {}", p, q);
+    }
+}
+
+// In a hardware process a local is a variable and reads back at once; a signal the process
+// writes and reads holds its old value until the process ran, and wakes it again when it changes.
+entity Mixed { a: integer in, byvar: integer out, bysig: integer out }
+impl Mixed {
+    let s: integer = 0;
+    process {
+        let v: integer = a + 1;
+        s = a + 1;
+        byvar = v * 2;
+        bysig = s * 2;
+    }
+}
+
+#[test] entity LocalInDesign {}
+impl LocalInDesign {
+    let a: integer = 0; let byvar: integer; let bysig: integer;
+    let u: Mixed = { .a = a, .byvar = byvar, .bysig = bysig };
+    process {
+        await 1ns; print!("before byvar {} bysig {}", byvar, bysig);
+        a = 4;
+        await 0fs; print!("delta 1 byvar {} bysig {}", byvar, bysig);
+        await 0fs; print!("delta 2 byvar {} bysig {}", byvar, bysig);
+        await 0fs; print!("delta 3 byvar {} bysig {}", byvar, bysig);
+        await 0fs; print!("delta 4 byvar {} bysig {}", byvar, bysig);
+    }
+}
+
+// A clocked process: two signals swap, since both read the values of before the edge;
+// through a variable the second assignment reads the new value.
+entity Swap { clk: Bit in, a: integer out, b: integer out, c: integer out, d: integer out }
+impl Swap {
+    let ra: integer = 1; let rb: integer = 2; let rc: integer = 1; let rd: integer = 2;
+    process { if clk.rising() { ra = rb; rb = ra; } }
+    process { if clk.rising() { let v: integer = rd; rc = v; rd = v; } }
+    a = ra; b = rb; c = rc; d = rd;
+}
+
+#[test] entity SwapAtEdge {}
+impl SwapAtEdge {
+    let clk: Bit = '0'; let a: integer; let b: integer; let c: integer; let d: integer;
+    let u: Swap = { .clk = clk, .a = a, .b = b, .c = c, .d = d };
+    process {
+        await 1ns; print!("before a {} b {} c {} d {}", a, b, c, d);
+        clk = '1';
+        await 0fs; print!("delta 1 a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 2 a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 3 a {} b {} c {} d {}", a, b, c, d);
+        await 1ns; clk = '0'; await 1ns; clk = '1';
+        await 1ns; print!("second edge a {} b {} c {} d {}", a, b, c, d);
+    }
+}
+
+// A chain of registers written as signals in one clocked process shifts one stage an edge;
+// the same chain through variables falls through in one edge.
+entity Shift { clk: Bit in, d: integer in, slow: integer out, fast: integer out }
+impl Shift {
+    let s1: integer = 0; let s2: integer = 0;
+    process { if clk.rising() { s1 = d; s2 = s1; slow = s2; } }
+    process { if clk.rising() { let v1: integer = d; let v2: integer = v1; fast = v2; } }
+}
+
+#[test] entity ShiftOrFall {}
+impl ShiftOrFall {
+    let clk: Bit = '0'; let d: integer = 9; let slow: integer; let fast: integer;
+    let u: Shift = { .clk = clk, .d = d, .slow = slow, .fast = fast };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("edge 1 slow {} fast {}", slow, fast);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge 2 slow {} fast {}", slow, fast);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge 3 slow {} fast {}", slow, fast);
+    }
+}
+
+// The design sees a write of the test a delta cycle after the test waits, not at the write:
+// its output, computed from the test's signal, lags by two.
+entity Plus { a: integer in, y: integer out }
+impl Plus { y = a + 1; }
+
+#[test] entity DesignReads {}
+impl DesignReads {
+    let x: integer = 0; let y: integer; let v: integer = 0;
+    let u: Plus = { .a = x, .y = y };
+    process {
+        await 1ns;
+        x = 10; v = 10; print!("written x {} v {} y {}", x, v, y);
+        x = 20; v = 20; print!("again x {} v {} y {}", x, v, y);
+        await 0fs; print!("delta 1 x {} v {} y {}", x, v, y);
+        await 0fs; print!("delta 2 x {} v {} y {}", x, v, y);
+    }
+}

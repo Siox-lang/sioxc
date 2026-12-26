@@ -1,0 +1,167 @@
+// `inout` ports of `Logic`: two entities share a wire and drive it in turn, read back what the
+// wire resolves to, through one and two levels of hierarchy, as a vector, with a pull-up, and
+// as an open drain. The shared wire is a signal of an entity throughout.
+module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+
+// A pad drives the pin while enabled, releases it otherwise, and always reads the pin back.
+entity Pad { drive: Logic in, en: Logic in, pin: Logic inout, sensed: Logic out }
+impl Pad {
+    pin = if en == '1' { drive } else { 'Z' };
+    sensed = pin;
+}
+
+// A pad one level down: the inout port is handed on.
+entity Wrapped { drive: Logic in, en: Logic in, pin: Logic inout, sensed: Logic out }
+impl Wrapped {
+    let p: Pad = { .drive = drive, .en = en, .pin = pin, .sensed = sensed };
+}
+
+// Two pads on one wire.
+entity TwoPads { da: Logic in, ea: Logic in, db: Logic in, eb: Logic in, sa: Logic out, sb: Logic out, level: Logic out }
+impl TwoPads {
+    let wire: Logic = 'Z';
+    let a: Pad = { .drive = da, .en = ea, .pin = wire, .sensed = sa };
+    let b: Pad = { .drive = db, .en = eb, .pin = wire, .sensed = sb };
+    level = wire;
+}
+
+// A wrapped pad and a plain one on one wire.
+entity DeepPads { da: Logic in, ea: Logic in, db: Logic in, eb: Logic in, sa: Logic out, sb: Logic out, level: Logic out }
+impl DeepPads {
+    let wire: Logic = 'Z';
+    let a: Wrapped = { .drive = da, .en = ea, .pin = wire, .sensed = sa };
+    let b: Pad = { .drive = db, .en = eb, .pin = wire, .sensed = sb };
+    level = wire;
+}
+
+// Two pads and a pull-up on one wire.
+entity PulledPads { da: Logic in, ea: Logic in, db: Logic in, eb: Logic in, sa: Logic out, sb: Logic out }
+impl PulledPads {
+    let wire: Logic = 'Z';
+    let a: Pad = { .drive = da, .en = ea, .pin = wire, .sensed = sa };
+    let b: Pad = { .drive = db, .en = eb, .pin = wire, .sensed = sb };
+    wire = 'H';
+}
+
+// An open drain: the pad can only pull the pin low; it reads the pin's level back.
+entity Drain { low: Logic in, pin: Logic inout, level: Logic out }
+impl Drain {
+    pin = if low == '1' { '0' } else { 'Z' };
+    level = pin.to_x01();
+}
+
+// Two open drains and a pull-up: a wired and.
+entity WiredAnd { la: Logic in, lb: Logic in, ra: Logic out, rb: Logic out }
+impl WiredAnd {
+    let wire: Logic = 'Z';
+    let a: Drain = { .low = la, .pin = wire, .level = ra };
+    let b: Drain = { .low = lb, .pin = wire, .level = rb };
+    wire = 'H';
+}
+
+entity WidePad { drive: unsigned<4> in, en: Logic in, pins: unsigned<4> inout, sensed: unsigned<4> out }
+impl WidePad {
+    pins = if en == '1' { drive } else { "ZZZZ" };
+    sensed = pins;
+}
+
+entity WidePads { da: unsigned<4> in, ea: Logic in, db: unsigned<4> in, eb: Logic in, sa: unsigned<4> out, sb: unsigned<4> out }
+impl WidePads {
+    let wires: unsigned<4> = "ZZZZ";
+    let a: WidePad = { .drive = da, .en = ea, .pins = wires, .sensed = sa };
+    let b: WidePad = { .drive = db, .en = eb, .pins = wires, .sensed = sb };
+}
+
+// Two pads on one wire: each reads what the other drives, a delta cycle after the wire.
+#[test] entity TakeTurns {}
+impl TakeTurns {
+    let da: Logic = '1'; let ea: Logic = '0'; let db: Logic = '0'; let eb: Logic = '0';
+    let sa: Logic = 'Z'; let sb: Logic = 'Z'; let wire: Logic = 'Z';
+    let u: TwoPads = { .da = da, .ea = ea, .db = db, .eb = eb, .sa = sa, .sb = sb, .level = wire };
+    process {
+        await 1ns; print!("none drives: wire {} a reads {} b reads {}", wire, sa, sb);
+        ea = '1'; await 0fs; print!("a enabled, a delta later: wire {} b reads {}", wire, sb);
+        await 0fs; print!("two later: wire {} b reads {}", wire, sb);
+        await 0fs; print!("three later: wire {} b reads {}", wire, sb);
+        await 1ns; ea = '0'; eb = '1'; await 1ns; print!("b drives: wire {} a reads {} b reads {}", wire, sa, sb);
+        db = 'H'; await 1ns; print!("b drives 'H': wire {} a reads {}", wire, sa);
+        eb = '0'; await 1ns; print!("released: wire {} a reads {} b reads {}", wire, sa, sb);
+    }
+}
+
+// A pad reads the resolved wire, not its own driver: under contention it reads 'X' while it
+// drives '1'.
+#[test] entity ReadBack {}
+impl ReadBack {
+    let da: Logic = '1'; let ea: Logic = '1'; let db: Logic = '0'; let eb: Logic = '0';
+    let sa: Logic = 'Z'; let sb: Logic = 'Z'; let wire: Logic = 'Z';
+    let u: TwoPads = { .da = da, .ea = ea, .db = db, .eb = eb, .sa = sa, .sb = sb, .level = wire };
+    process {
+        await 1ns; print!("a alone: wire {} a reads {}", wire, sa);
+        eb = '1'; await 1ns; print!("against '0': wire {} a reads {} b reads {}", wire, sa, sb);
+        db = 'L'; await 1ns; print!("against 'L': wire {} a reads {} b reads {}", wire, sa, sb);
+        db = 'U'; await 1ns; print!("against 'U': wire {} a reads {}", wire, sa);
+        db = '-'; await 1ns; print!("against '-': wire {} a reads {}", wire, sa);
+        db = '1'; await 1ns; print!("both '1': wire {} a reads {}", wire, sa);
+    }
+}
+
+// An inout port handed on to an instance one level down is still the one wire.
+#[test] entity ThroughHierarchy {}
+impl ThroughHierarchy {
+    let da: Logic = '1'; let ea: Logic = '0'; let db: Logic = '0'; let eb: Logic = '0';
+    let sa: Logic = 'Z'; let sb: Logic = 'Z'; let wire: Logic = 'Z';
+    let u: DeepPads = { .da = da, .ea = ea, .db = db, .eb = eb, .sa = sa, .sb = sb, .level = wire };
+    process {
+        await 1ns; print!("none drives: wire {} a reads {} b reads {}", wire, sa, sb);
+        ea = '1'; await 1ns; print!("the wrapped pad drives: wire {} b reads {}", wire, sb);
+        eb = '1'; await 1ns; print!("both drive: wire {} a reads {} b reads {}", wire, sa, sb);
+        ea = '0'; await 1ns; print!("the plain pad drives: wire {} a reads {}", wire, sa);
+    }
+}
+
+// Two pads and a pull-up: released the wire reads 'H', a pad pulls it low.
+#[test] entity PulledPin {}
+impl PulledPin {
+    let da: Logic = '0'; let ea: Logic = '0'; let db: Logic = '1'; let eb: Logic = '0';
+    let sa: Logic = 'Z'; let sb: Logic = 'Z';
+    let u: PulledPads = { .da = da, .ea = ea, .db = db, .eb = eb, .sa = sa, .sb = sb };
+    process {
+        await 1ns; print!("released: a reads {} b reads {}", sa, sb);
+        ea = '1'; await 1ns; print!("a pulls low: a reads {} b reads {}", sa, sb);
+        eb = '1'; await 1ns; print!("b drives '1' against it: a reads {} b reads {}", sa, sb);
+        ea = '0'; await 1ns; print!("b alone: a reads {} b reads {}", sa, sb);
+        eb = '0'; await 1ns; print!("released again: a reads {} b reads {}", sa, sb);
+    }
+}
+
+// A vector inout: each element is its own resolved wire.
+#[test] entity WideBus {}
+impl WideBus {
+    let da: unsigned<4> = "0101"; let ea: Logic = '0'; let db: unsigned<4> = "0011"; let eb: Logic = '0';
+    let sa: unsigned<4> = "ZZZZ"; let sb: unsigned<4> = "ZZZZ";
+    let u: WidePads = { .da = da, .ea = ea, .db = db, .eb = eb, .sa = sa, .sb = sb };
+    process {
+        await 1ns; print!("none drives: {} {} {} {}", sa[3], sa[2], sa[1], sa[0]);
+        ea = '1'; await 1ns; print!("a drives: b reads {} {} {} {}", sb[3], sb[2], sb[1], sb[0]);
+        eb = '1'; await 1ns; print!("both drive: a reads {} {} {} {}", sa[3], sa[2], sa[1], sa[0]);
+        da = "ZZLH"; await 1ns; print!("a weak or released: {} {} {} {}", sa[3], sa[2], sa[1], sa[0]);
+        ea = '0'; eb = '0'; await 1ns; print!("released: {} {} {} {}", sb[3], sb[2], sb[1], sb[0]);
+    }
+}
+
+// Open drains under a pull-up make a wired and: the wire is high only while no pad pulls low.
+#[test] entity OpenDrain {}
+impl OpenDrain {
+    let la: Logic = '0'; let lb: Logic = '0'; let ra: Logic = 'Z'; let rb: Logic = 'Z';
+    let u: WiredAnd = { .la = la, .lb = lb, .ra = ra, .rb = rb };
+    process {
+        await 1ns; print!("none pulls: a reads {} b reads {}", ra, rb);
+        la = '1'; await 1ns; print!("a pulls: a reads {} b reads {}", ra, rb);
+        lb = '1'; await 1ns; print!("both pull: a reads {} b reads {}", ra, rb);
+        la = '0'; await 1ns; print!("b pulls: a reads {} b reads {}", ra, rb);
+        lb = 'X'; await 1ns; print!("b's request is 'X': a reads {} b reads {}", ra, rb);
+    }
+}

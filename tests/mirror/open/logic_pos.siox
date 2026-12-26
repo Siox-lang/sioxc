@@ -1,0 +1,24 @@
+// OPEN: the position number of a `Logic` value.
+// VHDL: std_ulogic is the enumeration ('U','X','0','1','Z','W','L','H','-'), so
+// std_logic'pos gives 0 to 8 in that order. NVC reports
+//   'U' is 0 / 'X' is 1 / '0' is 2 / '1' is 3 / 'Z' is 4 / 'W' is 5 / 'L' is 6 / 'H' is 7 / '-' is 8
+// Siox reports
+//   'U' is 4 / 'X' is 3 / '0' is 0 / '1' is 1 / 'Z' is 2 / 'W' is 5 / 'L' is 6 / 'H' is 7 / '-' is 8
+// std/logic.siox declares these numbers on purpose ("the explicit discriminants are what
+// `integer(l)` gives and what C code exchanges"); it is recorded here because a program that
+// converts a std_logic to its position reads other numbers than in VHDL.
+module m;
+use std::logic::Logic;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+// T'pos of an enumeration value is its place in the declaration, from 0.
+#[test] entity PositionNumber {}
+impl PositionNumber {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} is {}", a, integer(a));
+        }
+    }
+}

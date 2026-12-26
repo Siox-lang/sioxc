@@ -1,0 +1,47 @@
+== TimesOut
+ended at 6000000 x 0
+ended at 9000000 x 1
+-> ok
+== EventFirst
+ended at 2000000 x 1
+then at 10000000 x 2
+last at 11000000 x 2
+-> ok
+== HoldsUntilTimeout
+ended at 10000000 n 5
+-> ok
+== WriteAtTimeout
+ended at 5000000 x 0
+ended at 5000000 x 1
+-> ok
+== EventAtTimeout
+ended at 5000000 x 1
+ended at 10000000 x 1
+-> ok
+== ZeroTimeout
+ended at 1000000 x 1
+ended at 1000000 x 1
+ended at 1000000 x 2
+ended at 1000000 x 2
+-> ok
+== TimerNotRestarted
+ended at 5000000 x 3
+-> ok
+== TimeoutValue
+ended at 1500000
+ended at 4500000
+ended at 6500000
+ended at 7000000
+-> ok
+== EdgeOrTimeout
+0 ended at 2000000 clk '1'
+1 ended at 5000000 clk '0'
+2 ended at 8000000 clk '0'
+3 ended at 9000000 clk '1'
+4 ended at 12000000 clk '0'
+-> ok
+== VariableOnly
+before the wait v 1 own 1
+after the first at 3000000 tick 1
+after the second at 6000000 tick 2
+-> ok

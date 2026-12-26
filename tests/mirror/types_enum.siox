@@ -1,0 +1,188 @@
+// Enums against VHDL enumeration types: assignment to a signal and to a
+// variable, the default of one nothing initialises, comparison,
+// `match` against `case`, an enum through ports, in a register, as an event
+// source, through a function, and as a field or an element.
+// The variants are written in lower case so that `{}` prints what `'image`
+// does in VHDL (`idle`); `integer(s)` is `state'pos(s)`.
+module m;
+use std::logic::Bit;
+
+enum state { idle, start, shift, done }
+
+// A combinational next-state function of an enum port.
+entity Step { s: state in, n: state out }
+impl Step {
+    n = match s {
+        state::idle => state::start,
+        state::start => state::shift,
+        state::shift => state::done,
+        state::done => state::idle,
+    };
+}
+
+// A state register: the state moves on each rising edge while `go` is '1'.
+entity Fsm { clk: Bit in, go: Bit in, s: state out }
+impl Fsm {
+    let r: state = state::idle;
+    process {
+        if clk.rising() {
+            match r {
+                state::idle => { if go == '1' { r = state::start; } }
+                state::start => { r = state::shift; }
+                state::shift => { r = state::done; }
+                state::done => { r = state::idle; }
+            }
+        }
+    }
+    s = r;
+}
+
+// Counts the events of an enum port.
+entity Changes { s: state in, n: integer out }
+impl Changes { let c: integer = 0; process { if s::event { c = c + 1; } } n = c; }
+
+fn after_it(s: state) -> state {
+    if s == state::done { return state::idle; }
+    if s == state::idle { return state::start; }
+    if s == state::start { return state::shift; }
+    return state::done;
+}
+
+// A signal of an enumeration type takes a write a delta cycle later.
+#[test] entity EnumWrite {}
+impl EnumWrite {
+    let s: state = state::idle;
+    reader: process { await s::event; print!("reader woke with {}", s); }
+    process {
+        print!("at start {}", s);
+        s = state::shift; print!("written {}", s);
+        await 1ns; print!("after the wait {} pos {}", s, integer(s));
+        s = state::done; s = state::start; print!("two writes, still {}", s);
+        await 0fs; print!("the last holds {}", s);
+    }
+}
+
+// An enumeration signal nothing initialises starts at the leftmost literal.
+#[test] entity EnumLeft {}
+impl EnumLeft {
+    let s: state;
+    let t: state;
+    reader: process { let seen: state = t; await 1ns; print!("another process saw {} and now sees {}", seen, t); }
+    process {
+        let v: state;
+        print!("signal {} pos {}", s, integer(s));
+        print!("variable {}", v);
+        t = state::done;
+        await 0fs; print!("after a write {}", t);
+    }
+}
+
+// Enumeration values compare equal or unequal (their order: open/types_enum_order).
+#[test] entity EnumOrder {}
+impl EnumOrder {
+    process {
+        let a: state = state::start; let b: state = state::shift;
+        print!("eq {} ne {}", a == b, a != b);
+        b = state::start;
+        print!("eq {} ne {}", a == b, a != b);
+    }
+}
+
+// A case over an enumeration takes the choice of the value, others for the rest.
+#[test] entity EnumCase {}
+impl EnumCase {
+    process {
+        let v: state = state::idle;
+        let n: integer = 0;
+        for i in 0..3 {
+            match v {
+                state::idle => { n = 10; v = state::start; }
+                state::start | state::shift => { n = n + 1; v = if v == state::start { state::shift } else { state::done }; }
+                _ => { n = -1; }
+            }
+            print!("pass {} n {} v {}", i, n, v);
+        }
+    }
+}
+
+// An enumeration through ports: the output follows the input a delta later.
+#[test] entity EnumPort {}
+impl EnumPort {
+    let s: state = state::idle; let n: state = state::idle;
+    let u: Step = { .s = s, .n = n };
+    process {
+        print!("at start n {}", n);
+        await 0fs; print!("a delta later n {}", n);
+        s = state::shift;
+        await 0fs; print!("s {} n {}", s, n);
+        await 0fs; print!("s {} n {}", s, n);
+        s = state::done;
+        await 1ns; print!("s {} n {}", s, n);
+    }
+}
+
+// A state register changes a delta after the edge, its output one later.
+#[test] entity EnumRegister {}
+impl EnumRegister {
+    let clk: Bit = '0'; let go: Bit = '0'; let s: state = state::idle;
+    let u: Fsm = { .clk = clk, .go = go, .s = s };
+    process {
+        clk = '1'; await 1ns; print!("no go: {}", s);
+        clk = '0'; go = '1'; await 1ns;
+        clk = '1'; await 0fs; print!("at the edge {}", s);
+        await 0fs; print!("a delta later {}", s);
+        await 0fs; print!("two later {}", s);
+        await 1ns; clk = '0'; await 1ns;
+        for i in 0..3 {
+            clk = '1'; await 1ns; print!("edge {} gives {}", i, s);
+            clk = '0'; await 1ns;
+        }
+    }
+}
+
+// Writing the value a signal already has is no event; a new value is one.
+#[test] entity EnumEvent {}
+impl EnumEvent {
+    let s: state = state::start;
+    let n: integer = 0;
+    let u: Changes = { .s = s, .n = n };
+    process {
+        await 1ns; s = state::start;
+        await 1ns; print!("same value: {} events", n);
+        s = state::shift;
+        await 1ns; print!("new value: {} events, was {}", n, s::old);
+        s = state::done; s = state::shift;
+        await 1ns; print!("away and back in one delta: {} events", n);
+    }
+}
+
+// A function takes and returns an enumeration value.
+#[test] entity EnumCall {}
+impl EnumCall {
+    let s: state = state::shift; let y: state = state::idle;
+    y = after_it(s);
+    process {
+        await 0fs; print!("concurrent call {}", y);
+        s = after_it(after_it(s)); print!("s still {}", s);
+        await 0fs; print!("s {} y {}", s, y);
+        await 0fs; print!("s {} y {}", s, y);
+    }
+}
+
+struct Cell { pub s: state, pub b: Bit }
+
+// An enumeration inside a record or an array that nothing initialises starts
+// at the leftmost literal as well.
+#[test] entity EnumParts {}
+impl EnumParts {
+    let c: Cell; let cs: [state; 3];
+    reader: process {
+        let s: state = c.s; let b: Bit = c.b; let e: state = cs[2];
+        await 1ns; print!("another process saw {} {} {} and now sees {} {}", s, b, e, c.s, cs[1]);
+    }
+    process {
+        print!("field {} {} elements {} {} {}", c.s, c.b, cs[0], cs[1], cs[2]);
+        cs[1] = state::done; c.s = state::shift;
+        await 0fs; print!("written {} {} elements {} {} {}", c.s, c.b, cs[0], cs[1], cs[2]);
+    }
+}

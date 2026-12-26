@@ -1,0 +1,28 @@
+// OPEN: rotating a vector that holds a metavalue.
+// VHDL: numeric_std `rotate_left`/`rotate_right` move the elements round as they are; no
+// element is read as a number. NVC reports
+//   left 3: 'Z' 'W' 'L' 'H' '-' '0' '1' 'X' / right 1: '-' '0' '1' 'X' 'Z' 'W' 'L' 'H' /
+//   weak only, left 1: 'H' 'L' 'L'
+// Siox reports
+//   left 3: 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X' / right 1: 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X' /
+//   weak only, left 1: '1' '0' '0'
+// so `rotate_left`/`rotate_right` of std::bits give all 'X' as soon as one element is a
+// metavalue, and turn 'L'/'H' into '0'/'1'. The shifts `<<` and `>>` do move every value as it
+// is (logic_vec_bitwise: ShiftedVector).
+module m;
+use std::bits::unsigned;
+
+// A rotation only moves elements.
+#[test] entity RotatedVector {}
+impl RotatedVector {
+    process {
+        let v: unsigned<8> = "01XZWLH-";
+        let s: unsigned<8> = v.rotate_left(3);
+        print!("left 3: {} {} {} {} {} {} {} {}", s[7], s[6], s[5], s[4], s[3], s[2], s[1], s[0]);
+        s = v.rotate_right(1);
+        print!("right 1: {} {} {} {} {} {} {} {}", s[7], s[6], s[5], s[4], s[3], s[2], s[1], s[0]);
+        let w: unsigned<3> = "LHL";
+        let r: unsigned<3> = w.rotate_left(1);
+        print!("weak only, left 1: {} {} {}", r[2], r[1], r[0]);
+    }
+}

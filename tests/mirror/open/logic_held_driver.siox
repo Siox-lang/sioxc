@@ -1,0 +1,33 @@
+// OPEN: a process that assigns a resolved signal only under a condition.
+// Two processes drive `w`; one assigns it only while `en` is '1'.
+// VHDL: a driver holds the value of its last assignment; a process that does not execute an
+// assignment still drives what it drove before ('U' if it never assigned). NVC reports
+//   never enabled: 'U' / enabled: '1' / disabled, holds: '1' / the other drives '0': 'X' /
+//   the other drives 'L': '1'
+// Siox reports
+//   never enabled: 'Z' / enabled: '1' / disabled, holds: 'Z' / the other drives '0': '0' /
+//   the other drives 'L': 'L'
+// so in Siox a process that does not write releases the signal (language.md 3.14: "An element
+// several processes write is released by each that does not write it").
+module m;
+use std::logic::Logic;
+
+entity Holder { d: Logic in, en: Logic in, other: Logic in, w: Logic out }
+impl Holder {
+    held: process { if en == '1' { w = d; } }
+    free: process { w = other; }
+}
+
+// A driver keeps its value until its process assigns again.
+#[test] entity HeldDriver {}
+impl HeldDriver {
+    let d: Logic = '1'; let en: Logic = '0'; let other: Logic = 'Z'; let w: Logic = 'Z';
+    let u: Holder = { .d = d, .en = en, .other = other, .w = w };
+    process {
+        await 1ns; print!("never enabled: {}", w);
+        en = '1'; await 1ns; print!("enabled: {}", w);
+        en = '0'; d = '0'; await 1ns; print!("disabled, holds: {}", w);
+        other = '0'; await 1ns; print!("the other drives '0': {}", w);
+        other = 'L'; await 1ns; print!("the other drives 'L': {}", w);
+    }
+}

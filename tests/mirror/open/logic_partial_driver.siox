@@ -1,0 +1,32 @@
+// OPEN: the elements of a vector that no process drives.
+// A signal of an entity is declared "LLLL"; one process assigns its upper half only.
+// VHDL: a process has a driver only for the elements it assigns; an element without any
+// driver keeps the value it was declared with. NVC reports
+//   at 1ns '1' '0' 'L' 'L'
+// Siox reports
+//   at 1ns '1' '0' 'Z' 'Z'
+// so in Siox the elements nothing drives read 'Z' (language.md 3.14: "Bits of a partly written
+// vector that nothing drives read 'Z' from the start"). On an output port instead of an
+// internal signal, the undriven elements are 'U' in VHDL (the port's start value) and 'Z' in
+// Siox.
+module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+
+entity UpperHalf { a: unsigned<2> in, y3: Logic out, y2: Logic out, y1: Logic out, y0: Logic out }
+impl UpperHalf {
+    let v: unsigned<4> = "LLLL";
+    upper: process { v[3..2] = a; }
+    y3 = v[3]; y2 = v[2]; y1 = v[1]; y0 = v[0];
+}
+
+// An element without a driver keeps its initial value.
+#[test] entity PartlyDriven {}
+impl PartlyDriven {
+    let a: unsigned<2> = "10";
+    let y3: Logic; let y2: Logic; let y1: Logic; let y0: Logic;
+    let u: UpperHalf = { .a = a, .y3 = y3, .y2 = y2, .y1 = y1, .y0 = y0 };
+    process {
+        await 1ns; print!("at 1ns {} {} {} {}", y3, y2, y1, y0);
+    }
+}

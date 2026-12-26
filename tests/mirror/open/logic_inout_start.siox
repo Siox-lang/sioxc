@@ -1,0 +1,41 @@
+// OPEN: the start value of a wire that two `inout` ports drive.
+// A signal of an entity is declared 'Z' and connected to the `inout` ports of two instances.
+// VHDL: before any process has run the wire holds the fold of what its drivers start with; an
+// inout port of std_logic starts at 'U', so the wire is 'U' and a reader sees 'U' until the
+// drivers have run. NVC reports
+//   at start: wire 'U' a reads 'U' / a delta later: wire 'U' a reads 'U' / two later: wire '1' a reads '1'
+// Siox reports
+//   at start: wire 'U' a reads 'U' / a delta later: wire 'Z' a reads 'Z' / two later: wire '1' a reads '1'
+// so in Siox the wire starts with its declared 'Z'. With `out` ports in place of `inout`
+// (logic_resolve: DriversAtStart) the two agree.
+module m;
+use std::logic::Logic;
+
+entity Pad { drive: Logic in, en: Logic in, pin: Logic inout, sensed: Logic out }
+impl Pad {
+    pin = if en == '1' { drive } else { 'Z' };
+    sensed = pin;
+}
+
+entity TwoPads { da: Logic in, ea: Logic in, db: Logic in, eb: Logic in, sa: Logic out, level: Logic out }
+impl TwoPads {
+    let wire: Logic = 'Z';
+    let sb: Logic = 'Z';
+    let a: Pad = { .drive = da, .en = ea, .pin = wire, .sensed = sa };
+    let b: Pad = { .drive = db, .en = eb, .pin = wire, .sensed = sb };
+    level = wire;
+}
+
+// The start value of a resolved signal is computed from its drivers, not taken from its
+// declaration.
+#[test] entity PinAtStart {}
+impl PinAtStart {
+    let da: Logic = '1'; let ea: Logic = '1'; let db: Logic = '0'; let eb: Logic = '0';
+    let sa: Logic = 'Z'; let wire: Logic = 'Z';
+    let u: TwoPads = { .da = da, .ea = ea, .db = db, .eb = eb, .sa = sa, .level = wire };
+    process {
+        print!("at start: wire {} a reads {}", wire, sa);
+        await 0fs; print!("a delta later: wire {} a reads {}", wire, sa);
+        await 0fs; print!("two later: wire {} a reads {}", wire, sa);
+    }
+}

@@ -1,0 +1,14 @@
+// REJECTED BY BOTH (no run to compare). An input port written inside its entity.
+// Siox: error[E-P004]: cannot assign to input port `a`
+// NVC:  Error: cannot assign to input port A   (at analysis)
+// (the runner prints "SAME (0 tests, 0 lines)": neither side builds).
+module m;
+entity Bad { a: integer in, y: integer out }
+impl Bad { a = 5; y = a; }
+// An input written inside the entity.
+#[test] entity InputWritten {}
+impl InputWritten {
+    let a: integer = 1; let y: integer = 0;
+    let u: Bad = { .a = a, .y = y };
+    process { await 1ns; print!("y {}", y); }
+}

@@ -1,0 +1,23 @@
+// OPEN: Siox has no conversion from an integer to an enum; VHDL has `'val`.
+// Siox does not build:
+//   error[E-P003]: no conversion from `integer` to `state`
+//   = help: `T(x)` needs an `impl From<S> for T`, or a derivation chain between
+//     the two types; conversions are never implicit
+// NVC reports:
+//   val done
+//   val idle
+// The other way, `integer(s)` as `state'pos(s)`, agrees (types_enum.siox).
+// VHDL rule: T'VAL(X) is the value of T at position X (LRM 16.2.2).
+module m;
+
+enum state { idle, start, shift, done }
+
+// The value of an enumeration type at a position.
+#[test] entity EnumVal {}
+impl EnumVal {
+    process {
+        let n: integer = 3;
+        let s: state = state(n); print!("val {}", s);
+        n = n - 3; s = state(n); print!("val {}", s);
+    }
+}

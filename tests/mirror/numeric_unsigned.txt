@@ -1,0 +1,86 @@
+== Wrap
+add 4
+sub 16
+in an expression 4 16
+sum, widened first 260
+sum, widened after 4
+-> ok
+== Widths
+wide + narrow 4
+narrow + wide 4
+wide - narrow 240
+narrow - wide 16
+compare true true false true
+equal numbers true true false
+lengths 8 8
+-> ok
+== WithInt
+plus a literal 4
+stored 4
+minus a literal 255
+plus an integer 94
+an integer plus 94
+compare with a literal true true false
+compare with an integer true true false
+-> ok
+== Shift
+left 1 106
+left 3 168
+right 3 22
+left 7 128
+right 7 1
+left 8 0
+right 8 0
+left 100 0
+right 100 0
+left 0 181
+rotate 173 182
+-> ok
+== Resized
+wider 181
+narrower 5
+as wide 181
+one bit 1
+down and up 5
+-> ok
+== Slice
+high 11 low 5
+bits '1' '0' '0' '1'
+left 7 right 0 length 8
+swapped 91
+joined 2901
+middle 6
+slice written 186
+bit written 58
+bit 6 written 122
+-> ok
+== Ascend
+x 128 left 0 right 7
+bits '1' '0'
+first four 8
+last four written 133
+bit 1 written 197
+-> ok
+== ToInt
+as integer 300
+fits 77
+too large 44
+one too large 0
+31 bits 2147483647
+-> ok
+== Divide
+div 28 rem 4 mod 4
+by a narrower 66 2
+by a literal 22 2
+smaller by larger 0 7
+minimum 7 maximum 200
+-> ok
+== Rollover
+written 2
+a delta later 3
+written 3
+a delta later 0
+written 0
+a delta later 1
+the other process saw 0
+-> ok

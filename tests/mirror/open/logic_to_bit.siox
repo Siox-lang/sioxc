@@ -1,0 +1,28 @@
+// OPEN: no conversion from `Logic` to `Bit`.
+// VHDL: std_logic_1164 `to_bit(s)` gives '1' for '1' and 'H' and '0' for every other value.
+// NVC reports
+//   'U' to bit '0' / 'X' to bit '0' / '0' to bit '0' / '1' to bit '1' / 'Z' to bit '0' /
+//   'W' to bit '0' / 'L' to bit '0' / 'H' to bit '1' / '-' to bit '0'
+// Siox does not build:
+//   error[E-P003]: no conversion from `Logic` to `Bit`
+//   = help: `T(x)` needs an `impl From<S> for T`, or a derivation chain between the two types
+// although language.md (the section on constructors and casts) gives `let b: Bit = Bit(x);`
+// as the way to do it. `l.to_bool()` gives the same as `to_bit(l) = '1'` (logic_convert:
+// ReadAsTwoValued), but as a `Bool`.
+module m;
+use std::logic::Logic;
+use std::logic::Bit;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+// `to_bit` maps the nine values onto the two.
+#[test] entity ToBit {}
+impl ToBit {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            let b: Bit = Bit(a);
+            print!("{} to bit {}", a, b);
+        }
+    }
+}

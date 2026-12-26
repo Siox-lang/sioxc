@@ -1,0 +1,120 @@
+// Delayed writes (`after`): when the value is taken and when it shows, a
+// delay of no time, a later write that replaces or keeps a pending one
+// (inertial delay), a concurrent delayed assignment that swallows a short
+// pulse.
+module m;
+use std::logic::Bit;
+use std::sim::now;
+use std::sim::time;
+
+// A delayed write shows at its time, in the first delta cycle there, and
+// is an event then; the writer goes on meanwhile.
+#[test] entity DelayedWrite {}
+impl DelayedWrite {
+    let x: integer = 0;
+    writer: process { x = 5 after 3ns; await 1ns; print!("writer at {} reads {}", now(), x); }
+    reader: process {
+        await 2999999fs; print!("at {} x {} event {}", now(), x, x::event);
+        await 1fs; print!("at {} x {} event {}", now(), x, x::event);
+        await 0fs; print!("a delta later x {} event {}", x, x::event);
+    }
+}
+
+// The value and the delay are taken when the write is made, not when it
+// shows.
+#[test] entity ValueWhenWritten {}
+impl ValueWhenWritten {
+    let x: integer = 0; let s: integer = 1;
+    writer: process {
+        let v: integer = 1; let d: time = 1ns;
+        x = v + s after d * 2; v = 10; s = 20; d = 5ns;
+        await 1ns; v = 100; s = 200;
+    }
+    reader: process { await x::event; print!("at {} x {} s {}", now(), x, s); }
+}
+
+// A delay of no time is a delta cycle, as a plain write.
+#[test] entity NoDelay {}
+impl NoDelay {
+    let x: integer = 0; let y: integer = 0;
+    writer: process { await 1ns; x = 1 after 0fs; y = 1; }
+    reader: process {
+        await 1ns; print!("at {} x {} y {}", now(), x, y);
+        await 0fs; print!("a delta later x {} y {}", x, y);
+    }
+}
+
+// A later write of another value replaces a pending one that it reaches.
+#[test] entity LaterReplaces {}
+impl LaterReplaces {
+    let x: integer = 0;
+    writer: process { x = 1 after 2ns; await 1ns; x = 2 after 2ns; }
+    reader: process {
+        for i in 0..2 { await x::event for 4ns; print!("{} at {} x {}", i, now(), x); }
+    }
+}
+
+// A later write of the same value keeps the pending one before it.
+#[test] entity SameValueKept {}
+impl SameValueKept {
+    let x: integer = 0;
+    writer: process { x = 1 after 2ns; await 1ns; x = 1 after 2ns; }
+    reader: process {
+        for i in 0..2 { await x::event for 4ns; print!("{} at {} x {}", i, now(), x); }
+    }
+}
+
+// A write for an earlier time deletes the pending ones after it.
+#[test] entity EarlierDeletes {}
+impl EarlierDeletes {
+    let x: integer = 0;
+    writer: process { x = 1 after 5ns; x = 2 after 2ns; }
+    reader: process {
+        for i in 0..2 { await x::event for 4ns; print!("{} at {} x {}", i, now(), x); }
+    }
+}
+
+// Three writes in one step: pending writes of the same value that stand
+// right before the new one are kept.
+#[test] entity KeptRun {}
+impl KeptRun {
+    let x: integer = 0;
+    writer: process { x = 1 after 1ns; x = 2 after 2ns; x = 2 after 3ns; }
+    reader: process {
+        for i in 0..2 { await x::event for 4ns; print!("{} at {} x {}", i, now(), x); }
+    }
+}
+
+// A pending write of the same value does not survive one of another value
+// between it and the new one.
+#[test] entity BrokenRun {}
+impl BrokenRun {
+    let x: integer = 0;
+    writer: process { x = 2 after 1ns; x = 1 after 2ns; x = 2 after 3ns; }
+    reader: process {
+        for i in 0..2 { await x::event for 4ns; print!("{} at {} x {}", i, now(), x); }
+    }
+}
+
+// A concurrent delayed assignment follows its source, late; a pulse
+// shorter than the delay does not pass.
+#[test] entity ShortPulse {}
+impl ShortPulse {
+    let x: Bit = '0'; let y: Bit = '0';
+    y = x after 2ns;
+    writer: process { await 1ns; x = '1'; await 1ns; x = '0'; await 3ns; x = '1'; await 3ns; x = '0'; }
+    reader: process {
+        for i in 0..2 { await y::event for 20ns; print!("{} at {} y {}", i, now(), y); }
+    }
+}
+
+// A pulse as long as the delay passes; one a femtosecond shorter does not.
+#[test] entity ExactPulse {}
+impl ExactPulse {
+    let x: Bit = '0'; let y: Bit = '0';
+    y = x after 2ns;
+    writer: process { await 1ns; x = '1'; await 2ns; x = '0'; await 4ns; x = '1'; await 1999999fs; x = '0'; }
+    reader: process {
+        for i in 0..3 { await y::event for 20ns; print!("{} at {} y {}", i, now(), y); }
+    }
+}

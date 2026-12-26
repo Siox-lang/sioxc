@@ -1,0 +1,29 @@
+// OPEN: a `Logic` as a condition is rejected.
+// VHDL-2008: where a condition is wanted and a std_ulogic stands, the condition operator `??`
+// is applied: `if s then` is taken for '1' and 'H' and for no other value. NVC (--std=2008)
+// reports
+//   'U' as a condition: 0 / 'X' ...: 0 / '0' ...: 0 / '1' as a condition: 1 / 'Z' ...: 0 /
+//   'W' ...: 0 / 'L' ...: 0 / 'H' as a condition: 1 / '-' ...: 0
+// Siox does not build:
+//   error[E-P003]: `std::logic::Logic` cannot be used directly as a condition; compare it
+//   explicitly (e.g. `== '1'`) or `impl Boolean for std::logic::Logic`
+// This is a decision of the language (language.md: "`Logic` has no `Boolean` impl"), recorded
+// because VHDL-2008 accepts it; in VHDL-93 it is an error as well. `s.to_bool()` gives what
+// `??` gives (logic_convert: ReadAsTwoValued).
+module m;
+use std::logic::Logic;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+// `if s then` is `if ?? s then`: true for '1' and 'H'.
+#[test] entity AsCondition {}
+impl AsCondition {
+    process {
+        for k in 0..8 {
+            let s: Logic = VALS[k];
+            let c: integer = 0;
+            if s { c = 1; }
+            print!("{} as a condition: {}", s, c);
+        }
+    }
+}

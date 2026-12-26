@@ -1,0 +1,19 @@
+// open (numeric): a whole array given to an array of a narrower element subtype. NVC is the lenient one.
+// Siox reports: `xs 1 2 3`, `before`, failed (the element 10 is outside 0..9).
+// NVC reports: `xs 1 2 3`, `before`, `xs 1 2 10`, ok.
+// In VHDL the two arrays are two types, so the twin writes the type conversion `digits(wide)`;
+// my reading is that VHDL-2008 converts and checks each element; NVC 1.23.1 does not check.
+// (No second VHDL simulator on this machine to confirm against.)
+module m;
+
+// A whole array assigned to an array of a narrower subtype is checked element by element.
+#[test] entity Whole {}
+impl Whole {
+    process {
+        let wide: [integer; 3] = [1, 2, 3]; let xs: [integer<0..9>; 3] = [0, 0, 0];
+        xs = wide; print!("xs {} {} {}", xs[0], xs[1], xs[2]);
+        wide[2] = 10;
+        print!("before");
+        xs = wide; print!("xs {} {} {}", xs[0], xs[1], xs[2]);
+    }
+}

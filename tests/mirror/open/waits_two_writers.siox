@@ -1,0 +1,48 @@
+// OPEN: two processes of a test that write the same `let`.
+// VHDL: a signal of an unresolved type (integer) with two drivers is an error
+// at elaboration (NVC: "unresolved signal X has multiple sources", every
+// integer test failed, no line reported); a std_logic is resolved over its
+// drivers ('1' against '0' is 'X', a driver at 'Z' gives way).
+// Siox: builds and runs; the write made last stands. In one delta cycle that
+// is the process later in the text, so the result depends on the order of the
+// processes (FirstThenSecond reads 2, SecondThenFirst reads 1), and a Logic
+// is not resolved (Resolved: '0' and 'Z' where VHDL has 'X' and '0').
+module m;
+use std::logic::Logic;
+use std::sim::now;
+
+// Two writers at different times.
+#[test] entity TwoWriters {}
+impl TwoWriters {
+    let x: integer = 0;
+    one: process { await 1ns; x = 1; await 2ns; x = 3; }
+    two: process { await 2ns; x = 2; }
+    reader: process { for i in 0..2 { await x::event; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// Two writers in the same delta cycle, in one order of the text.
+#[test] entity FirstThenSecond {}
+impl FirstThenSecond {
+    let x: integer = 0;
+    first: process { await 1ns; x = 1; }
+    second: process { await 1ns; x = 2; }
+    reader: process { await 1ns; await 0fs; print!("x {}", x); }
+}
+
+// The same, the processes in the other order.
+#[test] entity SecondThenFirst {}
+impl SecondThenFirst {
+    let x: integer = 0;
+    second: process { await 1ns; x = 2; }
+    first: process { await 1ns; x = 1; }
+    reader: process { await 1ns; await 0fs; print!("x {}", x); }
+}
+
+// Two drivers of a Logic: VHDL resolves them.
+#[test] entity Resolved {}
+impl Resolved {
+    let w: Logic = 'Z';
+    a: process { w = 'Z'; await 1ns; w = '1'; await 2ns; w = 'Z'; }
+    b: process { w = 'Z'; await 2ns; w = '0'; await 2ns; w = 'Z'; }
+    reader: process { for i in 0..4 { await 500ps; print!("at {} w {}", now(), w); await 500ps; } }
+}

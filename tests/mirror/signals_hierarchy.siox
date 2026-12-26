@@ -1,0 +1,227 @@
+// Ports and hierarchy: a port is the same signal as its actual, so readers at every level
+// see a change in the same delta cycle, in and out; a concurrent assignment at a level and
+// an expression in a connection each cost one delta cycle; an output's start value wins
+// over the value its actual is declared with.
+module m;
+use std::logic::Bit;
+use std::sim::now;
+
+// Counts the events of an integer.
+entity Events { x: integer in, n: integer out }
+impl Events { process { if x::event { n = n + 1; } } }
+
+// y <= x + 1, behind zero, one and two port boundaries.
+entity Leaf { x: integer in, y: integer out }
+impl Leaf { y = x + 1; }
+
+entity Mid { x: integer in, y: integer out }
+impl Mid { let l: Leaf = { .x = x, .y = y }; }
+
+entity Top { x: integer in, y: integer out }
+impl Top { let m: Mid = { .x = x, .y = y }; }
+
+// A port boundary takes no delta cycle, neither in nor out: all three outputs change together.
+#[test] entity NoDeltaAtPorts {}
+impl NoDeltaAtPorts {
+    let x: integer = 0; let y0: integer; let y1: integer; let y2: integer;
+    let a: Leaf = { .x = x, .y = y0 };
+    let b: Mid = { .x = x, .y = y1 };
+    let c: Top = { .x = x, .y = y2 };
+    process {
+        print!("start {} {} {}", y0, y1, y2);
+        await 0fs; print!("delta 1 {} {} {}", y0, y1, y2);
+        await 1ns; x = 4;
+        await 0fs; print!("written, delta 1 {} {} {}", y0, y1, y2);
+        await 0fs; print!("written, delta 2 {} {} {}", y0, y1, y2);
+        await 0fs; print!("written, delta 3 {} {} {}", y0, y1, y2);
+    }
+}
+
+// A concurrent assignment at each level, in and out, costs a delta cycle each: two levels
+// of `xi <= x; y <= yi;` around the leaf make its answer four delta cycles later.
+entity MidCopy { x: integer in, y: integer out }
+impl MidCopy {
+    let xi: integer = 0; let yi: integer = 0;
+    xi = x; y = yi;
+    let l: Leaf = { .x = xi, .y = yi };
+}
+
+entity TopCopy { x: integer in, y: integer out }
+impl TopCopy {
+    let xi: integer = 0; let yi: integer = 0;
+    xi = x; y = yi;
+    let m: MidCopy = { .x = xi, .y = yi };
+}
+
+#[test] entity DeltaForACopy {}
+impl DeltaForACopy {
+    let x: integer = 0; let y0: integer; let y2: integer;
+    let a: Leaf = { .x = x, .y = y0 };
+    let c: TopCopy = { .x = x, .y = y2 };
+    process {
+        await 1ns; x = 4;
+        await 0fs; print!("delta 1 {} {}", y0, y2);
+        await 0fs; print!("delta 2 {} {}", y0, y2);
+        await 0fs; print!("delta 3 {} {}", y0, y2);
+        await 0fs; print!("delta 4 {} {}", y0, y2);
+        await 0fs; print!("delta 5 {} {}", y0, y2);
+        await 0fs; print!("delta 6 {} {}", y0, y2);
+        await 0fs; print!("delta 7 {} {}", y0, y2);
+    }
+}
+
+// Readers of one signal at three depths see its event in the same delta cycle: each takes,
+// at the event, a mark that the test changes one delta cycle later, and none sees the new mark.
+entity Taker { x: integer in, mark: integer in, seen: integer out, was: integer out }
+impl Taker { process { if x::event { seen = mark; was = x::old; } } }
+
+entity TakerMid { x: integer in, mark: integer in, seen: integer out, was: integer out }
+impl TakerMid { let t: Taker = { .x = x, .mark = mark, .seen = seen, .was = was }; }
+
+entity TakerTop { x: integer in, mark: integer in, seen: integer out, was: integer out }
+impl TakerTop { let t: TakerMid = { .x = x, .mark = mark, .seen = seen, .was = was }; }
+
+#[test] entity ReadersTogether {}
+impl ReadersTogether {
+    let x: integer = 1; let mark: integer = 10;
+    let s0: integer; let s1: integer; let s2: integer; let w0: integer; let w1: integer; let w2: integer;
+    let a: Taker = { .x = x, .mark = mark, .seen = s0, .was = w0 };
+    let b: TakerMid = { .x = x, .mark = mark, .seen = s1, .was = w1 };
+    let c: TakerTop = { .x = x, .mark = mark, .seen = s2, .was = w2 };
+    process {
+        await 1ns; x = 2; await 0fs; mark = 20;
+        await 0fs; print!("seen {} {} {} was {} {} {}", s0, s1, s2, w0, w1, w2);
+        await 1ns; mark = 30; x = 3;
+        await 0fs; await 0fs; print!("seen {} {} {} was {} {} {}", s0, s1, s2, w0, w1, w2);
+        await 1ns; x = 4; x = 3; mark = 40;
+        await 1ns; print!("seen {} {} {} was {} {} {}", s0, s1, s2, w0, w1, w2);
+    }
+}
+
+// An output made two levels down is read by the test, by a sibling of the maker and by a
+// reader two levels down another branch in the same delta cycle.
+#[test] entity OutputToAll {}
+impl OutputToAll {
+    let x: integer = 0; let y: integer; let mark: integer = 10;
+    let s0: integer; let s2: integer; let w0: integer; let w2: integer;
+    let maker: Top = { .x = x, .y = y };
+    let near: Taker = { .x = y, .mark = mark, .seen = s0, .was = w0 };
+    let far: TakerTop = { .x = y, .mark = mark, .seen = s2, .was = w2 };
+    process {
+        await 1ns; x = 6;
+        await 0fs; mark = 20; print!("delta 1 y {} event {}", y, y::event);
+        await 0fs; mark = 30; print!("delta 2 y {} event {}", y, y::event);
+        await 0fs; mark = 40; print!("delta 3 y {} seen {} {} was {} {}", y, s0, s2, w0, w2);
+        await 1ns; print!("settled seen {} {} was {} {}", s0, s2, w0, w2);
+    }
+}
+
+// An expression in a connection is a concurrent assignment of its own to a signal without
+// a name: the port starts with the start value of its type and changes a delta cycle after
+// the signal; a plain signal in a connection is the port itself.
+entity Inv { x: Bit in, y: Bit out, n: integer out }
+impl Inv { y = not x; process { if x::event { n = n + 1; } } }
+
+#[test] entity ExpressionAtPort {}
+impl ExpressionAtPort {
+    let c: Bit = '0'; let plain: Bit; let expr: Bit; let np: integer; let ne: integer;
+    let a: Inv = { .x = c, .y = plain, .n = np };
+    let b: Inv = { .x = not c, .y = expr, .n = ne };
+    process {
+        print!("start plain {} {} expr {} {}", plain, np, expr, ne);
+        await 0fs; print!("delta 1 plain {} {} expr {} {}", plain, np, expr, ne);
+        await 0fs; print!("delta 2 plain {} {} expr {} {}", plain, np, expr, ne);
+        await 0fs; print!("delta 3 plain {} {} expr {} {}", plain, np, expr, ne);
+        await 1ns; c = '1';
+        await 0fs; print!("written, delta 1 plain {} {} expr {} {}", plain, np, expr, ne);
+        await 0fs; print!("written, delta 2 plain {} {} expr {} {}", plain, np, expr, ne);
+        await 0fs; print!("written, delta 3 plain {} {} expr {} {}", plain, np, expr, ne);
+        await 0fs; print!("written, delta 4 plain {} {} expr {} {}", plain, np, expr, ne);
+    }
+}
+
+// The value an output starts with wins over the value its actual is declared with: the
+// actual reads the output's start value at time zero, whether or not the design then
+// computes the declared one.
+#[test] entity ActualDeclared {}
+impl ActualDeclared {
+    let a: integer = 8; let b: integer = 3; let same: integer = 9; let other: integer = 9;
+    let nsame: integer; let nother: integer;
+    let u1: Leaf = { .x = a, .y = same };
+    let u2: Leaf = { .x = b, .y = other };
+    let e1: Events = { .x = same, .n = nsame };
+    let e2: Events = { .x = other, .n = nother };
+    process {
+        print!("start same {} other {}", same, other);
+        await 0fs; print!("delta 1 same {} other {} events {} {}", same, other, nsame, nother);
+        await 0fs; print!("delta 2 same {} other {} events {} {}", same, other, nsame, nother);
+        await 1ns; print!("settled same {} other {} events {} {}", same, other, nsame, nother);
+    }
+}
+
+// An entity that reads its own output reads the same signal as the outside: a process
+// inside and the test see a change together.
+entity Echo { a: integer in, y: integer out, twice: integer out }
+impl Echo { y = a + 1; twice = y * 2; }
+
+#[test] entity OutputReadInside {}
+impl OutputReadInside {
+    let a: integer = 0; let y: integer; let twice: integer;
+    let u: Echo = { .a = a, .y = y, .twice = twice };
+    process {
+        print!("start y {} twice {}", y, twice);
+        await 0fs; print!("delta 1 y {} twice {}", y, twice);
+        await 0fs; print!("delta 2 y {} twice {}", y, twice);
+        await 1ns; a = 4;
+        await 0fs; print!("written, delta 1 y {} twice {}", y, twice);
+        await 0fs; print!("written, delta 2 y {} twice {}", y, twice);
+        await 0fs; print!("written, delta 3 y {} twice {}", y, twice);
+    }
+}
+
+// A clock handed down two levels clocks in the same delta cycle as at the top: a register
+// at the top and one two levels down shift, the lower takes what the upper held before the edge.
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { process { if clk.rising() { q = d; } } }
+
+entity RegMid { clk: Bit in, d: integer in, q: integer out }
+impl RegMid { let r: Reg = { .clk = clk, .d = d, .q = q }; }
+
+entity RegTop { clk: Bit in, d: integer in, q: integer out }
+impl RegTop { let r: RegMid = { .clk = clk, .d = d, .q = q }; }
+
+#[test] entity ClockDownTwoLevels {}
+impl ClockDownTwoLevels {
+    let clk: Bit = '0'; let d: integer = 7; let q1: integer; let q2: integer; let q3: integer;
+    let r1: Reg = { .clk = clk, .d = d, .q = q1 };
+    let r2: RegTop = { .clk = clk, .d = q1, .q = q2 };
+    let r3: Reg = { .clk = clk, .d = q2, .q = q3 };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("edge 1, delta 1 q {} {} {}", q1, q2, q3);
+        await 0fs; print!("edge 1, delta 2 q {} {} {}", q1, q2, q3);
+        await 1ns; print!("edge 1 q {} {} {}", q1, q2, q3);
+        clk = '0'; d = 8; await 1ns; clk = '1';
+        await 1ns; print!("edge 2 q {} {} {}", q1, q2, q3);
+        clk = '0'; await 1ns; clk = '1';
+        await 1ns; print!("edge 3 q {} {} {}", q1, q2, q3);
+    }
+}
+
+// A glitch one delta cycle wide made inside a design crosses the port: a test waiting for
+// the rising edge of the output wakes in that delta cycle and sees it gone a delta later.
+entity Hazard { a: Bit in, y: Bit out }
+impl Hazard { let n: Bit = '1'; n = not a; y = a and n; }
+
+#[test] entity GlitchCrossesPort {}
+impl GlitchCrossesPort {
+    let a: Bit = '0'; let y: Bit;
+    let u: Hazard = { .a = a, .y = y };
+    process { await 1ns; a = '1'; await 1ns; a = '0'; await 1ns; a = '1'; }
+    process {
+        await y.rising(); print!("rose at {} y {}", now(), y);
+        await 0fs; print!("a delta later y {} falling {}", y, y.falling());
+        await y == '1'; print!("high again at {}", now());
+        await y == '0'; print!("low at {} event {}", now(), y::event);
+    }
+}

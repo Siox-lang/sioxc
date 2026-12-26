@@ -1,0 +1,43 @@
+== ConstModule
+n 4 last 3 area 10
+fact 24 big 56
+on '1' seven 7 of 4 bits
+in an expression 168
+-> ok
+== ConstTable
+table 5 8 scaled 4 8
+at k 6 then 8
+squares 149 length 4
+sum 26
+a table indexes a table 1
+-> ok
+== ConstRecord
+origin 1 4 as a start 1 4
+corners 0 0 4 3
+assigned 4 7
+by a run-time index 4 7
+reader 4 7
+-> ok
+== ConstDesign
+at start 0 0 0
+a delta later 107 100 8
+addr written 107 100 8
+a delta later 107 124 12
+last 107 200 17
+-> ok
+== ConstGeneric
+at start 0 0 0 0
+a delta later 8 7 63 40
+-> ok
+== ConstBounds
+starts as 5 6 7 8 and 7
+length 4 high 3
+after the loop 8 8 10 14
+wraps in 4 bits to 5
+reader 8 8 10 14
+-> ok
+== NameHides
+the variable is 45 at once
+the signal is 1 and the constant 3
+still 45 and 40
+-> ok

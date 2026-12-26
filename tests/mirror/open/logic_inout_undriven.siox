@@ -1,0 +1,37 @@
+// OPEN: an `inout` port that its entity never assigns.
+// A pad and a listener share a wire; the listener only reads its `inout` port.
+// VHDL: a port of mode inout is a source of the signal connected to it whether or not the
+// architecture assigns it; unassigned it contributes the port's start value, 'U' for
+// std_logic, and 'U' wins every resolution. NVC reports
+//   released: wire 'U' heard 'U' / driven '0': wire 'U' heard 'U'
+// Siox reports
+//   released: wire 'Z' heard 'Z' / driven '0': wire '0' heard '0'
+// so in Siox an unassigned inout port adds no driver. An unassigned `out` port does add 'U'
+// in both (checked apart: an entity with `y: Logic out` and an empty `impl` on a shared wire).
+module m;
+use std::logic::Logic;
+
+entity Pad { drive: Logic in, en: Logic in, pin: Logic inout }
+impl Pad { pin = if en == '1' { drive } else { 'Z' }; }
+
+entity Listener { pin: Logic inout, heard: Logic out }
+impl Listener { heard = pin; }
+
+entity PadHeard { da: Logic in, ea: Logic in, heard: Logic out, level: Logic out }
+impl PadHeard {
+    let wire: Logic = 'Z';
+    let a: Pad = { .drive = da, .en = ea, .pin = wire };
+    let l: Listener = { .pin = wire, .heard = heard };
+    level = wire;
+}
+
+// An inout port nothing assigns still drives its start value 'U' onto the wire.
+#[test] entity OnlyListening {}
+impl OnlyListening {
+    let da: Logic = '0'; let ea: Logic = '0'; let heard: Logic = 'Z'; let wire: Logic = 'Z';
+    let u: PadHeard = { .da = da, .ea = ea, .heard = heard, .level = wire };
+    process {
+        await 1ns; print!("released: wire {} heard {}", wire, heard);
+        ea = '1'; await 1ns; print!("driven '0': wire {} heard {}", wire, heard);
+    }
+}

@@ -1,0 +1,74 @@
+== Wraps
+at start n 0
+after 1ns n 5
+after edge 1 n 6
+after edge 2 n 7
+after edge 3 n 0
+after edge 4 n 1
+-> ok
+== CountsTo
+after edge 3 n 3 last '0'
+at edge 4 n 3 last '0'
+one delta later n 3 last '0'
+two deltas later n 4 last '1'
+two deltas after edge 5 n 0 last '0'
+after edge 5 n 0 last '0'
+-> ok
+== UpAndDown
+down n 0
+down n 15
+down n 14
+up n 15
+up n 0
+-> ok
+== Loads
+load n 9
+count n 10
+load and count n 14
+count n 15
+count n 0
+neither n 0
+-> ok
+== Divides
+at edge 1 half '0' n 0
+one delta later half '0' n 0
+two deltas later half '1' n 0
+three deltas later half '1' n 1
+after edge 2 half '0' n 1
+after edge 3 half '1' n 2
+after edge 4 half '0' n 2
+-> ok
+== Ripples
+at start n 0
+after 1ns n 7
+at edge 1 n 7
+one delta later n 7
+two deltas later n 6
+three deltas later n 4
+four deltas later n 0
+five deltas later n 0
+after edge 2 n 1
+after edge 3 n 2
+-> ok
+== Crosses
+after edge 1 q1 5 q2 5
+after edge 2 q1 6 q2 5
+after edge 3 q1 7 q2 7
+-> ok
+== EnabledInstead
+after edge 1 q1 5 q2 0
+after edge 2 q1 6 q2 0
+after edge 3 q1 7 q2 6
+-> ok
+== Accumulates
+edge 1 sum 5 twice 10 other 1 2
+edge 2 sum 11 twice 17 other 2 3
+-> ok
+== OutputAsClock
+at edge 1 n 0 m 0
+one delta later n 0 m 0
+two deltas later n 0 m 0
+three deltas later n 1 m 0
+four deltas later n 1 m 0
+after edge 3 n 2 m 1
+-> ok

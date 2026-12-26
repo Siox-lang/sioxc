@@ -1,0 +1,61 @@
+== OwnSignal
+written 5, reads 1
+written x + 1, reads 1
+after a delta reads 2
+two more writes, reads 2
+after 1ns reads 3 copy 2
+-> ok
+== EndsEarly
+at 1000000 x 0 y 1
+at 2000000 x 1 y 2
+at 3000000 x 11 y 3
+at 4000000 x 11 y 4
+-> ok
+== LoopNoWait
+after the loop at 1000000 x 0
+a delta later x 10 sum 0
+two later sum 10
+-> ok
+== LoopWithWait
+after the loop at 1000000 x 55
+a delta later events 10
+-> ok
+== VariableOrSignal
+variable reads 2
+signal reads 0
+later variable 2 signal 1 got 1
+-> ok
+== Relay
+delta 0 a 0 b 0 c 0
+delta 1 a 1 b 0 c 0
+delta 2 a 1 b 2 c 0
+delta 3 a 1 b 2 c 3
+delta 4 a 1 b 2 c 3
+still at 1000000
+-> ok
+== PingPong
+pong 1 at 1250000
+pong 2 at 2500000
+pong 3 at 3750000
+-> ok
+== Outside
+outside reads x 0 y 0
+outside at 1000000 x 3 y 6
+outside at 2000000 x 4 y 8
+-> ok
+== Concurrent
+start x 1 y 0 z 0
+one delta y 2 z 0
+two deltas y 2 z 4
+written x, y 2 z 4
+one delta x 10 y 2 z 4
+two deltas y 11 z 4
+three deltas y 11 z 22
+-> ok
+== WaitInFunction
+at 1000000 x 0
+at 3000000 x 0
+a delta later x 1
+at 5000000 x 1
+at 6000000 x 2
+-> ok

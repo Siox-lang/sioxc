@@ -1,0 +1,147 @@
+// A signal driven from more than one place. VHDL resolves std_logic: every
+// driver takes part, a driver at 'Z' lets the others through. Parts of an array
+// or of a record may each have their own driver, whatever the type.
+module m;
+use std::logic::Bit;
+use std::logic::Logic;
+use std::bits::unsigned;
+
+struct Pair { pub lo: integer, pub hi: integer }
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Both { a: Logic in, b: Logic in, y: Logic out }
+impl Both { y = a; y = b; }
+
+entity Tri { en: Bit in, d: Logic in, y: Logic out }
+impl Tri { y = if en == '1' { d } else { 'Z' }; }
+
+entity Joined { en: Bit in, d: Logic in, b: Logic in, y: Logic out }
+impl Joined {
+    let u: Tri = { .en = en, .d = d, .y = y };
+    y = b;
+}
+
+entity Hold { clk: Bit in, d: integer in, q: integer out }
+impl Hold { process { if clk.rising() { q = d; } } }
+
+entity Wide { a: unsigned<4> in, b: unsigned<4> in, y: unsigned<4> out }
+impl Wide { y = a; y = b; }
+
+entity Idle { a: integer in, y: integer out, never: integer out, nobody: Logic out }
+impl Idle { y = a; }
+
+// Two concurrent assignments of one entity to a std_logic output: resolved.
+#[test] entity TwoAssigns {}
+impl TwoAssigns {
+    let a: Logic = '0'; let b: Logic = '0'; let y: Logic = 'U';
+    let u: Both = { .a = a, .b = b, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        a = '1'; await 0fs; print!("1 and 0, a delta {}", y);
+        await 0fs; print!("1 and 0: {}", y);
+        b = 'Z'; await 0fs; await 0fs; print!("1 and Z: {}", y);
+        a = 'Z'; await 0fs; await 0fs; print!("Z and Z: {}", y);
+        b = 'H'; await 0fs; await 0fs; print!("Z and H: {}", y);
+        a = 'L'; await 0fs; await 0fs; print!("L and H: {}", y);
+    }
+}
+
+// Two instances on one std_logic signal: a bus, one enabled at a time, or both.
+#[test] entity Tristate {}
+impl Tristate {
+    let e1: Bit = '0'; let e2: Bit = '0'; let d1: Logic = '1'; let d2: Logic = '0'; let net: Logic = 'U';
+    let u1: Tri = { .en = e1, .d = d1, .y = net };
+    let u2: Tri = { .en = e2, .d = d2, .y = net };
+    process {
+        print!("start {}", net);
+        await 0fs; print!("nobody {}", net);
+        e1 = '1'; await 0fs; await 0fs; print!("first {}", net);
+        e1 = '0'; e2 = '1'; await 0fs; print!("a delta after the swap {}", net);
+        await 0fs; print!("second {}", net);
+        e1 = '1'; await 0fs; await 0fs; print!("both {}", net);
+        d2 = '1'; await 0fs; await 0fs; print!("both the same {}", net);
+    }
+}
+
+// An instance and a concurrent assignment on one std_logic output of an entity.
+#[test] entity InstanceAndAssign {}
+impl InstanceAndAssign {
+    let en: Bit = '0'; let d: Logic = '1'; let b: Logic = 'Z'; let y: Logic = 'U';
+    let u: Joined = { .en = en, .d = d, .b = b, .y = y };
+    process {
+        await 1ns; print!("nobody {}", y);
+        b = '0'; await 0fs; await 0fs; print!("the assignment {}", y);
+        en = '1'; await 0fs; await 0fs; print!("both {}", y);
+        b = 'Z'; await 0fs; await 0fs; print!("the instance {}", y);
+    }
+}
+
+// Two drivers of a vector are resolved element by element.
+#[test] entity Vector {}
+impl Vector {
+    let a: unsigned<4> = 0b0011; let b: unsigned<4> = 0b0011; let y: unsigned<4> = 0;
+    let u: Wide = { .a = a, .b = b, .y = y };
+    process {
+        await 1ns; print!("alike {} {} {} {}", y[3], y[2], y[1], y[0]);
+        b = 0b0101; await 0fs; await 0fs; print!("apart {} {} {} {}", y[3], y[2], y[1], y[0]);
+        a = "ZZZZ"; await 0fs; await 0fs; print!("one let go {} {} {} {}", y[3], y[2], y[1], y[0]);
+    }
+}
+
+// Elements of one array, each driven from another place: no conflict, any type.
+#[test] entity ByElement {}
+impl ByElement {
+    let xs: [integer; 3] = [1, 0, 0];
+    let u: Inc = { .a = xs[0], .y = xs[1] };
+    xs[2] = xs[1] * 10;
+    process {
+        await 1ns; print!("settled {} {} {}", xs[0], xs[1], xs[2]);
+        xs[0] = 5;
+        await 0fs; print!("w1 {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("w2 {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("w3 {} {} {}", xs[0], xs[1], xs[2]);
+    }
+}
+
+// Fields of one record, each driven by another instance.
+#[test] entity ByField {}
+impl ByField {
+    let a: integer = 1; let p: Pair = { .lo = 0, .hi = 0 };
+    let u1: Inc = { .a = a, .y = p.lo };
+    let u2: Inc = { .a = p.lo, .y = p.hi };
+    process {
+        print!("start {} {}", p.lo, p.hi);
+        await 0fs; print!("d1 {} {}", p.lo, p.hi);
+        await 0fs; print!("d2 {} {}", p.lo, p.hi);
+        a = 7;
+        await 0fs; await 0fs; print!("w2 {} {}", p.lo, p.hi);
+        await 0fs; print!("w3 {} {}", p.lo, p.hi);
+    }
+}
+
+// An output nothing drives keeps what it started with.
+#[test] entity NoDriver {}
+impl NoDriver {
+    let a: integer = 4; let y: integer = 0; let n: integer = 0; let z: Logic = 'U';
+    let u: Idle = { .a = a, .y = y, .never = n, .nobody = z };
+    process {
+        print!("start {} {} {}", y, n, z);
+        await 1ns; print!("later {} {} {}", y, n, z);
+    }
+}
+
+// A signal with one driver starts with what the driver starts with (the
+// port's first value), not with its own initial value.
+#[test] entity DriverStart {}
+impl DriverStart {
+    let clk: Bit = '0'; let d: integer = 5; let q: integer = 77;
+    let u: Hold = { .clk = clk, .d = d, .q = q };
+    process {
+        print!("start {}", q);
+        await 1ns; print!("later {}", q);
+        clk = '1'; await 1ns; print!("clocked {}", q);
+    }
+}

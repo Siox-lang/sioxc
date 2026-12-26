@@ -1,0 +1,191 @@
+// Events and old values: `x::event` in the delta cycle of a change and after it, a write of
+// the same value, two writes in one delta cycle, `x::old` of a Bit, an integer and an enum
+// at the change, a delta later, a time later and after a second change, and what the
+// initial evaluation at time zero gives.
+module m;
+use std::logic::Bit;
+use std::sim::now;
+
+enum Mode { idle, run, stop }
+
+// Counts the events of an integer.
+entity Events { x: integer in, n: integer out }
+impl Events { process { if x::event { n = n + 1; } } }
+
+// 'event is true in the delta cycle of the change only: false at the write, false a delta
+// after the change, false a time later.
+#[test] entity EventInItsDelta {}
+impl EventInItsDelta {
+    let x: integer = 0;
+    process {
+        print!("start event {}", x::event);
+        await 1ns; x = 3; print!("written event {}", x::event);
+        await 0fs; print!("delta 1 event {} x {}", x::event, x);
+        await 0fs; print!("delta 2 event {} x {}", x::event, x);
+        await 1ns; print!("later event {}", x::event);
+    }
+    process {
+        await x::event; print!("watcher woke at {} event {}", now(), x::event);
+        await 0fs; print!("watcher a delta later event {}", x::event);
+    }
+}
+
+// A write of the value a signal already holds is no event: nobody waiting on it wakes,
+// the design counts nothing.
+#[test] entity SameValue {}
+impl SameValue {
+    let x: integer = 4; let n: integer;
+    let e: Events = { .x = x, .n = n };
+    process {
+        await 1ns; x = 4;
+        await 0fs; print!("same value: event {} n {}", x::event, n);
+        await 2ns; x = 5;
+        await 0fs; print!("other value: event {}", x::event);
+        await 1ns; print!("settled n {}", n);
+    }
+    process {
+        await x::event for 2ns; print!("first wait ended at {} event {}", now(), x::event);
+        await x::event for 2ns; print!("second wait ended at {} event {}", now(), x::event);
+    }
+}
+
+// Two writes in one delta cycle are one, the last: one event when it differs, none when the
+// last write puts the old value back.
+#[test] entity TwoWrites {}
+impl TwoWrites {
+    let x: integer = 1; let n: integer;
+    let e: Events = { .x = x, .n = n };
+    process {
+        await 1ns; x = 2; x = 3;
+        await 0fs; print!("2 then 3: x {} event {} old {}", x, x::event, x::old);
+        await 1ns; print!("counted {}", n);
+        x = 7; x = 3;
+        await 0fs; print!("7 then 3: x {} event {} old {}", x, x::event, x::old);
+        await 1ns; print!("counted {}", n);
+    }
+}
+
+// 'last_value of a Bit: the start value until the first change, then the value before the
+// change; it stays a delta later and a time later, and moves on at the next change.
+#[test] entity OldOfBit {}
+impl OldOfBit {
+    let b: Bit = '1';
+    process {
+        print!("start b {} old {}", b, b::old);
+        await 1ns; b = '0'; print!("written b {} old {}", b, b::old);
+        await 0fs; print!("at the change b {} old {} event {}", b, b::old, b::event);
+        await 0fs; print!("a delta later b {} old {} event {}", b, b::old, b::event);
+        await 1ns; print!("a time later b {} old {}", b, b::old);
+        b = '1';
+        await 0fs; print!("second change b {} old {}", b, b::old);
+        await 1ns; b = '1';
+        await 1ns; print!("after a write of the same b {} old {}", b, b::old);
+    }
+}
+
+// The same of an integer, with two changes a delta cycle apart.
+#[test] entity OldOfInteger {}
+impl OldOfInteger {
+    let x: integer = 10;
+    process {
+        print!("start x {} old {}", x, x::old);
+        await 1ns; x = 20;
+        await 0fs; x = 30; print!("first change x {} old {}", x, x::old);
+        await 0fs; print!("second change x {} old {}", x, x::old);
+        await 0fs; print!("a delta later x {} old {}", x, x::old);
+        await 1ns; print!("a time later x {} old {}", x, x::old);
+    }
+}
+
+// The same of an enumeration.
+#[test] entity OldOfEnum {}
+impl OldOfEnum {
+    let s: Mode = Mode::stop;
+    process {
+        print!("start s {} old {}", s, s::old);
+        await 1ns; s = Mode::idle;
+        await 0fs; print!("at the change s {} old {} event {}", s, s::old, s::event);
+        await 0fs; print!("a delta later s {} old {} event {}", s, s::old, s::event);
+        await 1ns; s = Mode::run;
+        await 1ns; print!("after the second s {} old {}", s, s::old);
+        s = Mode::run;
+        await 1ns; print!("after a write of the same s {} old {}", s, s::old);
+    }
+}
+
+// The first value a design computes at time zero is an event a delta cycle after the start,
+// with the start value as the old one; a signal that only holds its declared value has none.
+entity Plus { a: integer in, y: integer out }
+impl Plus { y = a + 1; }
+
+#[test] entity EventAtZero {}
+impl EventAtZero {
+    let a: integer = 4; let y: integer;
+    let u: Plus = { .a = a, .y = y };
+    process {
+        print!("start a event {} y event {} y {} old {}", a::event, y::event, y, y::old);
+        await 0fs; print!("delta 1 a event {} y event {} y {} old {}", a::event, y::event, y, y::old);
+        await 0fs; print!("delta 2 a event {} y event {} y {} old {}", a::event, y::event, y, y::old);
+    }
+    process { await y::event; print!("y changed at {} to {}", now(), y); }
+}
+
+// Every process reading a signal sees its event in the same delta cycle: two waiting test
+// processes and the design.
+entity Dir { x: integer in, ups: integer out, downs: integer out }
+impl Dir {
+    process {
+        if x::event {
+            if x > x::old { ups = ups + 1; } else { downs = downs + 1; }
+        }
+    }
+}
+
+#[test] entity SeenByAll {}
+impl SeenByAll {
+    let x: integer = 5; let ups: integer; let downs: integer;
+    let u: Dir = { .x = x, .ups = ups, .downs = downs };
+    process { await 1ns; x = 8; await 1ns; x = 2; await 1ns; x = 3; x = 9; await 1ns; x = 9; }
+    one: process {
+        await x::event; print!("one: x {} old {} ups {} downs {}", x, x::old, ups, downs);
+        await x::event; print!("one: x {} old {} ups {} downs {}", x, x::old, ups, downs);
+        await x::event; print!("one: x {} old {} ups {} downs {}", x, x::old, ups, downs);
+    }
+    two: process {
+        await x::event; await 0fs; print!("two, a delta later: ups {} downs {}", ups, downs);
+        await 4ns; print!("at the end: ups {} downs {}", ups, downs);
+    }
+}
+
+// An event read as a value: a concurrent assignment of `q::event` runs only when q changes,
+// so its target becomes true at the first change and stays true.
+entity Flag { q: integer in, changed: Bool out }
+impl Flag { changed = q::event; }
+
+#[test] entity EventAsValue {}
+impl EventAsValue {
+    let q: integer = 0; let changed: Bool;
+    let u: Flag = { .q = q, .changed = changed };
+    process {
+        print!("start {}", changed);
+        await 1ns; print!("after 1ns {}", changed);
+        q = 1;
+        await 0fs; print!("delta 1 {}", changed);
+        await 0fs; print!("delta 2 {}", changed);
+        await 0fs; print!("delta 3 {}", changed);
+        await 1ns; print!("later {}", changed);
+    }
+}
+
+// A wait on two signals ends at an event of either; both changing in one delta is one waking.
+#[test] entity EitherEvent {}
+impl EitherEvent {
+    let a: Bit = '0'; let b: Bit = '0';
+    process { await 1ns; b = '1'; await 1ns; a = '1'; await 1ns; a = '0'; b = '0'; await 1ns; a = '1'; }
+    process {
+        await a::event or b::event; print!("woke at {} a {} {} b {} {}", now(), a, a::event, b, b::event);
+        await a::event or b::event; print!("woke at {} a {} {} b {} {}", now(), a, a::event, b, b::event);
+        await a::event or b::event; print!("woke at {} a {} {} b {} {}", now(), a, a::event, b, b::event);
+        await a::event or b::event; print!("woke at {} a {} {} b {} {}", now(), a, a::event, b, b::event);
+    }
+}

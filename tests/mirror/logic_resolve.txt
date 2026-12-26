@@ -1,0 +1,95 @@
+== ResolvedProcesses
+'U' with: 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U'
+'X' with: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'0' with: 'U' 'X' '0' 'X' '0' '0' '0' '0' 'X'
+'1' with: 'U' 'X' 'X' '1' '1' '1' '1' '1' 'X'
+'Z' with: 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' 'X'
+'W' with: 'U' 'X' '0' '1' 'W' 'W' 'W' 'W' 'X'
+'L' with: 'U' 'X' '0' '1' 'L' 'W' 'L' 'W' 'X'
+'H' with: 'U' 'X' '0' '1' 'H' 'W' 'W' 'H' 'X'
+'-' with: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+-> ok
+== ResolvedOutputs
+'U' with: 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U'
+'X' with: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'0' with: 'U' 'X' '0' 'X' '0' '0' '0' '0' 'X'
+'1' with: 'U' 'X' 'X' '1' '1' '1' '1' '1' 'X'
+'Z' with: 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' 'X'
+'W' with: 'U' 'X' '0' '1' 'W' 'W' 'W' 'W' 'X'
+'L' with: 'U' 'X' '0' '1' 'L' 'W' 'L' 'W' 'X'
+'H' with: 'U' 'X' '0' '1' 'H' 'W' 'W' 'H' 'X'
+'-' with: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+-> ok
+== ThreeDrivers
+'U' with 'H' with: 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U'
+'X' with 'H' with: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'0' with 'H' with: 'U' 'X' '0' 'X' '0' '0' '0' '0' 'X'
+'1' with 'H' with: 'U' 'X' 'X' '1' '1' '1' '1' '1' 'X'
+'Z' with 'H' with: 'U' 'X' '0' '1' 'H' 'W' 'W' 'H' 'X'
+'W' with 'H' with: 'U' 'X' '0' '1' 'W' 'W' 'W' 'W' 'X'
+'L' with 'H' with: 'U' 'X' '0' '1' 'W' 'W' 'W' 'W' 'X'
+'H' with 'H' with: 'U' 'X' '0' '1' 'H' 'W' 'W' 'H' 'X'
+'-' with 'H' with: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+-> ok
+== DriversAtStart
+at start 'U'
+a delta later '1'
+two later '1'
+written b: '1'
+a delta later '1'
+two later 'X'
+-> ok
+== TriStateBus
+none drives: 'Z'
+a enabled, a delta later: 'Z'
+two later: '1'
+both drive: 'X'
+b alone: '0'
+both drive '1': '1'
+enables 'X' and 'H': 'Z'
+'L' against 'W': 'W'
+-> ok
+== PullUp
+released: 'H' reads '1'
+'0' against the pull-up: '0' reads '0'
+'1' with the pull-up: '1' reads '1'
+'1' against '0': 'X' reads 'X'
+a weak 'L' against it: 'W' reads 'X'
+released, a delta later: 'W' reads 'X'
+two later: 'W' reads 'X'
+three later: 'H' reads '1'
+four later: 'H' reads '1'
+-> ok
+== ResolvedVector
+released: 'Z' 'Z' 'Z' 'Z'
+one drives: '0' '1' 'Z' 'H'
+both: 'X' '1' 'L' '0'
+metavalues: 'U' 'X' 'W' 'W'
+one element, at once: 'U' 'X' 'W' 'W'
+a delta later: 'U' '1' 'W' 'W'
+two later: 'U' '1' 'W' 'W'
+-> ok
+== ArrayWire
+at start: 'U' 'U' 'U'
+released: 'Z' 'Z' 'Z'
+one drives: '0' '1' 'Z'
+both: 'X' '1' 'L'
+elements written: 'X' '1' 'W'
+-> ok
+== RecordWire
+at start: 'U' 'U'
+released: 'Z' 'Z'
+one drives: '0' '1'
+both: 'X' '1'
+fields written: '0' 'W'
+-> ok
+== EventOnResolved
+at 0: w '0' event true
+at 1000000: w '0' event false
+at 2000000: w '0' event false
+at 3000000: w '0' event false
+at 3500000: w 'X' event true
+at 4500000: w 'X' event false
+at 5500000: w 'X' event false
+at 6500000: w 'X' event false
+-> ok

@@ -1,0 +1,16 @@
+// open (numeric): a product stored in a vector as wide as both operands together.
+// Siox does not build: `error[E-P003]: cannot initialize unsigned<16> with unsigned<8> without an
+//   explicit conversion` at `let w: unsigned<16> = a * b;`.
+// NVC reports: `product 2500`, ok. It is the usual way to write a multiplier in VHDL.
+module m;
+use std::bits::unsigned;
+
+// VHDL: the product of two 8-bit vectors is a 16-bit vector and is assigned to one as it is.
+#[test] entity WideTarget {}
+impl WideTarget {
+    process {
+        let a: unsigned<8> = 250; let b: unsigned<8> = 10;
+        let w: unsigned<16> = a * b;
+        print!("product {}", w);
+    }
+}

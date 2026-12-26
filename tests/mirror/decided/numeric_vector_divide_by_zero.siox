@@ -1,0 +1,29 @@
+// open (numeric): division of a vector by zero.
+// Siox reports: `before`, failed, in both tests: the run stops at the division.
+// NVC reports: `before`, `after`, failed, in both: numeric_std reports `DIV, MOD, or REM by zero`
+//   with severity error and goes on (the result is all 'X'); the run ends with an error status.
+// Both end as failed; what differs is that VHDL runs the statements after the division.
+module m;
+use std::bits::{unsigned, signed};
+
+// VHDL: "/" of numeric_std by zero.
+#[test] entity UnsignedByZero {}
+impl UnsignedByZero {
+    process {
+        let a: unsigned<8> = 200; let z: unsigned<8> = 0;
+        print!("before");
+        let q: unsigned<8> = a / z;
+        print!("after");
+    }
+}
+
+// VHDL: "rem" of numeric_std by zero.
+#[test] entity SignedRemainder {}
+impl SignedRemainder {
+    process {
+        let a: signed<8> = -100; let z: signed<8> = 0;
+        print!("before");
+        let q: signed<8> = a % z;
+        print!("after");
+    }
+}

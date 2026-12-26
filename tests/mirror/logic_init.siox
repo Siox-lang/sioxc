@@ -1,0 +1,103 @@
+// What a `Logic` that nothing initialises starts with: 'U', as a signal, a variable, an element
+// of an array or a record, an output port and a register, and how long it stays 'U'.
+module m;
+use std::logic::Logic;
+use std::logic::ULogic;
+
+entity Pass { a: Logic in, y: Logic out }
+impl Pass { y = a; }
+
+entity Inv { a: Logic in, y: Logic out }
+impl Inv { y = not a; }
+
+// An output that nothing assigns.
+entity Silent { a: Logic in, y: Logic out }
+impl Silent { }
+
+// A register without an initial value.
+entity Reg { clk: Logic in, d: Logic in, q: Logic out, nq: Logic out }
+impl Reg {
+    let r: Logic;
+    process { if clk.rising() { r = d; } }
+    q = r;
+    nq = not r;
+}
+
+struct Pair { pub a: Logic, pub b: Logic }
+
+// A std_logic signal without an initial value is 'U' until its first assignment takes effect.
+#[test] entity UninitialisedSignal {}
+impl UninitialisedSignal {
+    let s: Logic;
+    reader: process {
+        print!("at start {}", s);
+        await 0fs; print!("a delta later {}", s);
+        await 1ns; print!("at 1ns {} event {}", s, s::event);
+        await 0fs; print!("a delta later {} event {} old {}", s, s::event, s::old);
+    }
+    writer: process { await 1ns; s = '1'; }
+}
+
+// So is a variable, of std_logic and of std_ulogic.
+#[test] entity UninitialisedVariable {}
+impl UninitialisedVariable {
+    process {
+        let v: Logic;
+        let w: ULogic;
+        print!("variables {} {}", v, w);
+        print!("is 'U' {} is 'X' {} not {} and '0' {}", v == 'U', v == 'X', not v, v and '0');
+        v = '0';
+        print!("written {}", v);
+    }
+}
+
+// Each element of an array and of a record of std_logic starts at 'U'; writing one element
+// leaves the others 'U'.
+#[test] entity UninitialisedAggregate {}
+impl UninitialisedAggregate {
+    let xs: [Logic; 3];
+    let p: Pair;
+    reader: process {
+        print!("array {} {} {}", xs[0], xs[1], xs[2]);
+        print!("record {} {}", p.a, p.b);
+        await 1ns;
+        print!("at 1ns {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs;
+        print!("a delta later {} {} {} record {} {}", xs[0], xs[1], xs[2], p.a, p.b);
+    }
+    writer: process { await 1ns; xs[2] = 'H'; p.b = 'L'; }
+}
+
+// An output port of std_logic starts at 'U' whatever the signal connected to it is declared
+// with; it takes the value its entity computes a delta cycle later, and an output nothing
+// assigns stays 'U'.
+#[test] entity UninitialisedPort {}
+impl UninitialisedPort {
+    let a: Logic; let y: Logic; let n: Logic = '0'; let z: Logic = '1';
+    let u1: Pass = { .a = a, .y = y };
+    let u2: Inv = { .a = a, .y = n };
+    let u3: Silent = { .a = a, .y = z };
+    process {
+        print!("at start a {} y {} n {} z {}", a, y, n, z);
+        await 0fs; print!("a delta later y {} n {} z {}", y, n, z);
+        a = '0'; await 0fs; print!("a written: y {} n {} z {}", y, n, z);
+        await 0fs; print!("a delta later y {} n {} z {}", y, n, z);
+        await 1ns; print!("at 1ns y {} n {} z {}", y, n, z);
+    }
+}
+
+// A register without an initial value reads 'U', and so does what is computed from it, until
+// the first rising edge stores something.
+#[test] entity UninitialisedRegister {}
+impl UninitialisedRegister {
+    let clk: Logic = '0'; let d: Logic = '1'; let q: Logic = '0'; let nq: Logic = '0';
+    let u: Reg = { .clk = clk, .d = d, .q = q, .nq = nq };
+    process {
+        print!("at start q {} nq {}", q, nq);
+        await 1ns; print!("before a clock q {} nq {}", q, nq);
+        clk = '1'; await 0fs; print!("edge, a delta later q {} nq {}", q, nq);
+        await 0fs; print!("two later q {} nq {}", q, nq);
+        await 0fs; print!("three later q {} nq {}", q, nq);
+        await 0fs; print!("four later q {} nq {}", q, nq);
+    }
+}

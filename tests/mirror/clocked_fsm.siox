@@ -1,0 +1,235 @@
+// State machines with an enumerated state: Moore and Mealy outputs, an output
+// registered at the transition, one process and two, a default arm, a reset
+// state, and what the outputs hold in the delta cycles of a transition.
+// (A state prints as a number here: Siox prints `Run`, VHDL `run`.)
+module m;
+use std::logic::Bit;
+
+enum State { Idle, Run, Done }
+
+fn code(s: State) -> integer { return match s { State::Idle => 0, State::Run => 1, State::Done => 2 }; }
+
+// Moore: the outputs depend on the state alone.
+entity Moore { clk: Bit in, go: Bit in, st: State out, busy: Bit out, done: Bit out }
+impl Moore {
+    let s: State = State::Idle;
+    process {
+        if clk.rising() {
+            match s {
+                State::Idle => { if go == '1' { s = State::Run; } }
+                State::Run => { s = State::Done; }
+                State::Done => { s = State::Idle; }
+            }
+        }
+    }
+    st = s;
+    busy = if s == State::Run { '1' } else { '0' };
+    done = if s == State::Done { '1' } else { '0' };
+}
+
+// Mealy: `ack` depends on the state and on the input.
+entity Mealy { clk: Bit in, go: Bit in, st: State out, ack: Bit out }
+impl Mealy {
+    let s: State = State::Idle;
+    process {
+        if clk.rising() {
+            match s {
+                State::Idle => { if go == '1' { s = State::Run; } }
+                State::Run => { s = State::Done; }
+                State::Done => { s = State::Idle; }
+            }
+        }
+    }
+    st = s;
+    ack = if s == State::Idle and go == '1' { '1' } else { '0' };
+}
+
+// Two processes: a state register, and logic for the next state and the
+// outputs with a default for each.
+entity TwoProcess { clk: Bit in, go: Bit in, st: State out, next: State out, ack: Bit out }
+impl TwoProcess {
+    let s: State = State::Idle; let n: State = State::Idle;
+    process { if clk.rising() { s = n; } }
+    process {
+        n = s; ack = '0';
+        match s {
+            State::Idle => { if go == '1' { n = State::Run; ack = '1'; } }
+            State::Run => { n = State::Done; }
+            State::Done => { n = State::Idle; }
+        }
+    }
+    st = s; next = n;
+}
+
+// One process: the output is a register written at the transition.
+entity Pulse { clk: Bit in, go: Bit in, st: State out, start: Bit out }
+impl Pulse {
+    let s: State = State::Idle; let p: Bit = '0';
+    process {
+        if clk.rising() {
+            p = '0';
+            match s {
+                State::Idle => { if go == '1' { s = State::Run; p = '1'; } }
+                State::Run => { s = State::Done; }
+                State::Done => { s = State::Idle; }
+            }
+        }
+    }
+    st = s; start = p;
+}
+
+// Starts in its last state; one arm stands for every state but Idle.
+entity Fallback { clk: Bit in, st: State out, idle: Bit out }
+impl Fallback {
+    let s: State = State::Done;
+    process {
+        if clk.rising() {
+            match s {
+                State::Idle => { s = State::Run; }
+                _ => { s = State::Idle; }
+            }
+        }
+    }
+    st = s;
+    idle = if s == State::Idle { '1' } else { '0' };
+}
+
+// An asynchronous reset to Idle.
+entity WithReset { clk: Bit in, rst: Bit in, go: Bit in, st: State out }
+impl WithReset {
+    let s: State = State::Run;
+    process {
+        if rst == '1' { s = State::Idle; }
+        else if clk.rising() {
+            match s {
+                State::Idle => { if go == '1' { s = State::Run; } }
+                State::Run => { s = State::Done; }
+                State::Done => { s = State::Idle; }
+            }
+        }
+    }
+    st = s;
+}
+
+// Moore outputs change with the state, a delta cycle after it, and hold for
+// the whole cycle.
+#[test] entity MooreWalk {}
+impl MooreWalk {
+    let clk: Bit = '0'; let go: Bit = '0'; let st: State = State::Idle;
+    let busy: Bit = '0'; let done: Bit = '0';
+    let u: Moore = { .clk = clk, .go = go, .st = st, .busy = busy, .done = done };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("no go: state {} busy {} done {}", code(st), busy, done);
+        clk = '0'; go = '1'; await 1ns; print!("go, no edge: state {} busy {} done {}", code(st), busy, done);
+        clk = '1';
+        await 0fs; print!("at the edge: state {} busy {} done {}", code(st), busy, done);
+        await 0fs; print!("one delta later: state {} busy {} done {}", code(st), busy, done);
+        await 0fs; print!("two deltas later: state {} busy {} done {}", code(st), busy, done);
+        await 1ns; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("next: state {} busy {} done {}", code(st), busy, done);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("next: state {} busy {} done {}", code(st), busy, done);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("go still on: state {} busy {} done {}", code(st), busy, done);
+    }
+}
+
+// A Mealy output follows the input without a clock, and falls in the cycle
+// of the transition although the input stays.
+#[test] entity MealyFollows {}
+impl MealyFollows {
+    let clk: Bit = '0'; let go: Bit = '0'; let st: State = State::Idle; let ack: Bit = '0';
+    let u: Mealy = { .clk = clk, .go = go, .st = st, .ack = ack };
+    process {
+        await 1ns; go = '1';
+        await 0fs; print!("go seen: ack {}", ack);
+        await 0fs; print!("one delta later: ack {}", ack);
+        await 1ns; go = '0'; await 1ns; print!("go off, no edge: state {} ack {}", code(st), ack);
+        go = '1'; await 1ns; clk = '1';
+        await 0fs; print!("at the edge: state {} ack {}", code(st), ack);
+        await 0fs; print!("one delta later: state {} ack {}", code(st), ack);
+        await 0fs; print!("two deltas later: state {} ack {}", code(st), ack);
+        await 1ns; print!("settled: state {} ack {}", code(st), ack);
+    }
+}
+
+// An input that changes with the edge is taken; one delta cycle later it is
+// not, and the Mealy output shows it all the same.
+#[test] entity InputAtEdge {}
+impl InputAtEdge {
+    let clk: Bit = '0'; let go: Bit = '1'; let st: State = State::Idle; let ack: Bit = '0';
+    let u: Mealy = { .clk = clk, .go = go, .st = st, .ack = ack };
+    process {
+        await 1ns; print!("before: state {} ack {}", code(st), ack);
+        go = '0'; clk = '1'; await 1ns; print!("dropped with the edge: state {} ack {}", code(st), ack);
+        clk = '0'; await 1ns; clk = '1';
+        await 0fs; go = '1';
+        await 0fs; await 0fs; print!("raised a delta later: state {} ack {}", code(st), ack);
+        await 1ns; print!("settled: state {} ack {}", code(st), ack);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("next edge: state {} ack {}", code(st), ack);
+    }
+}
+
+// Two processes: the next state follows the input at once, the state takes
+// it at the edge.
+#[test] entity TwoProcesses {}
+impl TwoProcesses {
+    let clk: Bit = '0'; let go: Bit = '0'; let st: State = State::Idle;
+    let next: State = State::Idle; let ack: Bit = '0';
+    let u: TwoProcess = { .clk = clk, .go = go, .st = st, .next = next, .ack = ack };
+    process {
+        await 1ns; print!("idle: state {} next {} ack {}", code(st), code(next), ack);
+        go = '1';
+        await 0fs; await 0fs; print!("one delta after go: state {} next {} ack {}", code(st), code(next), ack);
+        await 0fs; print!("two deltas after go: state {} next {} ack {}", code(st), code(next), ack);
+        await 1ns; clk = '1';
+        await 0fs; await 0fs; await 0fs; print!("two deltas after the edge: state {} next {} ack {}", code(st), code(next), ack);
+        await 0fs; print!("three deltas: state {} next {} ack {}", code(st), code(next), ack);
+        await 0fs; print!("four deltas: state {} next {} ack {}", code(st), code(next), ack);
+        await 1ns; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("next edge: state {} next {} ack {}", code(st), code(next), ack);
+    }
+}
+
+// An output registered at the transition comes with the new state and lasts
+// one cycle.
+#[test] entity PulseAtStart {}
+impl PulseAtStart {
+    let clk: Bit = '0'; let go: Bit = '1'; let st: State = State::Idle; let start: Bit = '0';
+    let u: Pulse = { .clk = clk, .go = go, .st = st, .start = start };
+    process {
+        await 1ns; print!("before: state {} start {}", code(st), start);
+        clk = '1';
+        await 0fs; await 0fs; print!("one delta after the edge: state {} start {}", code(st), start);
+        await 0fs; print!("two deltas after the edge: state {} start {}", code(st), start);
+        await 1ns; clk = '0'; await 1ns; print!("clock low: state {} start {}", code(st), start);
+        clk = '1'; await 1ns; print!("next edge: state {} start {}", code(st), start);
+    }
+}
+
+// A machine starts in the state it is declared with; the default arm takes
+// every state that has no arm of its own.
+#[test] entity DefaultArm {}
+impl DefaultArm {
+    let clk: Bit = '0'; let st: State = State::Idle; let idle: Bit = '0';
+    let u: Fallback = { .clk = clk, .st = st, .idle = idle };
+    process {
+        print!("at start: state {} idle {}", code(st), idle);
+        await 0fs; print!("one delta later: state {} idle {}", code(st), idle);
+        await 1ns; clk = '1'; await 1ns; print!("edge 1: state {} idle {}", code(st), idle);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge 2: state {} idle {}", code(st), idle);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge 3: state {} idle {}", code(st), idle);
+    }
+}
+
+// A reset takes the machine to its reset state from any state, at once.
+#[test] entity ResetState {}
+impl ResetState {
+    let clk: Bit = '0'; let rst: Bit = '0'; let go: Bit = '1'; let st: State = State::Idle;
+    let u: WithReset = { .clk = clk, .rst = rst, .go = go, .st = st };
+    process {
+        await 1ns; print!("declared: state {}", code(st));
+        clk = '1'; await 1ns; print!("edge 1: state {}", code(st));
+        rst = '1'; await 0fs; await 0fs; print!("one delta after reset: state {}", code(st));
+        await 0fs; print!("two deltas after reset: state {}", code(st));
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge under reset: state {}", code(st));
+        clk = '0'; rst = '0'; await 1ns; print!("released: state {}", code(st));
+        clk = '1'; await 1ns; print!("edge 3: state {}", code(st));
+    }
+}

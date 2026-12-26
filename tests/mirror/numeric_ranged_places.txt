@@ -1,0 +1,23 @@
+== Clocked
+q 0
+q 5
+n 10 q 5
+edge written
+-> failed
+== Driven
+q 5
+q 9
+written n 9
+-> failed
+== Element
+xs 1 9 3
+before
+-> failed
+== FieldOfVariable
+p 9 3
+before
+-> failed
+== FieldOfSignal
+written 1
+a delta later 9
+-> failed

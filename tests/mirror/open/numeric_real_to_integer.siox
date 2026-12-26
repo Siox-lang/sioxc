@@ -1,0 +1,16 @@
+// open (numeric): the conversion of a real to an integer.
+// Siox reports: `1.5 1 2.5 2 -1.5 -1`, `2.4 2 2.6 2 -2.6 -2`, ok: `integer(r)` drops the fraction.
+// NVC reports: `1.5 2 2.5 3 -1.5 -2`, `2.4 2 2.6 3 -2.6 -3`, ok: VHDL rounds to the nearest integer
+//   (a half either way by the standard; away from zero in NVC).
+module m;
+
+// VHDL: the conversion of a real to an integer rounds to the nearest integer (NVC: a half goes
+// away from zero).
+#[test] entity Rounded {}
+impl Rounded {
+    process {
+        let a: real = 1.5; let b: real = 2.5; let c: real = -1.5; let d: real = 2.4; let e: real = 2.6; let f: real = -2.6;
+        print!("1.5 {} 2.5 {} -1.5 {}", integer(a), integer(b), integer(c));
+        print!("2.4 {} 2.6 {} -2.6 {}", integer(d), integer(e), integer(f));
+    }
+}

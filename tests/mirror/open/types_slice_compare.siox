@@ -1,0 +1,23 @@
+// OPEN: comparing an array slice, written as the LEFT operand of `==`, does
+// not build in Siox; VHDL compares two slices as it compares two arrays.
+// Siox does not build:
+//   sioxc: no native lowering for this process code yet (process 0 block 0): ...:5:9
+// (the location is the first statement of the process, not the comparison).
+// NVC reports:
+//   slice with slice true false
+//   slice with aggregate true
+// A slice as the RIGHT operand builds and agrees (`t == a[0..1]`, see
+// types_index.siox, SliceVariable), and so does a slice copied to a variable first.
+// VHDL rule: `=` is defined for any two values of one array type; a slice is such
+// a value (LRM 9.2.3, 8.5).
+module m;
+
+// Two slices are equal when they are as long and their elements match in order.
+#[test] entity SliceCompare {}
+impl SliceCompare {
+    process {
+        let a: [integer; 6] = [40, 50, 20, 30, 40, 50];
+        print!("slice with slice {} {}", a[0..1] == a[4..5], a[1..2] == a[4..5]);
+        print!("slice with aggregate {}", a[2..3] == [20, 30]);
+    }
+}

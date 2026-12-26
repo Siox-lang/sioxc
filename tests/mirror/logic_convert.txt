@@ -1,0 +1,98 @@
+== StrengthStripped
+'U' to_x01 'X' is_x true twice 'X'
+'X' to_x01 'X' is_x true twice 'X'
+'0' to_x01 '0' is_x false twice '0'
+'1' to_x01 '1' is_x false twice '1'
+'Z' to_x01 'X' is_x true twice 'X'
+'W' to_x01 'X' is_x true twice 'X'
+'L' to_x01 '0' is_x false twice '0'
+'H' to_x01 '1' is_x false twice '1'
+'-' to_x01 'X' is_x true twice 'X'
+-> ok
+== ReadAsTwoValued
+'U' high false binary false hi-z false
+'X' high false binary false hi-z false
+'0' high false binary true hi-z false
+'1' high true binary true hi-z false
+'Z' high false binary false hi-z true
+'W' high false binary false hi-z false
+'L' high false binary false hi-z false
+'H' high true binary false hi-z false
+'-' high false binary false hi-z false
+-> ok
+== MatchTable
+'U' matches: false false false false false false false false true
+'X' matches: false false false false false false false false true
+'0' matches: false false true false false false true false true
+'1' matches: false false false true false false false true true
+'Z' matches: false false false false false false false false true
+'W' matches: false false false false false false false false true
+'L' matches: false false true false false false true false true
+'H' matches: false false false true false false false true true
+'-' matches: true true true true true true true true true
+-> ok
+== MatchUnknown
+'U' unknown true
+'X' unknown true
+'0' unknown false
+'1' unknown false
+'Z' unknown true
+'W' unknown true
+'L' unknown false
+'H' unknown false
+'-' unknown false
+-> ok
+== EqualTable
+'U' equals: true false false false false false false false false differs from 'X' true
+'X' equals: false true false false false false false false false differs from 'X' false
+'0' equals: false false true false false false false false false differs from 'X' true
+'1' equals: false false false true false false false false false differs from 'X' true
+'Z' equals: false false false false true false false false false differs from 'X' true
+'W' equals: false false false false false true false false false differs from 'X' true
+'L' equals: false false false false false false true false false differs from 'X' true
+'H' equals: false false false false false false false true false differs from 'X' true
+'-' equals: false false false false false false false false true differs from 'X' true
+-> ok
+== Unresolved
+'U' unresolved 'U' and back 'U' same true
+'X' unresolved 'X' and back 'X' same true
+'0' unresolved '0' and back '0' same true
+'1' unresolved '1' and back '1' same true
+'Z' unresolved 'Z' and back 'Z' same true
+'W' unresolved 'W' and back 'W' same true
+'L' unresolved 'L' and back 'L' same true
+'H' unresolved 'H' and back 'H' same true
+'-' unresolved '-' and back '-' same true
+bits '0' '1' become '0' '1'
+-> ok
+== ConditionOnMetavalue
+'U' takes branch 3 and 11
+'X' takes branch 3 and 11
+'0' takes branch 2 and 1
+'1' takes branch 1 and 0
+'Z' takes branch 3 and 11
+'W' takes branch 3 and 11
+'L' takes branch 3 and 11
+'H' takes branch 3 and 11
+'-' takes branch 3 and 11
+-> ok
+== CaseOnValue
+'U' is of class 5
+'X' is of class 4
+'0' is of class 1
+'1' is of class 1
+'Z' is of class 3
+'W' is of class 5
+'L' is of class 2
+'H' is of class 2
+'-' is of class 5
+-> ok
+== MatchPattern
+'0' '1' '0' '1' is of class 1
+'0' '1' '1' '1' is of class 1
+'0' 'H' '0' 'H' is of class 1
+'0' '1' 'X' '1' is of class 1
+'0' 'X' '0' '1' is of class 3
+'1' 'Z' 'Z' 'Z' is of class 2
+'L' '1' 'W' '1' is of class 1
+-> ok

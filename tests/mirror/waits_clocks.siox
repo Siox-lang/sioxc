@@ -1,0 +1,129 @@
+// Clock generators written in the test and their readers: sampling at and
+// between the edges, edges at time zero, two clocks, a divider, a clock
+// derived a delta cycle behind another, a clock made of delayed writes.
+module m;
+use std::logic::Bit;
+use std::sim::now;
+use std::sim::time;
+
+// A reader that waits for the time of an edge sees the clock as it was;
+// between the edges it sees it settled.
+#[test] entity SampleAtAndBetween {}
+impl SampleAtAndBetween {
+    let clk: Bit = '0';
+    gen: process { for _ in 0..5 { await 5ns; clk = not clk; } }
+    reader: process {
+        await 5ns; print!("at {} clk {}", now(), clk);
+        await 2500ps; print!("at {} clk {}", now(), clk);
+        await 2500ps; print!("at {} clk {}", now(), clk);
+        await 0fs; print!("a delta later clk {}", clk);
+        await 4999999fs; print!("at {} clk {}", now(), clk);
+        await 1fs; print!("at {} clk {}", now(), clk);
+        await 1fs; print!("at {} clk {}", now(), clk);
+    }
+}
+
+// Rising and falling edges are counted apart, each at its own time.
+#[test] entity EdgeTimes {}
+impl EdgeTimes {
+    let clk: Bit = '0';
+    gen: process { for _ in 0..5 { await 2ns; clk = not clk; } }
+    up: process { for i in 0..2 { await clk.rising(); print!("rise {} at {}", i, now()); } }
+    down: process { for i in 0..2 { await clk.falling(); print!("fall {} at {}", i, now()); } }
+}
+
+// A clock that starts high has no rising edge at time zero; one a process
+// sets high at the start has, a delta cycle on.
+#[test] entity EdgeAtStart {}
+impl EdgeAtStart {
+    let high: Bit = '1'; let set: Bit = '0';
+    setter: process { set = '1'; await 3ns; high = '0'; await 3ns; high = '1'; }
+    onhigh: process { await high.rising(); print!("high rose at {}", now()); }
+    onset: process { await set.rising(); let t: integer = now() / 1fs; await 1ns; print!("set rose at {}", t); }
+}
+
+// A clock with unequal halves, measured by a reader.
+#[test] entity DutyCycle {}
+impl DutyCycle {
+    let clk: Bit = '0';
+    gen: process { for _ in 0..2 { await 3ns; clk = '1'; await 1ns; clk = '0'; } }
+    reader: process {
+        for i in 0..2 {
+            await clk.rising(); let t0: time = now();
+            await clk.falling(); let high: time = now() - t0;
+            print!("pulse {} from {} lasts {}", i, t0 / 1fs, high / 1fs);
+        }
+    }
+}
+
+// Two clocks of different periods: a wait on both ends once where their
+// edges fall together.
+#[test] entity TwoClocks {}
+impl TwoClocks {
+    let a: Bit = '0'; let b: Bit = '0';
+    gena: process { for _ in 0..3 { await 2ns; a = not a; } }
+    genb: process { for _ in 0..1 { await 3ns; b = not b; } }
+    reader: process {
+        for i in 0..4 { await a::event or b::event; print!("{} at {} a {} b {}", i, now(), a, b); }
+    }
+}
+
+// A divider toggles at each rising edge; at the edge it still holds its old
+// value, between the edges the new one.
+#[test] entity Divider {}
+impl Divider {
+    let clk: Bit = '0'; let half: Bit = '0';
+    gen: process { for _ in 0..7 { await 1ns; clk = not clk; } }
+    div: process { for _ in 0..3 { await clk.rising(); half = not half; } }
+    reader: process {
+        for i in 0..3 {
+            await clk.rising(); print!("edge {} at {} half {}", i, now(), half);
+            await 500ps; print!("between half {}", half);
+        }
+    }
+}
+
+// A clock derived by a concurrent assignment is a delta cycle behind: a
+// process on its edge already reads what a process on the first clock wrote.
+#[test] entity DerivedClock {}
+impl DerivedClock {
+    let clk: Bit = '0'; let en: Bit = '1'; let gated: Bit = '0'; let d: integer = 0;
+    gated = clk and en;
+    gen: process { for _ in 0..3 { await 5ns; clk = not clk; } }
+    writer: process { for _ in 0..1 { await clk.rising(); d = d + 1; } }
+    early: process { await clk.rising(); let r: integer = d; await 1ns; print!("on clk read {}", r); }
+    late: process { await gated.rising(); let r: integer = d; await 2ns; print!("on gated read {}", r); }
+}
+
+// The process woken by an edge reads what the others woken by it read: a
+// counter clocked by that edge still holds its old value.
+#[test] entity WokenTogether {}
+impl WokenTogether {
+    let clk: Bit = '0'; let n: integer = 0;
+    gen: process { for _ in 0..3 { await 5ns; clk = not clk; } }
+    count: process { for _ in 0..1 { await clk.rising(); n = n + 1; } }
+    reader: process {
+        await clk.rising(); print!("edge at {} clk {} n {}", now(), clk, n);
+        await 0fs; print!("a delta later n {}", n);
+        await clk == '1'; print!("level at {} clk {} n {}", now(), clk, n);
+        await clk == '0'; print!("low at {} clk {} n {}", now(), clk, n);
+    }
+}
+
+// A clock made of delayed writes: a reader that waits for the time of its
+// edges sees each edge done, for a delayed write lands before the processes
+// of that time run.
+#[test] entity DelayedEdges {}
+impl DelayedEdges {
+    let clk: Bit = '0';
+    gen: process { for _ in 0..3 { clk = not clk after 5ns; await 5ns; } }
+    reader: process {
+        print!("at start clk {}", clk);
+        await 5ns; print!("at {} clk {} event {}", now(), clk, clk::event);
+        await 5ns; print!("at {} clk {} event {}", now(), clk, clk::event);
+        await 2ns; print!("at {} clk {} event {}", now(), clk, clk::event);
+        await clk.rising(); print!("rise at {}", now());
+        await clk.falling(); print!("fall at {}", now());
+        await 5ns; print!("at {} clk {} event {}", now(), clk, clk::event);
+    }
+}

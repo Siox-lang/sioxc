@@ -1,0 +1,171 @@
+// Entity parameters against VHDL generics: a width, a constant, a flag, a
+// type; two instances with different values; a parameter handed on to an
+// instance inside, used for a start value, an array length, a derived width.
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+entity Add<W: integer> { a: unsigned<W> in, y: unsigned<W> out }
+impl<W: integer> Add<W> { y = a + 1; }
+
+entity Scale<K: integer> { a: integer in, y: integer out }
+impl<K: integer> Scale<K> { y = a * K; }
+
+entity Outer<N: integer> { a: integer in, y: integer out }
+impl<N: integer> Outer<N> {
+    let m: integer = 0;
+    let s: Scale<K = (N * 2)> = { .a = a, .y = m };
+    y = m + N;
+}
+
+entity Mix<LO: integer, HI: integer> { a: integer in, y: integer out }
+impl<LO: integer, HI: integer> Mix<LO, HI> { y = a * HI + LO; }
+
+entity From<START: integer> { clk: Bit in, n: integer out }
+impl<START: integer> From<START> {
+    let r: integer = START;
+    process { if clk.rising() { r = r + 1; } }
+    n = r;
+}
+
+entity Pol<INV: Bool, IDLE: Bit> { en: Bit in, a: Bit in, y: Bit out }
+impl<INV: Bool, IDLE: Bit> Pol<INV, IDLE> {
+    y = if en == '0' { IDLE } else if INV { not a } else { a };
+}
+
+entity Pass<T> { a: T in, y: T out }
+impl<T> Pass<T> { y = a; }
+
+entity Last<N: integer> { xs: [integer; N] in, y: integer out, len: integer out }
+impl<N: integer> Last<N> { y = xs[N - 1]; len = xs::length; }
+
+entity Twice<W: integer> { a: unsigned<W> in, y: unsigned<(W * 2)> out }
+impl<W: integer> Twice<W> { y = { a, a }; }
+
+// One entity, two widths: each instance wraps at its own.
+#[test] entity Widths {}
+impl Widths {
+    let a4: unsigned<4> = 14; let y4: unsigned<4> = 0;
+    let a8: unsigned<8> = 14; let y8: unsigned<8> = 0;
+    let u4: Add<W = 4> = { .a = a4, .y = y4 };
+    let u8: Add<W = 8> = { .a = a8, .y = y8 };
+    process {
+        await 1ns; print!("settled {} {}", integer(y4), integer(y8));
+        a4 = 15; a8 = 15; print!("written {} {}", integer(y4), integer(y8));
+        await 0fs; print!("w1 {} {}", integer(y4), integer(y8));
+        await 0fs; print!("w2 {} {}", integer(y4), integer(y8));
+        a8 = 255;
+        await 0fs; await 0fs; print!("at the top {} {}", integer(y4), integer(y8));
+    }
+}
+
+// One entity, two constants.
+#[test] entity Factors {}
+impl Factors {
+    let a: integer = 2; let y3: integer = 0; let y5: integer = 0;
+    let u3: Scale<K = 3> = { .a = a, .y = y3 };
+    let u5: Scale<5> = { .a = a, .y = y5 };
+    process {
+        print!("start {} {}", y3, y5);
+        await 0fs; print!("d1 {} {}", y3, y5);
+        a = 7;
+        await 0fs; print!("w1 {} {}", y3, y5);
+        await 0fs; print!("w2 {} {}", y3, y5);
+    }
+}
+
+// A parameter is handed on, changed, to the instance inside.
+#[test] entity HandedOn {}
+impl HandedOn {
+    let a: integer = 1; let y2: integer = 0; let y5: integer = 0;
+    let u2: Outer<N = 2> = { .a = a, .y = y2 };
+    let u5: Outer<N = 5> = { .a = a, .y = y5 };
+    process {
+        print!("start {} {}", y2, y5);
+        await 0fs; print!("d1 {} {}", y2, y5);
+        await 0fs; print!("d2 {} {}", y2, y5);
+        a = 10;
+        await 0fs; await 0fs; print!("w2 {} {}", y2, y5);
+        await 0fs; print!("w3 {} {}", y2, y5);
+    }
+}
+
+// Two parameters, given by name in any order or by position.
+#[test] entity TwoParams {}
+impl TwoParams {
+    let a: integer = 2; let y1: integer = 0; let y2: integer = 0; let y3: integer = 0;
+    let u1: Mix<LO = 3, HI = 10> = { .a = a, .y = y1 };
+    let u2: Mix<HI = 10, LO = 3> = { .a = a, .y = y2 };
+    let u3: Mix<10, 3> = { .a = a, .y = y3 };
+    process { await 1ns; print!("named {} swapped {} by position {}", y1, y2, y3); }
+}
+
+// A parameter as the start value of a signal inside: there before any clock.
+#[test] entity StartValue {}
+impl StartValue {
+    let clk: Bit = '0'; let n7: integer = 0; let n40: integer = 0;
+    let u7: From<START = 7> = { .clk = clk, .n = n7 };
+    let u40: From<START = 40> = { .clk = clk, .n = n40 };
+    process {
+        print!("start {} {}", n7, n40);
+        await 0fs; print!("d1 {} {}", n7, n40);
+        await 1ns; clk = '1';
+        await 0fs; await 0fs; print!("edge, two deltas {} {}", n7, n40);
+        await 0fs; print!("edge, three deltas {} {}", n7, n40);
+    }
+}
+
+// A flag and an enumeration value as parameters.
+#[test] entity Flags {}
+impl Flags {
+    let en: Bit = '0'; let a: Bit = '1'; let y1: Bit = '0'; let y2: Bit = '0';
+    let u1: Pol<INV = true, IDLE = '1'> = { .en = en, .a = a, .y = y1 };
+    let u2: Pol<INV = false, IDLE = '0'> = { .en = en, .a = a, .y = y2 };
+    process {
+        print!("start {} {}", y1, y2);
+        await 0fs; print!("idle {} {}", y1, y2);
+        en = '1';
+        await 0fs; await 0fs; print!("enabled {} {}", y1, y2);
+        a = '0';
+        await 0fs; await 0fs; print!("a low {} {}", y1, y2);
+    }
+}
+
+// A type as the parameter: one entity for a range of integers and for a bit.
+#[test] entity Kinds {}
+impl Kinds {
+    let a: integer<0..99> = 2; let y: integer<0..99> = 0; let b: Bit = '1'; let z: Bit = '0';
+    let u1: Pass<integer<0..99>> = { .a = a, .y = y };
+    let u2: Pass<Bit> = { .a = b, .y = z };
+    process {
+        print!("start {} {}", y, z);
+        await 0fs; print!("d1 {} {}", y, z);
+        a = 9; b = '0';
+        await 0fs; print!("w1 {} {}", y, z);
+        await 0fs; print!("w2 {} {}", y, z);
+    }
+}
+
+// A parameter as the length of an array port.
+#[test] entity Lengths {}
+impl Lengths {
+    let xs: [integer; 2] = [1, 2]; let ys: [integer; 4] = [10, 20, 30, 40];
+    let a: integer = 0; let la: integer = 0; let b: integer = 0; let lb: integer = 0;
+    let u2: Last<N = 2> = { .xs = xs, .y = a, .len = la };
+    let u4: Last<N = 4> = { .xs = ys, .y = b, .len = lb };
+    process {
+        await 1ns; print!("last {} of {}, last {} of {}", a, la, b, lb);
+        ys[3] = 44; ys[0] = 11;
+        await 0fs; await 0fs; print!("last {} of {}, last {} of {}", a, la, b, lb);
+    }
+}
+
+// A width worked out from the parameter.
+#[test] entity Derived {}
+impl Derived {
+    let a: unsigned<4> = 0xA; let y: unsigned<8> = 0;
+    let b: unsigned<2> = 0b10; let z: unsigned<4> = 0;
+    let u1: Twice<W = 4> = { .a = a, .y = y };
+    let u2: Twice<W = 2> = { .a = b, .y = z };
+    process { await 1ns; print!("{} {}", integer(y), integer(z)); }
+}

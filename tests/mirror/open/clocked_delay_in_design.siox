@@ -1,0 +1,41 @@
+// OPEN: a register with a clock-to-output delay (`after` in a design).
+//
+// Siox:  does not build:
+//   error[E-P003]: `after` delays are only allowed in #[test] testbenches (Phase 1)
+//     impl RegDelay { process { if clk.rising() { q = d after 2ns; } } }
+//                                                 ^
+// NVC:   ClockToOutput:
+//          1ns after the edge q 0
+//          2ns after q 5
+//          a delta later q 5
+//          at 6100000 q 5
+//          at 8100000 q 7
+//        -> ok
+//
+// Reading: VHDL takes a delayed signal assignment anywhere a signal
+// assignment stands (IEEE 1076-2008, 10.5.2), so a register may model its
+// clock-to-output time; the delay is inertial, which the last two lines show
+// (the 6 due at 6 ns is replaced by the 7 written at 5.5 ns). Siox keeps
+// `after` for tests; the message says so ("Phase 1").
+module m;
+use std::logic::Bit;
+use std::sim::now;
+
+entity RegDelay { clk: Bit in, d: integer in, q: integer out }
+impl RegDelay { process { if clk.rising() { q = d after 2ns; } } }
+
+// The output follows the edge by 2 ns; a second edge within the delay
+// replaces the value still on its way.
+#[test] entity ClockToOutput {}
+impl ClockToOutput {
+    let clk: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: RegDelay = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("1ns after the edge q {}", q);
+        await 1ns; print!("2ns after q {}", q);
+        await 0fs; print!("a delta later q {}", q);
+        clk = '0'; d = 6; await 1ns; clk = '1'; await 1ns; clk = '0'; d = 7; await 500ps; clk = '1';
+        await 600ps; print!("at {} q {}", now(), q);
+        await 2ns; print!("at {} q {}", now(), q);
+    }
+}

@@ -1,0 +1,32 @@
+// OPEN: an integer too large for an unsigned vector, stored without a written
+// conversion, stops the test in Siox; numeric_std's `to_unsigned` cuts it to
+// its low bits with a warning and goes on.
+// Siox reports:
+//   before
+//   -> failed
+// NVC reports (with the warning "NUMERIC_STD.TO_UNSIGNED: vector truncated"):
+//   before
+//   300 gives 44
+//   after
+//   -> ok
+// With the conversion written, `unsigned<8>(n)`, Siox gives 44 as well
+// (types_convert.siox, ConvertInteger). language.md 3.17 says so ("A stored
+// number must fit"), so this is the language as designed; it is here because
+// VHDL has no assignment of an integer to a vector, and its one way to write
+// this does not stop. (A negative integer: open/numeric_unsigned_negative_integer.)
+// VHDL rule: TO_UNSIGNED (ARG, SIZE : NATURAL) truncates an ARG that does not
+// fit in SIZE bits and reports it at severity warning.
+module m;
+use std::bits::unsigned;
+
+// An integer too large for the vector is cut to its low bits.
+#[test] entity StoredLarge {}
+impl StoredLarge {
+    process {
+        let n: integer = 300;
+        print!("before");
+        let u: unsigned<8> = n;
+        print!("300 gives {}", integer(u));
+        print!("after");
+    }
+}

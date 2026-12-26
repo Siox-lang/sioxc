@@ -1,0 +1,33 @@
+// OPEN: a concurrent assignment that reads only the old value of a signal,
+// `prev = x::old;` (`prev <= x'last_value;`).
+//
+// Siox:  the assignment runs again at every change of x
+//          at first prev 5 / x 6 prev 5 / x 7 prev 6 / x 8 prev 7
+// NVC 1.23.1: the assignment runs once, at time zero, and never again
+//          at first prev 5 / x 6 prev 5 / x 7 prev 5 / x 8 prev 5
+//
+// Reading: Siox follows the standard here and NVC does not. The sensitivity set of a
+// concurrent assignment is built by the rule for a wait statement (IEEE 1076-2008, 10.2):
+// for an attribute name that is not a signal attribute ('delayed, 'stable, 'quiet,
+// 'transaction) the rule is applied to the prefix, and the prefix `x` is a signal, so x
+// wakes the assignment. NVC itself does that for `changed <= q'event;` (mirrored in
+// signals_event, test EventAsValue) and gives Siox's answer when the same assignment is
+// written as `process (x) begin prev <= x'last_value; end process;`. No second simulator
+// was at hand to confirm.
+// The same assignment in a design entity (`entity Before { x: integer in, prev: integer
+// out }` with `prev = x::old;`) differs the same way, and there its first line differs as
+// well for the reason in signals_old_of_input_never_changed.
+module m;
+
+// A concurrent assignment is sensitive to the signal whose old value it reads.
+#[test] entity OldFollows {}
+impl OldFollows {
+    let x: integer = 5; let prev: integer = 0;
+    prev = x::old;
+    process {
+        await 1ns; print!("at first prev {}", prev);
+        x = 6; await 1ns; print!("x 6 prev {}", prev);
+        x = 7; await 1ns; print!("x 7 prev {}", prev);
+        x = 8; await 1ns; print!("x 8 prev {}", prev);
+    }
+}
