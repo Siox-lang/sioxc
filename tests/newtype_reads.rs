@@ -11,10 +11,10 @@ use std::logic::*;
 use std::fixed::*;
 use std::float::*;
 enum Mode { Idle, Run, Halt }
-struct S(signed<8>); struct SS(S); struct U(unsigned<8>); struct FX(sfixed<8, 4>); struct UX(ufixed<8, 4>);
-struct FL(float<32, 23>); struct G<N: integer>(signed<N>); struct GX<W: integer, F: integer>(ufixed<W, F>);
+#[derive(Eq, Ord)] struct S(signed<8>); #[derive(Ord)] struct SS(S); struct U(unsigned<8>); #[derive(Ord)] struct FX(sfixed<8, 4>); struct UX(ufixed<8, 4>);
+struct FL(float<32, 23>); #[derive(Ord)] struct G<N: integer>(signed<N>); #[derive(Eq, Ord)] struct GX<W: integer, F: integer>(ufixed<W, F>);
 #[derive(Eq, Ord)] struct DX(sfixed<8, 4>); #[derive(Eq, Ord)] struct DG<W: integer, F: integer>(sfixed<W, F>);
-#[derive(Eq)] struct DF<E: integer, M: integer>(float<E, M>); struct W70(unsigned<70>);
+#[derive(Eq)] struct DF<E: integer, M: integer>(float<E, M>); #[derive(Shl)] struct W70(unsigned<70>);
 struct I(integer); struct R(integer<-5..5>); struct NN(natural); struct RL(real); struct M(Mode);
 struct Own(signed<8>);
 impl From<Own> for integer { static fn from(value: Own) -> integer { return 1000; } }

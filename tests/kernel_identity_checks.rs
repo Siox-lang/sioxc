@@ -130,6 +130,7 @@ fn extern_c_user_type_named_real_is_not_a_double() {
         "user_real",
         &[],
         r#"module probe;
+#[derive(Eq)]
 pub struct real(unsigned<64>);
 extern "C" {
     fn labs(value: real) -> real;

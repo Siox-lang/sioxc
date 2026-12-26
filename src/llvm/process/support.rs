@@ -273,7 +273,7 @@ impl InLayout<'_> {
                     }
                     // A narrow constrained integer field widens by its own
                     // range, as a variable of it does.
-                    integer_scalar(layout) && integer_scalar(selected.layout) && has(id)
+                    number_scalar(layout) && number_scalar(selected.layout) && has(id)
                 })
             }
             ProcessValueKind::Index { base, index } => {
@@ -714,7 +714,10 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                         let stored_width = signal_group_width(design, signals, layout);
                         stored_width == value.bit_width
                             || signals.len() == 1
-                                && matches!(value.ty, Some(siox::types::Ty::Integer))
+                                && matches!(
+                                    value.ty,
+                                    Some(siox::types::Ty::Integer | siox::types::Ty::Natural)
+                                )
                                 && stored_width.is_some()
                     }
             }
