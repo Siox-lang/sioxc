@@ -1,20 +1,5 @@
-// OPEN: a process of the design that writes an array element with an index
-// out of range goes on in Siox and writes nothing; in VHDL the simulation
-// stops at that assignment.
-// Siox reports:
-//   StoreOutside: stored 0 0 0 5 / at the edge / a delta later 0 0 0 5 / later 0 0 0 5 / -> ok
-//   PlaceOutside: placed 0 0 0 5 / the index is 4 / a delta later 0 0 0 0 / -> ok
-// NVC reports:
-//   StoreOutside: stored 0 0 0 5 / at the edge / -> failed
-//   PlaceOutside: placed 0 0 0 5 / the index is 4 / -> failed
-//   (index 4 outside of INT4 range 0 to 3)
-// A READ with such an index in the design stops in both (types_index.siox,
-// IndexDesignOutside, and at a clock edge as well), and so does a write in a
-// test, to a variable and to a signal (IndexReadOutside, IndexWriteOutside).
-// language.md 3.23 says the same of both: "A runtime index outside them is a
-// simulation failure for both reads and writes."
-// VHDL rule: an index value that does not belong to the index range of the
-// array is an error when the name is evaluated (LRM 8.4).
+// A process of a design that writes an array element with an index out of range stops the
+// simulation at that assignment, clocked or combinational, as a read with it does.
 module m;
 use std::logic::Bit;
 

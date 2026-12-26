@@ -1,4 +1,4 @@
--- The twin of open/types_index_write_in_design.siox: see there what differs.
+-- A design process that writes an array element with an index out of range stops there.
 package types_index_write_in_design_p is
   type int4 is array (0 to 3) of integer;
   function img (a : int4) return string;

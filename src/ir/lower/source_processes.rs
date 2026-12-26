@@ -4054,8 +4054,11 @@ fn lower_statement_inner(
             span,
             ..
         } if dynamic_signal_write(target, value, *span, process, context).is_some() => {
-            let chain = dynamic_signal_write(target, value, *span, process, context)?;
-            lower_statement(&chain, context, process, block)
+            let (chain, index, range) =
+                dynamic_signal_write(target, value, *span, process, context)?;
+            let after = lower_statement(&chain, context, process, block);
+            check_chain_index(index, range, context, process, block);
+            after
         }
         Stmt::Assign {
             target,
@@ -15248,7 +15251,7 @@ fn dynamic_signal_write(
     span: crate::diag::Span,
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
-) -> Option<Stmt> {
+) -> Option<(Stmt, crate::diag::Span, crate::ir::LayoutRange)> {
     // The first runtime index from the root: the array it selects in.
     fn first_dynamic(expression: &ast::Expr) -> Option<(&ast::Expr, &ast::Expr)> {
         match expression {
@@ -15275,7 +15278,55 @@ fn dynamic_signal_write(
     );
     let range = context.design.source_layouts.get(&path)?.index_range()?;
     let labels = layout_labels(range)?;
-    crate::ir::lower_helpers::label_chain(target, value, index, &labels, span)
+    let chain = crate::ir::lower_helpers::label_chain(target, value, index, &labels, span)?;
+    Some((chain, ast::expr_span(index), range))
+}
+
+/// Have the chain of [`dynamic_signal_write`] that `block` now ends in fail
+/// where its index, written at `span`, is outside the array's labels
+/// `range`, as a read with that index does: its first comparison is of the
+/// checked index. No label matched one outside, and nothing was written.
+fn check_chain_index(
+    span: crate::diag::Span,
+    range: crate::ir::LayoutRange,
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) {
+    let ProcessTerminator::Branch { condition, .. } = process.blocks[block.0 as usize].terminator
+    else {
+        return;
+    };
+    let compared = context.process_ir.values[condition.0 as usize].clone();
+    let ProcessValueKind::Binary {
+        operation: ProcessBinaryOp::Eq,
+        left,
+        right,
+    } = compared.kind
+    else {
+        return;
+    };
+    let checked = checked_process_index(left, span, range, false, context);
+    if checked == left {
+        return;
+    }
+    let kind = ProcessValueKind::Binary {
+        operation: ProcessBinaryOp::Eq,
+        left: checked,
+        right,
+    };
+    let first = push_value(
+        compared.span,
+        compared.ty,
+        compared.bit_width,
+        kind,
+        context,
+    );
+    if let ProcessTerminator::Branch { condition, .. } =
+        &mut process.blocks[block.0 as usize].terminator
+    {
+        *condition = first;
+    }
 }
 
 /// An instance array's layout with each instance as the struct of its
