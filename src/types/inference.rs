@@ -841,7 +841,10 @@ impl Checker<'_> {
                     .unwrap_or((i64::MIN, i64::MAX));
                 (i128::from(low), i128::from(high), Ty::Integer)
             }
-            Ty::Natural => (0, i128::from(u64::MAX), Ty::Natural),
+            Ty::Natural => match self.declared_range(resolved.as_ref()) {
+                Some((low, high)) => (i128::from(low), i128::from(high), Ty::Natural),
+                None => (0, i128::from(u64::MAX), Ty::Natural),
+            },
             Ty::Array { len, low, .. } if len > 0 => {
                 // A written range keeps its direction; a width counts up.
                 let range = match resolved.as_ref() {

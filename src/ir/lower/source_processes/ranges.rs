@@ -1,6 +1,7 @@
 //! Checks of values against the range their type declares.
 //!
-//! `integer<0..255>` is checked as `integer`; its range is a constraint every
+//! `integer<0..255>` is checked as `integer`, and `natural<0..255>` as
+//! `natural`; the range is a constraint every
 //! place and boundary of that type keeps (spec 3.26). A signal, a storage and
 //! a local check what is written to the whole of them. What they hold in part,
 //! a struct's field or an array's element, and what a function takes, binds
@@ -9,11 +10,11 @@
 
 use super::*;
 
-/// The range `layout` declares of an integer.
+/// The range `layout` declares of an `integer` or a `natural`.
 pub(super) fn declared_range(layout: &SourceLayout) -> Option<(i64, i64)> {
     match layout.kind {
         LayoutKind::Scalar {
-            domain: crate::ir::ScalarDomain::Integer,
+            domain: crate::ir::ScalarDomain::Integer | crate::ir::ScalarDomain::Natural,
             value_range,
             ..
         } => value_range.map(|(left, right)| (left.min(right), left.max(right))),
@@ -42,7 +43,11 @@ fn in_range(
                 })
         }
     };
-    if known || !matches!(node.ty, None | Some(crate::types::Ty::Integer)) {
+    let number = matches!(
+        node.ty,
+        None | Some(crate::types::Ty::Integer | crate::types::Ty::Natural)
+    );
+    if known || !number {
         return value;
     }
     let span = node.span;

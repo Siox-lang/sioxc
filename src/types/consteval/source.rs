@@ -537,7 +537,7 @@ impl<'i, 'a> Source<'i, 'a> {
             return None;
         };
         let id = self.type_id(base, None)?;
-        (["integer", "real"].iter())
+        (["integer", "natural", "real"].iter())
             .any(|name| self.primitive_id(name) == Some(id))
             .then(|| base.as_ref().clone())
     }

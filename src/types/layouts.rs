@@ -19,6 +19,52 @@ impl<'a> Checker<'a> {
         );
     }
 
+    /// A number kernel takes one range, `integer<0..5>`, and `natural` one of
+    /// numbers it has. Anything else was no constraint at all.
+    fn check_number_range(&mut self, base: &Type, args: &[GenericArg]) {
+        let Type::Path(path) = base else {
+            return;
+        };
+        let id = self.resolved.resolved(path.span);
+        let is = |name: &str| id.is_some() && self.resolved.builtin(name) == id;
+        let Some(kernel) = ["integer", "natural", "real"]
+            .into_iter()
+            .find(|name| is(name))
+        else {
+            return;
+        };
+        let bounds = match args {
+            [GenericArg::Positional(Expr::Range { lo, hi, .. })] => Some([lo, hi]),
+            // A range constant, or a parameter that is one.
+            [GenericArg::Positional(Expr::Path(_)) | GenericArg::PositionalType(Type::Path(_))] => {
+                return
+            }
+            _ => None,
+        };
+        let Some(bounds) = bounds else {
+            let written = args.first().map_or(path.span, |argument| match argument {
+                GenericArg::Positional(value) | GenericArg::Named { value, .. } => expr_span(value),
+                _ => path.span,
+            });
+            return self.error_with_help(
+                codes::TYPE_MISMATCH,
+                written,
+                format!("`{kernel}` takes one range"),
+                format!("write `{kernel}<0..7>`"),
+            );
+        };
+        for bound in bounds {
+            if kernel == "natural" && self.constant_value(bound).is_some_and(|value| value < 0) {
+                self.error_with_help(
+                    codes::TYPE_MISMATCH,
+                    expr_span(bound),
+                    "a `natural` is never negative".to_string(),
+                    "start its range at 0 or above, or use `integer`".to_string(),
+                );
+            }
+        }
+    }
+
     fn check_type_layout(&mut self, ty: &Type) {
         crate::syntax::visit::read::ty(
             ty,
@@ -52,7 +98,8 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                Type::Generic { args, .. } => {
+                Type::Generic { base, args, .. } => {
+                    self.check_number_range(base, args);
                     for argument in args {
                         if let GenericArg::Positional(value) | GenericArg::Named { value, .. } =
                             argument

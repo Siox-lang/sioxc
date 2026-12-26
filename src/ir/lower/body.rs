@@ -136,7 +136,8 @@ impl<'a> Lowering<'a> {
                     // What the net has must be in the port's range too.
                     let signals = &self.out.signals;
                     let (port, shared) = (&signals[own.0 as usize], &signals[net.0 as usize]);
-                    if port.integer && (port.width, port.range) != (shared.width, shared.range) {
+                    let number = port.integer || port.range.or(shared.range).is_some();
+                    if number && (port.width, port.range) != (shared.width, shared.range) {
                         self.next_ctx();
                         self.connect_whole(own, net);
                     }

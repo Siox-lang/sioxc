@@ -13,6 +13,13 @@ const TYPES: [(&str, i64, i64); 5] = [
     ("integer<-4..3>", -4, 3),
     ("integer<-100..100>", -100, 100),
 ];
+/// The same of `natural`, which has no negative numbers.
+const NATURALS: [(&str, i64, i64); 4] = [
+    ("natural", 0, i64::MAX),
+    ("natural<0..5>", 0, 5),
+    ("natural<0..7>", 0, 7),
+    ("natural<0..200>", 0, 200),
+];
 const VALUES: [i64; 8] = [0, 3, 5, 7, -1, -3, -4, 20];
 
 /// A way for a value to get from an `A` to a `B`: the entities, what the test
@@ -146,10 +153,10 @@ const WAYS: [Way; 12] = [
 
 /// Every pair of types: the values both hold arrive as they are, and each
 /// that only the first holds fails its test.
-fn program(way: &Way) -> String {
+fn program(way: &Way, kernel: &str, types: &[(&str, i64, i64)]) -> String {
     let mut source = String::from("module m;\nstruct Pair<T> { pub v: T, pub w: T }\n");
-    for (a, (from, low, high)) in TYPES.iter().enumerate() {
-        for (b, (to, least, most)) in TYPES.iter().enumerate() {
+    for (a, (from, low, high)) in types.iter().enumerate() {
+        for (b, (to, least, most)) in types.iter().enumerate() {
             let id = format!("{a}{b}");
             let typed = |text: &str, value: i64| {
                 // Whole words: `A` and `B` are types, `V` the value.
@@ -197,7 +204,7 @@ fn program(way: &Way) -> String {
             }
         }
     }
-    source
+    source.replace("integer", kernel)
 }
 
 /// Build a program's tests, with `options`, and run them.
@@ -230,11 +237,14 @@ fn text(output: &Output) -> String {
 
 fn every_pair(options: &[&str]) {
     for way in &WAYS {
-        let mut options = options.to_vec();
-        options.extend(["-A", "warnings"]);
-        let (built, ran) = run(way.name, &program(way), &options);
-        let ran = ran.unwrap_or_else(|| panic!("{}: {}", way.name, text(&built)));
-        assert!(ran.status.success(), "{}: {}", way.name, text(&ran));
+        for (kernel, types) in [("integer", &TYPES[..]), ("natural", &NATURALS[..])] {
+            let mut options = options.to_vec();
+            options.extend(["-A", "warnings"]);
+            let name = format!("{}_{kernel}", way.name);
+            let (built, ran) = run(&name, &program(way, kernel, types), &options);
+            let ran = ran.unwrap_or_else(|| panic!("{name}: {}", text(&built)));
+            assert!(ran.status.success(), "{name}: {}", text(&ran));
+        }
     }
 }
 

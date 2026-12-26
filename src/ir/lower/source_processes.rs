@@ -7643,9 +7643,12 @@ fn checked_range(
             context,
         )
     };
-    let above = (i128::from(low) > least).then(|| compare(ProcessBinaryOp::SignedGe, low, context));
-    let below =
-        (i128::from(high) < most).then(|| compare(ProcessBinaryOp::SignedLe, high, context));
+    let (ge, le) = match &ty {
+        Some(crate::types::Ty::Natural) => (ProcessBinaryOp::Ge, ProcessBinaryOp::Le),
+        _ => (ProcessBinaryOp::SignedGe, ProcessBinaryOp::SignedLe),
+    };
+    let above = (i128::from(low) > least).then(|| compare(ge, low, context));
+    let below = (i128::from(high) < most).then(|| compare(le, high, context));
     let valid = match (above, below) {
         (Some(above), Some(below)) => push_value(
             span,
@@ -11488,8 +11491,11 @@ fn apply_process_declared_ranges(
         // `integer<0..9>`: the checked type is `integer`, the range a
         // constraint the local keeps for its runtime check (#165).
         ast::Type::Generic { base, args, .. }
-            if context.functions.declarations().scalar_type_id(base)
-                == context.resolved.builtin("integer") =>
+            if (context.functions.declarations().scalar_type_id(base)).is_some_and(|id| {
+                ["integer", "natural"]
+                    .map(|name| context.resolved.builtin(name))
+                    .contains(&Some(id))
+            }) =>
         {
             if let (
                 [ast::GenericArg::Positional(ast::Expr::Range { lo, hi, .. })],

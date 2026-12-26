@@ -739,7 +739,7 @@ impl<'a> Lowering<'a> {
             let number = layout.cloned().and_then(|layout| match layout.kind {
                 LayoutKind::Scalar {
                     width,
-                    domain: ScalarDomain::Integer,
+                    domain: ScalarDomain::Integer | ScalarDomain::Natural,
                     value_range,
                     ..
                 } => Some((layout, width, value_range)),
@@ -751,9 +751,8 @@ impl<'a> Lowering<'a> {
             }
             let converts = |signal: &SignalId, signals: &[Signal]| {
                 let port = &signals[signal.0 as usize];
-                (number.as_ref()).is_some_and(|(_, width, range)| {
-                    port.integer && (port.width, port.range) != (*width, *range)
-                })
+                (number.as_ref())
+                    .is_some_and(|(_, width, range)| (port.width, port.range) != (*width, *range))
             };
             let other: Vec<SignalId> = (outs.iter().chain(&ins))
                 .filter(|signal| converts(signal, &self.out.signals))
@@ -861,9 +860,13 @@ impl<'a> Lowering<'a> {
         let converts = |(name, (signal, _)): &(String, Port)| {
             let layout = self.out.source_layouts.get(&format!("{test}.{name}"));
             let port = &self.out.signals[signal.0 as usize];
-            port.integer
-                && matches!(layout.map(|layout| &layout.kind),
-                    Some(LayoutKind::Scalar { width, value_range, .. })
+            matches!(layout.map(|layout| &layout.kind),
+                    Some(LayoutKind::Scalar {
+                        width,
+                        value_range,
+                        domain: ScalarDomain::Integer | ScalarDomain::Natural,
+                        ..
+                    })
                         if (*width, *value_range) != (port.width, port.range))
         };
         elements.iter().any(converts).then_some(elements)
