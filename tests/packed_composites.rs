@@ -1431,7 +1431,8 @@ impl T {
 
 /// Fields of one element that several processes write resolve field by
 /// field: a process that writes one of them drives only that one, and the
-/// others are whoever's write them. Such an element read as undriven.
+/// others are whoever's write them. Such an element read as undriven. A
+/// process holds what it wrote, and gives way by writing `'Z'`.
 #[test]
 fn shared_fields_of_an_element_resolve_by_field() {
     let printed = run(
@@ -1443,8 +1444,8 @@ struct P { pub a: unsigned<4>, pub b: unsigned<2> }
 // A field each, and `b` of element 1 of both.
 entity X { en: Logic in, e2: Logic in, r: [P; 2] out }
 impl X {
-    process { if en == '1' { r[1].a = 5; r[1].b = 1; r[0].a = 9; } }
-    process { if e2 == '1' { r[1].b = 2; r[0].b = 3; } }
+    process { if en == '1' { r[1].a = 5; r[1].b = 1; r[0].a = 9; } else { r[1].b = "ZZ"; } }
+    process { if e2 == '1' { r[1].b = 2; r[0].b = 3; } else { r[1].b = "ZZ"; } }
 }
 #[test] entity T {}
 impl T {
@@ -1487,9 +1488,9 @@ struct P { pub a: unsigned<4>, pub b: unsigned<2>, pub n: In }
 entity C { en: Logic in, e2: Logic in, k: integer<0..2> in, r: [P; 3] out }
 impl C {
     r[1].b = 2;
-    if en == '1' { r[1].b = 1; r[1].n.m = 6; r[2].a = 12; }
-    process { if e2 == '1' { r[1].n.m = 3; } }
-    process { r[k].a = 9; }
+    if en == '1' { r[1].b = 1; r[1].n.m = 6; r[2].a = 12; } else { r[1].b = "ZZ"; r[1].n.m = "ZZZ"; r[2].a = "ZZZZ"; }
+    process { if e2 == '1' { r[1].n.m = 3; } else { r[1].n.m = "ZZZ"; } }
+    process { r[2].a = "ZZZZ"; r[k].a = 9; }
     r[0].b = 3;
 }
 #[test] entity T {}
@@ -1527,7 +1528,7 @@ struct P { pub a: unsigned<4>, pub b: unsigned<2>, pub c: unsigned<3> }
 // Two fields through one index, one twice, beside a driver of each other one.
 entity C { en: Logic in, k: integer<0..2> in, j: integer<0..2> in, r: [P; 3] out }
 impl C {
-    process { if en == '1' { r[k].a = 9; r[k].c = 5; r[j].a = 6; } }
+    process { r[1].c = "ZZZ"; if en == '1' { r[k].a = 9; r[k].c = 5; r[j].a = 6; } }
     r[0].b = 3; r[1].b = 1; r[2].b = 2;
     process { r[1].c = 5; }
 }
@@ -1579,8 +1580,8 @@ use std::logic::Logic;
 use std::bits::unsigned;
 entity Y { en: Logic in, e2: Logic in, r: [unsigned<4>; 2] out }
 impl Y {
-    process { if en == '1' { r[1][3..1] = "101"; } }
-    process { if e2 == '1' { r[1][2..0] = "011"; } r[0] = 6; }
+    process { if en == '1' { r[1][3..1] = "101"; } else { r[1][2..1] = "ZZ"; } }
+    process { if e2 == '1' { r[1][2..0] = "011"; } else { r[1][2..1] = "ZZ"; } r[0] = 6; }
 }
 #[test] entity T {}
 impl T {
@@ -1643,11 +1644,12 @@ impl T {
     );
 }
 
-/// The bits nothing writes of a vector in an array are high impedance when
-/// others of it are written, by one process or several statements and beside
-/// any field. A vector or an element of codes nothing writes keeps its value.
+/// The bits nothing writes of a vector in an array keep what they are
+/// declared with when others of it are written, by one process or several
+/// statements and beside any field: they have no driver, as in VHDL. So does
+/// a vector or an element of codes nothing writes. They read `'Z'`.
 #[test]
-fn bits_of_an_element_that_nothing_writes_are_released() {
+fn bits_of_an_element_that_nothing_writes_keep_their_declared_value() {
     let printed = run(
         "unwritten_bits",
         r#"module t;
@@ -1656,22 +1658,37 @@ use std::bits::unsigned;
 enum K { A, B }
 struct M { pub k: K, pub b: unsigned<4> }
 entity C { r: [M; 2] out, t: [unsigned<4>; 2] out, l: [Logic; 3] out }
-impl C { r[1].k = K::B; r[1].b[0] = '1'; r[1].b[3] = '1'; t[1][0] = '1'; t[1][3] = '1'; l[1] = '1'; }
+impl C {
+    let rr: [M; 2] = [M { .k = K::A, .b = "HHHH" }, M { .k = K::A, .b = "LLLL" }];
+    let tt: [unsigned<4>; 2] = ["HHHH", "LHLH"];
+    let ll: [Logic; 3] = ['L', 'L', 'H'];
+    rr[1].k = K::B; rr[1].b[0] = '1'; rr[1].b[3] = '1'; tt[1][0] = '1'; tt[1][3] = '1'; ll[1] = '1';
+    r = rr; t = tt; l = ll;
+}
 entity P { r: [M; 2] out, t: [unsigned<4>; 2] out, l: [Logic; 3] out }
-impl P { process { r[1].k = K::B; r[1].b[0] = '1'; r[1].b[3] = '1'; t[1][0] = '1'; t[1][3] = '1'; l[1] = '1'; } }
+impl P {
+    let rr: [M; 2] = [M { .k = K::A, .b = "HHHH" }, M { .k = K::A, .b = "LLLL" }];
+    let tt: [unsigned<4>; 2] = ["HHHH", "LHLH"];
+    let ll: [Logic; 3] = ['L', 'L', 'H'];
+    process { rr[1].k = K::B; rr[1].b[0] = '1'; rr[1].b[3] = '1'; tt[1][0] = '1'; tt[1][3] = '1'; ll[1] = '1'; }
+    r = rr; t = tt; l = ll;
+}
 #[test] entity T {}
 impl T {
     let a: [M; 2]; let b: [unsigned<4>; 2]; let c: [Logic; 3]; let x: C = { .r = a, .t = b, .l = c };
     let d: [M; 2]; let e: [unsigned<4>; 2]; let f: [Logic; 3]; let y: P = { .r = d, .t = e, .l = f };
     await 1ns;
-    print!("| {:?} {}{}{}{} {} | {}{}{}{} {} | {}{}{}", a[1].k, a[1].b[3], a[1].b[2], a[1].b[1], a[1].b[0], a[0].b, b[1][3], b[1][2], b[1][1], b[1][0], b[0], c[0], c[1], c[2]);
-    print!("| {:?} {}{}{}{} {} | {}{}{}{} {} | {}{}{}", d[1].k, d[1].b[3], d[1].b[2], d[1].b[1], d[1].b[0], d[0].b, e[1][3], e[1][2], e[1][1], e[1][0], e[0], f[0], f[1], f[2]);
+    print!("| {:?} {}{}{}{} {}{}{}{} | {}{}{}{} {}{}{}{} | {}{}{}", a[1].k, a[1].b[3], a[1].b[2], a[1].b[1], a[1].b[0], a[0].b[3], a[0].b[2], a[0].b[1], a[0].b[0], b[1][3], b[1][2], b[1][1], b[1][0], b[0][3], b[0][2], b[0][1], b[0][0], c[0], c[1], c[2]);
+    print!("| {:?} {}{}{}{} {}{}{}{} | {}{}{}{} {}{}{}{} | {}{}{}", d[1].k, d[1].b[3], d[1].b[2], d[1].b[1], d[1].b[0], d[0].b[3], d[0].b[2], d[0].b[1], d[0].b[0], e[1][3], e[1][2], e[1][1], e[1][0], e[0][3], e[0][2], e[0][1], e[0][0], f[0], f[1], f[2]);
 }
 "#,
     );
     assert_eq!(
         printed,
-        ["B 1ZZ1 0 | 1ZZ1 0 | U1U", "B 1ZZ1 0 | 1ZZ1 0 | U1U",]
+        [
+            "B 1LL1 HHHH | 1HL1 HHHH | L1H",
+            "B 1LL1 HHHH | 1HL1 HHHH | L1H",
+        ]
     );
 }
 
@@ -1689,8 +1706,8 @@ enum K { A, B }
 struct M { pub k: K, pub l: Logic, pub b: unsigned<2>, pub ls: [Logic; 2], pub vs: [unsigned<2>; 2] }
 entity C { en: Logic in, e2: Logic in, i: integer<0..1> in, r: [M; 2] out }
 impl C {
-    process { if en == '1' { r[1].l = '1'; r[1].b = 1; r[1].ls[0] = '1'; r[1].vs[1] = 2; r[0].l = '0'; } r[1].k = K::B; }
-    process { if e2 == '1' { r[1].l = '0'; r[1].b = 3; r[1].ls[0] = '1'; r[1].ls[1] = '0'; r[1].vs[1] = 1; r[i].vs[0] = 3; } }
+    process { if en == '1' { r[1].l = '1'; r[1].b = 1; r[1].ls[0] = '1'; r[1].vs[1] = 2; r[0].l = '0'; } else { r[1].l = 'Z'; r[1].b = "ZZ"; r[1].ls[0] = 'Z'; r[1].vs[1] = "ZZ"; } r[1].k = K::B; }
+    process { if e2 == '1' { r[1].l = '0'; r[1].b = 3; r[1].ls[0] = '1'; r[1].ls[1] = '0'; r[1].vs[1] = 1; r[i].vs[0] = 3; } else { r[1].l = 'Z'; r[1].b = "ZZ"; r[1].ls[0] = 'Z'; r[1].vs[1] = "ZZ"; } }
     r[0].b = 2;
 }
 struct W { pub l: Logic, pub d: unsigned<2> }
@@ -1754,7 +1771,7 @@ struct M { pub id: unsigned<3>, pub n: In, pub ok: Bool }
 entity C { clk: Bit in, en: Logic in, e2: Logic in, i: integer<0..2> in, j: integer<0..1> in, r: [M; 3] out }
 impl C {
     process { if clk.rising() { r[1].id = 6; r[2].id = 5; } }
-    process { if e2 == '1' { r[1].n.l = '1'; r[i].n.v = Lvl::Strong; r[i].n.d[j] = 1; } r[0].ok = true; }
+    process { r[1].n.l = 'Z'; r[1].n.v = Lvl::Off; r[1].n.d[1] = "ZZ"; if e2 == '1' { r[1].n.l = '1'; r[i].n.v = Lvl::Strong; r[i].n.d[j] = 1; } r[0].ok = true; }
     process { r[1].n.d[1] = if en == '1' { "10" } else { "ZZ" }; r[2].ok = true; r[0].n.l = 'L'; }
     r[1].n.v = Lvl::Weak; r[1].n.l = en;
     r[0].n.l = if en == '1' { '1' } else { 'Z' };

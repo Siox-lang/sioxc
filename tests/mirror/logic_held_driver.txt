@@ -1,0 +1,21 @@
+== HeldDriver
+never enabled: 'U'
+enabled: '1'
+disabled, holds: '1'
+the other drives '0': 'X'
+the other drives 'L': '1'
+-> ok
+== ReleasedDriver
+never enabled: 'Z'
+enabled: '1'
+disabled: 'Z'
+the other drives '0': '0'
+both drive '0': '0'
+'1' against '0': 'X'
+-> ok
+== DriverStartsAsDeclared
+never enabled: 'L'
+'H' against the declared 'L': 'W'
+enabled: '1'
+disabled, holds: '1'
+-> ok

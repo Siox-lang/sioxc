@@ -1,0 +1,67 @@
+// A driver holds: a process that assigns a resolved signal only under a condition still drives
+// what it last assigned while the condition is false, and what the signal started with before
+// its first assignment. To give way it assigns 'Z'.
+module m;
+use std::logic::Logic;
+
+entity Holder { d: Logic in, en: Logic in, other: Logic in, w: Logic out }
+impl Holder {
+    held: process { if en == '1' { w = d; } }
+    free: process { w = other; }
+}
+
+entity Releaser { d: Logic in, en: Logic in, other: Logic in, w: Logic out }
+impl Releaser {
+    held: process { if en == '1' { w = d; } else { w = 'Z'; } }
+    free: process { w = other; }
+}
+
+entity HeldInside { d: Logic in, en: Logic in, other: Logic in, y: Logic out }
+impl HeldInside {
+    let w: Logic = 'L';
+    held: process { if en == '1' { w = d; } }
+    free: process { w = other; }
+    y = w;
+}
+
+// A driver keeps its value until its process assigns again.
+#[test] entity HeldDriver {}
+impl HeldDriver {
+    let d: Logic = '1'; let en: Logic = '0'; let other: Logic = 'Z'; let w: Logic = 'Z';
+    let u: Holder = { .d = d, .en = en, .other = other, .w = w };
+    process {
+        await 1ns; print!("never enabled: {}", w);
+        en = '1'; await 1ns; print!("enabled: {}", w);
+        en = '0'; d = '0'; await 1ns; print!("disabled, holds: {}", w);
+        other = '0'; await 1ns; print!("the other drives '0': {}", w);
+        other = 'L'; await 1ns; print!("the other drives 'L': {}", w);
+    }
+}
+
+// A tri-state driver in a process assigns 'Z' where it is not enabled.
+#[test] entity ReleasedDriver {}
+impl ReleasedDriver {
+    let d: Logic = '1'; let en: Logic = '0'; let other: Logic = 'Z'; let w: Logic = 'Z';
+    let u: Releaser = { .d = d, .en = en, .other = other, .w = w };
+    process {
+        await 1ns; print!("never enabled: {}", w);
+        en = '1'; await 1ns; print!("enabled: {}", w);
+        en = '0'; d = '0'; await 1ns; print!("disabled: {}", w);
+        other = '0'; await 1ns; print!("the other drives '0': {}", w);
+        en = '1'; await 1ns; print!("both drive '0': {}", w);
+        d = '1'; await 1ns; print!("'1' against '0': {}", w);
+    }
+}
+
+// Before its first assignment a driver has the value its signal is declared with.
+#[test] entity DriverStartsAsDeclared {}
+impl DriverStartsAsDeclared {
+    let d: Logic = '1'; let en: Logic = '0'; let other: Logic = 'Z'; let y: Logic = 'Z';
+    let u: HeldInside = { .d = d, .en = en, .other = other, .y = y };
+    process {
+        await 1ns; print!("never enabled: {}", y);
+        other = 'H'; await 1ns; print!("'H' against the declared 'L': {}", y);
+        en = '1'; await 1ns; print!("enabled: {}", y);
+        en = '0'; other = 'Z'; await 1ns; print!("disabled, holds: {}", y);
+    }
+}

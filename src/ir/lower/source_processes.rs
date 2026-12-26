@@ -2244,7 +2244,7 @@ impl<'a> Procedures<'a> {
 
 /// Finish the processes of `design`'s items in `process_ir`, each of the item
 /// `items` names: point its writes of a resolved
-/// signal at its contribution, start it from the neutral value, name it for
+/// signal at its contribution, name it for
 /// what it writes, and wake it on what it reads. Needs what resolution made
 /// of the items' writes, so it runs after it.
 pub(crate) fn finish_items(design: &Design, process_ir: &mut ProcessIr, items: &[usize]) {
@@ -2272,7 +2272,6 @@ pub(crate) fn finish_items(design: &Design, process_ir: &mut ProcessIr, items: &
             });
         }
         redirect_contributions(&mut process, &item.contributions, process_ir);
-        start_neutral(&mut process, &item.neutral, design, process_ir);
         process.activation = ProcessActivation::Reactive {
             sensitivity: crate::ir::sensitivity::of_blocks(
                 &process.blocks,
@@ -2883,168 +2882,6 @@ fn codes_type(layout: &SourceLayout) -> Option<crate::types::Ty> {
     })
 }
 
-/// Start every activation of `process` by writing its neutral code to the
-/// elements in `neutral`: what it does not write of them then contributes
-/// nothing, where others drive them too. The neutral value is a
-/// literal of the signal's own type, an element's character for a vector.
-fn start_neutral(
-    process: &mut ProcessCfg,
-    neutral: &[crate::ir::NeutralStart],
-    design: &Design,
-    ir: &mut ProcessIr,
-) {
-    let mut writes = Vec::new();
-    // What every activation writes whole before it can branch has nothing
-    // left unwritten.
-    let whole = |signal: SignalId, ir: &ProcessIr| {
-        (process.blocks.get(process.entry.0 as usize))
-            .into_iter()
-            .flat_map(|block| &block.instructions)
-            .any(|instruction| match instruction {
-                ProcessInstruction::Assign { target, .. } => matches!(
-                    ir.values.get(target.0 as usize).map(|value| &value.kind),
-                    Some(ProcessValueKind::Signal { signals, .. }) if signals.as_slice() == [signal]
-                ),
-                _ => false,
-            })
-    };
-    for start in neutral {
-        let (signal, code) = (start.signal, start.code);
-        if whole(signal, ir) {
-            continue;
-        }
-        // The place the process writes the whole signal as, typed.
-        let Some(place) = (process.blocks.iter())
-            .flat_map(|block| &block.instructions)
-            .filter_map(|instruction| match instruction {
-                ProcessInstruction::Assign { target, .. }
-                | ProcessInstruction::Schedule { target, .. } => Some(*target),
-                _ => None,
-            })
-            .find_map(|target| whole_signal_place(target, signal, ir))
-        else {
-            continue;
-        };
-        let layout = ir.value_layouts.get(place.0 as usize).cloned().flatten();
-        let width = design.signal_width(signal);
-        // A vector of codes is the code's symbol, once an element.
-        let symbols = |layout: &SourceLayout, width: Option<u32>| {
-            let LayoutKind::Packed {
-                element_enum: Some(element),
-                field,
-                ..
-            } = &layout.kind
-            else {
-                return None;
-            };
-            let symbol = design.enum_syms.get(element)?.get(&code)?;
-            let mut characters = symbol.trim_matches('\'').chars();
-            let (Some(character), None) = (characters.next(), characters.next()) else {
-                return None;
-            };
-            // One character an element, `field` bits each.
-            let elements = width?.checked_div(*field)?;
-            Some(ProcessValueKind::String(
-                std::iter::repeat_n(character, elements as usize).collect(),
-            ))
-        };
-        let value = ir.values[place.0 as usize].clone();
-        // Vectors and arrays of codes, those that hold what it releases.
-        if let Some(
-            layout @ SourceLayout {
-                kind: LayoutKind::Packed { .. },
-                ..
-            },
-        ) = &layout
-        {
-            let part = match (start.part.as_slice(), width) {
-                ([], Some(width)) => vec![(width - 1, 0)],
-                (part, _) => part.to_vec(),
-            };
-            let holds_codes = crate::ir::storage::codes_held(&design.logic_encodings);
-            let places = places_holding(place, layout, &part, &holds_codes, ir);
-            for target in places.unwrap_or_default() {
-                let ProcessValue { ty, bit_width, .. } = ir.values[target.0 as usize].clone();
-                let layout = ir.value_layouts[target.0 as usize].clone();
-                let kind = layout.as_ref().and_then(|layout| match &layout.kind {
-                    LayoutKind::Scalar { .. } => {
-                        Some(ProcessValueKind::Number(ProcessNumber::Integer(vec![code])))
-                    }
-                    _ => symbols(layout, bit_width),
-                });
-                let Some(kind) = kind else {
-                    continue;
-                };
-                let shape = (ty, layout.as_ref(), bit_width);
-                let released = push_laid_out(ir, value.span, kind, shape);
-                writes.push(ProcessInstruction::Assign {
-                    semantics: ProcessAssignment::StagedSignal,
-                    driver_context: None,
-                    target,
-                    value: released,
-                    span: value.span,
-                });
-            }
-            continue;
-        }
-        let kind = match layout.as_ref().map(|layout| (layout, &layout.kind)) {
-            // An array of such vectors, each of them.
-            Some((
-                _,
-                LayoutKind::Array {
-                    range: Some(range),
-                    element,
-                },
-            )) if matches!(element.kind, LayoutKind::Packed { .. }) => {
-                let (Some(count), Some(crate::types::Ty::Array { elem, .. })) =
-                    (range.len(), value.ty.as_ref())
-                else {
-                    continue;
-                };
-                let Some(each) = symbols(element, element.packed_width()) else {
-                    continue;
-                };
-                let first = ir.values.len() as u32;
-                for _ in 0..count {
-                    ir.value_layouts.resize(ir.values.len(), None);
-                    ir.value_layouts.push(Some((**element).clone()));
-                    ir.values.push(ProcessValue {
-                        kind: each.clone(),
-                        ty: Some((**elem).clone()),
-                        bit_width: element.packed_width(),
-                        ..value.clone()
-                    });
-                }
-                ProcessValueKind::Array(
-                    (first..ir.values.len() as u32)
-                        .map(ProcessValueId)
-                        .collect(),
-                )
-            }
-            _ => ProcessValueKind::Number(ProcessNumber::Integer(vec![code])),
-        };
-        let id = ProcessValueId(ir.values.len() as u32);
-        ir.value_layouts.resize(id.0 as usize, None);
-        ir.value_layouts.push(layout);
-        ir.values.push(ProcessValue { kind, ..value });
-        writes.push(ProcessInstruction::Assign {
-            semantics: ProcessAssignment::StagedSignal,
-            driver_context: None,
-            target: place,
-            value: id,
-            span: value.span,
-        });
-    }
-    if writes.is_empty() {
-        return;
-    }
-    let Some(entry) = process.blocks.get_mut(process.entry.0 as usize) else {
-        return;
-    };
-    writes.append(&mut entry.instructions);
-    entry.instructions = writes;
-}
-
 /// A write through a runtime index into an array whose elements are signals
 /// apart (`m[i] = r`, each row of `m` a signal of its own), which has no
 /// place to stage into: one write of each element, taken where the index
@@ -3334,23 +3171,6 @@ fn projected_old(
             | ProcessValueKind::PackedSlice { .. }
     );
     projected.then(|| old(value, context.process_ir)).flatten()
-}
-
-/// The root of the place `place` where it is the whole of `signal`.
-fn whole_signal_place(
-    place: ProcessValueId,
-    signal: SignalId,
-    ir: &ProcessIr,
-) -> Option<ProcessValueId> {
-    match &ir.values.get(place.0 as usize)?.kind {
-        ProcessValueKind::Signal { signals, .. } => {
-            (signals.as_slice() == [signal]).then_some(place)
-        }
-        ProcessValueKind::Index { base, .. }
-        | ProcessValueKind::Field { base, .. }
-        | ProcessValueKind::PackedSlice { base, .. } => whole_signal_place(*base, signal, ir),
-        _ => None,
-    }
 }
 
 /// How a test process is activated: a canonical clock process becomes

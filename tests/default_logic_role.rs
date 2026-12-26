@@ -54,7 +54,7 @@ const LITERALS: &str = r#"
 entity Dut { en: Bit in, bus: unsigned<4> out }
 impl Dut {
     bus = "ZZZZ";
-    if en { bus = "1X0Z"; }
+    if en { bus = "1X0Z"; } else { bus = "ZZZZ"; }
 }
 #[test] entity T {}
 impl T {

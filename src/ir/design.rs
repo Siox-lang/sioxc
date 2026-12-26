@@ -37,17 +37,13 @@ pub struct ProceduralItem {
     /// The signals its clocked part updates, which hold between updates.
     pub registers: Vec<SignalId>,
     /// Resolved signals it writes beside other drivers, each through a
-    /// signal of its own that the lowering resolves with them, as it does
-    /// a concurrent assignment's value: `(signal, contribution)`.
+    /// signal of its own, its driver, that the lowering resolves with
+    /// theirs: `(signal, contribution)`. It holds what the item last wrote.
     pub contributions: Vec<(SignalId, SignalId)>,
     /// Its instance's `inout` ports that share a parent net: `(port, net)`,
     /// the port's own signal, which nothing uses, and the net's. The item
     /// writes and reads the net.
     pub aliases: Vec<(SignalId, SignalId)>,
-    /// What every activation starts by releasing: its contribution to a
-    /// resolved signal it writes continuously, where others write it too.
-    /// An element it does not write then contributes nothing.
-    pub neutral: Vec<NeutralStart>,
 }
 
 /// What the process of a [`ProceduralItem`] does.
@@ -85,18 +81,6 @@ pub struct Resolution {
     /// the signal that has what each of those drives. One is the value; what
     /// several drive folds through the type's `Resolve`.
     pub runs: Vec<((u32, u32), Vec<SignalId>)>,
-}
-
-/// Elements an activation of a procedural item starts by releasing.
-#[derive(Clone, Debug)]
-pub struct NeutralStart {
-    /// The item's contribution.
-    pub signal: SignalId,
-    /// The code of an element that drives nothing.
-    pub code: u64,
-    /// The bits `(high, low)` of the elements it releases: every one of the
-    /// signal's where this is empty.
-    pub part: Vec<(u32, u32)>,
 }
 
 impl Design {

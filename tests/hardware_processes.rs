@@ -85,10 +85,10 @@ fn processes_driving_a_resolved_signal_resolve() {
 use std::logic::Logic;
 entity Bus { en_a: Bit in, a: Logic in, en_b: Bit in, b: Logic in, bus: Logic out }
 impl Bus {
-    if en_a { bus = a; }
+    if en_a { bus = a; } else { bus = 'Z'; }
 }
 impl Bus {
-    if en_b { bus = b; }
+    if en_b { bus = b; } else { bus = 'Z'; }
 }
 #[test]
 entity T {}
@@ -114,18 +114,22 @@ impl T {
     );
 }
 
+/// An element no process writes has no driver, and keeps the value the
+/// signal is declared with, as in VHDL. It read `'Z'`.
 #[test]
-fn a_process_leaves_its_unwritten_resolved_elements_neutral() {
+fn an_element_nothing_writes_keeps_its_declared_value() {
     runs(
         "lanes",
         "module lanes;
 use std::bits::unsigned;
 entity Comb { lanes: unsigned<4> out }
 impl Comb {
+    let held: unsigned<4> = \"HLHL\";
     lanes_writes: process {
-        lanes[1] = '1';
-        lanes[3] = '0';
+        held[1] = '1';
+        held[3] = '0';
     }
+    lanes = held;
 }
 #[test]
 entity T {}
@@ -135,13 +139,13 @@ impl T {
     print!(\"lanes {} {} {} {}\", comb.lanes[3], comb.lanes[2], comb.lanes[1], comb.lanes[0]);
 }
 ",
-        &["lanes '0' 'Z' '1' 'Z'"],
+        &["lanes '0' 'L' '1' 'L'"],
     );
 }
 
-/// A process alone on a signal holds what it wrote while its condition is
-/// false, as a VHDL driver does. It released a vector to `Z` instead, so
-/// `held` read 0 and a process could not read what it had written.
+/// A process holds what it wrote while its condition is false, as a VHDL
+/// driver does. It released a vector to `Z` instead, so `held` read 0 and a
+/// process could not read what it had written.
 #[test]
 fn a_process_holds_what_it_wrote_under_a_condition() {
     runs(
@@ -178,10 +182,9 @@ impl T {
     d = 4;
     await 1ns;
     print!(\"off {} {} {} {}\", held, low[3..0], one, y);
-    print!(\"never written {}\", low[7]);
 }
 ",
-        &["on 9 9 '1' 200", "off 9 9 '1' 200", "never written 'Z'"],
+        &["on 9 9 '1' 200", "off 9 9 '1' 200"],
     );
 }
 
@@ -220,11 +223,11 @@ impl T {
     );
 }
 
-/// An element only one process writes holds, whoever writes the elements
-/// beside it; one that several write is released by each that does not write
-/// it; and one that nothing writes stays released.
+/// An element holds what each process that writes it last wrote, whoever
+/// writes the elements beside it: one that several write resolves among what
+/// they hold, and a process gives way by writing `'Z'`.
 #[test]
-fn each_element_holds_or_releases_by_who_writes_it() {
+fn each_element_holds_what_its_writers_last_wrote() {
     runs(
         "lanes_held",
         "module lanes_held;
@@ -245,14 +248,14 @@ impl D { process { for k in 0..7 { if en[k] == '1' { r[k] = d[k]; } } } }
 // Bits 5..2 of both, and the rest of one.
 entity G { en: Logic in, e2: Logic in, d: unsigned<8> in, r: unsigned<8> out }
 impl G {
-    process { if en == '1' { r[7..2] = d[7..2]; } }
-    process { if e2 == '1' { r[5..0] = not d[5..0]; } }
+    process { if en == '1' { r[7..2] = d[7..2]; } else { r[5..2] = \"ZZZZ\"; } }
+    process { if e2 == '1' { r[5..0] = not d[5..0]; } else { r[5..2] = \"ZZZZ\"; } }
 }
 // The same of an array of codes, labelled upwards.
 entity A { en: Logic in, e2: Logic in, d: [Logic; 4] in, r: [Logic; 4] out }
 impl A {
-    process { if en == '1' { r[0] = d[0]; r[1] = d[1]; } }
-    process { if e2 == '1' { r[1] = d[2]; r[2] = d[2]; } r[3] = d[3]; }
+    process { if en == '1' { r[0] = d[0]; r[1] = d[1]; } else { r[1] = 'Z'; } }
+    process { if e2 == '1' { r[1] = d[2]; r[2] = d[2]; } else { r[1] = 'Z'; } r[3] = d[3]; }
 }
 #[test] entity T {}
 impl T {
@@ -266,10 +269,10 @@ impl T {
     let ia: A = { .en = en, .e2 = e2, .d = e, .r = a };
     process {
         await 1ns; ev = 0x0F; await 1ns;
-        print!(\"on b {:?} c {:?} d {:?}\", b, [c[7], c[6], c[5], c[4], c[3], c[2], c[1], c[0]], l);
+        print!(\"on b {:?} c {:?} d {:?}\", b, [c[7], c[6], c[5], c[4], c[2], c[1], c[0]], l);
         print!(\"on g {:?} a {:?}\", [g[7], g[6], g[5], g[4], g[3], g[2]], a);
         en = '0'; ev = 0; await 1ns;
-        print!(\"off b {:?} c {:?} d {:?}\", b, [c[7], c[6], c[5], c[4], c[3], c[2], c[1], c[0]], l);
+        print!(\"off b {:?} c {:?} d {:?}\", b, [c[7], c[6], c[5], c[4], c[2], c[1], c[0]], l);
         print!(\"off g {:?} a {:?}\", [g[7], g[6], g[5], g[4], g[3], g[2]], a);
         e2 = '1'; await 1ns;
         print!(\"two g {:?} a {:?}\", [g[7], g[6], g[5], g[4], g[3], g[2], g[1], g[0]], a);
@@ -279,9 +282,9 @@ impl T {
 }
 ",
         &[
-            "on b 165 c 1010Z101 d 165",
+            "on b 165 c 1010101 d 165",
             "on g 101001 a 10U0",
-            "off b 165 c 1010Z101 d 165",
+            "off b 165 c 1010101 d 165",
             "off g 10ZZZZ a 1ZU0",
             "two g 10011010 a 1110",
             "end g 10ZZZZ10 a 1Z10",
@@ -292,7 +295,7 @@ impl T {
 /// The same of the fields of an element of an array of structs, which is one
 /// signal: `r[1].b` has two drivers, every other field one.
 #[test]
-fn each_field_of_an_element_holds_or_releases_by_who_writes_it() {
+fn each_field_of_an_element_holds_what_its_writers_last_wrote() {
     runs(
         "shared_fields",
         "module shared_fields;
@@ -302,8 +305,8 @@ struct P { pub a: unsigned<4>, pub b: unsigned<2> }
 // A field each, and `b` of element 1 of both.
 entity X { en: Logic in, e2: Logic in, r: [P; 2] out }
 impl X {
-    process { if en == '1' { r[1].a = 5; r[1].b = 1; r[0].a = 9; } }
-    process { if e2 == '1' { r[1].b = 2; r[0].b = 3; } }
+    process { if en == '1' { r[1].a = 5; r[1].b = 1; r[0].a = 9; } else { r[1].b = \"ZZ\"; } }
+    process { if e2 == '1' { r[1].b = 2; r[0].b = 3; } else { r[1].b = \"ZZ\"; } }
 }
 #[test] entity T {}
 impl T {

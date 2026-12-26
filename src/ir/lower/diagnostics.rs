@@ -1129,7 +1129,6 @@ impl<'a> Lowering<'a> {
                 .collect(),
             contributions: Vec::new(),
             aliases,
-            neutral: Vec::new(),
         }
     }
 }
