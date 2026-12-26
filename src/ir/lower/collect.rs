@@ -893,7 +893,15 @@ impl<'a> Lowering<'a> {
         let (Some(wanted), Some(own)) = (kernel(port), kernel(path)) else {
             return;
         };
-        if wanted == own {
+        // Elaboration reports the types it sees, and one element stands for
+        // the others.
+        let reported = self.sink.diagnostics().iter().any(|error| {
+            error.code == Some(crate::diag::codes::TYPE_MISMATCH)
+                && error.primary.is_some_and(|at| {
+                    at.file == span.file && at.start <= span.start && span.end <= at.end
+                })
+        });
+        if wanted == own || reported {
             return;
         }
         let article = |kernel: &str| if kernel == "integer" { "an" } else { "a" };

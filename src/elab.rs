@@ -1661,6 +1661,13 @@ impl<'a> Elaborator<'a> {
                 .any(|role| self.resolved.builtin(role) == Some(*owner))
     }
 
+    /// Whether `ty` is `integer`, `natural` or `real`.
+    fn is_number(&self, ty: &EType) -> bool {
+        matches!(ty, EType::Named { definition: Some(owner), .. }
+            if (["integer", "natural", "real"].into_iter())
+                .any(|role| self.resolved.builtin(role) == Some(*owner)))
+    }
+
     fn vector_representation(&self, ty: &EType) -> Option<Cow<'a, Type>> {
         let EType::Named {
             definition: Some(owner),
@@ -1843,14 +1850,22 @@ impl<'a> Elaborator<'a> {
                 _ => false,
             };
             if mismatched {
-                self.error(
-                    codes::TYPE_MISMATCH,
-                    site,
-                    format!(
-                        "type mismatch on port `{}`: the port is `{}` but `{}` is `{}`",
-                        c.port, c.ty, c.signal, sig
-                    ),
+                let message = format!(
+                    "type mismatch on port `{}`: the port is `{}` but `{}` is `{}`",
+                    c.port, c.ty, c.signal, sig
                 );
+                let error = Diagnostic::error(message)
+                    .with_code(codes::TYPE_MISMATCH)
+                    .at(c.span);
+                // One kernel number is another by a conversion.
+                self.sink
+                    .emit(match self.is_number(&c.ty) && self.is_number(sig) {
+                        true => error.help(format!(
+                            "convert it where it is connected, `{}({})`",
+                            c.ty, c.signal
+                        )),
+                        false => error,
+                    });
                 continue;
             }
             if let (Some(pw), Some(sw)) = (c.ty.width(), sig.width()) {
