@@ -689,9 +689,11 @@ fn resolved_cost(width: u32, drivers: usize) -> usize {
             instructions(&body[..body.find("\n}").unwrap()])
         };
         // The stimulus is one process; every other one drives hardware, in
-        // an entry of its own or in the one it shares.
+        // a function of its own or in the body it shares. The entry of a
+        // shared body only hands it its signals.
         let stimulus = ir.find("define internal i8 @sx.process.0(").unwrap();
         (ir.match_indices("define internal i8 @sx.process."))
+            .filter(|(start, _)| !ir[*start..].starts_with("define internal i8 @sx.process.run."))
             .map(|(start, _)| body(start))
             .sum::<usize>()
             - body(stimulus)

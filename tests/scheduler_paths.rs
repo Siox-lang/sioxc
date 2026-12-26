@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 const SOURCE: &str = "module m;\n\
     use std::logic::Bit;\n\
@@ -43,7 +44,16 @@ const SOURCE: &str = "module m;\n\
     \x20   process { await q == 4; print!(\"ended at {}\", q); finish(); }\n\
     }\n";
 
+/// The tests of [`SOURCE`], built with `flags`: once, for the tests that run
+/// them at the same time.
 fn build(flags: &[&str]) -> PathBuf {
+    static SHARED: OnceLock<PathBuf> = OnceLock::new();
+    static APART: OnceLock<PathBuf> = OnceLock::new();
+    let built = if flags.is_empty() { &SHARED } else { &APART };
+    built.get_or_init(|| compile(flags)).clone()
+}
+
+fn compile(flags: &[&str]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("siox_scheduler_paths_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("paths.siox");
