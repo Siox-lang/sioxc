@@ -2272,11 +2272,10 @@ static void sx_set_clear(uint64_t *set) {
 typedef struct {
     uint8_t stopped;
     uint8_t suspended;   /* an `SX_SUSPENSION_*` */
-    uint8_t timed_ready; /* a timer made it ready in this delta cycle */
     uint8_t settling;    /* in the settling set */
     uint8_t unselected;  /* does not belong to the test */
     uint8_t foreground;  /* not reactive: of a test, or an initializer */
-    uint8_t unused[2];
+    uint8_t unused[3];
 } sx_process_state;
 
 /* Whether nothing is set in `state`. */
@@ -2415,18 +2414,6 @@ static int sx_release_settling(const sx_schedule *schedule, uint64_t *ready) {
     return released;
 }
 
-/* Whether a member of `ready` is hardware that may run. */
-static int sx_hardware_ready(const sx_schedule *schedule, const uint64_t *ready) {
-    const sx_process_state *state = schedule->state;
-    for (uint32_t process = sx_set_next(ready, 0); process < sx_process_count;
-         process = sx_set_next(ready, process + 1)) {
-        if (!state[process].stopped && !state[process].suspended &&
-            !state[process].settling && !state[process].foreground)
-            return 1;
-    }
-    return 0;
-}
-
 /* Apply every transaction due in the current simulation time. Delays of zero
  * are therefore staged into the update phase that follows the process batch
  * which scheduled them, before sensitivity-driven processes resume. */
@@ -2454,7 +2441,6 @@ static int sx_apply_due_events(const sx_schedule *schedule, uint64_t *ready) {
             if (event->timeout) --sx_armed_timeouts;
             resume_blocks[process] = event->resume_block;
             state[process].suspended = 0;
-            state[process].timed_ready = 1;
             sx_set_add(ready, process);
             free(event);
             continue;
@@ -2734,12 +2720,6 @@ int sx_runtime_run_test(uint32_t test) {
     for (;;) {
         int ran = 0;
         int finish = 0;
-        /* Whether hardware was ready when this delta cycle began: asked
-         * only when a timed process of the test is met. It is hardware in
-         * the ready set that may run now, as one that ran plainly still may,
-         * or one that ran and is no longer what it was (`hardware_ran`). */
-        int reactive_ready = -1;
-        int hardware_ran = 0;
         uint64_t *ready = schedule.ready;
         /* The ready set does not change while its members run: what they wake
          * is ready in the next delta cycle. So a word of it is read once. */
@@ -2757,27 +2737,11 @@ int sx_runtime_run_test(uint32_t test) {
                 if (state[process].stopped || state[process].suspended ||
                     state[process].settling)
                     continue;
-            /* A timed foreground resume and a scheduled signal update may
-             * expire at the same femtosecond. Reactive hardware must consume
-             * and settle that update before foreground code observes it;
-             * otherwise process-id order changes the result. Put foreground
-             * into the existing settling state: merely carrying its ready bit
-             * can starve it forever behind a free-running reactive clock. */
-            if (state[process].timed_ready &&
-                sx_process_activations[process] == 0) {
-                if (reactive_ready < 0)
-                    reactive_ready = hardware_ran ||
-                        sx_hardware_ready(&schedule, ready);
-            }
-            if (reactive_ready > 0 && state[process].timed_ready &&
-                sx_process_activations[process] == 0) {
-                sx_set_add(schedule.settling, process);
-                state[process].settling = 1;
-                state[process].timed_ready = 0;
-                continue;
-            }
-            state[process].timed_ready = 0;
-            hardware_ran |= !state[process].foreground;
+            /* A process whose time has come runs in the first delta cycle
+             * of that time, beside those an update due then wakes, as in
+             * VHDL: it reads what they read. What it writes to a signal is
+             * seen from the next delta cycle on, so the order changes
+             * nothing. */
             }
             ran = 1;
             sx_current_process = process;
@@ -2798,7 +2762,6 @@ int sx_runtime_run_test(uint32_t test) {
             if (plain & (status == SX_PROCESS_COMPLETED) &
                 (sx_suspension_kind == SX_SUSPENSION_NONE))
                 continue;
-            hardware_ran |= !state[process].foreground;
             if (status != SX_PROCESS_SUSPENDED && status != SX_PROCESS_SETTLING &&
                 sx_suspension_kind != SX_SUSPENSION_NONE) {
                 result = sx_not_run(sx_fail_id(
@@ -2949,21 +2912,23 @@ int sx_runtime_run_test(uint32_t test) {
                     sx_set_add(ready, process);
                 }
             }
-            continue;
-        }
-
-        /* Reactive hardware starts once at time zero and reaches a fixed point
-           before foreground/test processes observe it. Events registered by
-           clocks during that bootstrap stay queued; test stimulus begins at
-           the same simulation time before the wheel may advance. */
-        if (!foreground_started && !initializing) {
-            foreground_started = 1;
+            /* The processes of the test start with the hardware, in the
+             * first delta cycle of time zero, as every process of VHDL runs
+             * once at initialization: what one reads there is what the
+             * signals start with, not what the design settles to. */
             for (uint32_t item = begin; item < end; ++item) {
                 uint32_t process = sx_test_process_ids[item];
                 if (sx_process_activations[process] == 0 && !state[process].stopped &&
                     !state[process].suspended)
                     sx_set_add(ready, process);
             }
+            continue;
+        }
+
+        /* The hardware of every root settles once at time zero: until then a
+         * change also wakes the hardware of the other tests. */
+        if (!foreground_started && !initializing) {
+            foreground_started = 1;
             continue;
         }
 

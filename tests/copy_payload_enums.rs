@@ -199,9 +199,9 @@ impl Top {{
         if name == "direct" {
             assert_eq!(printed[0], "Small(7)|Small(7)");
             assert_eq!(printed[2], "Big(300)|Big(300)");
-            let small = [
-                "00000000", "00000111", "00000000", "00000001", "00000000", "11111111",
-            ];
+            // The first value is written at time zero and is what the
+            // waveform holds there, as a VHDL simulator's does.
+            let small = ["00000111", "00000000", "00000001", "00000000", "11111111"];
             assert_eq!(waveform(&trace, "Top.e.q.Small.v0"), small);
             let big = [0, 300, 0, 0xABCD, 0].map(|value| format!("{value:016b}"));
             assert_eq!(waveform(&trace, "Top.e.q.Big.v0"), big);
@@ -391,7 +391,8 @@ impl Top {
     );
     for port in ["b", "mid", "q"] {
         let lanes = waveform(&trace, &format!("Top.e.{port}.w.Lanes.v0[0]"));
-        assert_eq!(lanes, ["0000", "0101", "0000", "xz01", "0000"], "{port}");
+        // `Lanes([5, 10])` is written at time zero: the waveform starts there.
+        assert_eq!(lanes, ["0101", "0000", "xz01", "0000"], "{port}");
     }
 }
 

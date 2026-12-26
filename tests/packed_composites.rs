@@ -126,9 +126,10 @@ impl T {
             print!("| {}{}{}{} {}{}{}{}", all[k][3], all[k][2], all[k][1], all[k][0], mem[k][3], mem[k][2], mem[k][1], mem[k][0]);
         }
         i = 1; d = "0110";
+        // `i` and `d` are signals: the process reads them after a wait.
+        await 1ns;
         mem = ["1XZ0", "UWLH", "0000", "----"];
         mem[i] = d;
-        await 1ns;
         for k in 0..3 {
             print!("| {}{}{}{} {}{}{}{}", all[k][3], all[k][2], all[k][1], all[k][0], mem[k][3], mem[k][2], mem[k][1], mem[k][0]);
         }
@@ -1538,7 +1539,11 @@ impl T {
         for i in 0..3 {
             await 1ns;
             for e in 0..2 { print!("| {} {} a {}{}{}{} b {}{} c {}{}{}", i, e, r[e].a[3], r[e].a[2], r[e].a[1], r[e].a[0], r[e].b[1], r[e].b[0], r[e].c[2], r[e].c[1], r[e].c[0]); }
-            k = if i == 0 { 2 } else { 1 }; j = if i == 1 { 1 } else { 0 }; en = if i == 2 { '0' } else { '1' };
+            // The indices move while `en` is still set, and `en` falls after
+            // them: written together they would change in one delta cycle, and
+            // the last round would write nothing.
+            k = if i == 0 { 2 } else { 1 }; j = if i == 1 { 1 } else { 0 }; await 1ns;
+            en = if i == 2 { '0' } else { '1' };
         }
     }
 }

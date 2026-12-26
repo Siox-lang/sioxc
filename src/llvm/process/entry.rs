@@ -29,6 +29,17 @@ fn values_hold_across_blocks(process: &ProcessCfg) -> bool {
     })
 }
 
+/// The storage a place is in, or is.
+fn written_storage(design: &Design, target: ProcessValueId) -> Option<ProcessStorageId> {
+    match &design.process_ir.values.get(target.0 as usize)?.kind {
+        ProcessValueKind::Storage(storage) => Some(*storage),
+        ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => written_storage(design, *base),
+        _ => None,
+    }
+}
+
 /// The pure values (reading no mutable place, no checked access) that two
 /// or more instruction or branch operands of `process` reach, largest arena
 /// id first, so each emission finds its operands already emitted. Emitted
@@ -823,6 +834,27 @@ pub(super) fn process_entry<'ctx>(
             {
                 failed = true;
                 break;
+            }
+            // What a declaration writes is the value its storage starts
+            // with, as a signal's initial value in VHDL: seen at once.
+            if let ProcessInstruction::Assign {
+                semantics: ProcessAssignment::ImmediateStorage,
+                target,
+                span,
+                ..
+            } = instruction
+            {
+                let declared = written_storage(design, *target).filter(|storage| {
+                    matches!(process.activation, ProcessActivation::Initialization)
+                        || (design.process_ir.storages.get(storage.0 as usize))
+                            .is_some_and(|storage| storage.span == *span)
+                });
+                if let Some(storage) = declared {
+                    if publish_storage(context, module, &builder, design, storage).is_none() {
+                        failed = true;
+                        break;
+                    }
+                }
             }
             if matches!(
                 instruction,

@@ -206,6 +206,9 @@ impl T {
         await 1ns;
         let a: unsigned<8> = x;
         x = 0b1111_0000;
+        // `x` is a signal, two processes use it: as in VHDL the write is
+        // seen a delta cycle later.
+        await 0fs;
         print!("a={} x={}", a, x);
         let b: unsigned<8> = y;
         await 1ns;

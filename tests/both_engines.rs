@@ -647,6 +647,7 @@ impl T {
     check: process {
         await 1ns;
         a = 'L';
+        await 1ns;
         v = "1X01";
         await 1ns;
         print!("|HW {} {} {}{}{}{}", dut.y, dut.z, dut.d[3], dut.d[2], dut.d[1], dut.d[0]);

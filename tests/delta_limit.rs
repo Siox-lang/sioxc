@@ -3,8 +3,11 @@
 //! `q = en and not q;` changes in every delta cycle once `en` is set, so time
 //! never advances. The runtime stops at a limit, as VHDL simulators do, and
 //! names the signals that still change. Only a design that keeps changing
-//! counts: stimulus that settles after each write may go on at one time for as
-//! long as it likes.
+//! counts: calls of an entity's method, each settled before its result is read,
+//! may go on at one time for as long as they like. A test's write to a signal
+//! is seen a delta cycle later, so stimulus that waits `await 0fs` for the
+//! design counts those cycles, as `wait for 0 ns` does in VHDL (NVC stops such
+//! a loop at its `--stop-delta` too).
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -80,15 +83,18 @@ fn stimulus_that_settles_is_not_limited() {
         "stimulus",
         "module m;\n\
          use std::bits::unsigned;\n\
-         entity Inc { a: unsigned<16> in, y: unsigned<16> out }\n\
-         impl Inc { y = a + 1; }\n\
+         entity Inc {}\n\
+         impl Inc {\n\
+         \x20   let a: unsigned<16>;\n\
+         \x20   pub fn next(v: unsigned<16>) -> unsigned<16> { a = v; return a + 1; }\n\
+         }\n\
          #[test] entity T {}\n\
          impl T {\n\
-         \x20   let a: unsigned<16>; let y: unsigned<16>;\n\
-         \x20   let i: Inc = { .a = a, .y = y };\n\
+         \x20   let i: Inc = {};\n\
          \x20   process {\n\
          \x20       await 1ns;\n\
-         \x20       for k in 0..29999 { a = k; assert!(y == k + 1); }\n\
+         \x20       let y: unsigned<16>;\n\
+         \x20       for k in 0..29999 { y = i.next(k); assert!(y == k + 1); }\n\
          \x20       print!(\"done {}\", y);\n\
          \x20   }\n\
          }\n",

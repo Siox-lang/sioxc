@@ -443,7 +443,28 @@ pub(super) fn emit_state_helpers<'ctx>(
             )
             .expect("declared process storage snapshot");
         }
+        let seen = storage_seen(module, storage.id);
+        if seen {
+            store_state(
+                module,
+                &builder,
+                &storage_seen_name(storage.id),
+                width,
+                value,
+            )
+            .expect("declared process storage seen value");
+        }
         if let (Some(meta_width), Some(metadata)) = (meta_width, metadata) {
+            if seen {
+                store_state(
+                    module,
+                    &builder,
+                    &storage_meta_seen_name(storage.id),
+                    meta_width,
+                    metadata,
+                )
+                .expect("declared process storage seen metadata");
+            }
             store_state(
                 module,
                 &builder,
@@ -717,6 +738,24 @@ pub(super) fn emit_state_helpers<'ctx>(
             )
             .expect("declared storage metadata");
         }
+        // A signal: the processes see from here on what was written, and
+        // what they saw is its value before.
+        let seen_before = storage_seen(module, storage.id).then(|| {
+            let name = storage_seen_name(storage.id);
+            let before = state_value(context, module, &builder, &name, width)
+                .expect("declared storage seen value");
+            store_state(module, &builder, &name, width, current)
+                .expect("declared storage seen value");
+            let meta_before = meta_width.zip(meta_current).map(|(meta_width, metadata)| {
+                let name = storage_meta_seen_name(storage.id);
+                let before = state_value(context, module, &builder, &name, meta_width)
+                    .expect("declared storage seen metadata");
+                store_state(module, &builder, &name, meta_width, metadata)
+                    .expect("declared storage seen metadata");
+                before
+            });
+            (before, meta_before)
+        });
         // A storage nothing observes has no snapshot to compare.
         if !storage_snapshot(module, storage.id) {
             continue;
@@ -762,6 +801,10 @@ pub(super) fn emit_state_helpers<'ctx>(
             )
             .unwrap()
             .into_int_value();
+        let previous = match seen_before {
+            Some((before, _)) => before,
+            None => previous,
+        };
         store_state(
             module,
             &builder,
@@ -781,6 +824,10 @@ pub(super) fn emit_state_helpers<'ctx>(
                     )
                     .unwrap()
                     .into_int_value();
+                let previous = match seen_before {
+                    Some((_, Some(before))) => before,
+                    _ => previous,
+                };
                 store_state(
                     module,
                     &builder,
@@ -896,6 +943,154 @@ pub(in crate::llvm) fn observed_storages(design: &Design) -> Vec<bool> {
         }
     }
     observed
+}
+
+/// Which storages, by id, are signals: a variable of a test that the design
+/// or a second process sees, as a signal of a VHDL testbench is. What a
+/// process writes to one is seen from the next delta cycle on, by itself as
+/// by the others, so the order the processes of a delta cycle run in changes
+/// nothing. A storage that one process alone uses is that process's own
+/// variable, and its writes are seen at once.
+///
+/// A signal that a process reads has a seen value beside the written one
+/// (`.seen`), which the commit brings up to date.
+pub(in crate::llvm) fn signal_storages(design: &Design) -> Vec<bool> {
+    let ir = &design.process_ir;
+    let count = ir.storages.len();
+    // The one process that uses each, or more than one.
+    let mut users: Vec<Option<Option<ProcessId>>> = vec![None; count];
+    let mut read = vec![false; count];
+    let mut signal: Vec<bool> = (ir.storages.iter())
+        .map(|storage| !storage.bindings.is_empty())
+        .collect();
+    // A `static let` of a function or process is a variable whoever calls
+    // it, as a shared variable of VHDL: `<static:..>`, not a name of the
+    // test.
+    let declared: Vec<bool> = (ir.storages.iter())
+        .map(|storage| !storage.name.starts_with('<'))
+        .collect();
+    for value in &ir.values {
+        // Only a signal has an event or a value before.
+        if let ProcessValueKind::StorageState { storage, .. } = value.kind {
+            if let Some(slot) = signal.get_mut(storage.0 as usize) {
+                *slot = true;
+            }
+        }
+    }
+    for process in &ir.processes {
+        if let ProcessActivation::Reactive { sensitivity } = &process.activation {
+            for item in sensitivity {
+                if let ProcessSensitivity::Storage(storage) = item {
+                    if let Some(slot) = signal.get_mut(storage.0 as usize) {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+        // The declarations give the values the storages start with.
+        if matches!(process.activation, ProcessActivation::Initialization) {
+            continue;
+        }
+        // The places written are not read; what selects in them is.
+        let mut targets = Vec::new();
+        for instruction in process.blocks.iter().flat_map(|block| &block.instructions) {
+            if let ProcessInstruction::Assign { target, .. }
+            | ProcessInstruction::Schedule { target, .. } = instruction
+            {
+                targets.push(*target);
+            }
+        }
+        let mut seen = vec![false; ir.values.len()];
+        let mut pending: Vec<(ProcessValueId, bool)> = (process_value_roots(process).into_iter())
+            .filter(|root| !targets.contains(root))
+            .map(|root| (root, false))
+            .collect();
+        pending.extend(targets.iter().map(|target| (*target, true)));
+        while let Some((value, place)) = pending.pop() {
+            let Some(node) = ir.values.get(value.0 as usize) else {
+                continue;
+            };
+            let storage = match node.kind {
+                ProcessValueKind::Storage(storage) => Some(storage),
+                ProcessValueKind::StorageState { storage, .. } => Some(storage),
+                _ => None,
+            };
+            if let Some(slot) = storage.and_then(|storage| users.get_mut(storage.0 as usize)) {
+                *slot = match *slot {
+                    None => Some(Some(process.id)),
+                    Some(Some(user)) if user == process.id => Some(Some(user)),
+                    Some(_) => Some(None),
+                };
+                if !place {
+                    read[storage.unwrap().0 as usize] = true;
+                }
+            }
+            // The base of a written place is written; a place read as well
+            // is walked again as a value.
+            let base = match (&node.kind, place) {
+                (
+                    ProcessValueKind::Field { base, .. }
+                    | ProcessValueKind::Index { base, .. }
+                    | ProcessValueKind::PackedSlice { base, .. },
+                    true,
+                ) => Some(*base),
+                _ => None,
+            };
+            let parts = matches!((&node.kind, place), (ProcessValueKind::Concat(_), true));
+            if !place && std::mem::replace(&mut seen[value.0 as usize], true) {
+                continue;
+            }
+            siox::ir::for_each_process_value_dependency(&node.kind, |dependency| {
+                pending.push((dependency, parts || base == Some(dependency)));
+            });
+        }
+    }
+    for (index, users) in users.iter().enumerate() {
+        signal[index] |= matches!(users, Some(None));
+    }
+    (signal.iter().zip(&read).zip(&declared))
+        .map(|((signal, read), declared)| *signal && *read && *declared)
+        .collect()
+}
+
+/// Whether `storage` is a signal a process reads: see [`signal_storages`],
+/// which decides it when the state is declared.
+pub(super) fn storage_seen(module: &Module<'_>, storage: ProcessStorageId) -> bool {
+    module.get_global(&storage_seen_name(storage)).is_some()
+}
+
+/// Bring the seen value of `storage` up to date with the written one at
+/// once: a declaration gives the value a signal starts with.
+pub(super) fn publish_storage<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: ProcessStorageId,
+) -> Option<()> {
+    if !storage_seen(module, storage) {
+        return Some(());
+    }
+    let width = storage_state_width(design, storage)?;
+    let value = state_value(
+        context,
+        module,
+        builder,
+        &storage_state_name(storage),
+        width,
+    )?;
+    store_state(module, builder, &storage_seen_name(storage), width, value)?;
+    if let Some(width) = storage_meta_width(design, storage) {
+        let value = state_value(context, module, builder, &storage_meta_name(storage), width)?;
+        store_state(
+            module,
+            builder,
+            &storage_meta_seen_name(storage),
+            width,
+            value,
+        )?;
+    }
+    Some(())
 }
 
 /// Every value the instructions and terminators of `process` read or

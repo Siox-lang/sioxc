@@ -2209,3 +2209,40 @@ no native lowering.
 - Three more differences from VHDL remain, measured against NVC and with the owner:
   a level condition that holds is not waited for, the design settles after each write of
   a test, and a timed wait that ends where an update is due sees the update.
+
+
+## 2026-12-26 - Bob: a test is a VHDL testbench (`fix/tests-as-vhdl`)
+
+- The owner, on the three remaining differences from VHDL: "Fix the differences". All are
+  measured against NVC; `tests/tests_as_vhdl.rs` with `tests/mirror/tests_as_vhdl.{siox,vhd}`.
+- **A storage that is a signal has a seen value** (`src/llvm/process/flags.rs`,
+  `signal_storages`): a `let` of a test with bindings, with two processes using it, with a
+  process sensitive to it or with `::event`/`::old` read. Processes read
+  `sx.process.storage.seen.N`; they write `sx.process.storage.N` as before; the storage
+  commit copies one to the other and keeps what was seen as the value before
+  (`keep_storage_snapshot` no longer does for these). A declaration's write is copied at
+  once (`publish_storage` in `entry.rs`). A storage one process alone uses, and a
+  `<static..>` one, is as it was. Whoever reads a storage in emitted code takes
+  `storage_read_name`, whoever writes it `storage_state_name`.
+- `src/ir/lower/source_processes.rs`: no `Settle` after a write, a declaration or an
+  instance; a condition `await` enters at its wait. The only `Settle` left is the
+  `await true` that `syntax/methods.rs` adds before a method's result is read, known by its
+  generated file.
+- `runtime/process.c`: a timed process is no longer put behind the hardware
+  (`timed_ready` is gone); the processes of the test are made ready with the hardware at
+  the bootstrap.
+- `src/ir/wiring.rs`: every wire that reads a test's storage runs after the storages have
+  their values, not only one that reads a storage with the value of an output. A connection
+  that calls a function (`.a = twice(v)`) read the seen value a commit early and was a time
+  step late.
+- `scripts/check-vcd.py` (7 profiles) and `scripts/test-gdb.sh` (the wide design is read at
+  its second wait) expected the old timing: no value shows between two writes without a
+  wait, and stimulus written at time zero is what a waveform holds at `#0`.
+- Open, seen on the way: `x::old` read a while after a change gives the present value,
+  VHDL's `'last_value` the one before the last change. At the change they agree.
+- Left behind: `Typed::change_reads` is collected and stored in libraries but no longer
+  read (`reads_change` is gone); it can go with the next change of the metadata.
+- A test written for the old timing needs a wait before it reads the design at time zero
+  and between a stimulus and its check. About 40 tests here and 30 programs of siox-tests
+  were brought in line; Jeb's agent does the same for the tests of their open set.
+

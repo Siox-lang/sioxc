@@ -216,6 +216,9 @@ impl T {
         print!("|b {} {} {} {}", v == u, u == v, w != n, u != [0, 0]);
         v = [1, 2]; w = [1, -1, 0];
         u = v; n = w;
+        // `n` drives the design, so it is a signal: as in VHDL its write is
+        // seen a delta cycle later.
+        await 0fs;
         v = [0, 0]; w = [0, 0, 0];
         v = u; w = n;
         print!("|c {} {} {} {} {} {} {} {} {} {}", u[0], u[1], n[0], n[1], n[2], v[0], v[1], w[0], w[1], w[2]);

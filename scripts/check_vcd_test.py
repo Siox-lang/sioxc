@@ -150,7 +150,7 @@ class EnumConstantWaveforms(unittest.TestCase):
             "a": [(0, "1"), (1_000_000, "x"), (2_000_000, "z")],
             "b": [(0, "0"), (1_000_000, "1")],
             "both": [(0, "0"), (1_000_000, "x")],
-            "either": [(0, "1"), (1_000_000, "x"), (1_000_000, "1")],
+            "either": [(0, "1")],
             "inverted": [(0, "0"), (1_000_000, "x")],
             "shared": [(0, "x"), (2_000_000, "1")],
         }.items()}
@@ -162,7 +162,7 @@ class EnumConstantWaveforms(unittest.TestCase):
         for signal, events in [("a", [(0, "1"), (1_000_000, "x"), (2_000_000, "x")]),
                                ("both", [(0, "0"), (2_000_000, "x")]),
                                ("shared", [(0, "0"), (2_000_000, "1")]),
-                               ("either", [(0, "1"), (1_000_000, "1")])]:
+                               ("either", [(0, "1"), (1_000_000, "x"), (1_000_000, "1")])]:
             data = self.wave()
             data[f"EnumConstantValues.dut.{signal}"] = events
             with self.assertRaises(AssertionError):
@@ -218,7 +218,7 @@ class PackedLogicIndexWaveforms(unittest.TestCase):
             "wide": [(0, "x")],
             "dynamic": [(0, "x"), (1_000_000, "z"), (2_000_000, "x"),
                         (3_000_000, "x"), (4_000_000, "x"), (5_000_000, "0"),
-                        (6_000_000, "1"), (7_000_000, "x"), (7_000_000, "z")],
+                        (6_000_000, "1"), (7_000_000, "z")],
             "value.data": [(0, "01xzxx01x"), (7_000_000, "01zxxx01x")],
             "value.wide": [(0, "01xzxx01x" * 9)],
         }.items()}
@@ -245,9 +245,12 @@ class PackedLogicIndexWaveforms(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 check_profile("packed_logic_index_test", wave)
 
-    def test_dynamic_read_timeline_and_delta_updates_are_checked(self):
+    def test_dynamic_read_timeline_is_checked(self):
+        # The last entry is one change: the index and the word are written
+        # together, so no value shows in between.
         original = self.wave()["PackedLogicIndexTest.probe.dynamic"]
         for events in [original[:-1], original[:-2] + original[-1:],
+                       original[:-1] + [(7_000_000, "x")] + original[-1:],
                        original[:1] + [(2_000_000, "z")] + original[2:],
                        original[:-2] + list(reversed(original[-2:]))]:
             wave = self.wave()

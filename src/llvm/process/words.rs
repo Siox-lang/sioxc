@@ -201,9 +201,8 @@ pub(super) fn memory_words<'ctx>(
         ProcessValueKind::Local { process, local } => (local_width(design, process, local)?
             == width)
             .then(|| local_state_name(process, local))?,
-        ProcessValueKind::Storage(storage) => {
-            (storage_state_width(design, storage)? == width).then(|| storage_state_name(storage))?
-        }
+        ProcessValueKind::Storage(storage) => (storage_state_width(design, storage)? == width)
+            .then(|| storage_read_name(module, storage))?,
         _ => return None,
     };
     if reframed_from(design, value, layout).is_some() {

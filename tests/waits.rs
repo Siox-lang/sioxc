@@ -1,5 +1,6 @@
-//! `await <condition>` is VHDL's `wait until`: it tests its condition again
-//! when something the condition reads changes, and only then.
+//! `await <condition>` is VHDL's `wait until`: the process waits first and
+//! tests its condition when something the condition reads changes, and only
+//! then. A condition that holds already is waited for all the same.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;
@@ -25,9 +26,10 @@ fn run(name: &str, body: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// `seen` runs once at first and once for each change of `a`, not for those
-/// of `b` or `l`. The others wait for a change of a value, of an `X` that
-/// takes a `0`'s place, and for a time that runs out.
+/// `seen` runs once for each change of `a`, not for those of `b` or `l`, and
+/// not at first: as `wait until` in VHDL, the wait begins by waiting. The
+/// others wait for a change of a value, of an `X` that takes a `0`'s place,
+/// and for a time that runs out.
 #[test]
 fn a_condition_is_tested_when_what_it_reads_changes() {
     let output = run(
@@ -45,11 +47,15 @@ impl T {
     process { await b == 2 for 10ns; print!("b is {}", b); await a == 7 for 2ns; print!("timeout, a {}", a); }
 }"#,
     );
-    let expected = "\ntest 0 2\nb is 2\ntest 1 2\ntimeout, a 1\ntest 2 2\na is 2, b 3\nl is X\n";
+    let expected = "\nb is 2\ntest 1 2\ntimeout, a 1\ntest 2 2\na is 2, b 3\nl is X\n";
     assert!(output.contains(expected), "{output}");
+    assert!(!output.contains("test 0 2"), "{output}");
 }
 
 /// Two waits of one process are woken each by its own condition's signals.
+/// Neither tests its condition before one of them changes (VHDL's
+/// `wait until`): there is no `test 0 2` at the start and no `test 3 4` when
+/// the second wait begins.
 #[test]
 fn each_wait_has_its_own_signals() {
     let output = run(
@@ -63,8 +69,9 @@ impl T {
     process { await seen(a, 2); await seen(b, 4); print!("done"); }
 }"#,
     );
-    let expected = "\ntest 0 2\ntest 1 2\ntest 2 2\ntest 3 4\ntest 4 4\ndone\n";
+    let expected = "\ntest 1 2\ntest 2 2\ntest 4 4\ndone\n";
     assert!(output.contains(expected), "{output}");
+    assert!(!output.contains("test 0 2"), "{output}");
 }
 
 /// A condition that asks the host depends on more than signals: it is tested

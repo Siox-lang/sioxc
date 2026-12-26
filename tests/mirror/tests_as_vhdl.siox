@@ -1,0 +1,90 @@
+module m;
+use std::logic::Bit;
+use std::sim::now;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Count { clk: Bit in, n: integer out }
+impl Count { let r: integer = 0; process { if clk.rising() { r = r + 1; } } n = r; }
+
+// The test starts with the hardware: an output holds what it starts with.
+#[test] entity Start {}
+impl Start {
+    let a: integer = 3; let y: integer;
+    let u: Inc = { .a = a, .y = y };
+    process {
+        print!("at start y {}", y);
+        await 0fs; print!("a delta later y {}", y);
+        a = 7; print!("written a {} y {}", a, y);
+        await 1ns; print!("after 1ns a {} y {}", a, y);
+    }
+}
+
+// Two writes without a wait between them are one: the last.
+#[test] entity Pulse {}
+impl Pulse {
+    let p: Bit = '0'; let pulses: integer;
+    let u: Count = { .clk = p, .n = pulses };
+    process {
+        await 1ns; p = '1'; p = '0';
+        await 1ns; print!("no wait between: {}", pulses);
+        p = '1'; await 1ns; p = '0';
+        await 1ns; print!("a wait between: {}", pulses);
+    }
+}
+
+// What one process writes, another running in that delta cycle does not see.
+#[test] entity Cross {}
+impl Cross {
+    let x: integer = 0;
+    reader: process {
+        await 1ns; print!("reader sees {}", x);
+        await 0fs; print!("a delta later {}", x);
+    }
+    writer: process { await 1ns; x = 1; }
+}
+
+// A wait for a time that ends on an edge: the clock has changed, what it
+// clocks has not.
+#[test] entity Timed {}
+impl Timed {
+    let clk: Bit = '0'; let n: integer;
+    let u: Count = { .clk = clk, .n = n };
+    clk = '1' after 1ns;
+    process {
+        await 1ns; print!("at the edge clk {} n {}", clk, n);
+        await 0fs; print!("a delta later n {}", n);
+        await 0fs; print!("two later n {}", n);
+    }
+}
+
+// A condition is waited for, also one that holds already.
+#[test] entity Held {}
+impl Held {
+    let n: integer = 5; let m: integer = 5;
+    process { await n == 5 for 10ns; print!("timed out at {}", now()); }
+    process { await m == 5; print!("woken at {} with {}", now(), m); }
+    process { await 3ns; m = 6; await 1ns; m = 5; }
+}
+
+// What only one process uses is its variable.
+#[test] entity Own {}
+impl Own {
+    let v: integer = 0;
+    process { v = 5; print!("own {}", v); v = v + 1; print!("own {}", v); }
+}
+
+// A connection that calls a function follows what the test writes.
+fn twice(v: integer) -> integer { return v * 2; }
+
+#[test] entity Called {}
+impl Called {
+    let v: integer = 3; let y: integer;
+    let u: Inc = { .a = twice(v), .y = y };
+    process {
+        await 1ns; print!("through the call y {}", y);
+        v = 5;
+        await 1ns; print!("after the write y {}", y);
+    }
+}
