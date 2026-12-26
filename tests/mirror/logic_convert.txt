@@ -96,3 +96,18 @@ bits '0' '1' become '0' '1'
 '1' 'Z' 'Z' 'Z' is of class 2
 'L' '1' 'W' '1' is of class 1
 -> ok
+== ToBit
+'U' to bit '0' unresolved '0'
+'X' to bit '0' unresolved '0'
+'0' to bit '0' unresolved '0'
+'1' to bit '1' unresolved '1'
+'Z' to bit '0' unresolved '0'
+'W' to bit '0' unresolved '0'
+'L' to bit '0' unresolved '0'
+'H' to bit '1' unresolved '1'
+'-' to bit '0' unresolved '0'
+-> ok
+== FromBit
+'0' becomes '0'
+'1' becomes '1'
+-> ok
