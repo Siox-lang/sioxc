@@ -401,10 +401,13 @@ impl<'a> Checker<'a> {
 
     pub(super) fn applied_field_type(&self, receiver: &Ty, name: &str) -> Option<Ty> {
         if let (Ty::Named(owner, arguments), Ok(position)) = (receiver, name.parse::<usize>()) {
-            let base = self.declarations.structure(*owner)?.base.as_ref()?;
-            let representation = self.with_arguments(arguments.as_deref(), || self.ast_ty(base));
-            if let Ty::Tuple(elements) = representation {
-                return elements.get(position).cloned();
+            // Without a base, `0` is the field that holds an array.
+            if let Some(base) = &self.declarations.structure(*owner)?.base {
+                let representation =
+                    self.with_arguments(arguments.as_deref(), || self.ast_ty(base));
+                if let Ty::Tuple(elements) = representation {
+                    return elements.get(position).cloned();
+                }
             }
         }
         let (owner, field) = self.applied_field_contract(receiver, name)?;
