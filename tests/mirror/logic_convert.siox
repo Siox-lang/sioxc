@@ -148,3 +148,29 @@ impl MatchPattern {
         }
     }
 }
+
+// `Bit(l)` is `to_bit`: '1' for '1' and 'H', '0' for every other value, of a `ULogic` too.
+#[test] entity ToBit {}
+impl ToBit {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            let u: ULogic = ULogic(a);
+            let b: Bit = Bit(a);
+            let c: Bit = Bit(u);
+            print!("{} to bit {} unresolved {}", a, b, c);
+        }
+    }
+}
+
+// `Logic(b)` is `to_stdulogic`: a bit becomes the std_logic of the same name.
+#[test] entity FromBit {}
+impl FromBit {
+    process {
+        let b0: Bit = '0'; let b1: Bit = '1';
+        let l0: Logic = Logic(b0);
+        let l1: Logic = Logic(b1);
+        print!("{} becomes {}", b0, l0);
+        print!("{} becomes {}", b1, l1);
+    }
+}

@@ -1,0 +1,7 @@
+== Sound
+after edge 1 q 5
+after edge 2 q 6
+-> ok
+== Unsettled
+at start z 0
+-> failed

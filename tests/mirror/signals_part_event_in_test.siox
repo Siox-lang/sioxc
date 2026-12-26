@@ -1,0 +1,26 @@
+// The event and the old value of one element of an array, and of one field of a record,
+// read in a process of a test.
+module m;
+use std::logic::Bit;
+
+struct Pair { pub a: integer, pub b: Bit }
+
+// 'event and 'last_value of one element of an array signal.
+#[test] entity ElementOfArray {}
+impl ElementOfArray {
+    let xs: [integer; 3] = [1, 2, 3];
+    process {
+        await 1ns; xs[0] = 10;
+        await 0fs; print!("element event {} other {} old {}", xs[0]::event, xs[1]::event, xs[0]::old);
+    }
+}
+
+// 'event and 'last_value of one field of a record signal.
+#[test] entity FieldOfRecord {}
+impl FieldOfRecord {
+    let p: Pair = { .a = 1, .b = '0' };
+    process {
+        await 1ns; p.a = 5;
+        await 0fs; print!("field event {} other {} old {}", p.a::event, p.b::event, p.a::old);
+    }
+}

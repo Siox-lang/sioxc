@@ -2344,3 +2344,22 @@ not checked.
   error on an unresolved signal); two clocked drivers resolve; an `inout` wire starts from
   its drivers; an `unsigned`/`signed` nothing initialises starts at 'U'; `integer(r)` rounds;
   a slice against the vector's direction and an unconnected input are errors.
+
+## 2026-12-26 - Bob (front): differences of the mirror suite, front end (`fix/mirror-frontend`)
+
+- Working through pairs of `tests/mirror/open/` whose cause is in the lexer, the
+  resolver, the checker, std or the emission of writes: attributes of a name that is
+  the module's too, `Bit(l)`/`Logic(b)`, real literals with an exponent, a vector
+  compared with an integer, `integer(v)` and `rotate_*` with metavalues, negative
+  shift counts and delays, a plain write over pending delayed ones. Touches
+  `src/resolve.rs`, `src/syntax/lexer.rs`, `src/types`, `src/ir/lower`, `std/logic.siox`,
+  `std/bits.siox`, `runtime/process.c`. Another agent has the runtime and IR
+  differences in its own worktree.
+## 2026-12-26 - Bob (mirror, run-time differences): `fix/mirror-runtime`
+
+- Fixing open pairs of `tests/mirror/open/` that differ at run time: the start value of
+  `x::old` of a design input, what is a connection and what an assignment (`src/ir`
+  aliases), index and range checks at the statement in a design, a test running only its
+  own design, process code of tests with no native lowering, value parameters of
+  functions. Touches `src/ir/lower/`, `src/llvm/`, `runtime/process.c` (not its delayed
+  writes).

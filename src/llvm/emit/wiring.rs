@@ -339,21 +339,20 @@ impl<'ctx> Codegen<'ctx, '_> {
         let base = self.builder.build_int_mul(at_word, size, "base").unwrap();
         let place = add(base, bit);
         let process = self.word_at(processes, place);
-        // A test's own connections are of the test that runs.
+        // The connections of the test that runs, its design's among them:
+        // those of another test of the file are of another design.
         let root = self.word_at(self.wiring_global(ROOT), word.const_zero());
         let roots = self.word_at(self.wiring_global("sx_process_roots"), process);
-        let owner = self.word_at(self.wiring_global("sx_process_owners"), process);
         let is = |predicate, left, right| {
             (self.builder.build_int_compare(predicate, left, right, "is")).unwrap()
         };
-        let or = |left, right| self.builder.build_or(left, right, "or").unwrap();
-        let mine = or(
-            is(IntPredicate::NE, owner, roots),
-            or(
+        let mine = (self.builder)
+            .build_or(
                 is(IntPredicate::EQ, root, roots),
                 is(IntPredicate::EQ, root, word.const_all_ones()),
-            ),
-        );
+                "mine",
+            )
+            .unwrap();
         seen.add_incoming(&[(&seen_count, run)]);
         (self.builder.build_conditional_branch(mine, ours, wake)).unwrap();
 

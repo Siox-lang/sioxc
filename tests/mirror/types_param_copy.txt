@@ -1,0 +1,5 @@
+== CopyVariable
+given twice 30
+given as an expression 30
+cleared 0 returned 7
+-> ok

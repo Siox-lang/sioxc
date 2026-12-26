@@ -16,11 +16,12 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
-  59 files with 519 tests agree: waits and time, signals and events, clocked
+  80 files with 578 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
-  statements. 85 pairs that do not agree, or that one side refuses, wait in
-  `tests/mirror/open/`, each with what both sides report at its top; they are
-  not run. House rule 10 names the suite.
+  statements. 40 pairs that do not agree yet, or that one side refuses, wait
+  in `tests/mirror/open/`, each with what both sides report at its top, and 21
+  pairs for differences that are decided in `tests/mirror/decided/`; neither
+  is run. House rule 10 names the suite and lists what is decided.
 - **`#[derive]` writes operators** for a newtype: `Add`, `Sub`, `Mul`, `Div`,
   `Rem`, `Neg`, `Not`, `And`, `Or`, `Xor`, `Shl`, `Shr`, beside `Eq` and `Ord`;
   generic newtypes and newtypes of newtypes included. A failure in one is
@@ -274,6 +275,9 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A parameter a function only reads holds the value at the call.** With `fn add(n: integer, v: integer) { n = n + v; n = n + v; }`, `add(a, a)` on an `a` of 10 gave 40: `v` read the variable that the write to `n` had changed. It gives 30. And `fn later(v: integer) { await 2ns; print!("{}", v); }` given a signal printed what the signal had become during the wait; it prints the value at the call. Both as VHDL's parameter of class constant. The copy is taken only where the argument can change during the call: one variable given both to such a parameter and to one whose place the function needs, or a signal given to a function that may wait. Every other argument stays the caller's place, at no cost. A parameter keeps being the caller's place (the signal itself) when the function assigns it, waits on it (`await p == '1';`, `p::event`, `p::old`), calls a method on it, or gives it to a function that does. **A function that polls a parameter over waits (`while done != '1' { await 1ns; }`) no longer sees the signal change: wait on it instead (`await done == '1';`).**
+- **A test runs only its own design.** Each test of a file also ran the declarations of every other test and settled their hardware at time zero, so one design that never settles failed all tests of its file, also one run alone by name. Now only the selected test's declarations, hardware and connections run, as a VHDL testbench is elaborated by itself; in a waveform the design of another test stays as its signals are declared. The table `sx_process_owners` is gone.
+- **A ranged signal of a design is checked at the assignment**, as a test's own is and as VHDL does: `r = n; r = 3;` with `n` outside the range of `r` stops the test at `r = n`, where the later write in the same delta cycle hid it. The commit no longer checks ranges: `sx.process.check.range` at the write replaces the staged candidate of each ranged signal.
 - **`x::old` is the value of `x` before its last change, as VHDL's
   `'last_value`.** It stays until `x` changes again. It was the value before
   the present delta cycle, so a delta cycle after a change it read as `x`
@@ -480,6 +484,22 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- A plain write to a signal of a test that its process also writes with a delay is a write of no delay on the same waveform, as `x <= 7;` is `x <= 7 after 0 fs;` in VHDL: `x = 1 after 5ns; await 1ns; x = 7;` deletes the write for 5 ns (both showed), and `x = 7; x = 1 after 5ns;` in one step never shows the 7, by the inertial rule (it showed for 5 ns). So `rst = '1'; rst = '0' after 12ns;` without an `await` between them no longer gives a pulse, as in VHDL. Other plain writes, and a variable that one process alone uses, are written as before.
+- A delayed write with a negative delay (`x = 1 after b - a;`) is an error where the assignment is made, as in VHDL and as a negative `await` already was: the test fails with "`after` was given a negative time" and the line of the write, and the process does not go on. The write was dropped silently. A literal delay is scheduled as before, with nothing tested.
+- `rotate_left` and `rotate_right` of `unsigned` only move the elements, as numeric_std's: a vector with a metavalue came out all `'X'`, and a weak `'L'`/`'H'` as `'0'`/`'1'`, because the two halves were added.
+- `integer(v)` and `natural(v)` of an `unsigned` or `signed` that holds a metavalue give 0, as numeric_std's `to_integer`: each metavalue was read as `'0'` and the other elements kept, so "01X1" was 5 and a memory read at address "1X" read word 2. A vector that cannot hold a metavalue is read as before, with nothing tested.
+- A vector compared with an `integer` compares the numbers, as numeric_std does: `u < n`, `n == s` and the other comparisons no longer cut the integer to the vector's bits first, so 200 in an `unsigned<8>` is less than 300 and is not 456, and 100 in a `signed<8>` is no longer both equal to 356 and greater. A metavalue in the vector still makes the comparison false. A constant must fit the vector's bits as before.
+- A real literal may have an exponent, as in Rust and VHDL: `1.5e3`, `2.5e-1`, and `1e3` (a real too); a unit may follow (`1.5e3ns`). It was "unknown literal suffix `e3`". An `e` with no digit behind it is still a suffix, a hex digit `e` a digit, and an exponent of more than four digits is an error.
+- `Bit(l)` of a `Logic` or a `ULogic` and `Logic(b)` of a `Bit` convert, as the language documentation writes them: std has the `From` implementations, `Bit(l)` as std_logic_1164's `to_bit` (`'1'` for `'1'` and `'H'`, `'0'` for every other value) and `Logic(b)` as `to_stdulogic`. Both were "no conversion" (E-P003).
+- `m::event`, `m::old` and the other attributes of a port or a field `m` are read in a module that is named `m` too; the read was taken as a path into the module ("unknown value `m::event`").
+- **A written parameter given a test's signal reads the signal.** `fn f(n: integer, v: integer) { n = n + v; n = n + v; }` called on a signal of a test added `v` twice: the call ran as a body over a copy of the signal and read its own write back. It reads the signal's value, which stays until the next delta cycle, as the same statements in the process do and as VHDL's signal parameter does; such a call is expanded where it stands.
+- **A signal of a generate block connects to an instance of that block.** `let m: integer;` in the body of a generate `if` or `for`, connected to a port of an instance declared in the same body (`let s1: Dbl = { .a = a, .y = m };`), did not build ("cannot generate native code" or "no native lowering for this process code yet"). Such a `let` was a signal only when a process of the body used it; a port connected to it makes it one too, named as the generate's other signals are.
+- **A test connects a port to one element of a vector.** `.a = v[2]` or `.y = v[0]` on an instance in a test, with `v` a `[Bit; N]`, a `[Logic; N]` or an `unsigned<N>` (also as a field of a struct or an element of an array), did not build ("no native lowering for this process code yet", at the `let` of the vector). The element has no storage of its own to bind the port to; the connection is now an assignment between the port and the element in the same delta cycle, as that of a slice is.
+- **Two array slices compare.** `a[0..1] == a[4..5]`, `a[2..3] == [20, 30]` and `[k, 30] == [20, k]` in a process did not build ("no native lowering for this process code yet", at the first statement of the process): a comparison of two element lists found no frame to compare them in. They compare in the frame of their type.
+- **A test reads the event and the old value of a part of its signal.** `xs[0]::event`, `xs[0]::old`, `p.a::event`, `p.a::old` and `await a[1]::event;` in a process of a test did not build ("no native lowering for this process code yet"); they are the signal's event and that part of its old value, as in a design.
+- **A design write through an index out of range stops the test.** `r[k] = d` in a process of a design, with `k` outside the array's labels, wrote nothing and went on; it fails at the statement as a read with that index does, and as a write in a test did (language 3.23).
+- **A port has one connection; a further read of it is an assignment.** `tap = s1.y;` beside `.y = m` made `tap` another name of `m`, a delta cycle early; it is `tap <= m` now, as is a read of an input (`x = inst.a;`). Ports of an element of an instance array wired one by one (`st[0].a = a; y = st[0].y;`) are connections as on a plain instance, where each cost a delta cycle.
+- **`d::old` of a design input starts with the value its test declares.** A test's `let x: integer = 5;` connected to an input `d` gave `d::old` 0 until `x` changed; it is 5, as `'last_value` of a port is that of its actual. The values all signals hold once the declarations have run are their values before.
 - **Numbers of different ranges convert where they are connected or assigned.**
   A negative number of a ranged type keeps its sign when it is written to a wider
   `integer` signal (-4 became 252) and through a port of another range (-3 arrived

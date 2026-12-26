@@ -243,6 +243,9 @@ pub(super) fn common_frame(
     match (literal(left), literal(right)) {
         (false, true) => return aggregate(left),
         (true, false) => return aggregate(right),
+        // Two of them (two slices, `a[0..1] == a[4..5]`, are their elements
+        // as written) are of one type, and compare in its frame.
+        (true, true) => return aggregate(left),
         _ => {}
     }
     let (left_layout, right_layout) = (

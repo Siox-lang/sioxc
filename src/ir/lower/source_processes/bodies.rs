@@ -262,9 +262,11 @@ fn written_name(parameter: usize) -> String {
 
 /// Whether `argument`, given to a parameter that is written, is a place to
 /// write it to; one that is not is the call's own. `None` for a place whose
-/// writes a copy at the end does not stand for: a signal, whose value stays
-/// while it is written, elements of an array, and one with a range, checked at
-/// each write.
+/// writes a copy at the end does not stand for: a signal, a test's as a
+/// design's, whose value stays while it is written (the parameter reads the
+/// signal, not what the call has assigned to it), elements of an array, and
+/// one with a range, checked at each write. A variable of a test that one
+/// process alone uses is no signal.
 fn place_to_write(
     argument: ProcessValueId,
     process: &ProcessCfg,
@@ -278,8 +280,9 @@ fn place_to_write(
         None => (runtime_element_place(argument, context).is_none()
             && unpacked_slice_argument(argument, context).is_none())
         .then_some(false),
-        Some(ProcessAssignment::ImmediateLocal | ProcessAssignment::ImmediateStorage) => {
-            (!ranged && !assignment_drives_design_value(argument, ir)).then_some(true)
+        Some(ProcessAssignment::ImmediateLocal) => (!ranged).then_some(true),
+        Some(ProcessAssignment::ImmediateStorage) => {
+            (!ranged && is_own_variable(argument, context)).then_some(true)
         }
         Some(_) => None,
     }
@@ -314,7 +317,10 @@ fn share_a_place(arguments: &[ProcessValueId], built: &Built, ir: &ProcessIr) ->
 }
 
 /// The locals and storages `value` reads.
-fn places_read(value: ProcessValueId, ir: &ProcessIr) -> std::collections::HashSet<(bool, u32)> {
+pub(super) fn places_read(
+    value: ProcessValueId,
+    ir: &ProcessIr,
+) -> std::collections::HashSet<(bool, u32)> {
     let mut places = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
     let mut pending = vec![value];
@@ -338,7 +344,7 @@ fn places_read(value: ProcessValueId, ir: &ProcessIr) -> std::collections::HashS
 }
 
 /// Whether a value laid out so names an array that lives apart from it.
-fn holds_an_array(layout: &SourceLayout) -> bool {
+pub(super) fn holds_an_array(layout: &SourceLayout) -> bool {
     match &layout.kind {
         LayoutKind::Array { range: None, .. } => true,
         LayoutKind::Array { element, .. } => holds_an_array(element),

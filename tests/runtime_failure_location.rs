@@ -442,14 +442,12 @@ fn an_external_write_falls_back_to_the_declaration() {
 }
 
 #[test]
-fn an_overwritten_assignment_is_not_range_checked() {
-    // A driver that a later unconditional one replaces never reaches the
-    // signal, so its value cannot break the signal's domain. The range check
-    // ran per driver regardless, and reported a value the design never held --
-    // pointing, once assignments carried their line, at the very statement
-    // W-P014 had just called dead.
-    //
-    // `t` is 2 throughout. 13 is computed and selected away.
+fn an_overwritten_assignment_is_range_checked() {
+    // The assignment is the failure, whatever the process assigns after it:
+    // VHDL stops at `t <= a + 5`, though `t <= 2` follows in the same run and
+    // the signal never holds 13. It was checked at the commit, where the
+    // later write had replaced it (house rule 10; mirror pair
+    // numeric_range_back_in_delta).
     let src = "module m;\n\
                entity E { a: integer<0..10> in, y: integer<0..10> out }\n\
                impl E {\n\
@@ -468,20 +466,15 @@ fn an_overwritten_assignment_is_not_range_checked() {
                }\n";
     let out = run("deadcomb", src);
     assert!(
-        !out.contains("left its range"),
-        "a value that never reached the signal should not fail it, got:\n{out}"
-    );
-    assert!(
-        out.contains("test result: ok"),
-        "the design is sound and the test should pass, got:\n{out}"
+        out.contains("`T.e.t` left its range 0..10 (it was 13)")
+            && out.contains("deadcomb.siox:5:"),
+        "the first assignment should fail where it is written, got:\n{out}"
     );
 }
 
 #[test]
-fn an_overwritten_clocked_update_is_not_range_checked() {
-    // The same, in a clocked block: updates all stage from pre-commit state and
-    // commit in order, so a later unconditional write to the same target under
-    // the same block condition subsumes the earlier one.
+fn an_overwritten_clocked_update_is_range_checked() {
+    // The same, in a clocked block.
     let src = "module m;\n\
                use std::logic::Bit;\n\
                entity E { clk: Bit in, a: integer<0..10> in, y: integer<0..10> out }\n\
@@ -505,12 +498,8 @@ fn an_overwritten_clocked_update_is_not_range_checked() {
                }\n";
     let out = run("deadseq", src);
     assert!(
-        !out.contains("left its range"),
-        "a staged value that is committed over should not fail, got:\n{out}"
-    );
-    assert!(
-        out.contains("test result: ok"),
-        "the design is sound and the test should pass, got:\n{out}"
+        out.contains("`T.e.t` left its range 0..10 (it was 13)") && out.contains("deadseq.siox:7:"),
+        "the first update should fail where it is written, got:\n{out}"
     );
 }
 

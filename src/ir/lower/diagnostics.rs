@@ -7,10 +7,23 @@ use super::*;
 type BareAssignment = (ast::Stmt, Vec<(String, String)>);
 
 /// A step from a name to a part of it.
-enum PlaceStep {
+pub(super) enum PlaceStep {
     Field(String),
     /// The elements between two indices, or any where they may change.
     At(Option<(i64, i64)>),
+}
+
+impl PlaceStep {
+    /// Whether this step and `other` from one place may lead to one part.
+    fn shares(&self, other: &Self) -> bool {
+        match (self, other) {
+            (PlaceStep::Field(one), PlaceStep::Field(other)) => one == other,
+            (PlaceStep::At(Some(one)), PlaceStep::At(Some(other))) => {
+                one.0 <= other.1 && other.0 <= one.1
+            }
+            _ => true,
+        }
+    }
 }
 
 impl<'a> Lowering<'a> {
@@ -764,45 +777,108 @@ impl<'a> Lowering<'a> {
     }
 
     /// `statement` as the connection of an instance's port that it is where
-    /// it stands outside a process: one that takes no delta cycle.
+    /// it stands outside a process: one that takes no delta cycle, as a
+    /// port association of VHDL takes none.
+    ///
+    /// `inst.port = x;` connects the port, to another instance's port too.
+    /// `x = inst.port;` connects an output that has no connection yet: `x`
+    /// is then what the port is associated with. A port has one actual, so
+    /// a further read of it, and a read of an input, is an assignment from
+    /// the signal the port is, which takes its delta cycle as any other.
     pub(super) fn port_connection(
-        &self,
+        &mut self,
         statement: &ast::Stmt,
         instances: &[(String, String)],
     ) -> Option<ItemBody> {
+        let mut statement = statement.clone();
+        source_processes::name_built_instances(&mut statement, instances);
         let ast::Stmt::Assign {
             target,
             value,
             after: None,
             ..
-        } = statement
+        } = &statement
         else {
             return None;
         };
-        let connects = self.is_instance_port(target) || self.is_instance_port(value);
-        (connects && self.is_net(target) && self.is_net(value)).then(|| {
-            let mut statement = statement.clone();
-            source_processes::name_built_instances(&mut statement, instances);
-            ItemBody::Connection {
-                assignment: Box::new(statement),
-                wiring: true,
+        if !(self.is_net(target) && self.is_net(value)) {
+            return None;
+        }
+        let connects = match (self.instance_port(target), self.instance_port(value)) {
+            (Some(_), _) => true,
+            (None, Some((_, Some(ast::Direction::In), _))) | (None, None) => false,
+            (None, Some((port, _, part))) => {
+                let to = crate::syntax::pretty::expr_string(target);
+                self.connect_output(port, part, to)
             }
+        };
+        connects.then(|| ItemBody::Connection {
+            assignment: Box::new(statement),
+            wiring: true,
         })
     }
 
-    /// Whether `place` is a port of an instance, or a part of one: a field of
-    /// a name that is laid out as no value is.
-    fn is_instance_port(&self, place: &ast::Expr) -> bool {
-        let (mut root, mut is_field) = (place, false);
-        while let ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } = root {
-            is_field |= matches!(root, ast::Expr::Field { .. });
-            root = base;
+    /// The port of an instance below that `place` is or is a part of: the
+    /// port's path, its direction, and the steps from the port to the part.
+    fn instance_port(
+        &self,
+        place: &ast::Expr,
+    ) -> Option<(String, Option<ast::Direction>, Vec<PlaceStep>)> {
+        let mut at = place;
+        loop {
+            match at {
+                ast::Expr::Field { base, field, .. } => {
+                    let instance = (self.folded_elem_path(base))
+                        .map(|name| format!("{}.{name}", self.cur_instance_path));
+                    let ports = instance
+                        .as_ref()
+                        .and_then(|path| self.instance_ports.get(path));
+                    if let (Some(instance), Some(ports)) = (instance, ports) {
+                        let direction = *ports.get(&field.text)?;
+                        let depth = self.place_steps(at)?.1.len();
+                        let part = self.place_steps(place)?.1.split_off(depth);
+                        return Some((format!("{instance}.{}", field.text), direction, part));
+                    }
+                    at = base;
+                }
+                ast::Expr::Index { base, .. } => at = base,
+                _ => return None,
+            }
         }
-        let Some(name) = expr_path(root).filter(|_| is_field) else {
-            return false;
+    }
+
+    /// Note that the port `port` of the instance at `instance` is connected
+    /// where the instance is built, if it is no input.
+    pub(super) fn connect_where_built(&mut self, instance: &str, port: &str) {
+        let direction = (self.instance_ports.get(instance)).and_then(|ports| ports.get(port));
+        if matches!(direction, None | Some(Some(ast::Direction::In))) {
+            return;
+        }
+        let connected = (self.connected_outputs)
+            .entry(format!("{instance}.{port}"))
+            .or_default();
+        if !connected.iter().any(|(_, to)| to.is_empty()) {
+            connected.insert(0, (Vec::new(), String::new()));
+        }
+    }
+
+    /// Whether the assignment of the `part` of the output `port` to `to` is
+    /// the connection of that part: the first that names any of it.
+    fn connect_output(&mut self, port: String, part: Vec<PlaceStep>, to: String) -> bool {
+        if self.has_unbound_parameters() {
+            return true;
+        }
+        let connected = self.connected_outputs.entry(port).or_default();
+        let shares = |other: &&(Vec<PlaceStep>, String)| {
+            (other.0.iter().zip(&part)).all(|steps| steps.0.shares(steps.1))
         };
-        let path = format!("{}.{name}", self.cur_instance_path);
-        !self.out.source_layouts.contains_key(&path)
+        match connected.iter().find(shares) {
+            Some((_, first)) => *first == to,
+            None => {
+                connected.push((part, to));
+                true
+            }
+        }
     }
 
     /// Add the item of `statement`, which is the connection `body`.
@@ -933,14 +1009,7 @@ impl<'a> Lowering<'a> {
                 continue;
             };
             let shares = |other: &&(String, Vec<PlaceStep>, crate::diag::Span)| {
-                other.0 == name
-                    && (other.1.iter().zip(&steps)).all(|steps| match steps {
-                        (PlaceStep::Field(one), PlaceStep::Field(other)) => one == other,
-                        (PlaceStep::At(Some(one)), PlaceStep::At(Some(other))) => {
-                            one.0 <= other.1 && other.0 <= one.1
-                        }
-                        _ => true,
-                    })
+                other.0 == name && (other.1.iter().zip(&steps)).all(|steps| steps.0.shares(steps.1))
             };
             if let Some((.., first)) = driven.iter().find(shares) {
                 let place = crate::syntax::pretty::expr_string(target);

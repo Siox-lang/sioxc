@@ -470,6 +470,47 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// A vector beside an `integer` in a comparison is compared as the number
+    /// it holds: `u < n` compares the numbers, as numeric_std does, so 200 in
+    /// an `unsigned<8>` is less than 300 and is not 456. The vector is marked
+    /// as promoted to `integer`; lowering reads its number, or for one longer
+    /// than an `integer` widens both sides. A constant is checked to fit the
+    /// vector's bits and is compared in them ([`Self::check_comparison_fit`]);
+    /// arithmetic wraps in the vector.
+    pub(super) fn compared_integer_promotion(
+        &self,
+        lhs: &Expr,
+        rhs: &Expr,
+        left: &Ty,
+        right: &Ty,
+    ) -> Option<Ty> {
+        let (number, vector) = match (left, right) {
+            (Ty::Integer, vector) => (lhs, vector),
+            (vector, Ty::Integer) => (rhs, vector),
+            _ => return None,
+        };
+        let Ty::Array {
+            family: Some(family),
+            low: 0,
+            ..
+        } = vector
+        else {
+            return None;
+        };
+        let (1, _) = numeric_rung(self.resolved, *family)? else {
+            return None;
+        };
+        // A literal of any length is a constant, one past an `integer` too.
+        let literal = |e: &Expr| matches!(e, Expr::Int { .. });
+        if self.const_int(number).is_some()
+            || literal(number)
+            || matches!(number, Expr::Unary { rhs, .. } if literal(rhs))
+        {
+            return None;
+        }
+        Some(Ty::Integer)
+    }
+
     pub(super) fn operator_accepts_expr(
         &self,
         symbol: &str,

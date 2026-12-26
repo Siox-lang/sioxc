@@ -818,6 +818,12 @@ fn resolve_names(
                     r.struct_fields.insert(id, (names, structure.base.clone()));
                 }
             }
+            if let Item::Entity(entity) = item {
+                if let Some(id) = r.out.declared(entity.name.span) {
+                    let names = entity.ports.iter().map(|p| p.name.text.clone()).collect();
+                    r.entity_ports.insert(id, names);
+                }
+            }
         }
     }
     for m in modules {
@@ -1062,6 +1068,9 @@ struct Resolver<'a> {
     struct_fields: HashMap<DefId, (Vec<String>, Option<Type>)>,
     /// The field names of the struct whose implementation is being resolved.
     impl_fields: Vec<String>,
+    /// Each entity's port names. Its ports are bound after the bodies
+    /// (`resolve_entity_ports`), and a read `port::event` must know one before.
+    entity_ports: HashMap<DefId, HashSet<String>>,
     /// The associated types of the trait being resolved: `Self::Item` in
     /// its signatures stands for whatever an impl names.
     trait_types: Vec<String>,
@@ -1251,6 +1260,7 @@ impl<'a> Resolver<'a> {
             sink,
             struct_fields: HashMap::new(),
             impl_fields: Vec::new(),
+            entity_ports: HashMap::new(),
             trait_types: Vec::new(),
             field_defs: HashMap::new(),
             out: Resolved::default(),
@@ -3487,13 +3497,18 @@ impl<'a> Resolver<'a> {
                 Some(DefKind::Local | DefKind::Param | DefKind::Const)
             )
         });
-        if !value && self.loaded_modules.contains(&module) {
-            return false;
-        }
         let known = SYS_ATTRS.contains(&attribute.text.as_str())
             || PHASE2_ATTRS.contains(&attribute.text.as_str())
             || self.type_attribute_names.contains(&attribute.text)
             || self.lookup_attr(&attribute.text).is_some();
+        // `m::event` in `module m;`: a port or a field `m` is the nearer name,
+        // as a local is, though this pass binds neither as a value here.
+        if !value
+            && self.loaded_modules.contains(&module)
+            && !(known && self.names_port_or_field(prefix))
+        {
+            return false;
+        }
         if !value && !known {
             return false;
         }
@@ -3505,6 +3520,21 @@ impl<'a> Resolver<'a> {
         self.resolve_expr(&Expr::Path(prefix));
         self.resolve_attribute_use(attribute);
         true
+    }
+
+    /// Whether `prefix` is one name, and that a port of the entity being
+    /// implemented or a field its method reads by name.
+    fn names_port_or_field(&self, prefix: &[Ident]) -> bool {
+        let [name] = prefix else {
+            return false;
+        };
+        let port = self.current_impl_owner.is_some_and(|owner| {
+            (self.entity_ports.get(&owner)).is_some_and(|ports| ports.contains(&name.text))
+        });
+        let field = (self.scopes.iter().rev())
+            .find_map(|scope| scope.get(&name.text))
+            .is_some_and(|id| self.field_defs.contains_key(id));
+        port || field
     }
 
     /// Resolve a value path: a local, a constant, or an enum variant. A

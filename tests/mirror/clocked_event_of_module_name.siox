@@ -1,0 +1,18 @@
+// A port named as the module: `m::event` is the event of the port, as `m'event` is.
+module m;
+
+// Counts the changes of its input.
+entity Changes { m: integer in, n: integer out }
+impl Changes { let c: integer = 0; process { if m::event { c = c + 1; } } n = c; }
+
+// The event and the value before of a signal named as the module.
+#[test] entity NameOfModule {}
+impl NameOfModule {
+    let m: integer = 0; let n: integer = 0;
+    let u: Changes = { .m = m, .n = n };
+    process {
+        await 1ns; m = 1; await 1ns; print!("one change {} was {}", n, m::old);
+        m = 1; await 1ns; print!("the same value {} was {}", n, m::old);
+        m = 4; await 1ns; m = 5; await 1ns; print!("two more {} was {}", n, m::old);
+    }
+}

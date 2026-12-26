@@ -206,13 +206,13 @@ fn what_is_written_does_not_depend_on_it() {
 #[test]
 fn the_program_does_not_depend_on_who_stored_it() {
     let project = Project::new("order");
-    // Its rotation and conversion can fail at a place in `std`.
+    // Its sum and conversion can fail at a place in `std`.
     let app = |imports: &str| {
         format!(
             "module app; {imports} #[test] entity Tb {{}} impl Tb {{ process {{
                 let x: unsigned<8> = 9; let r: real = 2.5;
                 let y: sfixed<8, 4> = sfixed<8, 4>(r);
-                print!(\"{{}} {{}}\", x.rotate_left(1), y); }} }}"
+                print!(\"{{}} {{}}\", x + x, y); }} }}"
         )
     };
     let one = app("use std::bits::unsigned; use std::fixed::sfixed;");

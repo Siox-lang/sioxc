@@ -1,0 +1,37 @@
+// A clocked design that never settles fails its own test only; the other test of the
+// file runs its own design.
+module m;
+use std::logic::Bit;
+
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { let r: integer = 0; process { if clk.rising() { r = d; } } q = r; }
+
+// The else branch reads `c`, so the process wakes on its own write.
+entity Looping { clk: Bit in, z: integer out }
+impl Looping {
+    let c: integer = 0;
+    process { if clk.rising() { c = 0; } else { c = c + 1; } }
+    z = c;
+}
+
+// A plain register: nothing here can fail to settle.
+#[test] entity Sound {}
+impl Sound {
+    let clk: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("after edge 1 q {}", q);
+        clk = '0'; d = 6; await 1ns; clk = '1'; await 1ns; print!("after edge 2 q {}", q);
+    }
+}
+
+// A design that changes in every delta cycle: time cannot advance.
+#[test] entity Unsettled {}
+impl Unsettled {
+    let clk: Bit = '0'; let z: integer = 0;
+    let u: Looping = { .clk = clk, .z = z };
+    process {
+        print!("at start z {}", z);
+        await 1ns; print!("after 1ns z {}", z);
+    }
+}

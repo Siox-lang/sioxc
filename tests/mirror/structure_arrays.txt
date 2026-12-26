@@ -42,7 +42,7 @@ w3 3 13 23
 -> ok
 == Unwired
 start 0 0
-d1 1 0
+d1 1 1
 d2 12 1
 settled 12 1
 -> ok

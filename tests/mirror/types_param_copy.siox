@@ -1,0 +1,17 @@
+// A parameter that a function only reads is the value at the call, also when the same
+// variable is given for a parameter the function writes.
+module m;
+
+fn twice_more(n: integer, v: integer) { n = n + v; n = n + v; }
+fn clear_then(n: integer, v: integer) -> integer { n = 0; return v; }
+
+// A scalar passed in is the value the variable had at the call.
+#[test] entity CopyVariable {}
+impl CopyVariable {
+    process {
+        let a: integer = 10; let r: integer = 0;
+        twice_more(a, a); print!("given twice {}", a);
+        a = 10; twice_more(a, a + 0); print!("given as an expression {}", a);
+        a = 7; r = clear_then(a, a); print!("cleared {} returned {}", a, r);
+    }
+}

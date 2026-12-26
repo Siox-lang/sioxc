@@ -581,20 +581,37 @@ pub(super) fn process_entry<'ctx>(
                     value,
                     span,
                     ..
-                } => emit_place_assignment(
-                    context,
-                    module,
-                    &builder,
-                    design,
-                    process.id,
-                    ProcessAssignment::ImmediateStorage,
-                    *target,
-                    *value,
-                    *span,
-                    index_sites,
-                    range_sites,
-                    &mut cache,
-                ),
+                } => match schedule_sites.get(&(process.id, block.id, instruction_index)) {
+                    // A write of a signal its process also writes with a
+                    // delay: a transaction of no delay on that waveform.
+                    Some(site) => emit_schedule_call(
+                        context,
+                        module,
+                        &builder,
+                        design,
+                        site,
+                        *target,
+                        *value,
+                        None,
+                        *span,
+                        index_sites,
+                        &mut cache,
+                    ),
+                    None => emit_place_assignment(
+                        context,
+                        module,
+                        &builder,
+                        design,
+                        process.id,
+                        ProcessAssignment::ImmediateStorage,
+                        *target,
+                        *value,
+                        *span,
+                        index_sites,
+                        range_sites,
+                        &mut cache,
+                    ),
+                },
                 ProcessInstruction::Assign {
                     semantics: ProcessAssignment::StagedSignal,
                     target,
@@ -791,6 +808,7 @@ pub(super) fn process_entry<'ctx>(
                     target,
                     value,
                     delay,
+                    span,
                     ..
                 } => schedule_sites
                     .get(&(process.id, block.id, instruction_index))
@@ -803,7 +821,8 @@ pub(super) fn process_entry<'ctx>(
                             site,
                             *target,
                             *value,
-                            *delay,
+                            Some(*delay),
+                            *span,
                             index_sites,
                             &mut cache,
                         )

@@ -1,0 +1,18 @@
+// A function that writes a parameter given a signal reads the signal's value, not its own write.
+module m;
+
+fn read_back(n: integer, v: integer) { n = n + v; n = n + v; }
+fn seen(n: integer) -> integer { n = n + 1; return n; }
+
+// In a procedure a signal parameter reads as the signal does.
+#[test] entity ReadBack {}
+impl ReadBack {
+    let a: integer = 7; let r: integer = 0;
+    reader: process { await a::event; await 1ns; print!("reader {}", a); }
+    process {
+        read_back(a, 10); print!("still {}", a);
+        await 0fs; print!("a delta later {}", a);
+        r = seen(a); print!("returned {} a still {}", r, a);
+        await 0fs; print!("a delta later {}", a);
+    }
+}

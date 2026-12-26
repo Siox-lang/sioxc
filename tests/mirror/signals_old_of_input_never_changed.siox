@@ -1,0 +1,51 @@
+// `d::old` of an input of a design before the input changed for the first time: the value
+// the test declares the connected signal with, as 'last_value of a port is that of its
+// actual. Also one instance further down.
+module m;
+use std::logic::Bit;
+
+entity Was { d: integer in, t: Bit in, seen: integer out }
+impl Was { process { if t::event { seen = d::old; } } }
+
+entity WasBit { d: Bit in, t: Bit in, seen: Bit out }
+impl WasBit { process { if t::event { seen = d::old; } } }
+
+// 'last_value of a port whose actual holds its declared value still.
+#[test] entity IntegerInput {}
+impl IntegerInput {
+    let x: integer = 5; let t: Bit = '0'; let seen: integer;
+    let u: Was = { .d = x, .t = t, .seen = seen };
+    process {
+        await 1ns; t = '1';
+        await 1ns; print!("never changed: seen {}", seen);
+        x = 6; await 1ns; t = '0';
+        await 1ns; print!("changed once: seen {}", seen);
+    }
+}
+
+// The same of a Bit declared '1'.
+#[test] entity BitInput {}
+impl BitInput {
+    let x: Bit = '1'; let t: Bit = '0'; let seen: Bit;
+    let u: WasBit = { .d = x, .t = t, .seen = seen };
+    process {
+        await 1ns; t = '1';
+        await 1ns; print!("never changed: seen {}", seen);
+    }
+}
+
+entity Outer { d: integer in, t: Bit in, seen: integer out }
+impl Outer { let u: Was = { .d = d, .t = t, .seen = seen }; }
+
+// The same through an instance that hands the input on to one below.
+#[test] entity ThroughInstance {}
+impl ThroughInstance {
+    let x: integer = 7; let t: Bit = '0'; let seen: integer;
+    let o: Outer = { .d = x, .t = t, .seen = seen };
+    process {
+        await 1ns; t = '1';
+        await 1ns; print!("never changed: seen {}", seen);
+        x = 8; await 1ns; t = '0';
+        await 1ns; print!("changed once: seen {}", seen);
+    }
+}

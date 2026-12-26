@@ -1,0 +1,30 @@
+// A test process waits on one element of an array signal, or on one field of a record.
+module m;
+use std::sim::now;
+
+struct Pt { pub x: integer, pub y: integer }
+
+// A wait on one element wakes only when that element changes.
+#[test] entity WaitElement {}
+impl WaitElement {
+    let a: [integer; 3] = [1, 2, 3];
+    w: process { await a[1]::event; print!("element 1 changed at {} to {}", now(), a[1]); }
+    process {
+        await 1ns; a[0] = 5;
+        await 1ns; a[2] = 9;
+        await 1ns; a[1] = 7;
+        await 1ns; print!("done {} {} {}", a[0], a[1], a[2]);
+    }
+}
+
+// A wait on one field wakes only when that field changes.
+#[test] entity WaitField {}
+impl WaitField {
+    let p: Pt = Pt { .x = 1, .y = 2 };
+    w: process { await p.y::event; print!("field y changed at {} to {}", now(), p.y); }
+    process {
+        await 1ns; p.x = 5;
+        await 1ns; p.y = 7;
+        await 1ns; print!("done {} {}", p.x, p.y);
+    }
+}

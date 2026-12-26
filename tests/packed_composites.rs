@@ -1199,7 +1199,7 @@ impl E {
     y_parts[0] = a[7]; y_parts[3..1] = b[6..4]; y_parts[6..4] = k[2..0]; y_parts[7] = s;
     y_nest = (a and b) or (not k);
     e = a[3]; e_at = a[i]; e_of = (a and b)[2];
-    y_both = a; n = integer(u); n_part = integer(u[5..1]);
+    y_both = a; n = integer(u); n_part = integer(u[2..0]);
     if clk.rising() { q = a xor b; r[i] = s; }
     put: process { y_put = a; y_put[i - 3] = s; }
 }
@@ -1272,7 +1272,7 @@ impl T {
             "y_nest 110X1X1X",
             "y_put 01XZWWLH",
             "y_both 01XZU111",
-            "n 82 9",
+            "n 0 2",
             "e U 1 X",
             "q 1UXXUX0X",
             "r 0W000000",

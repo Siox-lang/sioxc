@@ -1,0 +1,11 @@
+== IntegerInput
+never changed: seen 5
+changed once: seen 5
+-> ok
+== BitInput
+never changed: seen '1'
+-> ok
+== ThroughInstance
+never changed: seen 7
+changed once: seen 7
+-> ok
