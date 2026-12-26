@@ -99,3 +99,14 @@ impl Summing {
         await 1ns; print!("the other process saw {}", seen);
     }
 }
+
+// A real literal may have an exponent: 1.5e3 is 1500, and a time may be written with one.
+#[test] entity Exponent {}
+impl Exponent {
+    process {
+        let a: real = 1.5e3; let b: real = 2.5e-1; let c: real = 4.0E+2; let d: real = 1.0e0;
+        print!("values {} {} {} {}", a, b, c, d);
+        await 1.5e3ns; print!("at {}", std::sim::now());
+        await 2.5e-1ns; print!("at {}", std::sim::now());
+    }
+}

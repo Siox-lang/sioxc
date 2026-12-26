@@ -50,3 +50,8 @@ i 2 acc 1.5
 i 3 acc 2
 the other process saw 0
 -> ok
+== Exponent
+values 1500 0.25 400 1
+at 1500000000
+at 1500250000
+-> ok

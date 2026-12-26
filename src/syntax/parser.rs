@@ -4443,7 +4443,12 @@ impl<'a> Parser<'a> {
         match self.kind() {
             TokenKind::Int | TokenKind::Float => {
                 let t = self.bump();
-                let text = self.text_of(t.span).to_string();
+                let text = self.text_of(t.span);
+                let text = match t.kind {
+                    TokenKind::Float => plain_decimal(text),
+                    _ => None,
+                }
+                .unwrap_or_else(|| text.to_string());
                 // An identifier glued to the number is a unit/type suffix:
                 // `1ns`, `10MHz`, `5i` (the lexer splits them into two tokens).
                 if self.at(TokenKind::Ident) && self.span().start == t.span.end {
@@ -5753,6 +5758,37 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// A real literal with an exponent in plain decimal digits: `1.5e3` is
+/// `1500.0` and `2.5e-1` is `0.25`. Exactly the same number, in the one
+/// spelling every later stage reads: a real has a `.`, a unit scales its
+/// whole part and its fraction (`1.5e3ns`). `None` without an exponent.
+fn plain_decimal(text: &str) -> Option<String> {
+    let (mantissa, exponent) = text.split_once(['e', 'E'])?;
+    let exponent: i64 = exponent.replace('_', "").parse().ok()?;
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let (whole, fraction) = (whole.replace('_', ""), fraction.replace('_', ""));
+    let digits = format!("{whole}{fraction}");
+    // Where the point stands among `digits`, counted from their left.
+    let point = whole.len() as i64 + exponent;
+    let (whole, fraction) = match usize::try_from(point) {
+        Err(_) => (
+            String::new(),
+            "0".repeat(point.unsigned_abs() as usize) + &digits,
+        ),
+        Ok(point) if point >= digits.len() => (
+            digits.clone() + &"0".repeat(point - digits.len()),
+            String::new(),
+        ),
+        Ok(point) => (digits[..point].to_string(), digits[point..].to_string()),
+    };
+    let whole = whole.trim_start_matches('0');
+    Some(format!(
+        "{}.{}",
+        if whole.is_empty() { "0" } else { whole },
+        if fraction.is_empty() { "0" } else { &fraction }
+    ))
+}
+
 /// A bit-string prefix is a single letter glued to a string (`x"AB"`). The
 /// parser recognizes the shape; std's `impl Prefix for T` owns which letters
 /// are valid (checked in typeck), so a stray `q"…"` parses then errors clearly.
@@ -6556,6 +6592,31 @@ mod tests {
         let (_, errors) =
             parse("module m;\n#[test] entity T {}\nimpl T { assert!(1 == 1, \"ok\"); }\n");
         assert_eq!(errors, 0, "`assert!` still parses");
+    }
+
+    #[test]
+    /// A real literal with an exponent is read as its plain decimal digits.
+    fn an_exponent_is_written_out() {
+        for (written, plain) in [
+            ("1.5e3", "1500.0"),
+            ("2.5e-1", "0.25"),
+            ("1e3", "1000.0"),
+            ("1E+0", "1.0"),
+            ("12.5e1", "125.0"),
+            ("12.5e-4", "0.00125"),
+            ("1_0.0_1e1_0", "100100000000.0"),
+            ("0.0015e6", "1500.0"),
+            ("0.5e0", "0.5"),
+            ("0e0", "0.0"),
+        ] {
+            assert_eq!(plain_decimal(written).as_deref(), Some(plain), "{written}");
+            let (written, plain): (f64, f64) = (
+                written.replace('_', "").parse().unwrap(),
+                plain.parse().unwrap(),
+            );
+            assert_eq!(written, plain);
+        }
+        assert_eq!(plain_decimal("1500.0"), None);
     }
 
     #[test]
