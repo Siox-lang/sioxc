@@ -224,11 +224,13 @@ def check_profile(
         wide = "1" + "0" * 63 + "z" + "0" * 62 + "x"
         root = "PacketArrayHistoryTest.dut."
         # The harness resets design storage between the two named tests, one
-        # femtosecond after the first finishes at 3 ns.
+        # femtosecond after the first finishes at 3 ns. The design of the
+        # test that has ended is then as its signals are declared: only the
+        # test that runs gives its design the values it declares.
         reset = 3_000_001
         assert changes[root + "index"] == [
             (time, f"{value:064b}") for time, value in
-            [(0, 3), (2_000_000, 2), (3_000_000, 3), (reset, 3)]
+            [(0, 3), (2_000_000, 2), (3_000_000, 3), (reset, 0)]
         ]
         assert changes[root + "history[-1].payload.data"] == [
             (0, zero), (2_000_000, wide), (3_000_000, f"{21:0128b}"), (reset, zero)

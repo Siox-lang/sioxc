@@ -955,6 +955,9 @@ fn place_metadata<'ctx>(
     .map(Some)
 }
 
+/// A ranged port and a number written to it, as wide as it was worked out.
+pub(super) type ExactNumber<'ctx> = (SignalId, IntValue<'ctx>);
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage_storage_value<'ctx>(
     context: &'ctx Context,
@@ -962,7 +965,7 @@ pub(super) fn stage_storage_value<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
     storage: ProcessStorageId,
-    value: IntValue<'ctx>,
+    (value, exact): (IntValue<'ctx>, &[ExactNumber<'ctx>]),
     span: siox::diag::Span,
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
@@ -990,13 +993,14 @@ pub(super) fn stage_storage_value<'ctx>(
         let ranged = design.signals.get(signal.0 as usize)?.range.is_some();
         let staged = if ranged {
             let checked = range_candidate(builder, design.signals.get(signal.0 as usize)?, part)?;
+            let exact = exact.iter().find(|(port, _)| *port == signal);
             latch_range_failure(
                 context,
                 module,
                 builder,
                 design,
                 signal,
-                checked,
+                exact.map_or(checked, |(_, number)| *number),
                 span,
                 range_sites,
             )?;

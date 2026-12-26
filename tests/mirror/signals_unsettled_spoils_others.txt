@@ -1,0 +1,6 @@
+== Plain
+plain 1
+-> ok
+== Spins
+spins starts
+-> failed

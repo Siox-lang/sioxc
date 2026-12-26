@@ -60,6 +60,33 @@ pub(super) fn write_static_place<'ctx>(
     span: siox::diag::Span,
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
+    let written = (value, metadata, &[][..]);
+    write_checked_place(
+        context,
+        module,
+        builder,
+        design,
+        place,
+        written,
+        span,
+        range_sites,
+    )
+}
+
+/// Write `(value, metadata, exact)` to `place`. `exact` has, for a ranged
+/// port that a storage written here is bound to, the number assigned before
+/// it was narrowed to the storage: what the port's range is checked against.
+#[allow(clippy::too_many_arguments)]
+fn write_checked_place<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    place: StaticPlace,
+    (value, metadata, exact): (IntValue<'ctx>, Option<IntValue<'ctx>>, &[ExactNumber<'ctx>]),
+    span: siox::diag::Span,
+    range_sites: &HashMap<siox::diag::Span, u32>,
+) -> Option<()> {
     let value = fit(builder, value, place.width)?;
     let value = match place.reverse {
         Some(field) => reverse_elements(builder, value, field)?,
@@ -158,7 +185,7 @@ pub(super) fn write_static_place<'ctx>(
                 builder,
                 design,
                 storage,
-                value,
+                (value, exact),
                 span,
                 range_sites,
             )?;
@@ -804,7 +831,7 @@ pub(super) fn write_dynamic_place<'ctx>(
                 builder,
                 design,
                 storage,
-                value,
+                (value, &[]),
                 span,
                 range_sites,
             )?;
@@ -1002,17 +1029,8 @@ pub(super) fn emit_place_assignment<'ctx>(
             index_sites,
             cache,
         )?;
-        write_static_place(
-            context,
-            module,
-            builder,
-            design,
-            place,
-            value,
-            metadata,
-            span,
-            range_sites,
-        )?;
+        // Its own range first: the failure names the variable, not what
+        // it is connected to.
         if let Some((root, checked)) = own_range_check {
             latch_place_range_failure(
                 context,
@@ -1024,22 +1042,21 @@ pub(super) fn emit_place_assignment<'ctx>(
                 range_site(context, builder, design, span, range_sites),
             )?;
         }
-        // `write_static_place` stages the narrowed storage image. Replace its
-        // fallback check with the original mathematical RHS when this write
-        // exactly targeted a ranged binding, so 8 assigned to a 4-bit
+        // What is staged for a port is the narrowed storage image. A port
+        // this write exactly targets is checked against the original
+        // mathematical value instead, so 8 assigned to a 4-bit
         // integer<0..10> remains 8 rather than sign-extending as -8.
-        for (signal, checked) in storage_range_checks {
-            latch_range_failure(
-                context,
-                module,
-                builder,
-                design,
-                signal,
-                checked,
-                span,
-                range_sites,
-            )?;
-        }
+        let written = (value, metadata, storage_range_checks.as_slice());
+        write_checked_place(
+            context,
+            module,
+            builder,
+            design,
+            place,
+            written,
+            span,
+            range_sites,
+        )?;
         return Some(());
     }
     let place = dynamic_place(design, target)

@@ -1,0 +1,9 @@
+== BackInDelta
+q 0
+edge written
+-> failed
+== DefaultThenClamp
+q 4
+q 9
+12 written
+-> failed

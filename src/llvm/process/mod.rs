@@ -89,6 +89,7 @@ pub(super) use shared::SharedBodies;
 use shared::{range_operand, signal_operand, state_slot};
 use slices::*;
 pub(super) use state::declare_state;
+pub(super) use state::process_stop;
 pub(super) use state::validate_metadata_widths;
 use state::*;
 pub(super) use state::{arithmetic_can_fail, settle_given};

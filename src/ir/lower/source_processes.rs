@@ -135,6 +135,73 @@ struct CalledBodies {
     known: std::collections::HashMap<String, Option<u32>>,
     /// Those being built, the innermost last: a call of one calls itself.
     building: Vec<bodies::Building>,
+    /// The variables of the tests that one process alone names: its own,
+    /// written and read at once. Any other variable of a test may be a
+    /// signal ([`own_variables`]).
+    own: std::collections::HashSet<ProcessStorageId>,
+}
+
+/// The variables of the test at `root` that are one process's own: named by
+/// that process and by nothing else of the test, bound to no port, and with
+/// no event or old value read. Every other may be a signal, which the design
+/// or a second process sees and whose value stays while it is written (the
+/// back end decides which are, once all processes are lowered:
+/// `signal_storages`). This errs to the side of the signal.
+fn own_variables(
+    items: &[&ImplItem],
+    root: crate::elab::InstanceId,
+    ir: &ProcessIr,
+) -> Vec<ProcessStorageId> {
+    // A method of the test may name any of them.
+    if items.iter().any(|item| matches!(item, ImplItem::Fn(_))) {
+        return Vec::new();
+    }
+    let text = |statement: Stmt| crate::syntax::pretty::print_stmts(&[statement]);
+    let mut processes = Vec::new();
+    let mut others = Vec::new();
+    for item in items {
+        match item {
+            ImplItem::Process(process) => processes.push(text(Stmt::Process(process.clone()))),
+            ImplItem::Let(declaration) => {
+                let own = declaration.name.text.as_str();
+                others.push((Some(own), text(Stmt::Let(declaration.clone()))));
+            }
+            ImplItem::Stmt(statement) => others.push((None, text(statement.clone()))),
+            _ => {}
+        }
+    }
+    let names = |text: &str, name: &str| super::block_locals::mentions_name(text, name);
+    (ir.storages.iter())
+        .filter(|storage| storage.owner == root && storage.bindings.is_empty())
+        .filter(|storage| {
+            let name = storage.name.as_str();
+            let mut users = processes.iter().filter(|text| names(text, name));
+            let user = users.next();
+            let alone = users.next().is_none()
+                && !(others.iter()).any(|(own, text)| *own != Some(name) && names(text, name));
+            let waited =
+                user.is_some_and(|text| text.contains("::event") || text.contains("::old"));
+            alone && !waited
+        })
+        .map(|storage| storage.id)
+        .collect()
+}
+
+/// Whether the place `value` is a variable that one process alone uses, or
+/// a part of one: a `static let`, or one of [`own_variables`].
+fn is_own_variable(value: ProcessValueId, context: &LoweringContext<'_>) -> bool {
+    let ir = &*context.process_ir;
+    match &ir.values[value.0 as usize].kind {
+        ProcessValueKind::Storage(storage) => {
+            (ir.storages.get(storage.0 as usize))
+                .is_some_and(|storage| storage.name.starts_with('<'))
+                || context.called_bodies.borrow().own.contains(storage)
+        }
+        ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => is_own_variable(*base, context),
+        _ => false,
+    }
 }
 
 struct LoweringContext<'a> {
@@ -1808,6 +1875,9 @@ impl<'a> Procedures<'a> {
                 &mut process_ir,
             );
 
+            let own = own_variables(&items, test.root, &process_ir);
+            self.called_bodies.borrow_mut().own.extend(own);
+
             // Legacy bare testbench statements and declarations form one
             // source-ordered implicit process. Keep a
             // declaration before the first statement as reset state, but do not
@@ -2325,6 +2395,15 @@ pub(super) fn testbench_bindings(
             if storage_prefix.contains("<expr>") {
                 continue;
             }
+            // One element of a vector whose elements share one register
+            // (`v[2]` of a `[Bit; 4]`) has no storage of its own to bind: the
+            // connection is an assignment, as that of a slice of it is.
+            if (design.source_layouts)
+                .get(&format!("{root_path}.{storage}"))
+                .is_some_and(|layout| names_vector_element(layout, storage_prefix))
+            {
+                continue;
+            }
             let port_path = format!("{root_path}.{}.{}", child.name, connection.port);
             // `.inp = ai[2..]`: port position `p` is the slice's `p`-th label
             // (#358). An open end is as far from the other as the port is
@@ -2475,6 +2554,29 @@ fn slice_projection(projection: &str) -> Option<(&str, Option<i64>, Option<i64>)
         }
     };
     Some((&projection[..open], bound(lo)?, bound(hi)?))
+}
+
+/// Whether `projection` names, in a value laid out as `layout`, one element
+/// of a vector whose elements share one register.
+fn names_vector_element(layout: &SourceLayout, projection: &str) -> bool {
+    let element = || Some(projection.strip_prefix('[')?.split_once(']')?.1);
+    match &layout.kind {
+        LayoutKind::Struct { fields, .. } => {
+            let Some(path) = projection.strip_prefix('.') else {
+                return false;
+            };
+            let (name, rest) = path.split_at(path.find(['.', '[']).unwrap_or(path.len()));
+            (fields.iter().find(|field| field.name == name))
+                .is_some_and(|field| names_vector_element(&field.layout, rest))
+        }
+        LayoutKind::Array { element: inner, .. }
+        | LayoutKind::Packed {
+            element: Some(inner),
+            ..
+        } => element().is_some_and(|rest| names_vector_element(inner, rest)),
+        LayoutKind::Packed { element: None, .. } => element().is_some(),
+        LayoutKind::Scalar { .. } | LayoutKind::Opaque { .. } => false,
+    }
 }
 
 /// Suffix of a connected source path relative to a storage root.
@@ -3160,22 +3262,31 @@ fn declared_signal_type(
     Some(ty)
 }
 
-/// The signals `value` is an element or field of.
-fn projected_signals(value: ProcessValueId, ir: &ProcessIr) -> Option<Vec<SignalId>> {
+/// The event of the signals, or of the test's signal, that `value` is an
+/// element or field of.
+fn projected_event(value: ProcessValueId, ir: &ProcessIr) -> Option<ProcessValueKind> {
+    let state = ProcessSignalState::Event;
     match &ir.values.get(value.0 as usize)?.kind {
         ProcessValueKind::Signal {
             signals,
             state: ProcessSignalState::Current,
-        } => Some(signals.clone()),
+        } => Some(ProcessValueKind::Signal {
+            signals: signals.clone(),
+            state,
+        }),
+        ProcessValueKind::Storage(storage) => Some(ProcessValueKind::StorageState {
+            storage: *storage,
+            state,
+        }),
         ProcessValueKind::Index { base, .. }
         | ProcessValueKind::Field { base, .. }
-        | ProcessValueKind::PackedSlice { base, .. } => projected_signals(*base, ir),
+        | ProcessValueKind::PackedSlice { base, .. } => projected_event(*base, ir),
         _ => None,
     }
 }
 
-/// `value`, an element or field of a signal's current value, as it was in
-/// the signal's old value: the same projection of it.
+/// `value`, an element or field of the current value of a signal or of a
+/// test's signal, as it was in the old value: the same projection of it.
 fn projected_old(
     value: ProcessValueId,
     context: &mut LoweringContext<'_>,
@@ -3188,6 +3299,10 @@ fn projected_old(
                 state: ProcessSignalState::Current,
             } => ProcessValueKind::Signal {
                 signals,
+                state: ProcessSignalState::Old,
+            },
+            ProcessValueKind::Storage(storage) => ProcessValueKind::StorageState {
+                storage,
                 state: ProcessSignalState::Old,
             },
             ProcessValueKind::Index { base, index } => ProcessValueKind::Index {
@@ -4059,8 +4174,11 @@ fn lower_statement_inner(
             span,
             ..
         } if dynamic_signal_write(target, value, *span, process, context).is_some() => {
-            let chain = dynamic_signal_write(target, value, *span, process, context)?;
-            lower_statement(&chain, context, process, block)
+            let (chain, index, range) =
+                dynamic_signal_write(target, value, *span, process, context)?;
+            let after = lower_statement(&chain, context, process, block);
+            check_chain_index(index, range, context, process, block);
+            after
         }
         Stmt::Assign {
             target,
@@ -4677,39 +4795,6 @@ fn process_place_assignment(
         | ProcessValueKind::PackedSlice { base, .. } => process_place_assignment(*base, process_ir),
         ProcessValueKind::Concat(_) => Some(ProcessAssignment::PerPlace),
         _ => None,
-    }
-}
-
-/// Whether a lowered place ultimately aliases a DUT input. This complements
-/// the source-level check for ordinary code and preserves settle semantics
-/// when a procedure receiver/parameter hides the caller's storage root.
-fn assignment_drives_design_value(target: ProcessValueId, process_ir: &ProcessIr) -> bool {
-    match &process_ir
-        .values
-        .get(target.0 as usize)
-        .map(|value| &value.kind)
-    {
-        Some(ProcessValueKind::Signal { .. }) => true,
-        Some(ProcessValueKind::Storage(storage)) => process_ir
-            .storages
-            .get(storage.0 as usize)
-            .is_some_and(|storage| {
-                storage.bindings.iter().any(|binding| {
-                    matches!(
-                        binding.direction,
-                        LayoutDirection::In | LayoutDirection::InOut
-                    )
-                })
-            }),
-        Some(ProcessValueKind::Field { base, .. })
-        | Some(ProcessValueKind::Index { base, .. })
-        | Some(ProcessValueKind::PackedSlice { base, .. }) => {
-            assignment_drives_design_value(*base, process_ir)
-        }
-        Some(ProcessValueKind::Concat(parts)) => parts
-            .iter()
-            .any(|part| assignment_drives_design_value(*part, process_ir)),
-        _ => false,
     }
 }
 
@@ -5577,7 +5662,15 @@ fn inline_process_procedure_call(
     // element place to alias, so the parameter is a copy, written back
     // element by element when the call returns (#446).
     let mut write_backs = Vec::new();
+    let formals: Vec<_> = (function.params.iter())
+        .filter(|parameter| !parameter.is_self)
+        .collect();
+    let given: Vec<_> = (bindings.iter().take(formals.len()))
+        .map(|(_, value)| *value)
+        .collect();
+    let mut held = arguments_to_hold(function, &formals, &given, receiver, context).into_iter();
     for (name, value) in &mut bindings {
+        let held = held.next().unwrap_or(false);
         if shrinks {
             *value = elements::own_result(*value, *value, process, block, context);
         }
@@ -5613,7 +5706,10 @@ fn inline_process_procedure_call(
                 context,
             );
         }
-        *value = capture_parameter_argument(*value, written, context, process, block);
+        *value = match held && !written {
+            true => capture_into_local(*value, context, process, block),
+            false => capture_parameter_argument(*value, written, context, process, block),
+        };
     }
     let bindings = bindings.into_iter().collect();
     let resume = process.push_block();
@@ -5955,19 +6051,29 @@ fn capture_process_operand(
 /// Whether `function`'s body assigns its parameter `parameter` (`s = ..`,
 /// `s[0] = ..`), anywhere.
 fn function_writes_parameter(function: &ast::FnDecl, parameter: Option<&ast::FnParam>) -> bool {
-    fn root(target: &ast::Expr) -> Option<&str> {
-        match target {
-            ast::Expr::Path(path) => match path.segments.as_slice() {
-                [name] => Some(name.text.as_str()),
-                _ => None,
-            },
-            ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. } => root(base),
+    parameter
+        .and_then(|parameter| parameter.name.as_ref())
+        .is_some_and(|name| function_writes_name(function, &name.text))
+}
+
+/// The name a written place or an argument starts with: `s` of `s.x[0]`.
+fn place_root_name(place: &ast::Expr) -> Option<&str> {
+    match place {
+        ast::Expr::Path(path) => match path.segments.as_slice() {
+            [name] => Some(name.text.as_str()),
             _ => None,
-        }
+        },
+        ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. } => place_root_name(base),
+        _ => None,
     }
+}
+
+/// Whether `function`'s body assigns `name`, a parameter of it or `self`
+/// (`s = ..`, `s[0] = ..`, `self.n = ..`), anywhere.
+fn function_writes_name(function: &ast::FnDecl, name: &str) -> bool {
     fn writes(statements: &[Stmt], name: &str) -> bool {
         statements.iter().any(|statement| match statement {
-            Stmt::Assign { target, .. } => root(target) == Some(name),
+            Stmt::Assign { target, .. } => place_root_name(target) == Some(name),
             Stmt::If(chain) => {
                 let mut link = Some(chain);
                 let mut found = false;
@@ -5986,13 +6092,230 @@ fn function_writes_parameter(function: &ast::FnDecl, parameter: Option<&ast::FnP
             _ => false,
         })
     }
-    let (Some(parameter), Some(body)) = (parameter, function.body.as_ref()) else {
-        return false;
+    (function.body.as_ref()).is_some_and(|body| writes(&body.stmts, name))
+}
+
+/// Whether `function` needs the caller's place for `name`, a parameter of it
+/// or `self`, where a copy of its value would not do: it assigns it, waits
+/// on it (`await p == 1;`, `p::event`, `p::old`: the signal, not a value),
+/// or gives it to a call that needs the place. A function of the module
+/// called by its name is read in its turn, `depth` calls deep; any other
+/// call (a method, a receiver) may need it. The compiler's own operations
+/// but `await` take values.
+fn function_needs_place(
+    function: &ast::FnDecl,
+    name: &str,
+    depth: u32,
+    context: &LoweringContext<'_>,
+) -> bool {
+    if function_writes_name(function, name) {
+        return true;
+    }
+    const READING: [&str; 8] = [
+        "stop",
+        "finish",
+        "assert",
+        "warn",
+        "print",
+        "seed",
+        "assert_eq",
+        "assert_ne",
+    ];
+    let names = |expression: &ast::Expr| {
+        let mut named = false;
+        crate::syntax::visit::read::expr(expression, &mut |_| {}, &mut |part| {
+            named |= matches!(part, ast::Expr::Path(path)
+                if matches!(path.segments.as_slice(), [only] if only.text == name));
+        });
+        named
     };
-    parameter
-        .name
-        .as_ref()
-        .is_some_and(|name| writes(&body.stmts, &name.text))
+    let mut given = false;
+    crate::syntax::visit::read::function(function, &mut |_| {}, &mut |expression| {
+        if given {
+            return;
+        }
+        let (callee, args) = match expression {
+            ast::Expr::SysAttr { base, attr, .. } => {
+                given = matches!(attr.text.as_str(), "event" | "old")
+                    && place_root_name(base) == Some(name);
+                return;
+            }
+            ast::Expr::Call { callee, args, .. } => (callee, args),
+            _ => return,
+        };
+        if builtin_callee_is(callee, "await", context) {
+            given = args.iter().any(names);
+            return;
+        }
+        if (READING.iter()).any(|it| builtin_callee_is(callee, it, context)) {
+            return;
+        }
+        let called = match callee.as_ref() {
+            ast::Expr::Field { base, .. } => {
+                given = place_root_name(base) == Some(name);
+                None
+            }
+            ast::Expr::Path(path) if path.segments.len() == 1 && depth > 0 => (context.resolved)
+                .resolved(path.span)
+                .filter(|_| !context.typed.specialized_calls().contains_key(&path.span))
+                .and_then(|id| context.functions.get_definition(id)),
+            _ => None,
+        };
+        let formals: Vec<_> = (called.iter())
+            .flat_map(|called| called.params.iter().filter(|parameter| !parameter.is_self))
+            .collect();
+        for (position, argument) in args.iter().enumerate() {
+            if place_root_name(argument) != Some(name) {
+                continue;
+            }
+            given |= match (
+                called,
+                formals.get(position).and_then(|it| it.name.as_ref()),
+            ) {
+                (Some(called), Some(formal)) => {
+                    function_needs_place(called, &formal.text, depth - 1, context)
+                }
+                _ => true,
+            };
+        }
+    });
+    given
+}
+
+/// How many calls deep [`function_needs_place`] reads what a function calls.
+const PLACE_DEPTH: u32 = 6;
+
+/// The variables that the place `value` is, or is a part of.
+fn place_root_locals(value: ProcessValueId, ir: &ProcessIr, roots: &mut Vec<ProcessLocalId>) {
+    match &ir.values[value.0 as usize].kind {
+        ProcessValueKind::Local { local, .. } => roots.push(*local),
+        ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => place_root_locals(*base, ir, roots),
+        ProcessValueKind::Concat(parts) | ProcessValueKind::Array(parts) => {
+            for part in parts {
+                place_root_locals(*part, ir, roots);
+            }
+        }
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::StringIndex,
+            arguments,
+        } => {
+            if let Some(handle) = arguments.first() {
+                place_root_locals(*handle, ir, roots);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `value` reads a signal, of the design or one a test's variable
+/// may be: not a variable that one process alone uses.
+fn reads_signal(value: ProcessValueId, context: &LoweringContext<'_>) -> bool {
+    let ir = &*context.process_ir;
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        if !seen.insert(value) {
+            continue;
+        }
+        match &ir.values[value.0 as usize].kind {
+            ProcessValueKind::Storage(_) if is_own_variable(value, context) => {}
+            ProcessValueKind::Storage(_)
+            | ProcessValueKind::Signal {
+                state: ProcessSignalState::Current,
+                ..
+            } => return true,
+            kind => crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+                pending.push(operand)
+            }),
+        }
+    }
+    false
+}
+
+/// Which of `arguments`, given to `parameters` of `function` in this order,
+/// the call takes a copy of: a parameter that the function only reads holds
+/// the value its argument has at the call (VHDL's parameter of class
+/// constant). An argument is the caller's place and stays one, which costs
+/// nothing, unless that place can change while the call runs:
+///
+/// - the same variable is given to a parameter, or is the receiver, whose
+///   place the function needs (`add(a, a)` with `fn add(n: integer, v:
+///   integer) { n = n + v; n = n + v; }` adds 10 twice to an `a` of 10);
+/// - the argument reads a signal and the function may wait: the signal
+///   changes while it does (`fn later(v: integer) { await 2ns; print!("{}",
+///   v); }` prints what `v` was at the call).
+///
+/// A parameter whose place the function needs ([`function_needs_place`]) is
+/// never copied.
+fn arguments_to_hold(
+    function: &ast::FnDecl,
+    parameters: &[&ast::FnParam],
+    arguments: &[ProcessValueId],
+    receiver: Option<ProcessValueId>,
+    context: &LoweringContext<'_>,
+) -> Vec<bool> {
+    let ir = &*context.process_ir;
+    let mut places = Vec::with_capacity(arguments.len());
+    for argument in arguments {
+        let mut roots = Vec::new();
+        place_root_locals(*argument, ir, &mut roots);
+        places.push(roots);
+    }
+    let mut own = Vec::new();
+    if let Some(receiver) = receiver {
+        place_root_locals(receiver, ir, &mut own);
+    }
+    let shared = |index: usize| {
+        (places[index].iter()).any(|root| {
+            own.contains(root)
+                || (places.iter().enumerate())
+                    .any(|(other, roots)| other != index && roots.contains(root))
+        })
+    };
+    // Nothing is given twice and no signal is read across a wait: the
+    // usual call, decided without reading the function.
+    let twice = (0..places.len()).any(shared);
+    let signals: Vec<bool> = (arguments.iter())
+        .map(|argument| reads_signal(*argument, context))
+        .collect();
+    let waits = signals.contains(&true) && context.functions.waits_named(&function.name.text);
+    if !twice && !waits {
+        return vec![false; arguments.len()];
+    }
+    let name = |parameter: &ast::FnParam| parameter.name.as_ref().map(|name| name.text.clone());
+    let needs_place: Vec<bool> = (parameters.iter())
+        .map(|parameter| {
+            name(parameter)
+                .is_none_or(|name| function_needs_place(function, &name, PLACE_DEPTH, context))
+        })
+        .collect();
+    let needed = |index: usize| needs_place.get(index).copied().unwrap_or(true);
+    let mut written = Vec::new();
+    if twice && function_needs_place(function, "self", PLACE_DEPTH, context) {
+        written.extend(own.iter().copied());
+    }
+    for (index, roots) in places.iter().enumerate() {
+        if needed(index) {
+            written.extend(roots.iter().copied());
+        }
+    }
+    (arguments.iter().enumerate())
+        .map(|(index, argument)| {
+            if needed(index) {
+                return false;
+            }
+            // A runtime array is held by its handle: no copy of that is one
+            // of the array.
+            let copies = process_value_source_layout(*argument, ir)
+                .is_some_and(|layout| !bodies::holds_an_array(layout));
+            copies
+                && (waits && signals[index]
+                    || (bodies::places_read(*argument, ir).iter())
+                        .any(|(local, id)| *local && written.contains(&ProcessLocalId(*id))))
+        })
+        .collect()
 }
 
 /// `argument` bound to `parameter`, captured as [`capture_call_argument`]
@@ -7551,8 +7874,8 @@ fn checked_range(
         )
     };
     let (low, high) = (range.left.min(range.right), range.left.max(range.right));
-    // A ranged integer signal holds a value of its range: a settled value
-    // outside it fails the run as it commits (spec 3.26).
+    // A ranged integer signal holds a value of its range: a write of one
+    // outside it fails the run (spec 3.26).
     let declared = match &context.process_ir.values[index.0 as usize].kind {
         ProcessValueKind::Signal {
             signals,
@@ -15261,7 +15584,7 @@ fn dynamic_signal_write(
     span: crate::diag::Span,
     process: &ProcessCfg,
     context: &LoweringContext<'_>,
-) -> Option<Stmt> {
+) -> Option<(Stmt, crate::diag::Span, crate::ir::LayoutRange)> {
     // The first runtime index from the root: the array it selects in.
     fn first_dynamic(expression: &ast::Expr) -> Option<(&ast::Expr, &ast::Expr)> {
         match expression {
@@ -15288,7 +15611,55 @@ fn dynamic_signal_write(
     );
     let range = context.design.source_layouts.get(&path)?.index_range()?;
     let labels = layout_labels(range)?;
-    crate::ir::lower_helpers::label_chain(target, value, index, &labels, span)
+    let chain = crate::ir::lower_helpers::label_chain(target, value, index, &labels, span)?;
+    Some((chain, ast::expr_span(index), range))
+}
+
+/// Have the chain of [`dynamic_signal_write`] that `block` now ends in fail
+/// where its index, written at `span`, is outside the array's labels
+/// `range`, as a read with that index does: its first comparison is of the
+/// checked index. No label matched one outside, and nothing was written.
+fn check_chain_index(
+    span: crate::diag::Span,
+    range: crate::ir::LayoutRange,
+    context: &mut LoweringContext<'_>,
+    process: &mut ProcessCfg,
+    block: ProcessBlockId,
+) {
+    let ProcessTerminator::Branch { condition, .. } = process.blocks[block.0 as usize].terminator
+    else {
+        return;
+    };
+    let compared = context.process_ir.values[condition.0 as usize].clone();
+    let ProcessValueKind::Binary {
+        operation: ProcessBinaryOp::Eq,
+        left,
+        right,
+    } = compared.kind
+    else {
+        return;
+    };
+    let checked = checked_process_index(left, span, range, false, context);
+    if checked == left {
+        return;
+    }
+    let kind = ProcessValueKind::Binary {
+        operation: ProcessBinaryOp::Eq,
+        left: checked,
+        right,
+    };
+    let first = push_value(
+        compared.span,
+        compared.ty,
+        compared.bit_width,
+        kind,
+        context,
+    );
+    if let ProcessTerminator::Branch { condition, .. } =
+        &mut process.blocks[block.0 as usize].terminator
+    {
+        *condition = first;
+    }
 }
 
 /// An instance array's layout with each instance as the struct of its
@@ -21587,14 +21958,11 @@ fn value_ref_with_type_inner(
                     // changed in this delta cycle and this part of it with
                     // it. The old value stays after the change, so that it
                     // differs says nothing of this delta cycle by itself.
-                    match (state, projected_signals(base, context.process_ir)) {
-                        (Some(ProcessSignalState::Event), Some(signals)) => {
+                    match (state, projected_event(base, context.process_ir)) {
+                        (Some(ProcessSignalState::Event), Some(event)) => {
                             let truth = bool_type(context.resolved);
                             let mut push = |kind| push_value(span, truth.clone(), Some(1), kind, context);
-                            let changed = push(ProcessValueKind::Signal {
-                                signals,
-                                state: ProcessSignalState::Event,
-                            });
+                            let changed = push(event);
                             let differs = push(ProcessValueKind::Binary {
                                 operation: ProcessBinaryOp::Ne,
                                 left: base,

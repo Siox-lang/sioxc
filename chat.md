@@ -2355,3 +2355,11 @@ not checked.
   `src/resolve.rs`, `src/syntax/lexer.rs`, `src/types`, `src/ir/lower`, `std/logic.siox`,
   `std/bits.siox`, `runtime/process.c`. Another agent has the runtime and IR
   differences in its own worktree.
+## 2026-12-26 - Bob (mirror, run-time differences): `fix/mirror-runtime`
+
+- Fixing open pairs of `tests/mirror/open/` that differ at run time: the start value of
+  `x::old` of a design input, what is a connection and what an assignment (`src/ir`
+  aliases), index and range checks at the statement in a design, a test running only its
+  own design, process code of tests with no native lowering, value parameters of
+  functions. Touches `src/ir/lower/`, `src/llvm/`, `runtime/process.c` (not its delayed
+  writes).

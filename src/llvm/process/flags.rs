@@ -542,8 +542,7 @@ pub(super) fn emit_state_helpers<'ctx>(
             let signal = binding.signal;
             staged = variant_written(context, module, &builder, design, signal, staged, tags)
                 .expect("validated payload value");
-            // The commit checks a ranged signal against the value its write
-            // latched; one staged here without it was checked as zero.
+            // What a ranged port starts with is checked as any write to it.
             if let Some(signal) = design
                 .signals
                 .get(binding.signal.0 as usize)

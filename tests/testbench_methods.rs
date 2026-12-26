@@ -6,7 +6,7 @@ use std::process::Command;
 
 #[cfg(feature = "llvm")]
 #[test]
-fn initializer_cfgs_reset_all_roots_once_under_test_filters() {
+fn a_test_runs_only_its_own_initializers() {
     use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
     let source = r#"module reset_filter;
         extern "C" { fn putchar(value: integer) -> integer; }
@@ -40,7 +40,10 @@ fn initializer_cfgs_reset_all_roots_once_under_test_filters() {
         compilation.render_diagnostics(),
         compilation.failure
     );
-    for (filter, count) in [(None, 2), (Some("reset_filter::Second"), 1)] {
+    // A test is a design of its own, as a testbench of VHDL is elaborated by
+    // itself: the declarations of the other test of the file do not run with
+    // it, neither in a run of all tests nor in one of a test by its name.
+    for (filter, first, second) in [(None, 1, 1), (Some("reset_filter::Second"), 0, 1)] {
         let mut command = Command::new(&binary);
         if let Some(filter) = filter {
             command.arg(filter);
@@ -49,10 +52,11 @@ fn initializer_cfgs_reset_all_roots_once_under_test_filters() {
         let text = String::from_utf8_lossy(&output.stdout).to_string()
             + &String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{text}");
+        let printed = |tag: &str| text.matches(tag).count();
         assert_eq!(
-            text.matches("AB").count(),
-            count,
-            "each reset executes both roots once in order: {text}"
+            (printed("Atest "), printed("Btest "), printed("AB")),
+            (first, second, 0),
+            "each test runs its own initializer once, before it: {text}"
         );
     }
     let _ = std::fs::remove_file(binary);

@@ -1,0 +1,24 @@
+== ElemIn
+another element: y '0'
+written y '0'
+w1 y '0'
+w2 y '1'
+-> ok
+== ElemOut
+written '0' '0' '0' '0'
+w1 '0' '0' '0' '0'
+w2 '0' '1' '0' '0'
+back '0' '0' '0' '0'
+-> ok
+== LogicElem
+start '0' '0' '0' '0'
+w1 '0' '0' '0' 'Z'
+w2 'Z' '0' '0' 'Z'
+w3 'Z' '0' '0' 'Z'
+-> ok
+== NumberElem
+7: y '0'
+written y '0'
+w1 y '0'
+w2 y '1'
+-> ok
