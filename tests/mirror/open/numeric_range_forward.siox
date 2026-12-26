@@ -1,0 +1,22 @@
+// open (numeric): a signal assigned from another signal alone, out of range. NVC is the lenient one.
+// Siox reports: `q 5`, `written n 5`, failed (10 does not fit `q`).
+// NVC reports: `q 5`, `written n 5`, `q 10`, ok. NVC 1.23.1 does not check the range in `q <= n;`
+//   where the value is just another signal; with `q <= n + 0;` it fails as Siox does
+//   (numeric_ranged_places: Driven). My reading of the standard is that the check is required.
+// (No second VHDL simulator on this machine to confirm against.)
+module m;
+
+entity Narrow { n: integer in, q: integer<0..9> out }
+impl Narrow { q = n; }
+
+// VHDL: a concurrent assignment that drives 10 onto a port of range 0 to 9 is an error.
+#[test] entity Forward {}
+impl Forward {
+    let n: integer = 5; let q: integer<0..9> = 0;
+    let u: Narrow = { .n = n, .q = q };
+    process {
+        await 1ns; print!("q {}", q);
+        n = 10; print!("written n {}", n);
+        await 1ns; print!("q {}", q);
+    }
+}

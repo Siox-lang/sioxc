@@ -1,0 +1,71 @@
+== ElementWrite
+written: 10 20 30 40
+a delta later: 10 21 30 40
+two written: 10 21 30 40
+two in one delta: 11 21 30 41
+one twice: 11 21 2 41
+exchanged: 41 21 2 11
+counted once: 41 22 2 11
+reader 41 22 2 11
+-> ok
+== ArrayWhole
+copied, still 0 0 0
+a delta later 1 2 3
+aggregate then element 7 0 9
+element then aggregate 4 4 4
+a 4 4 4 b 3 2 1
+reader 4 4 4 3 2 1
+-> ok
+== ArrayVariable
+copied at once 1 2 3
+equal true unequal false
+the copy 1 9 3 the first 1 2 3
+equal false unequal true
+in order 2 2 3
+aggregate 3 9 1
+against an aggregate true
+-> ok
+== ArrayPort
+at start y 0 0 0
+a delta later y 3 2 1
+a 7 2 3 y 3 2 1
+a 7 2 3 y 3 2 7
+a 4 5 6 y 6 5 4
+-> ok
+== ArrayLoop
+at start 0
+a delta later 6
+a 10 21 32 sum 6
+a delta later 63
+by element 102132
+a 10 10 21 sum 41
+-> ok
+== ArrayOfVectors
+written: 1 2 3
+a delta later: 1 200 3
+wrapped, bit set: 129 44 3
+a slice of one: 128 44 8
+bits '1' '1' '0'
+reader 128 44 8
+-> ok
+== ArrayRegister
+a delta after the edge 0 0 0
+two after 5 0 0
+falling 5 0 0
+second 6 5 0
+third 7 6 5
+fourth 8 7 6
+-> ok
+== ArrayEvent
+at first: whole 0 first 0 last 0
+middle written: whole 1 first 0 last 0
+first the same: whole 1 first 0 last 0
+two in one delta: whole 2 first 1 last 1
+aggregate, last new: whole 3 first 1 last 2
+aggregate, the same: whole 3 first 1 last 2
+-> ok
+== EdgeReadOutside
+loaded 4
+index 4, no edge yet: 4
+at the edge
+-> failed

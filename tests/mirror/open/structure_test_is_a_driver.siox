@@ -1,0 +1,45 @@
+// OPEN: differs. A std_logic signal of a test that an instance drives and the
+// test process writes as well; and one that two processes of the test write.
+// In VHDL each process and each port is a driver, and the signal is the
+// resolution of all of them. In Siox the write of the test is lost against the
+// instance, and of two processes the last write stands.
+// Siox, InstanceAndTest: nobody 'Z' / the test 'Z' / both '1' / the instance '1' / nobody again 'Z' / -> ok
+// NVC,  InstanceAndTest: nobody 'Z' / the test '0' / both 'X' / the instance '1' / nobody again 'Z' / -> ok
+// Siox, TwoProcesses:    first '0' / both '1' / second 'Z' / nobody 'Z' / -> ok
+// NVC,  TwoProcesses:    first '0' / both 'X' / second '1' / nobody 'Z' / -> ok
+// Inside a hardware entity the same resolves and agrees (structure_drivers:
+// TwoAssigns, Tristate, InstanceAndAssign).
+module m;
+use std::logic::Bit;
+use std::logic::Logic;
+
+entity Tri { en: Bit in, d: Logic in, y: Logic out }
+impl Tri { y = if en == '1' { d } else { 'Z' }; }
+
+// An instance and the test on one std_logic signal: the test is a driver too.
+#[test] entity InstanceAndTest {}
+impl InstanceAndTest {
+    let en: Bit = '0'; let d: Logic = '1'; let net: Logic = 'Z';
+    let u: Tri = { .en = en, .d = d, .y = net };
+    process {
+        await 1ns; print!("nobody {}", net);
+        net = '0'; await 0fs; print!("the test {}", net);
+        en = '1'; await 0fs; await 0fs; print!("both {}", net);
+        net = 'Z'; await 0fs; print!("the instance {}", net);
+        en = '0'; await 0fs; await 0fs; print!("nobody again {}", net);
+    }
+}
+
+// Two processes of a test on one std_logic signal: two drivers, resolved.
+#[test] entity TwoProcesses {}
+impl TwoProcesses {
+    let net: Logic = 'Z';
+    p1: process { await 1ns; net = '0'; await 2ns; net = 'Z'; }
+    p2: process { await 2ns; net = '1'; await 2ns; net = 'Z'; }
+    process {
+        await 1500ps; print!("first {}", net);
+        await 1ns; print!("both {}", net);
+        await 1ns; print!("second {}", net);
+        await 1ns; print!("nobody {}", net);
+    }
+}

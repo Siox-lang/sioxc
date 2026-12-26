@@ -1,0 +1,39 @@
+// open (numeric): a negative integer where numeric_std takes a `natural`.
+// Siox reports: Converted `before`, `converted 255`, ok. Added `before`, `added 255`, ok.
+//   Compared `before`, `compared true false false`, ok. The integer is cut to the vector's bits.
+// NVC reports: `before`, then failed, in each: `value -1 outside of NATURAL range 0 to 2147483647
+//   for parameter ARG` (to_unsigned), `... for parameter R` ("+" and "<" of unsigned and natural).
+module m;
+use std::bits::unsigned;
+
+// VHDL: to_unsigned takes a natural: a negative number is an error.
+#[test] entity Converted {}
+impl Converted {
+    process {
+        let n: integer = -1;
+        print!("before");
+        let t: unsigned<8> = unsigned<8>(n);
+        print!("converted {}", t);
+    }
+}
+
+// VHDL: "+"(unsigned, natural): a negative integer beside an unsigned is an error.
+#[test] entity Added {}
+impl Added {
+    process {
+        let a: unsigned<8> = 200; let n: integer = -201;
+        print!("before");
+        let s: unsigned<8> = a + n;
+        print!("added {}", s);
+    }
+}
+
+// VHDL: "<"(unsigned, natural): comparing an unsigned with a negative integer is an error.
+#[test] entity Compared {}
+impl Compared {
+    process {
+        let a: unsigned<8> = 200; let n: integer = -1;
+        print!("before");
+        print!("compared {} {} {}", a < n, a == n, a > n);
+    }
+}

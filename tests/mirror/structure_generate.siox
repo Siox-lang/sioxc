@@ -1,0 +1,234 @@
+// Structure made in a loop or under a condition: `for ... generate` against a
+// `for` at entity level, `if ... generate` against an `if` on a constant; a
+// chain of N instances through an array of signals; assignments and processes
+// made in a loop; a signal that belongs to one turn of the loop.
+module m;
+use std::logic::Bit;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Dbl { a: integer in, y: integer out }
+impl Dbl { y = a * 2; }
+
+// N instances in a row, wires[i] to wires[i + 1].
+entity Chain<N: integer> { a: integer in, y: integer out }
+impl<N: integer> Chain<N> {
+    let w: [integer; N + 1];
+    w[0] = a;
+    for i in 0..(N - 1) {
+        let s: Inc = { .a = w[i], .y = w[i + 1] };
+    }
+    y = w[N];
+}
+
+// An assignment for each turn of the loop.
+entity Mirror { a: [Bit; 4] in, y: [Bit; 4] out }
+impl Mirror {
+    for i in 0..3 { y[i] = a[3 - i]; }
+}
+
+// A condition on a parameter chooses what is built.
+entity Maybe<EN: integer> { a: integer in, y: integer out }
+impl<EN: integer> Maybe<EN> {
+    if EN > 0 {
+        let s: Inc = { .a = a, .y = y };
+    } else {
+        y = a;
+    }
+}
+
+// Three ways, one of them built.
+entity Choice<K: integer> { a: integer in, y: integer out }
+impl<K: integer> Choice<K> {
+    let m: integer = 0;
+    if K == 0 {
+        y = a;
+    } else if K == 1 {
+        let s: Inc = { .a = a, .y = y };
+    } else {
+        let s1: Dbl = { .a = a, .y = m };
+        let s2: Inc = { .a = m, .y = y };
+    }
+}
+
+// A condition inside the loop: the first N of four stages are built, the others pass.
+entity Some<N: integer> { a: integer in, y: integer out }
+impl<N: integer> Some<N> {
+    let w: [integer; 5];
+    w[0] = a;
+    for i in 0..3 {
+        if i < N {
+            let s: Inc = { .a = w[i], .y = w[i + 1] };
+        } else {
+            w[i + 1] = w[i];
+        }
+    }
+    y = w[4];
+}
+
+// A signal and a process for each turn of a labelled loop: a row of registers.
+entity Row { clk: Bit in, d: integer in, q: integer out }
+impl Row {
+    let w: [integer; 4];
+    w[0] = d;
+    st: for k in 0..2 {
+        let r: integer;
+        process { if clk.rising() { r = w[k]; } }
+        w[k + 1] = r + k;
+    }
+    q = w[3];
+}
+
+// The index counts down: the same instances, made in the other order.
+entity Down { a: integer in, y: integer out }
+impl Down {
+    let w: [integer; 4];
+    w[3] = a;
+    for i in 2..0 {
+        let s: Dbl = { .a = w[i + 1], .y = w[i] };
+    }
+    y = w[0];
+}
+
+// Three instances in a row: one delta cycle for each assignment on the way.
+#[test] entity ChainOfThree {}
+impl ChainOfThree {
+    let a: integer = 10; let y: integer = 0;
+    let u: Chain<N = 3> = { .a = a, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        await 0fs; print!("d2 {}", y);
+        await 0fs; print!("d3 {}", y);
+        await 0fs; print!("d4 {}", y);
+        await 0fs; print!("d5 {}", y);
+        a = 20;
+        await 0fs; await 0fs; await 0fs; await 0fs; await 0fs; print!("w5 {}", y);
+        await 0fs; print!("w6 {}", y);
+    }
+}
+
+// The length of the row is a parameter: one and four.
+#[test] entity LongAndShort {}
+impl LongAndShort {
+    let a: integer = 10; let y1: integer = 0; let y4: integer = 0;
+    let u1: Chain<N = 1> = { .a = a, .y = y1 };
+    let u4: Chain<N = 4> = { .a = a, .y = y4 };
+    process {
+        await 1ns; print!("settled {} {}", y1, y4);
+        a = 20;
+        await 0fs; await 0fs; await 0fs; print!("w3 {} {}", y1, y4);
+        await 0fs; print!("w4 {} {}", y1, y4);
+        await 0fs; await 0fs; print!("w6 {} {}", y1, y4);
+        await 0fs; print!("w7 {} {}", y1, y4);
+    }
+}
+
+// Assignments made in a loop are concurrent assignments, one each.
+#[test] entity LoopAssign {}
+impl LoopAssign {
+    let a: [Bit; 4] = "1000"; let y: [Bit; 4] = "0000";
+    let u: Mirror = { .a = a, .y = y };
+    process {
+        print!("start {} {} {} {}", y[0], y[1], y[2], y[3]);
+        await 0fs; print!("d1 {} {} {} {}", y[0], y[1], y[2], y[3]);
+        a[1] = '1';
+        await 0fs; print!("w1 {} {} {} {}", y[0], y[1], y[2], y[3]);
+        await 0fs; print!("w2 {} {} {} {}", y[0], y[1], y[2], y[3]);
+    }
+}
+
+// A condition on a parameter: an instance in one, an assignment in the other.
+#[test] entity IfBuilt {}
+impl IfBuilt {
+    let a: integer = 5; let on: integer = 0; let off: integer = 0;
+    let u1: Maybe<EN = 1> = { .a = a, .y = on };
+    let u0: Maybe<EN = 0> = { .a = a, .y = off };
+    process {
+        print!("start {} {}", on, off);
+        await 0fs; print!("d1 {} {}", on, off);
+        a = 8;
+        await 0fs; print!("w1 {} {}", on, off);
+        await 0fs; print!("w2 {} {}", on, off);
+    }
+}
+
+// if, else if, else: each instance builds its own branch.
+#[test] entity ThreeWays {}
+impl ThreeWays {
+    let a: integer = 5; let y0: integer = 0; let y1: integer = 0; let y2: integer = 0;
+    let u0: Choice<K = 0> = { .a = a, .y = y0 };
+    let u1: Choice<K = 1> = { .a = a, .y = y1 };
+    let u2: Choice<K = 2> = { .a = a, .y = y2 };
+    process {
+        print!("start {} {} {}", y0, y1, y2);
+        await 0fs; print!("d1 {} {} {}", y0, y1, y2);
+        await 0fs; print!("d2 {} {} {}", y0, y1, y2);
+        a = 8;
+        await 0fs; await 0fs; print!("w2 {} {} {}", y0, y1, y2);
+        await 0fs; print!("w3 {} {} {}", y0, y1, y2);
+    }
+}
+
+// A condition on the index inside the loop.
+#[test] entity PartBuilt {}
+impl PartBuilt {
+    let a: integer = 10; let y0: integer = 0; let y2: integer = 0; let y4: integer = 0;
+    let u0: Some<N = 0> = { .a = a, .y = y0 };
+    let u2: Some<N = 2> = { .a = a, .y = y2 };
+    let u4: Some<N = 4> = { .a = a, .y = y4 };
+    process {
+        await 1ns; print!("settled {} {} {}", y0, y2, y4);
+        a = 20;
+        await 0fs; await 0fs; await 0fs; await 0fs; await 0fs; await 0fs; print!("w6 {} {} {}", y0, y2, y4);
+        await 0fs; print!("w7 {} {} {}", y0, y2, y4);
+    }
+}
+
+// Each turn of the loop has its own signal and its own process.
+#[test] entity OwnSignals {}
+impl OwnSignals {
+    let clk: Bit = '0'; let d: integer = 100; let q: integer = 0;
+    let u: Row = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; print!("before {}", q);
+        clk = '1'; await 1ns; print!("edge 1 {}", q);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge 2 {}", q);
+        clk = '0'; await 1ns; clk = '1';
+        await 0fs; await 0fs; print!("edge 3, two deltas {}", q);
+        await 0fs; print!("edge 3, three deltas {}", q);
+        await 0fs; print!("edge 3, four deltas {}", q);
+    }
+}
+
+// A loop that counts down builds the same row.
+#[test] entity CountDown {}
+impl CountDown {
+    let a: integer = 1; let y: integer = 0;
+    let u: Down = { .a = a, .y = y };
+    process {
+        await 1ns; print!("settled {}", y);
+        a = 3;
+        await 0fs; await 0fs; await 0fs; await 0fs; await 0fs; print!("w5 {}", y);
+        await 0fs; print!("w6 {}", y);
+    }
+}
+
+// A loop in the test itself builds instances as well.
+#[test] entity InTheTest {}
+impl InTheTest {
+    let w: [integer; 4] = [1, 0, 0, 0];
+    for i in 0..2 {
+        let s: Dbl = { .a = w[i], .y = w[i + 1] };
+    }
+    process {
+        print!("start {} {} {}", w[1], w[2], w[3]);
+        await 0fs; print!("d1 {} {} {}", w[1], w[2], w[3]);
+        await 0fs; print!("d2 {} {} {}", w[1], w[2], w[3]);
+        await 0fs; print!("d3 {} {} {}", w[1], w[2], w[3]);
+        w[0] = 5;
+        await 0fs; await 0fs; await 0fs; print!("w3 {} {} {}", w[1], w[2], w[3]);
+        await 0fs; print!("w4 {} {} {}", w[1], w[2], w[3]);
+    }
+}

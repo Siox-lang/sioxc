@@ -1,0 +1,207 @@
+// Concurrent assignments in a design: how many delta cycles a chain takes, fan-out,
+// paths that meet again (a glitch within one time step and who sees it), and loops
+// through a second signal that settle. Every test watches delta by delta with `await 0fs`.
+module m;
+use std::logic::Bit;
+
+// b <= a; c <= b; d <= c: three processes, each a delta cycle behind the one before.
+entity Chain { a: integer in, b: integer out, c: integer out, d: integer out }
+impl Chain { b = a; c = b; d = c; }
+
+// Counts the events of an integer and of a Bit; the count is itself a signal.
+entity Events { x: integer in, n: integer out }
+impl Events { process { if x::event { n = n + 1; } } }
+
+entity BitEvents { x: Bit in, n: integer out }
+impl BitEvents { process { if x::event { n = n + 1; } } }
+
+// Counts rising edges: what a register clocked by a glitching signal would do.
+entity Edges { x: Bit in, n: integer out }
+impl Edges { process { if x.rising() { n = n + 1; } } }
+
+// A signal assigned in delta 1 after a write moves one stage of the chain in each delta.
+#[test] entity ChainSteps {}
+impl ChainSteps {
+    let a: integer = 0; let b: integer; let c: integer; let d: integer;
+    let u: Chain = { .a = a, .b = b, .c = c, .d = d };
+    process {
+        await 1ns; a = 5; print!("written a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 1 a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 2 a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 3 a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 4 a {} b {} c {} d {}", a, b, c, d);
+    }
+}
+
+// At time zero every concurrent assignment runs once: the chain fills from the declared value.
+#[test] entity ChainAtZero {}
+impl ChainAtZero {
+    let a: integer = 3; let b: integer; let c: integer; let d: integer;
+    let u: Chain = { .a = a, .b = b, .c = c, .d = d };
+    process {
+        print!("start b {} c {} d {}", b, c, d);
+        await 0fs; print!("delta 1 b {} c {} d {}", b, c, d);
+        await 0fs; print!("delta 2 b {} c {} d {}", b, c, d);
+        await 0fs; print!("delta 3 b {} c {} d {}", b, c, d);
+        await 0fs; print!("delta 4 b {} c {} d {}", b, c, d);
+    }
+}
+
+// Two writes a delta apart travel down the chain as two values, one stage apart.
+#[test] entity ChainTrain {}
+impl ChainTrain {
+    let a: integer = 0; let b: integer; let c: integer; let d: integer;
+    let u: Chain = { .a = a, .b = b, .c = c, .d = d };
+    process {
+        await 1ns; a = 1;
+        await 0fs; a = 2; print!("delta 1 a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 2 a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 3 a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 4 a {} b {} c {} d {}", a, b, c, d);
+        await 0fs; print!("delta 5 a {} b {} c {} d {}", a, b, c, d);
+    }
+}
+
+// Fan-out: every assignment that reads one signal runs in the same delta cycle.
+entity Fan { a: integer in, p: integer out, q: integer out, r: integer out }
+impl Fan { p = a + 1; q = a * 2; r = 0 - a; }
+
+#[test] entity FanOut {}
+impl FanOut {
+    let a: integer = 0; let p: integer; let q: integer; let r: integer;
+    let u: Fan = { .a = a, .p = p, .q = q, .r = r };
+    process {
+        print!("start p {} q {} r {}", p, q, r);
+        await 0fs; print!("delta 1 p {} q {} r {}", p, q, r);
+        await 1ns; a = 4;
+        await 0fs; print!("delta 1 p {} q {} r {}", p, q, r);
+        await 0fs; print!("delta 2 p {} q {} r {}", p, q, r);
+        await 0fs; print!("delta 3 p {} q {} r {}", p, q, r);
+    }
+}
+
+// Paths of unequal length meet again: y <= a and not a goes 0, 1, 0 in successive deltas.
+// Whoever counts events sees two, whoever counts rising edges sees one.
+entity Hazard { a: Bit in, n: Bit out, y: Bit out }
+impl Hazard { n = not a; y = a and n; }
+
+#[test] entity Glitch {}
+impl Glitch {
+    let a: Bit = '0'; let n: Bit; let y: Bit; let events: integer; let edges: integer;
+    let u: Hazard = { .a = a, .n = n, .y = y };
+    let e: BitEvents = { .x = y, .n = events };
+    let r: Edges = { .x = y, .n = edges };
+    process {
+        await 1ns; print!("before n {} y {} events {} edges {}", n, y, events, edges);
+        a = '1';
+        await 0fs; print!("delta 1 n {} y {} events {} edges {}", n, y, events, edges);
+        await 0fs; print!("delta 2 n {} y {} events {} edges {}", n, y, events, edges);
+        await 0fs; print!("delta 3 n {} y {} events {} edges {}", n, y, events, edges);
+        await 0fs; print!("delta 4 n {} y {} events {} edges {}", n, y, events, edges);
+        await 1ns; print!("settled n {} y {} events {} edges {}", n, y, events, edges);
+        a = '0';
+        await 1ns; print!("falling n {} y {} events {} edges {}", n, y, events, edges);
+    }
+}
+
+// The same with integers: diff <= a - b where b <= a is one delta late; diff is 5 for one delta.
+entity Late { a: integer in, b: integer out, diff: integer out }
+impl Late { b = a; diff = a - b; }
+
+#[test] entity Spike {}
+impl Spike {
+    let a: integer = 0; let b: integer; let diff: integer; let events: integer;
+    let u: Late = { .a = a, .b = b, .diff = diff };
+    let e: Events = { .x = diff, .n = events };
+    process {
+        await 1ns; a = 5;
+        await 0fs; print!("delta 1 b {} diff {} events {}", b, diff, events);
+        await 0fs; print!("delta 2 b {} diff {} events {}", b, diff, events);
+        await 0fs; print!("delta 3 b {} diff {} events {}", b, diff, events);
+        await 0fs; print!("delta 4 b {} diff {} events {}", b, diff, events);
+        await 1ns; print!("settled b {} diff {} events {}", b, diff, events);
+    }
+}
+
+// Paths of equal length meet without a glitch: the sum changes once.
+entity Even { a: integer in, y: integer out }
+impl Even { let p: integer = 0; let q: integer = 0; p = a; q = a * 2; y = p + q; }
+
+#[test] entity Balanced {}
+impl Balanced {
+    let a: integer = 0; let y: integer; let events: integer;
+    let u: Even = { .a = a, .y = y };
+    let e: Events = { .x = y, .n = events };
+    process {
+        await 1ns; a = 7;
+        await 0fs; print!("delta 1 y {} events {}", y, events);
+        await 0fs; print!("delta 2 y {} events {}", y, events);
+        await 0fs; print!("delta 3 y {} events {}", y, events);
+        await 0fs; print!("delta 4 y {} events {}", y, events);
+        await 1ns; print!("settled y {} events {}", y, events);
+    }
+}
+
+// An assignment that reads its own target through another signal: y climbs to a,
+// two delta cycles a step, all within one time step, and then rests.
+entity Climb { a: integer in, y: integer out }
+impl Climb { let m: integer = 0; m = if y < a { y + 1 } else { y }; y = m; }
+
+#[test] entity LoopSettles {}
+impl LoopSettles {
+    let a: integer = 0; let y: integer; let events: integer;
+    let u: Climb = { .a = a, .y = y };
+    let e: Events = { .x = y, .n = events };
+    process {
+        await 1ns; a = 3; print!("written y {}", y);
+        await 0fs; print!("delta 1 y {}", y);
+        await 0fs; print!("delta 2 y {}", y);
+        await 0fs; print!("delta 3 y {}", y);
+        await 0fs; print!("delta 4 y {}", y);
+        await 0fs; print!("delta 5 y {}", y);
+        await 0fs; print!("delta 6 y {}", y);
+        await 0fs; print!("delta 7 y {}", y);
+        await 0fs; print!("delta 8 y {} events {}", y, events);
+        await 1ns; print!("settled y {} events {}", y, events);
+    }
+}
+
+// Two cross-coupled assignments (a latch of NOR gates) settle after a set and hold after it.
+entity Nor { s: Bit in, r: Bit in, q: Bit out, nq: Bit out }
+impl Nor { q = not (r or nq); nq = not (s or q); }
+
+#[test] entity LatchLoop {}
+impl LatchLoop {
+    let s: Bit = '0'; let r: Bit = '1'; let q: Bit; let nq: Bit;
+    let u: Nor = { .s = s, .r = r, .q = q, .nq = nq };
+    process {
+        print!("start q {} nq {}", q, nq);
+        await 0fs; print!("delta 1 q {} nq {}", q, nq);
+        await 0fs; print!("delta 2 q {} nq {}", q, nq);
+        await 1ns; print!("reset q {} nq {}", q, nq);
+        r = '0'; s = '1';
+        await 0fs; print!("delta 1 q {} nq {}", q, nq);
+        await 0fs; print!("delta 2 q {} nq {}", q, nq);
+        await 0fs; print!("delta 3 q {} nq {}", q, nq);
+        await 1ns; s = '0';
+        await 1ns; print!("held q {} nq {}", q, nq);
+    }
+}
+
+// An assignment whose result does not change gives its target no event: nothing downstream runs.
+entity Half { a: integer in, y: integer out }
+impl Half { y = a / 2; }
+
+#[test] entity NoChange {}
+impl NoChange {
+    let a: integer = 4; let y: integer; let events: integer;
+    let u: Half = { .a = a, .y = y };
+    let e: Events = { .x = y, .n = events };
+    process {
+        await 1ns; print!("a 4: y {} events {}", y, events);
+        a = 5;
+        await 1ns; print!("a 5: y {} events {}", y, events);
+        a = 6;
+        await 1ns; print!("a 6: y {} events {}", y, events);
+    }
+}

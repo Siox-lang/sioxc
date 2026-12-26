@@ -213,6 +213,18 @@ Where Siox differs on purpose, that is the owner's decision, and it is written
 down in the documentation beside the VHDL it differs from. Without that, a
 difference is a bug.
 
+The mirror suite holds this up. `tests/mirror/NAME.siox` is a file of small
+tests and `tests/mirror/NAME.vhd` the same tests as VHDL testbenches: a test
+`Name` has the twin `entity name`, and a `print!` is a `report`.
+`tests/vhdl_mirror.rs` compares what each test reports, and whether it passes,
+with what NVC reported for its twin (`NAME.txt`, written by NVC with
+`SIOX_MIRROR_BLESS=1`, never by hand). A change to behaviour that can be
+written in both languages comes with a test in a pair. The twin is an honest
+translation: the same initial values, statements and waits; neither file is
+bent to make the two agree. A pair that does not agree goes to
+`tests/mirror/open/` with what each side reports at its top, and is a bug to
+fix or a difference for the owner to decide.
+
 Decided so far:
 
 - `/` and `%` by zero on `unsigned`, `signed`, `ufixed` and `sfixed` stop the

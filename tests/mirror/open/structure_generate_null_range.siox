@@ -1,0 +1,35 @@
+// OPEN: Siox rejects, VHDL accepts. A generate loop over an empty range: a
+// chain of N stages with N = 0. In VHDL `0 to -1` is a null range: no stage is
+// built and the input passes to the output. In Siox `0..-1` counts down, two
+// turns (0 and -1), as language.md says ("a range never counts zero iterations").
+// Siox: error[E-P014]: `Empty.u.w[0]` is driven by 3 conflicting sources
+//       (and warnings W-P010 about `Empty.u.s_-1`: an instance for index -1)
+// NVC:  settled 10 / w1 10 / w2 10 / w3 20 / -> ok
+module m;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Chain<N: integer> { a: integer in, y: integer out }
+impl<N: integer> Chain<N> {
+    let w: [integer; N + 1];
+    w[0] = a;
+    for i in 0..(N - 1) {
+        let s: Inc = { .a = w[i], .y = w[i + 1] };
+    }
+    y = w[N];
+}
+
+// A loop over a null range builds nothing.
+#[test] entity Empty {}
+impl Empty {
+    let a: integer = 10; let y: integer = 0;
+    let u: Chain<N = 0> = { .a = a, .y = y };
+    process {
+        await 1ns; print!("settled {}", y);
+        a = 20;
+        await 0fs; print!("w1 {}", y);
+        await 0fs; print!("w2 {}", y);
+        await 0fs; print!("w3 {}", y);
+    }
+}

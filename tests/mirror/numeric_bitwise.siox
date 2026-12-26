@@ -1,0 +1,130 @@
+// numeric: the logical operators (and or xor nand nor xnor not) on vectors, on `Bit`, on `Logic`
+// vectors and on `Bool`; all bits of a vector folded into one; and how operators group. VHDL has
+// no order among and/or/xor: the twin writes the parentheses that show how Siox groups them.
+module m;
+use std::bits::{unsigned, signed};
+use std::logic::{Bit, Logic};
+
+// The logical operators of numeric_std work bit by bit and keep the width.
+#[test] entity OfUnsigned {}
+impl OfUnsigned {
+    process {
+        let a: unsigned<8> = 0xCA; let b: unsigned<8> = 0x5C;
+        print!("and {} or {} xor {}", a and b, a or b, a xor b);
+        print!("nand {} nor {} xnor {}", a nand b, a nor b, a xnor b);
+        print!("not {} not not {}", not a, not (not a));
+        let m: unsigned<8> = a and 0x0F; print!("masked with a literal {}", m);
+        m = (a and 0xF0) or (b and 0x0F); print!("merged {}", m);
+        m = a xor a; print!("with itself {}", m);
+    }
+}
+
+// On signed they are the same bit patterns, read as signed numbers.
+#[test] entity OfSigned {}
+impl OfSigned {
+    process {
+        let s: signed<8> = 0xCA; let t: signed<8> = 0x5C;
+        print!("operands {} {}", s, t);
+        print!("and {} or {} xor {}", s and t, s or t, s xor t);
+        print!("nand {} nor {} xnor {}", s nand t, s nor t, s xnor t);
+        print!("not {} is minus one less {}", not s, -s - 1);
+    }
+}
+
+// The truth tables of `bit`.
+#[test] entity OfBit {}
+impl OfBit {
+    process {
+        let o: Bit = '0'; let i: Bit = '1';
+        print!("and {} {} {} {}", o and o, o and i, i and o, i and i);
+        print!("or {} {} {} {}", o or o, o or i, i or o, i or i);
+        print!("xor {} {} {} {}", o xor o, o xor i, i xor o, i xor i);
+        print!("nand {} {} {} {}", o nand o, o nand i, i nand o, i nand i);
+        print!("nor {} {} {} {}", o nor o, o nor i, i nor o, i nor i);
+        print!("xnor {} {} {} {}", o xnor o, o xnor i, i xnor o, i xnor i);
+        print!("not {} {}", not o, not i);
+    }
+}
+
+// The truth tables of `boolean`.
+#[test] entity OfBool {}
+impl OfBool {
+    process {
+        let f: Bool = false; let t: Bool = true;
+        print!("and {} {} {} {}", f and f, f and t, t and f, t and t);
+        print!("or {} {} {} {}", f or f, f or t, t or f, t or t);
+        print!("xor {} {} {} {}", f xor f, f xor t, t xor f, t xor t);
+        print!("nand {} {} {} {}", f nand f, f nand t, t nand f, t nand t);
+        print!("nor {} {} {} {}", f nor f, f nor t, t nor f, t nor t);
+        print!("xnor {} {} {} {}", f xnor f, f xnor t, t xnor f, t xnor t);
+        print!("not {} {}", not f, not t);
+    }
+}
+
+// Arrays of `std_logic` and of `bit` take the operators element by element, leftmost first.
+#[test] entity OfArrays {}
+impl OfArrays {
+    process {
+        let a: [Logic; 3..0] = "1100"; let b: [Logic; 3..0] = "1010";
+        print!("logic {} {} {} {}", a and b, a or b, a xor b, not a);
+        print!("ends {} {} equal {}", a[3], a[0], a == b);
+        let c: [Bit; 3..0] = "1100"; let d: [Bit; 3..0] = "1010";
+        print!("bit {} {} {} {}", c and d, c or d, c xor d, not c);
+        print!("ends {} {} equal {}", c[3], c[0], c == d);
+    }
+}
+
+// All bits of a vector folded with and, or, xor, one element at a time.
+#[test] entity Folded {}
+impl Folded {
+    process {
+        let a: unsigned<4> = 0xB;
+        let all: Logic = '1'; let any: Logic = '0'; let odd: Logic = '0';
+        for i in 0..3 { all = all and a[i]; any = any or a[i]; odd = odd xor a[i]; }
+        print!("1011: and {} or {} xor {}", all, any, odd);
+        a = 0xF; all = '1'; any = '0'; odd = '0';
+        for i in 0..3 { all = all and a[i]; any = any or a[i]; odd = odd xor a[i]; }
+        print!("1111: and {} or {} xor {}", all, any, odd);
+        a = 0; all = '1'; any = '0'; odd = '0';
+        for i in 0..3 { all = all and a[i]; any = any or a[i]; odd = odd xor a[i]; }
+        print!("0000: and {} or {} xor {}", all, any, odd);
+    }
+}
+
+// How Siox groups and, or, xor, not of `boolean`; the twin has it in parentheses.
+#[test] entity GroupedBool {}
+impl GroupedBool {
+    process {
+        let t: Bool = true; let f: Bool = false;
+        print!("t or f and f = {}", t or f and f);
+        print!("f and f or t = {}", f and f or t);
+        print!("t xor t and f = {}", t xor t and f);
+        print!("t or t xor t = {}", t or t xor t);
+        print!("f nor f and f = {}", f nor f and f);
+        print!("not f and f = {}", not f and f);
+        print!("not t or t = {}", not t or t);
+        print!("f == f and f = {}", f == f and f);
+        print!("t and t and f = {} f or f or t = {}", t and t and f, f or f or t);
+    }
+}
+
+// The same on vectors, and against + and the shifts, which VHDL does place: a shift takes whole
+// sums as its operands, a comparison whole shifts, a logical operator whole comparisons.
+#[test] entity GroupedVector {}
+impl GroupedVector {
+    process {
+        let a: unsigned<8> = 0xCA; let b: unsigned<8> = 0x5C; let c: unsigned<8> = 0x0F; let n: integer = 1;
+        print!("a or b and c = {}", a or b and c);
+        print!("a xor b and c = {}", a xor b and c);
+        print!("a or b xor c = {}", a or b xor c);
+        print!("not a and c = {}", not a and c);
+        print!("a + b and c = {}", a + b and c);
+        print!("a and b + c = {}", a and b + c);
+        print!("a << n + 1 = {}", a << n + 1);
+        print!("a + b << n = {}", a + b << n);
+        print!("a << 1 and c = {}", a << 1 and c);
+        print!("a and c << 1 = {}", a and c << 1);
+        print!("a << 1 < b = {}", a << 1 < b);
+        print!("a < b or c < a = {}", a < b or c < a);
+    }
+}

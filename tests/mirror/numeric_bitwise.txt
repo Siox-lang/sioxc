@@ -1,0 +1,68 @@
+== OfUnsigned
+and 72 or 222 xor 150
+nand 183 nor 33 xnor 105
+not 53 not not 202
+masked with a literal 10
+merged 204
+with itself 0
+-> ok
+== OfSigned
+operands -54 92
+and 72 or -34 xor -106
+nand -73 nor 33 xnor 105
+not 53 is minus one less 53
+-> ok
+== OfBit
+and '0' '0' '0' '1'
+or '0' '1' '1' '1'
+xor '0' '1' '1' '0'
+nand '1' '1' '1' '0'
+nor '1' '0' '0' '0'
+xnor '1' '0' '0' '1'
+not '1' '0'
+-> ok
+== OfBool
+and false false false true
+or false true true true
+xor false true true false
+nand true true true false
+nor true false false false
+xnor true false false true
+not true false
+-> ok
+== OfArrays
+logic 1000 1110 0110 0011
+ends '1' '0' equal false
+bit 1000 1110 0110 0011
+ends '1' '0' equal false
+-> ok
+== Folded
+1011: and '0' or '1' xor '1'
+1111: and '1' or '1' xor '0'
+0000: and '0' or '0' xor '0'
+-> ok
+== GroupedBool
+t or f and f = true
+f and f or t = true
+t xor t and f = true
+t or t xor t = true
+f nor f and f = true
+not f and f = false
+not t or t = true
+f == f and f = false
+t and t and f = false f or f or t = true
+-> ok
+== GroupedVector
+a or b and c = 206
+a xor b and c = 198
+a or b xor c = 219
+not a and c = 5
+a + b and c = 6
+a and b + c = 74
+a << n + 1 = 40
+a + b << n = 76
+a << 1 and c = 4
+a and c << 1 = 10
+a << 1 < b = false
+a < b or c < a = true
+-> ok

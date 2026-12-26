@@ -1,0 +1,143 @@
+// numeric: `integer` against VHDL `integer`: the signs of / rem mod, unary minus and `abs`,
+// how operators group, comparison, and when a division by zero stops the run: in a process, in an
+// unselected branch, in a concurrent assignment of a design. All values stay inside 32 bits.
+module m;
+use std::math::{abs, rem, mod, min, max};
+
+// "/" truncates toward zero.
+#[test] entity Quotient {}
+impl Quotient {
+    process {
+        let a: integer = 7; let b: integer = -2; let c: integer = -7; let d: integer = 2;
+        print!("7 / -2 = {}", a / b);
+        print!("-7 / 2 = {}", c / d);
+        print!("-7 / -2 = {}", c / b);
+        print!("7 / 2 = {}", a / d);
+        print!("1 / 2 = {} -1 / 2 = {}", 1 / d, -1 / d);
+        print!("back again {} {}", (a / b) * b + a % b, (c / d) * d + c % d);
+    }
+}
+
+// "rem" has the sign of the left operand, "mod" the sign of the right one.
+#[test] entity Remainder {}
+impl Remainder {
+    process {
+        let a: integer = 7; let b: integer = -2; let c: integer = -7; let d: integer = 2;
+        print!("rem {} {} {} {}", a % b, c % d, c % b, a % d);
+        print!("rem as a function {} {} {} {}", rem(a, b), rem(c, d), rem(c, b), rem(a, d));
+        print!("mod {} {} {} {}", mod(a, b), mod(c, d), mod(c, b), mod(a, d));
+        let e: integer = 6; let f: integer = -3;
+        print!("exact {} {} {}", e % f, mod(e, f), mod(f, e));
+        print!("smaller left {} {} {}", d % a, mod(b, a), mod(d, c));
+    }
+}
+
+// Unary minus, "abs", and the grouping of + - * /: left to right, * and / before + and -.
+#[test] entity Grouping {}
+impl Grouping {
+    process {
+        let a: integer = 7; let b: integer = 3; let c: integer = 2;
+        print!("minus {} abs {} {}", -a, abs(-a), abs(a));
+        print!("a - b - c = {}", a - b - c);
+        print!("a - (b - c) = {}", a - (b - c));
+        print!("a + b * c = {}", a + b * c);
+        print!("a * b + c = {}", a * b + c);
+        print!("a / b * c = {}", a / b * c);
+        print!("a * c / b = {}", a * c / b);
+        print!("a - b * c + c = {}", a - b * c + c);
+        print!("(-a) / c = {} -(a / c) = {}", (-a) / c, -(a / c));
+    }
+}
+
+// The six comparisons of integers, also with negative numbers.
+#[test] entity Compare {}
+impl Compare {
+    process {
+        let a: integer = 7; let b: integer = -2; let c: integer = 7;
+        print!("less {} {} {}", a < b, b < a, a < c);
+        print!("less or equal {} {} {}", a <= b, b <= a, a <= c);
+        print!("greater {} {} {}", a > b, b > a, a > c);
+        print!("greater or equal {} {} {}", a >= b, b >= a, a >= c);
+        print!("equal {} {} unequal {} {}", a == c, a == b, a != c, a != b);
+        print!("minimum {} maximum {}", min(a, b), max(a, b));
+        print!("the ends of 32 bits {} {}", 2147483647 > -2147483647, -2147483647 - 1 < 0);
+    }
+}
+
+// A division by zero is an error where it is evaluated: nothing after it runs.
+#[test] entity DivByZero {}
+impl DivByZero {
+    process {
+        let a: integer = 7; let z: integer = 0;
+        print!("before");
+        print!("quotient {}", a / z);
+        print!("after");
+    }
+}
+
+// "rem" by zero is an error as well.
+#[test] entity RemByZero {}
+impl RemByZero {
+    process {
+        let a: integer = 7; let z: integer = 0;
+        print!("before");
+        a = a % z;
+        print!("after {}", a);
+    }
+}
+
+// "mod" by zero is an error as well.
+#[test] entity ModByZero {}
+impl ModByZero {
+    process {
+        let a: integer = 7; let z: integer = 0;
+        print!("before");
+        a = mod(a, z);
+        print!("after {}", a);
+    }
+}
+
+// A division in a branch that is not taken is not evaluated; zero divided by something is zero.
+#[test] entity Untaken {}
+impl Untaken {
+    process {
+        let a: integer = 7; let z: integer = 0; let q: integer = -1;
+        if z != 0 { q = a / z; } else { q = 0; }
+        print!("guarded {}", q);
+        print!("zero divided {} {}", z / a, z % a);
+        z = 1;
+        if z != 0 { q = a / z; } else { q = 0; }
+        print!("taken {}", q);
+    }
+}
+
+entity Ratio { a: integer in, b: integer in, q: integer out }
+impl Ratio { q = a / b; }
+
+// A concurrent division stops the run in the delta cycle in which its divisor becomes zero.
+#[test] entity Concurrent {}
+impl Concurrent {
+    let a: integer = 7; let b: integer = 2; let q: integer = 0;
+    let u: Ratio = { .a = a, .b = b, .q = q };
+    process {
+        await 1ns; print!("q {}", q);
+        b = -2;
+        await 1ns; print!("q {}", q);
+        b = 0; print!("written b {} q {}", b, q);
+        await 1ns; print!("q {}", q);
+    }
+}
+
+// An integer signal read back in the process that writes it holds the old value until the delta ends.
+#[test] entity Summing {}
+impl Summing {
+    let acc: integer = 0;
+    let seen: integer = 0;
+    process { await 1ns; seen = acc; }
+    process {
+        for i in 1..3 { acc = acc + i; print!("i {} acc {}", i, acc); }
+        await 0fs; print!("a delta later {}", acc);
+        for i in 1..3 { acc = acc + i; await 0fs; print!("i {} acc {}", i, acc); }
+        await 1ns; print!("the other process saw {}", seen);
+    }
+}

@@ -1,0 +1,116 @@
+// numeric: `Bool` against `boolean`: which operand of and/or/nand/nor/xor is evaluated (VHDL's
+// short-circuit operators, for `boolean` and for `bit`), comparisons as values, chains of
+// comparisons, a `Bool` and a `Bit` as a condition, and a `Bool` as a signal.
+module m;
+use std::logic::Bit;
+
+// "and" and "or" of boolean do not evaluate the right operand when the left one decides.
+#[test] entity SkipsRight {}
+impl SkipsRight {
+    process {
+        let z: integer = 0; let a: integer = 7;
+        print!("and guards {}", z != 0 and a / z > 1);
+        print!("or guards {}", z == 0 or a / z > 1);
+        z = 2;
+        print!("and evaluates {}", z != 0 and a / z > 1);
+        print!("or evaluates {}", z == 0 or a / z > 4);
+    }
+}
+
+// The same guard the wrong way round evaluates the division first and stops there.
+#[test] entity Unguarded {}
+impl Unguarded {
+    process {
+        let z: integer = 0; let a: integer = 7;
+        print!("before");
+        print!("unguarded {}", a / z > 1 and z != 0);
+        print!("after");
+    }
+}
+
+fn noisy(tag: integer, v: Bool) -> Bool { print!("evaluated {}", tag); return v; }
+
+// Which calls are made: and, or, nand, nor stop early, xor and xnor never do.
+#[test] entity Calls {}
+impl Calls {
+    process {
+        let r: Bool = noisy(1, false) and noisy(2, true); print!("and {}", r);
+        r = noisy(3, true) or noisy(4, false); print!("or {}", r);
+        r = noisy(5, false) nand noisy(6, true); print!("nand {}", r);
+        r = noisy(7, true) nor noisy(8, true); print!("nor {}", r);
+        r = noisy(9, true) xor noisy(10, true); print!("xor {}", r);
+    }
+}
+
+// When the left operand does not decide, the right one is evaluated, left first.
+#[test] entity BothSides {}
+impl BothSides {
+    process {
+        let r: Bool = noisy(1, true) and noisy(2, false); print!("and {}", r);
+        r = noisy(3, false) or noisy(4, false); print!("or {}", r);
+        r = noisy(5, true) nand noisy(6, true); print!("nand {}", r);
+        r = noisy(7, false) nor noisy(8, true); print!("nor {}", r);
+    }
+}
+
+// "and" of bit is a short-circuit operator too: '0' on the left guards an index out of range.
+#[test] entity BitGuard {}
+impl BitGuard {
+    process {
+        let xs: [Bit; 4] = ['1', '0', '1', '1']; let i: integer = 4; let ok: Bit = '0';
+        let y: Bit = ok and xs[i]; print!("guarded {}", y);
+        i = 3; ok = '1';
+        y = ok and xs[i]; print!("in range {}", y);
+        i = 4;
+        print!("before");
+        y = ok and xs[i]; print!("unguarded {}", y);
+    }
+}
+
+// A comparison is a boolean value: it is stored, compared with another, and negated.
+#[test] entity Values {}
+impl Values {
+    process {
+        let a: integer = 1; let b: integer = 2; let c: integer = 3;
+        let t: Bool = a < b; let f: Bool = not t;
+        print!("stored {} {}", t, f);
+        print!("equal {} unequal {}", t == f, t != f);
+        print!("in order {}", a < b and b < c);
+        print!("out of order {}", a < b and c < b);
+        print!("two comparisons agree {} {}", (a < b) == (b < c), (a < b) != (c < b));
+        print!("against a literal {} {}", (a == 1) == true, (a == 2) == false);
+        t = t and (c > b) and (a + b == c); print!("combined {}", t);
+    }
+}
+
+// A boolean, a comparison and a bit (VHDL-2008) are conditions of `if`.
+#[test] entity Condition {}
+impl Condition {
+    process {
+        let t: Bool = true; let f: Bool = false; let ready: Bit = '1'; let n: integer = 3;
+        if t { print!("t taken"); } else { print!("t not taken"); }
+        if f { print!("f taken"); } else { print!("f not taken"); }
+        if not f and t { print!("both"); } else { print!("not both"); }
+        if ready { print!("bit taken"); } else { print!("bit not taken"); }
+        ready = '0';
+        if ready { print!("bit taken"); } else { print!("bit not taken"); }
+        if n == 3 { print!("three"); } else if n == 4 { print!("four"); } else { print!("other"); }
+        n = 5;
+        if n == 3 { print!("three"); } else if n == 4 { print!("four"); } else { print!("other"); }
+    }
+}
+
+// A boolean signal: written, read back at once, and seen changed a delta cycle later.
+#[test] entity Flag {}
+impl Flag {
+    let done: Bool = false;
+    let count: integer = 0;
+    process { await done; count = count + 1; }
+    process {
+        done = true; print!("written {}", done);
+        await 0fs; print!("a delta later {} count {}", done, count);
+        await 0fs; print!("two later count {}", count);
+        done = not done; print!("written {}", done);
+        await 1ns; print!("after 1ns {} count {}", done, count);
+    }
+}

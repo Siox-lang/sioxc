@@ -1,0 +1,48 @@
+// OPEN: differs. The ports of an ELEMENT of an instance array wired one by one
+// after the declaration (`st[0].a = a; y = st[0].y;`). language.md calls these
+// connections ("as do port writes"), and for a plain instance they are: the
+// first test agrees with a port map. For an element of an array each of the
+// two costs a delta cycle, as an assignment through a signal of its own would.
+// Siox, Element: settled 11 / w1 11 / w2 11 / w3 11 / w4 21 / -> ok
+// NVC,  Element: settled 11 / w1 11 / w2 21 / w3 21 / w4 21 / -> ok
+// (Plain is the same in both: settled 11 / w1 11 / w2 21 / w3 21 / w4 21.)
+// VHDL rule: a port whose actual is a signal name is that signal; only the
+// assignment inside the instance costs a delta cycle.
+module m;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+// A plain instance wired port by port: a connection, as in a port map.
+#[test] entity Plain {}
+impl Plain {
+    let a: integer = 10; let y: integer = 0;
+    let u: Inc = {};
+    u.a = a;
+    y = u.y;
+    process {
+        await 1ns; print!("settled {}", y);
+        a = 20;
+        await 0fs; print!("w1 {}", y);
+        await 0fs; print!("w2 {}", y);
+        await 0fs; print!("w3 {}", y);
+        await 0fs; print!("w4 {}", y);
+    }
+}
+
+// An element of an instance array wired port by port: the same connections.
+#[test] entity Element {}
+impl Element {
+    let a: integer = 10; let y: integer = 0;
+    let st: [Inc; 1];
+    st[0].a = a;
+    y = st[0].y;
+    process {
+        await 1ns; print!("settled {}", y);
+        a = 20;
+        await 0fs; print!("w1 {}", y);
+        await 0fs; print!("w2 {}", y);
+        await 0fs; print!("w3 {}", y);
+        await 0fs; print!("w4 {}", y);
+    }
+}

@@ -1,0 +1,58 @@
+== NowAtPoints
+start 0
+a delta later 0
+after 1fs 1
+two deltas later 1
+after 999fs more 1000
+after 7ns more 7001000
+-> ok
+== TimeUnits
+1fs: 1 fs
+1ps more: 1001 fs
+1ns more: 1001001 fs
+1us more: 1001001 ps
+1ms more: 1001001 ns
+in us 1001 in ms 1
+3s more: 3001001 us
+-> ok
+== TimeSums
+sum 3500000
+difference 2500000
+product 3500000
+product from the left 1500000
+quotient 750000
+ratio 6 and 0
+ratio truncated 3
+negative -2500000
+-> ok
+== TimeOrder
+equal true less false greater true
+at most true at least false differ true
+now is b true now below c true
+-> ok
+== Elapsed
+waited 2500000 fs, since the start 3500000 fs
+twice as long again: 8500000
+-> ok
+== StampSignal
+at 2000000 stamp 0
+a delta later stamp 2000000
+event at 5000000 stamp 5000000
+-> ok
+== ComputedWaits
+step 0 ends at 1000000
+step 1 ends at 3000000
+step 2 ends at 7000000
+step 3 ends at 15000000
+one more ns: 16000000
+-> ok
+== TimeInFunction
+the longer: 2000000
+and on: 3000001
+-> ok
+== NegativeWait
+before at 1000000
+-> failed
+== NegativeTimeout
+before at 1000000
+-> failed

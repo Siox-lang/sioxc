@@ -1,0 +1,64 @@
+== Quotient
+7 / -2 = -3
+-7 / 2 = -3
+-7 / -2 = 3
+7 / 2 = 3
+1 / 2 = 0 -1 / 2 = 0
+back again 7 -7
+-> ok
+== Remainder
+rem 1 -1 -1 1
+rem as a function 1 -1 -1 1
+mod -1 1 -1 1
+exact 0 0 3
+smaller left 2 5 -5
+-> ok
+== Grouping
+minus -7 abs 7 7
+a - b - c = 2
+a - (b - c) = 6
+a + b * c = 13
+a * b + c = 23
+a / b * c = 4
+a * c / b = 4
+a - b * c + c = 3
+(-a) / c = -3 -(a / c) = -3
+-> ok
+== Compare
+less false true false
+less or equal false true true
+greater true false false
+greater or equal true false true
+equal true false unequal false true
+minimum -2 maximum 7
+the ends of 32 bits true true
+-> ok
+== DivByZero
+before
+-> failed
+== RemByZero
+before
+-> failed
+== ModByZero
+before
+-> failed
+== Untaken
+guarded 0
+zero divided 0 0
+taken 7
+-> ok
+== Concurrent
+q 3
+q -3
+written b -2 q -3
+-> failed
+== Summing
+i 1 acc 0
+i 2 acc 0
+i 3 acc 0
+a delta later 3
+i 1 acc 4
+i 2 acc 6
+i 3 acc 9
+the other process saw 0
+-> ok

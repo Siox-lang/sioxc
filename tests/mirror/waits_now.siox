@@ -1,0 +1,138 @@
+// `now` and the type time: the time at the start, across delta cycles and
+// waits, the units fs ps ns us ms, sums, differences, products and ratios
+// of times, a time held in a signal, a wait for a computed time, a wait
+// for a negative time.
+module m;
+use std::sim::now;
+use std::sim::time;
+
+// Time starts at zero and stays over delta cycles; a wait for a time adds
+// to it exactly.
+#[test] entity NowAtPoints {}
+impl NowAtPoints {
+    process {
+        print!("start {}", now());
+        await 0fs; print!("a delta later {}", now());
+        await 1fs; print!("after 1fs {}", now());
+        await 0fs; await 0fs; print!("two deltas later {}", now());
+        await 999fs; print!("after 999fs more {}", now());
+        await 7ns; print!("after 7ns more {}", now());
+    }
+}
+
+// Each unit is a thousand of the one below it; a second is a thousand ms.
+#[test] entity TimeUnits {}
+impl TimeUnits {
+    process {
+        await 1fs; print!("1fs: {} fs", now() / 1fs);
+        await 1ps; print!("1ps more: {} fs", now() / 1fs);
+        await 1ns; print!("1ns more: {} fs", now() / 1fs);
+        await 1us; print!("1us more: {} ps", now() / 1ps);
+        await 1ms; print!("1ms more: {} ns", now() / 1ns);
+        print!("in us {} in ms {}", now() / 1us, now() / 1ms);
+        await 3s; print!("3s more: {} us", now() / 1us);
+    }
+}
+
+// Times add, subtract, scale by an integer and divide to an integer; the
+// ratio of two times truncates.
+#[test] entity TimeSums {}
+impl TimeSums {
+    process {
+        let a: time = 3ns; let b: time = 500ps;
+        let c: time = a + b; print!("sum {}", c / 1fs);
+        c = a - b; print!("difference {}", c / 1fs);
+        c = b * 7; print!("product {}", c / 1fs);
+        c = 3 * b; print!("product from the left {}", c / 1fs);
+        c = a / 4; print!("quotient {}", c / 1fs);
+        print!("ratio {} and {}", a / b, b / a);
+        print!("ratio truncated {}", (a + b) / 1ns);
+        c = b - a; print!("negative {}", c / 1fs);
+    }
+}
+
+// Times compare by their length, whatever unit they were written in.
+#[test] entity TimeOrder {}
+impl TimeOrder {
+    process {
+        let a: time = 1000ps; let b: time = 1ns; let c: time = 1001ps;
+        print!("equal {} less {} greater {}", a == b, a < b, c > b);
+        print!("at most {} at least {} differ {}", a <= b, b >= c, a != c);
+        await a;
+        print!("now is b {} now below c {}", now() == b, now() < c);
+    }
+}
+
+// The time a wait took is the difference of two readings of now.
+#[test] entity Elapsed {}
+impl Elapsed {
+    let x: integer = 0;
+    writer: process { await 3500ps; x = 1; }
+    waiter: process {
+        await 1ns;
+        let t0: time = now();
+        await x == 1;
+        let took: time = now() - t0;
+        print!("waited {} fs, since the start {} fs", took / 1fs, now() / 1fs);
+        await took * 2; print!("twice as long again: {}", now() / 1fs);
+    }
+}
+
+// Every process reads the same now in the same delta cycle, and a time
+// written to a signal arrives a delta cycle later like any other value.
+#[test] entity StampSignal {}
+impl StampSignal {
+    let stamp: time = 0fs;
+    marker: process { await 2ns; stamp = now(); await 3ns; stamp = now(); }
+    reader: process {
+        await 2ns; print!("at {} stamp {}", now() / 1fs, stamp / 1fs);
+        await 0fs; print!("a delta later stamp {}", stamp / 1fs);
+        await stamp::event; print!("event at {} stamp {}", now() / 1fs, stamp / 1fs);
+    }
+}
+
+// A wait for a time computed in a loop: 1, 2, 4, 8 ns.
+#[test] entity ComputedWaits {}
+impl ComputedWaits {
+    process {
+        let step: time = 1ns;
+        for i in 0..3 {
+            await step; print!("step {} ends at {}", i, now() / 1fs);
+            step = step * 2;
+        }
+        await step - 15ns; print!("one more ns: {}", now() / 1fs);
+    }
+}
+
+// A function takes and gives times.
+fn longer(a: time, b: time) -> time { if a < b { return b; } return a; }
+
+#[test] entity TimeInFunction {}
+impl TimeInFunction {
+    process {
+        await longer(2ns, 1500ps); print!("the longer: {}", now() / 1fs);
+        await longer(100ps, 1ns) + longer(1fs, 0fs); print!("and on: {}", now() / 1fs);
+    }
+}
+
+// A wait for a negative time is an error: the test ends there, failed.
+#[test] entity NegativeWait {}
+impl NegativeWait {
+    process {
+        let a: time = 3ns; let b: time = 1ns;
+        await 1ns; print!("before at {}", now());
+        await b - a; print!("this is not reached");
+    }
+}
+
+// So is a negative timeout.
+#[test] entity NegativeTimeout {}
+impl NegativeTimeout {
+    let x: integer = 0;
+    writer: process { await 5ns; x = 1; }
+    waiter: process {
+        let a: time = 3ns; let b: time = 1ns;
+        await 1ns; print!("before at {}", now());
+        await x == 1 for b - a; print!("this is not reached");
+    }
+}

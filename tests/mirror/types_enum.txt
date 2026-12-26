@@ -1,0 +1,57 @@
+== EnumWrite
+at start idle
+written idle
+reader woke with shift
+after the wait shift pos 2
+two writes, still shift
+the last holds start
+-> ok
+== EnumLeft
+signal idle pos 0
+variable idle
+after a write done
+another process saw idle and now sees done
+-> ok
+== EnumOrder
+eq false ne true
+eq true ne false
+-> ok
+== EnumCase
+pass 0 n 10 v start
+pass 1 n 11 v shift
+pass 2 n 12 v done
+pass 3 n -1 v done
+-> ok
+== EnumPort
+at start n idle
+a delta later n start
+s shift n start
+s shift n done
+s done n idle
+-> ok
+== EnumRegister
+no go: idle
+at the edge idle
+a delta later idle
+two later start
+edge 0 gives shift
+edge 1 gives done
+edge 2 gives idle
+edge 3 gives start
+-> ok
+== EnumEvent
+same value: 0 events
+new value: 1 events, was start
+away and back in one delta: 1 events
+-> ok
+== EnumCall
+concurrent call done
+s still shift
+s idle y done
+s idle y start
+-> ok
+== EnumParts
+field idle '0' elements idle idle idle
+written shift '0' elements idle done idle
+another process saw idle '0' idle and now sees shift done
+-> ok

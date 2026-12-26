@@ -1,0 +1,83 @@
+== GatedBehind
+at the edge g '0' q 0
+one delta later g '0' q 0
+two deltas later g '1' q 0
+three deltas later g '1' q 5
+four deltas later g '1' q 5
+-> ok
+== GateMoves
+dropped with the edge g '0' q 0
+closed g '0' q 0
+opened, clock high g '1' q 5
+opened again g '1' q 6
+clock low g '0' q 6
+raised with the edge g '1' q 7
+-> ok
+== GateGlitch
+edge 1, open q 5
+edge 2, closing q 6
+edge 3, closed q 6
+-> ok
+== InvertedClock
+clock high q1 0 q2 0
+one delta after the fall q1 0 q2 0
+two deltas q1 5 q2 0
+three deltas q1 5 q2 105
+clock high q1 5 q2 105
+clock low q1 6 q2 106
+-> ok
+== EdgeAtStart
+at start n 0
+one delta in n 0
+two deltas in n 0
+three deltas in n 1
+clock high n 1
+clock low n 2
+-> ok
+== SelectedClock
+on a, low n 0
+to b, high n 1
+back to a n 1
+a rises n 2
+to b, both high n 2
+all at once n 3
+-> ok
+== UnknownLevels
+U to 1: up 0 down 0
+1 to 0: up 0 down 1
+0 to 1: up 1 down 1
+1 to X: up 1 down 1
+X to 0: up 1 down 1
+0 to X: up 1 down 1
+X to 1: up 1 down 1
+1 to Z to 0: up 1 down 1
+0 to - to 1: up 1 down 1
+1 to W to 0: up 1 down 1
+-> ok
+== WeakLevels
+0 to H: up 1 down 0
+H to L: up 1 down 1
+L to 1: up 2 down 1
+1 to H: up 2 down 1
+H to 0: up 2 down 2
+0 to L: up 2 down 2
+L to H: up 3 down 2
+H to 1: up 3 down 2
+1 to L: up 3 down 3
+-> ok
+== LevelTest
+U to 1: edge 0 level 1
+0 to 1: edge 1 level 2
+X to 1: edge 1 level 3
+H to 1: edge 1 level 4
+0 to H: edge 2 level 4
+L to 1: edge 3 level 5
+-> ok
+== GateUnknown
+clock low g '0' n 0
+clock high g 'U' n 0
+enable known g '1' n 0
+next edge g '1' n 1
+weak enable g '1' n 2
+floating enable g 'X' n 2
+-> ok

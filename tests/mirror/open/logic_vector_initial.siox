@@ -1,0 +1,32 @@
+// OPEN: the start value of a vector of `Logic` that nothing initialises.
+// VHDL: a signal or variable of numeric_std `unsigned`/`signed` without an initial value starts
+// with every element at std_logic'left, 'U'. NVC reports
+//   unsigned 'U' 'U' 'U' 'U' / signed 'U' 'U' 'U' / variable 'U' 'U' /
+//   after an element was written 'U' 'U' '1' 'U' / next 'X' 'X' 'X' 'X'
+// Siox reports
+//   unsigned '0' '0' '0' '0' / signed '0' '0' '0' / variable '0' '0' /
+//   after an element was written '0' '0' '1' '0' / next '0' '0' '1' '1'
+// so `unsigned<N>` and `signed<N>` start at 0 (language.md 3.29 says so: "a Logic/Bit vector ->
+// every bit is '0'"), though a scalar `Logic` and an array `[Logic; N]` start at 'U' as in VHDL
+// (logic_init). An output port of a vector type starts at all '0' in the same way.
+module m;
+use std::bits::unsigned;
+use std::bits::signed;
+
+// Every element of an uninitialised vector is 'U', and a sum with it is all 'X'.
+#[test] entity UninitialisedVector {}
+impl UninitialisedVector {
+    let u: unsigned<4>;
+    let g: signed<3>;
+    reader: process {
+        let v: unsigned<2>;
+        print!("unsigned {} {} {} {}", u[3], u[2], u[1], u[0]);
+        print!("signed {} {} {}", g[2], g[1], g[0]);
+        print!("variable {} {}", v[1], v[0]);
+        await 1ns; await 0fs;
+        print!("after an element was written {} {} {} {}", u[3], u[2], u[1], u[0]);
+        let n: unsigned<4> = u + 1;
+        print!("next {} {} {} {}", n[3], n[2], n[1], n[0]);
+    }
+    writer: process { await 1ns; u[1] = '1'; }
+}

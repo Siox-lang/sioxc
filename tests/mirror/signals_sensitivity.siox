@@ -1,0 +1,222 @@
+// What wakes a hardware process: any signal it reads; the clock alone when it reads the
+// rest inside `if clk.rising()`; a signal read outside that `if` as well; a process with an
+// `if` on `x::event`; a level-sensitive latch and an asynchronous reset.
+module m;
+use std::logic::Bit;
+
+// A process that reads three signals runs when any of them changes.
+entity Sum3 { a: integer in, b: integer in, c: integer in, y: integer out }
+impl Sum3 { process { y = a + b * 10 + c * 100; } }
+
+#[test] entity AnyOfThree {}
+impl AnyOfThree {
+    let a: integer = 1; let b: integer = 2; let c: integer = 3; let y: integer;
+    let u: Sum3 = { .a = a, .b = b, .c = c, .y = y };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("delta 1 y {}", y);
+        await 1ns; a = 4; await 0fs; await 0fs; print!("a written, delta 2 y {}", y);
+        b = 5; await 0fs; await 0fs; print!("b written, delta 2 y {}", y);
+        c = 6; await 0fs; print!("c written, delta 1 y {}", y);
+        await 0fs; print!("c written, delta 2 y {}", y);
+    }
+}
+
+// Two signals of the sensitivity list changing in one delta cycle wake the process once;
+// changing a delta cycle apart they wake it twice.
+entity Wakes { a: integer in, b: integer in, n: integer out }
+impl Wakes { process { if a::event or b::event { n = n + 1; } } }
+
+#[test] entity OneRunForTwo {}
+impl OneRunForTwo {
+    let a: integer = 0; let b: integer = 0; let n: integer;
+    let u: Wakes = { .a = a, .b = b, .n = n };
+    process {
+        await 1ns; print!("at first n {}", n);
+        a = 1; b = 1;
+        await 1ns; print!("both in one delta n {}", n);
+        a = 2; await 0fs; b = 2;
+        await 1ns; print!("a delta apart n {}", n);
+        a = 2; b = 2;
+        await 1ns; print!("the same values n {}", n);
+    }
+}
+
+// A clocked process wakes on its clock alone: data that changes while the clock is high is
+// not taken, data written together with the edge is.
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { process { if clk.rising() { q = d; } } }
+
+#[test] entity ClockAlone {}
+impl ClockAlone {
+    let clk: Bit = '0'; let d: integer = 1; let q: integer;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; print!("no edge q {}", q);
+        clk = '1'; d = 2;
+        await 0fs; print!("edge, delta 1 q {}", q);
+        await 0fs; print!("edge, delta 2 q {}", q);
+        await 1ns; d = 3;
+        await 1ns; print!("data while high q {}", q);
+        clk = '0'; d = 4;
+        await 1ns; print!("falling q {}", q);
+        clk = '1';
+        await 1ns; print!("next edge q {}", q);
+    }
+}
+
+// A clocked process that also reads a signal outside the `if` wakes on that signal too:
+// the outside part follows at once, the clocked part does not run without an edge, also
+// while the clock is high.
+entity RegAndWire { clk: Bit in, d: integer in, e: integer in, q: integer out, y: integer out }
+impl RegAndWire { process { if clk.rising() { q = d; } y = e + 1; } }
+
+#[test] entity ReadsOutside {}
+impl ReadsOutside {
+    let clk: Bit = '0'; let d: integer = 1; let e: integer = 10; let q: integer; let y: integer;
+    let u: RegAndWire = { .clk = clk, .d = d, .e = e, .q = q, .y = y };
+    process {
+        print!("start q {} y {}", q, y);
+        await 0fs; print!("delta 1 q {} y {}", q, y);
+        await 1ns; e = 20;
+        await 1ns; print!("e changed, clock low q {} y {}", q, y);
+        clk = '1';
+        await 1ns; print!("edge q {} y {}", q, y);
+        d = 2; e = 30;
+        await 1ns; print!("e and d changed, clock high q {} y {}", q, y);
+        clk = '0'; e = 40;
+        await 1ns; print!("falling with e q {} y {}", q, y);
+        clk = '1'; e = 50;
+        await 0fs; await 0fs; print!("edge with e, delta 2 q {} y {}", q, y);
+    }
+}
+
+// A process with an `if` on `x::event` does nothing at time zero, where a plain assignment
+// computes its first value, and then acts at every change, whatever the direction.
+entity OnEvent { x: integer in, gated: integer out, plain: integer out, n: integer out }
+impl OnEvent {
+    process { if x::event { gated = x * 2; n = n + 1; } }
+    plain = x * 2;
+}
+
+#[test] entity GuardedByEvent {}
+impl GuardedByEvent {
+    let x: integer = 3; let gated: integer; let plain: integer; let n: integer;
+    let u: OnEvent = { .x = x, .gated = gated, .plain = plain, .n = n };
+    process {
+        await 1ns; print!("at first gated {} plain {} n {}", gated, plain, n);
+        x = 5;
+        await 0fs; print!("delta 1 gated {} plain {} n {}", gated, plain, n);
+        await 0fs; print!("delta 2 gated {} plain {} n {}", gated, plain, n);
+        await 1ns; x = 1;
+        await 1ns; print!("down gated {} plain {} n {}", gated, plain, n);
+        x = 1;
+        await 1ns; print!("the same gated {} plain {} n {}", gated, plain, n);
+    }
+}
+
+// Rising and falling edges in one process, and any edge: each counts its own.
+entity BothEdges { clk: Bit in, ups: integer out, downs: integer out, any: integer out }
+impl BothEdges {
+    process {
+        if clk.rising() { ups = ups + 1; }
+        if clk.falling() { downs = downs + 1; }
+        if clk.edge() { any = any + 1; }
+    }
+}
+
+#[test] entity EachEdge {}
+impl EachEdge {
+    let clk: Bit = '1'; let ups: integer; let downs: integer; let any: integer;
+    let u: BothEdges = { .clk = clk, .ups = ups, .downs = downs, .any = any };
+    process {
+        await 1ns; print!("declared high: ups {} downs {} any {}", ups, downs, any);
+        clk = '0'; await 1ns; print!("fell: ups {} downs {} any {}", ups, downs, any);
+        clk = '1'; await 1ns; print!("rose: ups {} downs {} any {}", ups, downs, any);
+        clk = '0'; clk = '1'; await 1ns; print!("no pulse: ups {} downs {} any {}", ups, downs, any);
+        clk = '0'; await 0fs; clk = '1'; await 1ns; print!("a delta wide: ups {} downs {} any {}", ups, downs, any);
+    }
+}
+
+// A level-sensitive latch: open it follows the data, closed it holds; it wakes on the
+// enable and on the data.
+entity Latch { en: Bit in, d: integer in, q: integer out }
+impl Latch { process { if en == '1' { q = d; } } }
+
+#[test] entity LatchHolds {}
+impl LatchHolds {
+    let en: Bit = '0'; let d: integer = 7; let q: integer;
+    let u: Latch = { .en = en, .d = d, .q = q };
+    process {
+        await 1ns; print!("closed q {}", q);
+        en = '1'; await 0fs; print!("opened, delta 1 q {}", q);
+        await 0fs; print!("opened, delta 2 q {}", q);
+        d = 8; await 1ns; print!("open, data changed q {}", q);
+        en = '0'; d = 9; await 1ns; print!("closed with new data q {}", q);
+        d = 10; await 1ns; print!("closed q {}", q);
+    }
+}
+
+// An asynchronous reset acts without a clock edge; released while the clock is high it
+// loads nothing; released together with the edge the register loads.
+entity AsyncReg { clk: Bit in, rst: Bit in, d: integer in, q: integer out }
+impl AsyncReg { process { if rst == '1' { q = 0; } else if clk.rising() { q = d; } } }
+
+#[test] entity ResetAtOnce {}
+impl ResetAtOnce {
+    let clk: Bit = '0'; let rst: Bit = '0'; let d: integer = 5; let q: integer;
+    let u: AsyncReg = { .clk = clk, .rst = rst, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("loaded q {}", q);
+        rst = '1'; await 0fs; print!("reset, delta 1 q {}", q);
+        await 0fs; print!("reset, delta 2 q {}", q);
+        await 1ns; rst = '0'; await 1ns; print!("released, clock high q {}", q);
+        clk = '0'; rst = '1'; await 1ns; clk = '1'; await 1ns; print!("edge under reset q {}", q);
+        clk = '0'; await 1ns; clk = '1'; rst = '0'; await 1ns; print!("released with the edge q {}", q);
+    }
+}
+
+// Two registers on one clock shift: the second takes what the first held before the edge.
+// With the second clocked through a concurrent assignment, a delta cycle late, the value
+// falls through both at one edge.
+entity Pair { clk: Bit in, d: integer in, q: integer out, raced: integer out }
+impl Pair {
+    let r1: integer = 0; let late: Bit = '0';
+    process { if clk.rising() { r1 = d; } }
+    process { if clk.rising() { q = r1; } }
+    late = clk;
+    process { if late.rising() { raced = r1; } }
+}
+
+#[test] entity LateClock {}
+impl LateClock {
+    let clk: Bit = '0'; let d: integer = 6; let q: integer; let raced: integer;
+    let u: Pair = { .clk = clk, .d = d, .q = q, .raced = raced };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("delta 1 q {} raced {}", q, raced);
+        await 0fs; print!("delta 2 q {} raced {}", q, raced);
+        await 0fs; print!("delta 3 q {} raced {}", q, raced);
+        await 0fs; print!("delta 4 q {} raced {}", q, raced);
+        await 1ns; clk = '0'; await 1ns; clk = '1';
+        await 1ns; print!("second edge q {} raced {}", q, raced);
+    }
+}
+
+// A process that writes a signal and reads it outside the event test wakes itself: its
+// output follows the signal a delta cycle after the signal changed, three after the write.
+entity SelfWake { a: integer in, y: integer out }
+impl SelfWake { let s: integer = 0; process { if a::event { s = s + 1; } y = s * 10; } }
+
+#[test] entity WakesItself {}
+impl WakesItself {
+    let a: integer = 0; let y: integer;
+    let u: SelfWake = { .a = a, .y = y };
+    process {
+        await 1ns; a = 1;
+        await 0fs; print!("delta 1 y {}", y);
+        await 0fs; print!("delta 2 y {}", y);
+        await 0fs; print!("delta 3 y {}", y);
+        await 0fs; print!("delta 4 y {}", y);
+    }
+}

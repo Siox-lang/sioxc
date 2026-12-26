@@ -1,0 +1,23 @@
+// OPEN: Siox has no `break` and no `continue`; VHDL has `exit` and `next`.
+// Siox does not build:
+//   error[E-P019]: this statement has no effect
+//   = help: siox has no loop control — a `for` is unrolled at elaboration, so
+//     every iteration exists in the hardware. Guard the body with an `if` instead
+//   (once for `continue;`, once for `break;`)
+// NVC reports:
+//   n 8
+// language.md says so too ("There is no `break`, `continue` or `loop`"); the
+// same loops written with an `if` and a condition variable agree
+// (types_sequential.siox, LoopLeave).
+// VHDL rule: `next` ends the current iteration, `exit` the loop (LRM 10.11, 10.12).
+module m;
+
+// A loop is left early, and an iteration is skipped.
+#[test] entity LoopExit {}
+impl LoopExit {
+    process {
+        let n: integer = 0;
+        for i in 0..9 { if i == 2 { continue; } if i == 5 { break; } n = n + i; }
+        print!("n {}", n);
+    }
+}

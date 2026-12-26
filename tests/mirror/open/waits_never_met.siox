@@ -1,0 +1,41 @@
+// OPEN: a process that still waits when nothing more can happen.
+// VHDL: the simulation ends when no event is left; a process that waits for
+// a condition or an event that never comes is no error (NVC: every test ok).
+// Siox: reports the same lines, then fails the test: "await condition has no
+// future event for process N block M" (every test failed).
+module m;
+use std::sim::now;
+
+// A condition that is never met.
+#[test] entity NeverMet {}
+impl NeverMet {
+    let x: integer = 0;
+    writer: process { await 2ns; x = 1; await 0fs; x = 0; }
+    waiter: process {
+        await x == 1; print!("woken at {} x {}", now(), x);
+        await x == 2; print!("this is not reached");
+    }
+}
+
+// An event that never comes.
+#[test] entity NoEvent {}
+impl NoEvent {
+    let x: integer = 0;
+    writer: process { await 2ns; x = 1; }
+    waiter: process {
+        await x::event; print!("woken at {} x {}", now(), x);
+        await x::event; print!("this is not reached");
+    }
+}
+
+// A condition over a variable only: no signal can wake it, although it holds.
+#[test] entity OnlyVariable {}
+impl OnlyVariable {
+    let tick: integer = 0;
+    stuck: process {
+        let v: integer = 1;
+        print!("before the wait v {}", v);
+        await v == 1; print!("this is not reached");
+    }
+    other: process { await 2ns; tick = 1; await 2ns; print!("other ends at {} tick {}", now(), tick); }
+}

@@ -1,0 +1,22 @@
+// OPEN: an enum has no order in Siox; a VHDL enumeration type has one.
+// Siox does not build:
+//   error[E-P003]: no `<` operator for `state` with a right operand of type `state`
+//   (the same for `<=`, `>` and `>=`)
+// NVC reports:
+//   lt true le true gt false ge false
+//   first below last true
+// VHDL rule: the relational operators are defined for every scalar type; for an
+// enumeration type the order is that of the positions of the literals (LRM 9.2.3).
+module m;
+
+enum state { idle, start, shift, done }
+
+// Enumeration values are ordered by position.
+#[test] entity EnumOrder {}
+impl EnumOrder {
+    process {
+        let a: state = state::start; let b: state = state::shift;
+        print!("lt {} le {} gt {} ge {}", a < b, a <= b, a > b, a >= b);
+        print!("first below last {}", state::idle < state::done);
+    }
+}

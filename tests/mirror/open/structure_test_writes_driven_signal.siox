@@ -1,0 +1,16 @@
+// OPEN: VHDL rejects, Siox accepts. The test writes an integer signal that an
+// instance drives as well: two sources of an unresolved signal.
+// Siox: builds and runs: y 2 / y 2 / y 3 / -> ok   (the write `y = 50` of the test is lost, without a word)
+// NVC:  analyses; at elaboration "Fatal: (init): unresolved signal Y has multiple sources" (-> failed)
+// Inside an entity Siox does reject it (open/structure_rejects_two_instances, E-P014).
+// For std_logic, where VHDL resolves, see open/structure_test_is_a_driver.
+module m;
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+// The test writes a signal that an instance drives as well.
+#[test] entity TestAndInstance {}
+impl TestAndInstance {
+    let a: integer = 1; let y: integer = 0;
+    let u: Inc = { .a = a, .y = y };
+    process { await 1ns; print!("y {}", y); y = 50; await 1ns; print!("y {}", y); a = 2; await 1ns; print!("y {}", y); }
+}

@@ -1,0 +1,41 @@
+== OfVariable
+v 9
+v + 1 in an expression 10
+n 10
+-> failed
+== OfSignal
+s 9
+-> failed
+== BackInRange
+s 9
+-> failed
+== Counter
+c 0
+c 1
+c 2
+c 3
+-> failed
+== Ticking
+written 1
+a delta later 2
+written 2
+a delta later 3
+-> failed
+== NoNegative
+n 2
+n 1
+n 0
+-> failed
+== Positives
+p 2
+p 1
+-> failed
+== BothEnds
+v -4
+v 3
+v -4
+-> failed
+== Argument
+digit 18
+before
+-> failed

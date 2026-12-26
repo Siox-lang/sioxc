@@ -1,0 +1,115 @@
+// `wait for`: zero time, processes that wake at the same time and what each
+// sees of the others' writes, a wait that ends on a clock edge, chains of
+// zero-time waits.
+module m;
+use std::logic::Bit;
+use std::sim::now;
+
+// A wait for no time is one delta cycle: the time stays, a write shows.
+#[test] entity ZeroWait {}
+impl ZeroWait {
+    let x: integer = 1;
+    writer: process { x = 2; await 0fs; x = 3; }
+    reader: process {
+        print!("start x {} at {}", x, now());
+        await 0fs; print!("one delta x {} at {}", x, now());
+        await 0fs; print!("two deltas x {} at {}", x, now());
+        await 0fs; print!("three deltas x {} at {}", x, now());
+    }
+}
+
+// Three processes wake at the same time: each reads what was there before
+// any of them wrote, whichever of them runs first.
+#[test] entity SameWake {}
+impl SameWake {
+    let a: integer = 1; let b: integer = 2; let c: integer = 3;
+    pa: process { await 2ns; a = b + c; let r: integer = b * 10 + c; await 1ns; print!("pa read {}", r); }
+    pb: process { await 2ns; b = a + c; let r: integer = a * 10 + c; await 2ns; print!("pb read {}", r); }
+    pc: process { await 2ns; c = a + b; let r: integer = a * 10 + b; await 3ns; print!("pc read {}", r); }
+    watch: process {
+        await 2ns; print!("at 2ns a {} b {} c {}", a, b, c);
+        await 0fs; print!("a delta later a {} b {} c {}", a, b, c);
+    }
+}
+
+// Two processes swap two signals at the same time: no value is lost.
+#[test] entity Swap {}
+impl Swap {
+    let p: integer = 10; let q: integer = 20;
+    left: process { for _ in 0..2 { await 1ns; p = q; } }
+    right: process { for _ in 0..2 { await 1ns; q = p; } }
+    watch: process {
+        await 1ns; print!("at 1ns p {} q {}", p, q);
+        await 0fs; print!("a delta later p {} q {}", p, q);
+        await 1ns; print!("at 2ns p {} q {}", p, q);
+        await 0fs; print!("a delta later p {} q {}", p, q);
+        await 2ns; print!("at 4ns p {} q {}", p, q);
+    }
+}
+
+// The same time reached by different sums of waits is the same time, and the
+// same delta cycle.
+#[test] entity SumOfWaits {}
+impl SumOfWaits {
+    let x: integer = 0;
+    one: process { await 3ns; x = 7; }
+    parts: process {
+        await 1ns; await 1500ps; await 500000fs;
+        print!("parts at {} x {}", now(), x);
+        await 0fs; print!("parts a delta later x {}", x);
+    }
+}
+
+// A wait for a time that ends where a clock written in the test toggles:
+// the reader sees the clock from before, and the new one a delta later.
+#[test] entity OnTheEdge {}
+impl OnTheEdge {
+    let clk: Bit = '0'; let n: integer = 0;
+    gen: process { for _ in 0..3 { await 5ns; clk = not clk; } }
+    count: process { for _ in 0..1 { await clk == '1'; n = n + 1; } }
+    reader: process {
+        await 5ns; print!("at 5ns clk {} n {}", clk, n);
+        await 0fs; print!("delta 1 clk {} n {}", clk, n);
+        await 0fs; print!("delta 2 clk {} n {}", clk, n);
+        await 5ns; print!("at 10ns clk {} n {}", clk, n);
+        await 0fs; print!("delta 1 clk {} n {}", clk, n);
+        await 5ns; print!("at 15ns clk {} n {}", clk, n);
+        await 0fs; await 0fs; print!("delta 2 clk {} n {}", clk, n);
+    }
+}
+
+// A long chain of zero-time waits stays at its time; a signal passed along
+// it arrives one delta cycle a step.
+#[test] entity DeltaChain {}
+impl DeltaChain {
+    let s0: integer = 0; let s1: integer = 0; let s2: integer = 0; let s3: integer = 0;
+    s1 = s0; s2 = s1; s3 = s2;
+    process {
+        await 1ns; s0 = 9;
+        for i in 0..4 {
+            await 0fs; print!("delta {} at {}: {} {} {} {}", i + 1, now(), s0, s1, s2, s3);
+        }
+    }
+}
+
+// A hundred zero-time waits take no time; a wait of 1fs after them does.
+#[test] entity ManyDeltas {}
+impl ManyDeltas {
+    let k: integer = 0;
+    count: process { await 2ns; for _ in 0..99 { k = k + 1; await 0fs; } print!("counted {} at {}", k, now()); }
+    other: process {
+        await 2ns; print!("other at {} k {}", now(), k);
+        for _ in 0..49 { await 0fs; }
+        print!("fifty deltas on k {} at {}", k, now());
+        await 1fs; print!("1fs on k {} at {}", k, now());
+    }
+}
+
+// Waits of different lengths order the processes by time, not by text.
+#[test] entity ByTime {}
+impl ByTime {
+    let s: integer = 0; let f: integer = 0; let m: integer = 0;
+    slow: process { await 3ns; s = f + m + 100; print!("slow at {} f {} m {}", now(), f, m); }
+    fast: process { await 1ns; f = s + m + 1; print!("fast at {} s {} m {}", now(), s, m); await 2001ps; print!("fast again at {} s {} m {}", now(), s, m); }
+    mid: process { await 2ns; m = s + f + 10; print!("mid at {} s {} f {}", now(), s, f); await 1002ps; print!("mid again at {} s {} f {}", now(), s, f); }
+}

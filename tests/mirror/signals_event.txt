@@ -1,0 +1,72 @@
+== EventInItsDelta
+start event false
+written event false
+delta 1 event true x 3
+watcher woke at 1000000 event true
+delta 2 event false x 3
+watcher a delta later event false
+later event false
+-> ok
+== SameValue
+same value: event false n 0
+first wait ended at 2000000 event false
+other value: event true
+second wait ended at 3000000 event true
+settled n 1
+-> ok
+== TwoWrites
+2 then 3: x 3 event true old 1
+counted 1
+7 then 3: x 3 event false old 1
+counted 1
+-> ok
+== OldOfBit
+start b '1' old '1'
+written b '1' old '1'
+at the change b '0' old '1' event true
+a delta later b '0' old '1' event false
+a time later b '0' old '1'
+second change b '1' old '0'
+after a write of the same b '1' old '0'
+-> ok
+== OldOfInteger
+start x 10 old 10
+first change x 20 old 10
+second change x 30 old 20
+a delta later x 30 old 20
+a time later x 30 old 20
+-> ok
+== OldOfEnum
+start s stop old stop
+at the change s idle old stop event true
+a delta later s idle old stop event false
+after the second s run old idle
+after a write of the same s run old idle
+-> ok
+== EventAtZero
+start a event false y event false y 0 old 0
+delta 1 a event false y event true y 5 old 0
+y changed at 0 to 5
+delta 2 a event false y event false y 5 old 0
+-> ok
+== SeenByAll
+one: x 8 old 5 ups 0 downs 0
+two, a delta later: ups 1 downs 0
+one: x 2 old 8 ups 1 downs 0
+one: x 9 old 2 ups 1 downs 1
+at the end: ups 2 downs 1
+-> ok
+== EventAsValue
+start false
+after 1ns false
+delta 1 false
+delta 2 true
+delta 3 true
+later true
+-> ok
+== EitherEvent
+woke at 1000000 a '0' false b '1' true
+woke at 2000000 a '1' true b '1' false
+woke at 3000000 a '0' true b '0' true
+woke at 4000000 a '1' true b '0' false
+-> ok

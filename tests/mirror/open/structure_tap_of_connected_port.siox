@@ -1,0 +1,36 @@
+// OPEN: differs. An output port of a PLAIN instance that is connected to a
+// signal `m` and also read by name in an assignment (`tap = s1.y;`). The port
+// is the signal `m`, so this is `tap <= m;`: a concurrent assignment, one delta
+// cycle after `m`. Siox moves `tap` together with `m`, as if it were `m` too.
+// Siox: settled 12 11 / w1 12 11 / w2 12 21 / w3 22 21 / -> ok
+// NVC:  settled 12 11 / w1 12 11 / w2 12 11 / w3 22 21 / -> ok
+// The same tap on an ELEMENT of an instance array (`tap = stage[1].y;`) does
+// take the delta cycle and agrees with NVC (structure_arrays: InARow).
+// VHDL rule: a signal assignment takes effect a delta cycle later; there is no
+// way to make one signal another's alias by assigning it.
+module m;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Tapped { a: integer in, y: integer out, tap: integer out }
+impl Tapped {
+    let m: integer = 0;
+    let s1: Inc = { .a = a, .y = m };
+    let s2: Inc = { .a = m, .y = y };
+    tap = s1.y;
+}
+
+// Reading a connected output by name is reading the signal it is connected to.
+#[test] entity Tap {}
+impl Tap {
+    let a: integer = 10; let y: integer = 0; let tap: integer = 0;
+    let u: Tapped = { .a = a, .y = y, .tap = tap };
+    process {
+        await 1ns; print!("settled {} {}", y, tap);
+        a = 20;
+        await 0fs; print!("w1 {} {}", y, tap);
+        await 0fs; print!("w2 {} {}", y, tap);
+        await 0fs; print!("w3 {} {}", y, tap);
+    }
+}

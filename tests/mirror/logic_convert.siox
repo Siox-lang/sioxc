@@ -1,0 +1,150 @@
+// What std_logic_1164 offers to read a nine-valued `Logic` as something simpler: `to_x01`,
+// `is_x`, `to_bit`, `std_match`, plain equality, the crossing to `std_ulogic`, and a condition
+// or a `case` on a metavalue, and a vector against a pattern with don't-cares.
+module m;
+use std::logic::Logic;
+use std::logic::ULogic;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+// `to_x01` reads 'L'/'H' as '0'/'1' and every other metavalue as 'X'; `is_x` is true exactly
+// where `to_x01` gives 'X'.
+#[test] entity StrengthStripped {}
+impl StrengthStripped {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} to_x01 {} is_x {} twice {}", a, a.to_x01(), a.to_x01() == 'X', a.to_x01().to_x01());
+        }
+    }
+}
+
+// `to_bit` gives '1' for '1' and 'H' and '0' for all else; only '0' and '1' are binary, only
+// 'Z' is high impedance.
+#[test] entity ReadAsTwoValued {}
+impl ReadAsTwoValued {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} high {} binary {} hi-z {}", a, a.to_bool(), a.is_binary(), a.is_high_impedance());
+        }
+    }
+}
+
+// `std_match`: '-' on either side matches anything, 'L'/'H' match as '0'/'1', and any other
+// metavalue matches nothing, not even itself.
+#[test] entity MatchTable {}
+impl MatchTable {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} matches: {} {} {} {} {} {} {} {} {}", a,
+                a.matches(VALS[0]), a.matches(VALS[1]), a.matches(VALS[2]), a.matches(VALS[3]),
+                a.matches(VALS[4]), a.matches(VALS[5]), a.matches(VALS[6]), a.matches(VALS[7]),
+                a.matches(VALS[8]));
+        }
+    }
+}
+
+// The matching equality `?=` gives 'U' or 'X' for a value no pattern but '-' matches.
+#[test] entity MatchUnknown {}
+impl MatchUnknown {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} unknown {}", a, a.unknown());
+        }
+    }
+}
+
+// `=` on std_logic is the equality of an enumeration: 'X' equals 'X', 'H' does not equal '1',
+// '-' equals only '-'.
+#[test] entity EqualTable {}
+impl EqualTable {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} equals: {} {} {} {} {} {} {} {} {} differs from 'X' {}", a,
+                a == VALS[0], a == VALS[1], a == VALS[2], a == VALS[3], a == VALS[4],
+                a == VALS[5], a == VALS[6], a == VALS[7], a == VALS[8], a != 'X');
+        }
+    }
+}
+
+// std_logic and std_ulogic convert into one another value for value; a bit becomes '0' or '1'.
+#[test] entity Unresolved {}
+impl Unresolved {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            let u: ULogic = ULogic(a);
+            let l: Logic = Logic(u);
+            print!("{} unresolved {} and back {} same {}", a, u, l, l == a);
+        }
+        let b0: Bit = '0'; let b1: Bit = '1';
+        let u0: ULogic = ULogic(b0); let u1: ULogic = ULogic(b1);
+        print!("bits {} {} become {} {}", b0, b1, u0, u1);
+    }
+}
+
+// A condition `x = '1'` is false for every value but '1', 'H' and 'X' included: the else
+// branch is taken.
+#[test] entity ConditionOnMetavalue {}
+impl ConditionOnMetavalue {
+    process {
+        for k in 0..8 {
+            let x: Logic = VALS[k];
+            let taken: integer = 0;
+            if x == '1' { taken = 1; } else if x == '0' { taken = 2; } else { taken = 3; }
+            let other: integer = 0;
+            if x != '1' { other = 1; }
+            if not (x == '0' or x == '1') { other = other + 10; }
+            print!("{} takes branch {} and {}", x, taken, other);
+        }
+    }
+}
+
+// A `case` on std_logic tells every value apart; what no choice names goes to `others`.
+#[test] entity CaseOnValue {}
+impl CaseOnValue {
+    process {
+        for k in 0..8 {
+            let x: Logic = VALS[k];
+            let c: integer = 0;
+            match x {
+                '0' | '1' => c = 1,
+                'L' | 'H' => c = 2,
+                'Z' => c = 3,
+                'X' => c = 4,
+                _ => c = 5,
+            }
+            print!("{} is of class {}", x, c);
+        }
+    }
+}
+
+// `std_match` on a vector: a '-' in the pattern matches any element, a metavalue included; at
+// a fixed place 'H'/'L' match '1'/'0' and a metavalue matches nothing.
+#[test] entity MatchPattern {}
+impl MatchPattern {
+    process {
+        for k in 0..6 {
+            let v: unsigned<4> = "0101";
+            if k == 1 { v = "0111"; }
+            if k == 2 { v = "0H0H"; }
+            if k == 3 { v = "01X1"; }
+            if k == 4 { v = "0X01"; }
+            if k == 5 { v = "1ZZZ"; }
+            if k == 6 { v = "L1W1"; }
+            let c: integer = 0;
+            match v {
+                "01-1" => c = 1,
+                "1---" => c = 2,
+                _ => c = 3,
+            }
+            print!("{} {} {} {} is of class {}", v[3], v[2], v[1], v[0], c);
+        }
+    }
+}

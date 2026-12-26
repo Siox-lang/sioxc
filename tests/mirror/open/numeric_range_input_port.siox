@@ -1,0 +1,24 @@
+// open (numeric): an input port of a subtype fed by a wider signal. NVC is the lenient one.
+// Siox reports: `q 10`, `q 18`, `written n 9`, failed (10 does not fit the port `d`).
+// NVC reports: `q 10`, `q 18`, `written n 9`, `q 20`, ok: the port of `integer range 0 to 9` carries 10.
+// My reading of the standard: a signal is checked against its subtype when it is updated.
+// (No second VHDL simulator on this machine to confirm against.)
+module m;
+
+entity Twice { d: integer<0..9> in, q: integer out }
+impl Twice { q = d * 2; }
+
+// An input port of a subtype connected to a wider signal: the value that does not fit stops the run.
+#[test] entity Taken {}
+impl Taken {
+    let n: integer = 5; let q: integer = 0;
+    let u: Twice = { .d = n, .q = q };
+    process {
+        await 1ns; print!("q {}", q);
+        n = 9;
+        await 1ns; print!("q {}", q);
+        n = 10; print!("written n {}", n);
+        await 1ns; print!("q {}", q);
+    }
+}
+

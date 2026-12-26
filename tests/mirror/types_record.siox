@@ -1,0 +1,223 @@
+// Structs against VHDL records: a record signal is a signal for each field
+// (a write to one field leaves the others, two fields written in one delta
+// arrive together), whole-record assignment, a record variable, records
+// through ports, nested records, records in an array, a record with a vector
+// field and one with an array field, equality, events on a record signal and on one field, and a record
+// in a clocked process and through functions in the design.
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+#[derive(Eq)] struct Pt { pub x: integer, pub y: integer }
+struct Seg { pub a: Pt, pub b: Pt, pub on: Bit }
+struct Word { pub tag: Bit, pub data: unsigned<8> }
+
+// Swaps the fields of a record port, one field assignment each.
+entity Swap { p: Pt in, q: Pt out }
+impl Swap { q.x = p.y; q.y = p.x; }
+
+// A record register: the whole record is taken at the rising edge.
+entity Hold { clk: Bit in, d: Word in, q: Word out }
+impl Hold {
+    let r: Word = Word { .tag = '0', .data = 0 };
+    process { if clk.rising() { r = d; } }
+    q = r;
+}
+
+// Counts the events of a record port, and of each of its fields.
+entity Events { p: Pt in, whole: integer out, xs: integer out, ys: integer out }
+impl Events {
+    let a: integer = 0; let b: integer = 0; let c: integer = 0;
+    process { if p::event { a = a + 1; } }
+    process { if p.x::event { b = b + 1; } }
+    process { if p.y::event { c = c + 1; } }
+    whole = a; xs = b; ys = c;
+}
+
+// A write to one field of a record signal leaves the other field alone.
+#[test] entity FieldWrite {}
+impl FieldWrite {
+    let p: Pt = Pt { .x = 1, .y = 2 };
+    reader: process { await p::event; await 1ns; print!("reader {} {}", p.x, p.y); }
+    process {
+        p.x = 5; print!("written x: {} {}", p.x, p.y);
+        await 0fs; print!("a delta later: {} {}", p.x, p.y);
+        p.y = 7; await 0fs; print!("then y: {} {}", p.x, p.y);
+        p.x = p.y; p.y = p.x; print!("both written: {} {}", p.x, p.y);
+        await 0fs; print!("swapped in one delta: {} {}", p.x, p.y);
+        p.x = 1; p.x = 2; await 0fs; print!("one field twice: {} {}", p.x, p.y);
+    }
+}
+
+// A whole record is assigned at once; a field written after it in the same
+// delta overrides that field only.
+#[test] entity WholeWrite {}
+impl WholeWrite {
+    let p: Pt = Pt { .x = 1, .y = 2 };
+    let q: Pt = Pt { .x = 0, .y = 0 };
+    reader: process { await q::event; await 1ns; print!("reader {} {} {} {}", p.x, p.y, q.x, q.y); }
+    process {
+        q = p; print!("copied, still {} {}", q.x, q.y);
+        await 0fs; print!("a delta later {} {}", q.x, q.y);
+        q = Pt { .x = 30, .y = 40 }; q.x = 9;
+        await 0fs; print!("aggregate then field {} {}", q.x, q.y);
+        q.y = 8; q = Pt { .x = 50, .y = 60 };
+        await 0fs; print!("field then aggregate {} {}", q.x, q.y);
+        p = q; q = p;
+        await 0fs; print!("exchanged p {} {} q {} {}", p.x, p.y, q.x, q.y);
+    }
+}
+
+// A record variable is written at once, and a copy of it is a copy.
+#[test] entity RecordVariable {}
+impl RecordVariable {
+    process {
+        let p: Pt = Pt { .x = 1, .y = 2 };
+        let q: Pt = Pt { .x = 0, .y = 0 };
+        q = p; print!("copied at once {} {}", q.x, q.y);
+        q.x = 9; print!("the copy {} {} the first {} {}", q.x, q.y, p.x, p.y);
+        p.x = p.y; p.y = p.x; print!("in order {} {}", p.x, p.y);
+        p = Pt { .x = q.y, .y = q.x }; print!("aggregate {} {}", p.x, p.y);
+        print!("equal {} unequal {}", p == q, p != q);
+        q = p; print!("equal {} unequal {}", p == q, p != q);
+    }
+}
+
+// A record through ports: each field of the output follows a delta later.
+#[test] entity RecordPort {}
+impl RecordPort {
+    let p: Pt = Pt { .x = 1, .y = 2 };
+    let q: Pt = Pt { .x = 0, .y = 0 };
+    let u: Swap = { .p = p, .q = q };
+    process {
+        print!("at start q {} {}", q.x, q.y);
+        await 0fs; print!("a delta later q {} {}", q.x, q.y);
+        p.x = 7;
+        await 0fs; print!("p {} {} q {} {}", p.x, p.y, q.x, q.y);
+        await 0fs; print!("p {} {} q {} {}", p.x, p.y, q.x, q.y);
+        p = Pt { .x = 3, .y = 4 };
+        await 1ns; print!("p {} {} q {} {}", p.x, p.y, q.x, q.y);
+    }
+}
+
+// A record in a record: a write to an inner field leaves all the others.
+#[test] entity RecordNested {}
+impl RecordNested {
+    let s: Seg = Seg { .a = Pt { .x = 1, .y = 2 }, .b = Pt { .x = 3, .y = 4 }, .on = '0' };
+    reader: process { await s::event; await 1ns; print!("reader {} {} {} {} {}", s.a.x, s.a.y, s.b.x, s.b.y, s.on); }
+    process {
+        s.a.y = 20; s.on = '1';
+        print!("written: {} {} {} {} {}", s.a.x, s.a.y, s.b.x, s.b.y, s.on);
+        await 0fs; print!("a delta later: {} {} {} {} {}", s.a.x, s.a.y, s.b.x, s.b.y, s.on);
+        s.b = s.a; s.a.x = 9;
+        await 0fs; print!("inner record: {} {} {} {} {}", s.a.x, s.a.y, s.b.x, s.b.y, s.on);
+        s.b = Pt { .x = 5, .y = 6 }; s.b.y = 7;
+        await 0fs; print!("inner aggregate: {} {} {} {} {}", s.a.x, s.a.y, s.b.x, s.b.y, s.on);
+    }
+}
+
+// An array of records: an element's field, and an element as a whole.
+#[test] entity RecordArray {}
+impl RecordArray {
+    let ps: [Pt; 3] = [Pt { .x = 1, .y = 2 }, Pt { .x = 3, .y = 4 }, Pt { .x = 5, .y = 6 }];
+    let k: integer = 1;
+    reader: process { await ps::event; await 1ns; print!("reader {} {} k {}", ps[2].x, ps[2].y, k); }
+    process {
+        ps[1].y = 40; print!("written: {} {}", ps[1].x, ps[1].y);
+        await 0fs; print!("a delta later: {} {} {} {} {} {}", ps[0].x, ps[0].y, ps[1].x, ps[1].y, ps[2].x, ps[2].y);
+        ps[0] = ps[2]; ps[2] = Pt { .x = 7, .y = 8 };
+        await 0fs; print!("elements: {} {} {} {} {} {}", ps[0].x, ps[0].y, ps[1].x, ps[1].y, ps[2].x, ps[2].y);
+        ps[k].x = ps[k - 1].x + ps[k + 1].y; k = 2;
+        await 0fs; print!("computed index: {} {} {} {} {} {}", ps[0].x, ps[0].y, ps[1].x, ps[1].y, ps[2].x, ps[2].y);
+        ps[k].x = 0;
+        await 0fs; print!("after k changed: {} {} {} {} {} {}", ps[0].x, ps[0].y, ps[1].x, ps[1].y, ps[2].x, ps[2].y);
+    }
+}
+
+// A record with a vector field in a register: both fields move at the edge.
+#[test] entity RecordVector {}
+impl RecordVector {
+    let clk: Bit = '0';
+    let d: Word = Word { .tag = '0', .data = 0 };
+    let q: Word = Word { .tag = '0', .data = 0 };
+    let u: Hold = { .clk = clk, .d = d, .q = q };
+    process {
+        d.data = 250; d.tag = '1';
+        await 1ns; print!("before the edge {} {}", q.tag, integer(q.data));
+        clk = '1'; await 0fs; await 0fs; print!("a delta after the edge {} {}", q.tag, integer(q.data));
+        await 0fs; print!("two after {} {}", q.tag, integer(q.data));
+        d.data = d.data + 10; d.data[0] = '1';
+        await 1ns; print!("d wraps to {} bit 7 {}", integer(d.data), d.data[7]);
+        clk = '0'; await 1ns; print!("falling edge {} {}", q.tag, integer(q.data));
+        d.tag = '0'; clk = '1'; await 1ns; print!("next edge {} {}", q.tag, integer(q.data));
+    }
+}
+
+// An event on a record signal is an event on any of its fields.
+#[test] entity RecordEvent {}
+impl RecordEvent {
+    let p: Pt = Pt { .x = 1, .y = 2 };
+    let whole: integer = 0; let xs: integer = 0; let ys: integer = 0;
+    let u: Events = { .p = p, .whole = whole, .xs = xs, .ys = ys };
+    process {
+        await 1ns; print!("at first: whole {} x {} y {}", whole, xs, ys);
+        p.x = 5;
+        await 1ns; print!("x written: whole {} x {} y {}", whole, xs, ys);
+        p.y = 2;
+        await 1ns; print!("y the same: whole {} x {} y {}", whole, xs, ys);
+        p.x = 6; p.y = 7;
+        await 1ns; print!("both in one delta: whole {} x {} y {}", whole, xs, ys);
+        p = Pt { .x = 6, .y = 8 };
+        await 1ns; print!("aggregate, y new: whole {} x {} y {}", whole, xs, ys);
+        p = Pt { .x = 6, .y = 8 };
+        await 1ns; print!("aggregate, the same: whole {} x {} y {}", whole, xs, ys);
+    }
+}
+
+fn mirror(p: Pt) -> Pt { return Pt { .x = p.y, .y = p.x }; }
+fn shifted(p: Pt, by: integer) -> Pt { let q: Pt = p; q.x = q.x + by; return q; }
+
+// In a clocked process the whole record is taken and one field overridden,
+// reading the record as it was; a concurrent assignment calls functions of records.
+entity Latch { clk: Bit in, d: Pt in, q: Pt out, m: Pt out }
+impl Latch {
+    let r: Pt = Pt { .x = 0, .y = 0 };
+    process { if clk.rising() { r = d; r.y = r.x + 100; } }
+    q = r;
+    m = shifted(mirror(mirror(d)), 1);
+}
+
+// A record in the design: whole and field in one clocked process, and
+// functions that take and return records in a concurrent assignment.
+#[test] entity RecordDesign {}
+impl RecordDesign {
+    let clk: Bit = '0';
+    let d: Pt = Pt { .x = 1, .y = 2 }; let q: Pt = Pt { .x = 0, .y = 0 }; let m: Pt = Pt { .x = 0, .y = 0 };
+    let u: Latch = { .clk = clk, .d = d, .q = q, .m = m };
+    process {
+        print!("at start m {} {}", m.x, m.y);
+        await 0fs; print!("a delta later m {} {}", m.x, m.y);
+        clk = '1'; await 1ns; print!("first edge q {} {} m {} {}", q.x, q.y, m.x, m.y);
+        clk = '0'; d.x = 7; await 1ns; print!("d written q {} {} m {} {}", q.x, q.y, m.x, m.y);
+        clk = '1'; await 1ns; print!("second edge q {} {} m {} {}", q.x, q.y, m.x, m.y);
+    }
+}
+
+struct Crate { pub tag: Bit, pub xs: [integer; 3], pub p: Pt }
+
+// A record with an array and a record in it: each element and field is
+// written by itself, the array field also as a whole.
+#[test] entity RecordWithArray {}
+impl RecordWithArray {
+    let b: Crate = Crate { .tag = '0', .xs = [1, 2, 3], .p = Pt { .x = 4, .y = 5 } };
+    reader: process { await b::event; await 1ns; print!("reader {} {} {} {} {} {}", b.tag, b.xs[0], b.xs[1], b.xs[2], b.p.x, b.p.y); }
+    process {
+        let k: integer = 2;
+        b.xs[1] = 20; b.p.y = 50; print!("written, still {} {}", b.xs[1], b.p.y);
+        await 0fs; print!("a delta later {} {} {} {} {} {}", b.tag, b.xs[0], b.xs[1], b.xs[2], b.p.x, b.p.y);
+        b.xs = [7, 8, 9]; b.xs[k] = b.xs[k - 2]; b.tag = '1';
+        await 0fs; print!("array field {} {} {} {} {} {}", b.tag, b.xs[0], b.xs[1], b.xs[2], b.p.x, b.p.y);
+        b.xs[0] = b.xs[2]; b.xs[2] = b.xs[0]; b.p = Pt { .x = b.xs[1], .y = b.p.x };
+        await 0fs; print!("exchanged {} {} {} {} {} {}", b.tag, b.xs[0], b.xs[1], b.xs[2], b.p.x, b.p.y);
+    }
+}

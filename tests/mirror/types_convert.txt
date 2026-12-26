@@ -1,0 +1,57 @@
+== ConvertWidth
+wider 200 -56
+and room for more 300 -156
+narrower 8 44
+signed narrower -3 -3
+signed narrower 5
+lengths 12 4
+-> ok
+== ConvertSign
+as signed -56 as unsigned 253
+below the sign bit 100 100
+through signed and back 255
+top bit '1' negative true
+-> ok
+== ConvertInteger
+fits 77 -77
+largest 255
+lowest -128
+300 in 8 bits 44
+200 in 8 bits signed -56
+as an integer it does not wrap 260
+as a vector it does 4
+-> ok
+== ConvertReal
+7 / 2 as integers 3 as reals times 4 14
+compared true false true
+a whole negative -6
+and back 36
+literals 999998
+-> ok
+== TextChar
+c x d a codes 120 97
+equal true unequal true below true above false
+assigned x equal true
+below a: [Z] 90
+below a: [0] 48
+below a: [ ] 32
+sum of codes 393
+-> ok
+== TextString
+s hello first h last o length 5
+equal true false unequal false
+one character written: jello
+2 times l
+a copy jelly of jello
+a slice [ell] [ly]
+a slice written: hello
+all written: world equal false
+-> ok
+== TextSignal
+written, still hello
+a delta later Hell!
+still Hell! is hello true
+a delta later would slice oul
+exchanged doulw
+reader doulw
+-> ok

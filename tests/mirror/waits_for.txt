@@ -1,0 +1,53 @@
+== ZeroWait
+start x 1 at 0
+one delta x 2 at 0
+two deltas x 3 at 0
+three deltas x 3 at 0
+-> ok
+== SameWake
+at 2ns a 1 b 2 c 3
+a delta later a 5 b 4 c 3
+pa read 23
+pb read 13
+pc read 12
+-> ok
+== Swap
+at 1ns p 10 q 20
+a delta later p 20 q 10
+at 2ns p 20 q 10
+a delta later p 10 q 20
+at 4ns p 20 q 10
+-> ok
+== SumOfWaits
+parts at 3000000 x 0
+parts a delta later x 7
+-> ok
+== OnTheEdge
+at 5ns clk '0' n 0
+delta 1 clk '1' n 0
+delta 2 clk '1' n 1
+at 10ns clk '1' n 1
+delta 1 clk '0' n 1
+at 15ns clk '0' n 1
+delta 2 clk '1' n 2
+-> ok
+== DeltaChain
+delta 1 at 1000000: 9 0 0 0
+delta 2 at 1000000: 9 9 0 0
+delta 3 at 1000000: 9 9 9 0
+delta 4 at 1000000: 9 9 9 9
+delta 5 at 1000000: 9 9 9 9
+-> ok
+== ManyDeltas
+other at 2000000 k 0
+fifty deltas on k 50 at 2000000
+counted 100 at 2000000
+1fs on k 100 at 2000001
+-> ok
+== ByTime
+fast at 1000000 s 0 m 0
+mid at 2000000 s 0 f 1
+slow at 3000000 f 1 m 11
+fast again at 3001000 s 112 m 11
+mid again at 3002000 s 112 f 1
+-> ok

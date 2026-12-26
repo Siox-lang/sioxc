@@ -1,0 +1,48 @@
+== Widths
+settled 15 15
+written 15 15
+w1 15 15
+w2 0 16
+at the top 0 0
+-> ok
+== Factors
+start 0 0
+d1 6 10
+w1 6 10
+w2 21 35
+-> ok
+== HandedOn
+start 0 0
+d1 2 5
+d2 6 15
+w2 6 15
+w3 42 105
+-> ok
+== TwoParams
+named 23 swapped 23 by position 16
+-> ok
+== StartValue
+start 0 0
+d1 7 40
+edge, two deltas 7 40
+edge, three deltas 8 41
+-> ok
+== Flags
+start '0' '0'
+idle '1' '0'
+enabled '0' '1'
+a low '1' '0'
+-> ok
+== Kinds
+start 0 '0'
+d1 2 '1'
+w1 2 '1'
+w2 9 '0'
+-> ok
+== Lengths
+last 2 of 2, last 40 of 4
+last 2 of 2, last 44 of 4
+-> ok
+== Derived
+170 10
+-> ok

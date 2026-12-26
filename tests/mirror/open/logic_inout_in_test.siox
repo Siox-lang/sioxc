@@ -1,0 +1,29 @@
+// OPEN: an `inout` wire between two instances of a test is rejected.
+// VHDL: a testbench may declare the wire and connect the inout ports of its instances to it.
+// NVC reports
+//   none drives: 'Z' / a drives: '1' / both drive: 'X' / b drives: '0'
+// Siox does not build:
+//   error[E-P008]: `wire` connects an `inout` port between testbench instances
+//   = help: a shared tristate net is built inside an entity - wire the instances there and
+//     drive that entity from the testbench
+// With the wire inside an entity the two agree (logic_inout).
+module m;
+use std::logic::Logic;
+
+entity Pad { drive: Logic in, en: Logic in, pin: Logic inout }
+impl Pad { pin = if en == '1' { drive } else { 'Z' }; }
+
+// A wire of the testbench with two inout ports on it.
+#[test] entity WireInTest {}
+impl WireInTest {
+    let da: Logic = '1'; let ea: Logic = '0'; let db: Logic = '0'; let eb: Logic = '0';
+    let wire: Logic = 'Z';
+    let a: Pad = { .drive = da, .en = ea, .pin = wire };
+    let b: Pad = { .drive = db, .en = eb, .pin = wire };
+    process {
+        await 1ns; print!("none drives: {}", wire);
+        ea = '1'; await 1ns; print!("a drives: {}", wire);
+        eb = '1'; await 1ns; print!("both drive: {}", wire);
+        ea = '0'; await 1ns; print!("b drives: {}", wire);
+    }
+}

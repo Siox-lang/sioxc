@@ -1,0 +1,66 @@
+== AtEdge
+before the edge clk '0' q 0
+clock written clk '0' q 0
+at the edge clk '1' q 0
+one delta later q 0
+two deltas later q 7
+settled q 7
+-> ok
+== SameDelta
+at the edge d 2 q 0
+one delta later q 0
+two deltas later q 2
+second edge q 3
+-> ok
+== DeltaBefore
+data changed d 2 q 0
+at the edge d 2 q 0
+one delta later q 0
+two deltas later q 2
+-> ok
+== DeltaAfter
+at the edge d 1 q 0
+one delta later d 2 q 0
+two deltas later q 1
+settled q 1
+-> ok
+== Falling
+before the fall q 0
+at the fall q 0
+one delta later q 0
+two deltas later q 4
+after the rise q 4
+-> ok
+== TwoEdges
+after the rise up 5 down 0
+after the fall up 5 down 5
+after the next rise up 6 down 5
+a delta after the fall up 6 down 5
+-> ok
+== AnyChange
+at start q 0
+no change yet q 0
+after the rise q 1
+after the fall q 2
+written but unchanged q 2
+-> ok
+== Follows
+at start q 0 y 0
+a delta later q 0 y 100
+at the edge q 0 y 100
+one delta later q 0 y 100
+two deltas later q 3 y 103
+three deltas later q 3 y 103
+-> ok
+== Direct
+at the edge q 0
+one delta later q 9
+two deltas later q 9
+-> ok
+== Ring
+at start x 0 y 0
+after 1ns x 1 y 0
+after edge 1 x 1 y 1
+after edge 2 x 2 y 1
+after edge 3 x 2 y 2
+-> ok

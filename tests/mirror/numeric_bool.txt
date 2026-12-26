@@ -1,0 +1,66 @@
+== SkipsRight
+and guards false
+or guards true
+and evaluates true
+or evaluates false
+-> ok
+== Unguarded
+before
+-> failed
+== Calls
+evaluated 1
+and false
+evaluated 3
+or true
+evaluated 5
+nand true
+evaluated 7
+nor false
+evaluated 9
+evaluated 10
+xor false
+-> ok
+== BothSides
+evaluated 1
+evaluated 2
+and false
+evaluated 3
+evaluated 4
+or false
+evaluated 5
+evaluated 6
+nand false
+evaluated 7
+evaluated 8
+nor false
+-> ok
+== BitGuard
+guarded '0'
+in range '1'
+before
+-> failed
+== Values
+stored true false
+equal false unequal true
+in order true
+out of order false
+two comparisons agree true true
+against a literal true true
+combined true
+-> ok
+== Condition
+t taken
+f not taken
+both
+bit taken
+bit not taken
+three
+other
+-> ok
+== Flag
+written false
+a delta later true count 0
+two later count 1
+written true
+after 1ns false count 1
+-> ok

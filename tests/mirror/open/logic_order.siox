@@ -1,0 +1,25 @@
+// OPEN: `<` on `Logic` is rejected.
+// VHDL: std_ulogic is an enumeration type, and every enumeration type has the ordering
+// operators by position: 'U' < 'X' < '0' < '1' < 'Z' < 'W' < 'L' < 'H' < '-'. NVC reports
+//   'U' below '0' true above '0' false / 'X' below '0' true above '0' false /
+//   '0' below '0' false above '0' false / '1' below '0' false above '0' true /
+//   'Z' ... 'W' ... 'L' ... 'H' ... '-' below '0' false above '0' true
+// Siox does not build:
+//   error[E-P003]: no `<` operator for `Logic` with a right operand of type `Logic`
+// (std::logic gives `Logic` no `Ord`; `==` and `!=` are there, logic_convert: EqualTable).
+module m;
+use std::logic::Logic;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+// The values of an enumeration type are ordered as they are declared.
+#[test] entity OrderOfValues {}
+impl OrderOfValues {
+    process {
+        let zero: Logic = '0';
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} below '0' {} above '0' {}", a, a < zero, a > zero);
+        }
+    }
+}

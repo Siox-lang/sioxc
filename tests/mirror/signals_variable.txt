@@ -1,0 +1,48 @@
+== ReadAfterWrite
+written s 1 v 5
+again s 1 v 6
+delta 1 s 2 v 6
+third s 2 v 7
+delta 2 s 3 v 7 seen 2
+delta 3 s 3 v 7 seen 23
+-> ok
+== TwoIncrements
+first round s 1 v 2 copy 1
+second round s 3 v 4 copy 3
+-> ok
+== ValueAtAssignment
+before the wait s 0 t 0 v 50
+delta 1 s 3 t 7 v 50 both 0
+delta 2 s 3 t 7 v 50 both 307
+-> ok
+== Exchange
+one wrote, p 1 q 2
+two wrote, p 1 q 2
+one a delta later, p 2 q 1
+two a delta later, p 2 q 1
+-> ok
+== LocalInDesign
+before byvar 2 bysig 2
+delta 1 byvar 2 bysig 2
+delta 2 byvar 10 bysig 2
+delta 3 byvar 10 bysig 10
+delta 4 byvar 10 bysig 10
+-> ok
+== SwapAtEdge
+before a 1 b 2 c 1 d 2
+delta 1 a 1 b 2 c 1 d 2
+delta 2 a 1 b 2 c 1 d 2
+delta 3 a 2 b 1 c 2 d 2
+second edge a 1 b 2 c 2 d 2
+-> ok
+== ShiftOrFall
+edge 1 slow 0 fast 9
+edge 2 slow 0 fast 9
+edge 3 slow 9 fast 9
+-> ok
+== DesignReads
+written x 0 v 10 y 1
+again x 0 v 20 y 1
+delta 1 x 20 v 20 y 1
+delta 2 x 20 v 20 y 21
+-> ok

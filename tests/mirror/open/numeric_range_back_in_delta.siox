@@ -1,0 +1,27 @@
+// open (numeric): when a signal of a design is checked against its range.
+// Siox reports: `q 0`, `edge written`, `q 3`, ok. The range of a design's signal is checked when the
+//   delta cycle commits, so the later `r = 3;` hides the 10.
+// NVC reports: `q 0`, `edge written`, failed: `value 10 outside of INTEGER range 0 to 9 for signal R`
+//   at `r <= n;`. In VHDL the assignment is the error, whatever is assigned after it.
+// A `let` of the test itself Siox does check at the assignment (numeric_ranged: BackInRange).
+module m;
+use std::logic::Bit;
+
+entity Hold { clk: Bit in, n: integer in, q: integer out }
+impl Hold {
+    let r: integer<0..9> = 0;
+    process { if clk.rising() { r = n; r = 3; } }
+    q = r;
+}
+
+// VHDL: the assignment of 10 to a signal of range 0 to 9 is the error, whatever is assigned after it.
+#[test] entity BackInDelta {}
+impl BackInDelta {
+    let clk: Bit = '0'; let n: integer = 10; let q: integer = 0;
+    let u: Hold = { .clk = clk, .n = n, .q = q };
+    process {
+        await 1ns; print!("q {}", q);
+        clk = '1'; print!("edge written");
+        await 1ns; print!("q {}", q);
+    }
+}

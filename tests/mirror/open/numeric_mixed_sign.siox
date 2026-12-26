@@ -1,0 +1,17 @@
+// open (numeric): an unsigned beside a signed without a written conversion. Siox takes what VHDL rejects.
+// Siox reports: `sum 144 of 9 bits`, `greater true`, ok (both operands become signed<9>).
+// NVC does not analyse: `no matching operator "+" [UNSIGNED, SIGNED ...]`, `no matching operator ">"
+//   [UNSIGNED, SIGNED return BOOLEAN]`.
+// The owner decided that mixing signed and unsigned needs a written conversion.
+module m;
+use std::bits::{unsigned, signed};
+
+// VHDL: numeric_std has no "+" and no ">" of an unsigned with a signed: this does not analyse.
+#[test] entity Mixed {}
+impl Mixed {
+    process {
+        let u: unsigned<8> = 200; let s: signed<8> = -56;
+        print!("sum {} of {} bits", u + s, (u + s)::length);
+        print!("greater {}", u > s);
+    }
+}

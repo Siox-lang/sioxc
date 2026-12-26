@@ -1,0 +1,16 @@
+// REJECTED BY BOTH (no run to compare). Two instances drive one integer signal.
+// Siox: error[E-P014]: `TwoInstances.y` is driven by 2 conflicting sources
+// NVC:  analyses; at elaboration "Fatal: (init): unresolved signal Y has multiple sources"
+// (the runner prints DIFFERS: Siox has no build, NVC has "== TwoInstances / -> failed").
+// With std_logic both accept and resolve (structure_drivers: Tristate).
+module m;
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+// Two instances drive one integer signal.
+#[test] entity TwoInstances {}
+impl TwoInstances {
+    let a: integer = 1; let y: integer = 0;
+    let u1: Inc = { .a = a, .y = y };
+    let u2: Inc = { .a = a, .y = y };
+    process { await 1ns; print!("y {}", y); }
+}

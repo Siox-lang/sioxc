@@ -1,0 +1,30 @@
+// OPEN: two clocked processes driving one `Logic` signal are rejected.
+// VHDL: std_logic is resolved, whatever kind of process drives it; two registered tri-state
+// drivers on one wire are ordinary VHDL. NVC reports
+//   before a clock: 'U' / first edge: '1' / both drive: 'X' / b alone: '0'
+// Siox does not build:
+//   error[E-P014]: `ClockedDrivers.u.w` is written by 2 processes, and at least one writes it clocked
+//   = help: each process is a separate driver; registers do not resolve across processes yet,
+//     so write this one from a single process
+// Two processes that are not clocked resolve (logic_resolve: ResolvedProcesses).
+module m;
+use std::logic::Logic;
+
+entity TwoRegisters { clk: Logic in, a: Logic in, b: Logic in, w: Logic out }
+impl TwoRegisters {
+    one: process { if clk.rising() { w = a; } }
+    two: process { if clk.rising() { w = b; } }
+}
+
+// Each process has its own driver of a resolved signal, a clocked process as well.
+#[test] entity ClockedDrivers {}
+impl ClockedDrivers {
+    let clk: Logic = '0'; let a: Logic = '1'; let b: Logic = 'Z'; let w: Logic = 'Z';
+    let u: TwoRegisters = { .clk = clk, .a = a, .b = b, .w = w };
+    process {
+        await 1ns; print!("before a clock: {}", w);
+        clk = '1'; await 1ns; clk = '0'; await 1ns; print!("first edge: {}", w);
+        b = '0'; clk = '1'; await 1ns; clk = '0'; await 1ns; print!("both drive: {}", w);
+        a = 'Z'; clk = '1'; await 1ns; clk = '0'; await 1ns; print!("b alone: {}", w);
+    }
+}

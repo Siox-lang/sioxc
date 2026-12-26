@@ -1,0 +1,129 @@
+// `wait on`: an event on one signal and on several, an event at time zero,
+// a write of the same value, two events in one time step, `'event` as read
+// by the woken process and a delta cycle later, a wait chosen by a branch.
+module m;
+use std::logic::Bit;
+use std::sim::now;
+
+// A wait on a signal ends at each change of it, whatever the new value.
+#[test] entity EachChange {}
+impl EachChange {
+    let x: integer = 0;
+    writer: process { await 1ns; x = 3; await 2ns; x = -1; await 3ns; x = 0; }
+    waiter: process {
+        for i in 0..2 { await x::event; print!("{} at {} x {} old {}", i, now(), x, x::old); }
+    }
+}
+
+// The write of a process at the start is an event at time zero, one delta
+// cycle on; the value a signal starts with is none.
+#[test] entity EventAtZero {}
+impl EventAtZero {
+    let x: integer = 4; let y: integer = 4;
+    writer: process { x = 5; await 2ns; y = 6; }
+    onx: process { await x::event; print!("x changed at {} to {}", now(), x); }
+    ony: process { await y::event; let t: integer = now() / 1fs; await 1ns; print!("y changed at {} to {}", t, y); }
+}
+
+// A write of the value the signal holds is a transaction, no event: the
+// wait goes on.
+#[test] entity SameValueNoEvent {}
+impl SameValueNoEvent {
+    let x: integer = 2;
+    writer: process { await 1ns; x = 2; await 1ns; x = 2; await 1ns; x = 3; await 1ns; x = 3; await 1ns; x = 2; }
+    waiter: process {
+        await x::event; print!("first at {} x {}", now(), x);
+        await x::event; print!("second at {} x {}", now(), x);
+    }
+}
+
+// A wait on two signals ends at an event on either; both changing in one
+// delta cycle is one wake.
+#[test] entity OnTwo {}
+impl OnTwo {
+    let a: integer = 0; let b: integer = 0;
+    writer: process { await 1ns; a = 1; await 1ns; b = 1; await 1ns; a = 2; b = 2; await 1ns; a = 3; }
+    waiter: process {
+        for i in 0..3 { await a::event or b::event; print!("{} at {} a {} b {}", i, now(), a, b); }
+    }
+}
+
+// A signal that goes up and down again a delta cycle apart has two events at
+// one time.
+#[test] entity TwoEventsOneTime {}
+impl TwoEventsOneTime {
+    let x: Bit = '0';
+    writer: process { await 2ns; x = '1'; await 0fs; x = '0'; }
+    waiter: process {
+        await x::event; print!("first at {} x {}", now(), x);
+        await x::event; print!("second at {} x {}", now(), x);
+        await 1ns; print!("settled at {} x {}", now(), x);
+    }
+}
+
+// `'event` is true for the process the event woke and false a delta cycle
+// later; after a wait for a time it is true only if the signal changed then.
+#[test] entity EventFlag {}
+impl EventFlag {
+    let x: integer = 0;
+    writer: process { await 2ns; x = 1; await 2ns; x = 2 after 1ns; }
+    reader: process {
+        print!("at start event {}", x::event);
+        await x::event; print!("woken at {} event {}", now(), x::event);
+        await 0fs; print!("a delta later event {}", x::event);
+        await 2ns; print!("at {} x {} event {}", now(), x, x::event);
+        await 1ns; print!("at {} x {} event {}", now(), x, x::event);
+    }
+}
+
+// A process is woken by an event on a signal it wrote itself.
+#[test] entity OwnEvent {}
+impl OwnEvent {
+    let x: integer = 0; let seen: integer = 0;
+    me: process {
+        await 1ns; x = 8;
+        await x::event; print!("own event at {} x {}", now(), x);
+        x = 8;
+        await x::event for 2ns; print!("no event until {} x {}", now(), x);
+    }
+    other: process { await x::event; seen = x; await 1ns; print!("other saw {}", seen); }
+}
+
+// A wait on a signal with a timeout, and a wait on a signal until a
+// condition: only an event with the condition true ends it.
+#[test] entity OnWithMore {}
+impl OnWithMore {
+    let x: integer = 0; let y: integer = 0;
+    writer: process { await 1ns; y = 1; await 1ns; x = 1; await 1ns; y = 2; await 1ns; x = 2; await 4ns; x = 3; }
+    waiter: process {
+        await x::event and y == 2; print!("x with y 2 at {} x {} y {}", now(), x, y);
+        await x::event for 2ns; print!("timed out at {} x {}", now(), x);
+        await x::event for 3ns; print!("event at {} x {}", now(), x);
+    }
+}
+
+// A wait on a clock ends at edges of both directions.
+#[test] entity BothEdges {}
+impl BothEdges {
+    let clk: Bit = '0'; let edges: integer = 0;
+    gen: process { for _ in 0..4 { await 3ns; clk = not clk; } }
+    count: process {
+        while edges < 5 { await clk::event; edges = edges + 1; }
+        print!("{} edges, the last at {} clk {}", edges, now(), clk);
+    }
+}
+
+// Which wait a process comes to is chosen as it runs: on an event, for a
+// time, for a delta cycle.
+#[test] entity WaitInBranch {}
+impl WaitInBranch {
+    let x: integer = 0;
+    writer: process { await 2ns; x = 1; await 2500ps; x = 2; }
+    waiter: process {
+        for i in 0..4 {
+            if x == 0 { await x::event; print!("{} event at {} x {}", i, now(), x); }
+            else if x == 1 { await 1ns; print!("{} time at {} x {}", i, now(), x); }
+            else { await 0fs; print!("{} delta at {} x {}", i, now(), x); }
+        }
+    }
+}

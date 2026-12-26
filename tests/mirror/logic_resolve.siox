@@ -1,0 +1,224 @@
+// Resolution of `Logic`: the std_logic_1164 table for every pair of values through two
+// processes and through two outputs on one wire, three drivers, a tri-state bus, a pull-up,
+// contention, a vector, an array and a record resolved element by element, and the events of
+// a resolved wire.
+module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+use std::sim::now;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+entity TwoProcesses { a: Logic in, b: Logic in, w: Logic out }
+impl TwoProcesses {
+    one: process { w = a; }
+    two: process { w = b; }
+}
+
+entity Buf { a: Logic in, y: Logic out }
+impl Buf { y = a; }
+
+entity ThreeAssignments { a: Logic in, b: Logic in, c: Logic in, w: Logic out }
+impl ThreeAssignments { w = a; w = b; w = c; }
+
+entity Tri { d: Logic in, en: Logic in, y: Logic out }
+impl Tri { y = if en == '1' { d } else { 'Z' }; }
+
+// A bus of two tri-state drivers and a pull-up, all inside one entity.
+entity PulledBus { da: Logic in, ea: Logic in, db: Logic in, eb: Logic in, wire: Logic out, level: Logic out }
+impl PulledBus {
+    let w: Logic = 'Z';
+    let ua: Tri = { .d = da, .en = ea, .y = w };
+    let ub: Tri = { .d = db, .en = eb, .y = w };
+    w = 'H';
+    wire = w;
+    level = w.to_x01();
+}
+
+struct Pair { pub d: Logic, pub v: Logic }
+
+entity ArrayBuf { a: [Logic; 3] in, y: [Logic; 3] out }
+impl ArrayBuf { y = a; }
+
+entity PairBuf { a: Pair in, y: Pair out }
+impl PairBuf { y = a; }
+
+entity TwoVectors { a: unsigned<4> in, b: unsigned<4> in, w: unsigned<4> out }
+impl TwoVectors {
+    one: process { w = a; }
+    two: process { w = b; }
+}
+
+// Two processes drive one std_logic: the resolution function folds their values, for every
+// pair of the nine.
+#[test] entity ResolvedProcesses {}
+impl ResolvedProcesses {
+    let a: Logic = 'Z'; let b: Logic = 'Z'; let w: Logic = 'Z';
+    let u: TwoProcesses = { .a = a, .b = b, .w = w };
+    process {
+        for k in 0..8 {
+            let r: [Logic; 9] = ['0', '0', '0', '0', '0', '0', '0', '0', '0'];
+            a = VALS[k];
+            for j in 0..8 { b = VALS[j]; await 1ns; r[j] = w; }
+            print!("{} with: {} {} {} {} {} {} {} {} {}", a,
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+        }
+    }
+}
+
+// Two instances with their outputs on one wire are two drivers as well.
+#[test] entity ResolvedOutputs {}
+impl ResolvedOutputs {
+    let a: Logic = 'Z'; let b: Logic = 'Z'; let w: Logic = 'Z';
+    let u1: Buf = { .a = a, .y = w };
+    let u2: Buf = { .a = b, .y = w };
+    process {
+        for k in 0..8 {
+            let r: [Logic; 9] = ['0', '0', '0', '0', '0', '0', '0', '0', '0'];
+            a = VALS[k];
+            for j in 0..8 { b = VALS[j]; await 1ns; r[j] = w; }
+            print!("{} with: {} {} {} {} {} {} {} {} {}", a,
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+        }
+    }
+}
+
+// Three concurrent assignments: the fold over three drivers, the middle one a weak 'H'.
+#[test] entity ThreeDrivers {}
+impl ThreeDrivers {
+    let a: Logic = 'Z'; let b: Logic = 'H'; let c: Logic = 'Z'; let w: Logic = 'Z';
+    let u: ThreeAssignments = { .a = a, .b = b, .c = c, .w = w };
+    process {
+        for k in 0..8 {
+            let r: [Logic; 9] = ['0', '0', '0', '0', '0', '0', '0', '0', '0'];
+            a = VALS[k];
+            for j in 0..8 { c = VALS[j]; await 1ns; r[j] = w; }
+            print!("{} with 'H' with: {} {} {} {} {} {} {} {} {}", a,
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+        }
+    }
+}
+
+// Before any process has run a resolved wire holds the fold of what its drivers start with:
+// two outputs that start at 'U' give 'U', whatever the wire is declared with.
+#[test] entity DriversAtStart {}
+impl DriversAtStart {
+    let a: Logic = '1'; let b: Logic = 'Z'; let w: Logic = 'Z';
+    let u1: Buf = { .a = a, .y = w };
+    let u2: Buf = { .a = b, .y = w };
+    process {
+        print!("at start {}", w);
+        await 0fs; print!("a delta later {}", w);
+        await 0fs; print!("two later {}", w);
+        b = '0'; print!("written b: {}", w);
+        await 0fs; print!("a delta later {}", w);
+        await 0fs; print!("two later {}", w);
+    }
+}
+
+// A tri-state bus: a driver that goes to 'Z' leaves the wire to the other; none driving is
+// 'Z'; both driving against each other is 'X', and that a delta cycle after the enable.
+#[test] entity TriStateBus {}
+impl TriStateBus {
+    let da: Logic = '1'; let ea: Logic = '0'; let db: Logic = '0'; let eb: Logic = '0';
+    let w: Logic = 'Z';
+    let ua: Tri = { .d = da, .en = ea, .y = w };
+    let ub: Tri = { .d = db, .en = eb, .y = w };
+    process {
+        await 1ns; print!("none drives: {}", w);
+        ea = '1'; await 0fs; print!("a enabled, a delta later: {}", w);
+        await 0fs; print!("two later: {}", w);
+        await 1ns; eb = '1'; await 1ns; print!("both drive: {}", w);
+        ea = '0'; await 1ns; print!("b alone: {}", w);
+        db = '1'; ea = '1'; await 1ns; print!("both drive '1': {}", w);
+        ea = 'X'; eb = 'H'; await 1ns; print!("enables 'X' and 'H': {}", w);
+        da = 'L'; ea = '1'; db = 'W'; eb = '1'; await 1ns; print!("'L' against 'W': {}", w);
+    }
+}
+
+// A pull-up is a weak 'H' on the wire: it shows when nothing drives, and a forcing '0' or '1'
+// wins over it; `to_x01` reads the pulled-up level as '1'.
+#[test] entity PullUp {}
+impl PullUp {
+    let da: Logic = '0'; let ea: Logic = '0'; let db: Logic = '0'; let eb: Logic = '0';
+    let wire: Logic = 'Z'; let level: Logic = 'Z';
+    let u: PulledBus = { .da = da, .ea = ea, .db = db, .eb = eb, .wire = wire, .level = level };
+    process {
+        await 1ns; print!("released: {} reads {}", wire, level);
+        ea = '1'; await 1ns; print!("'0' against the pull-up: {} reads {}", wire, level);
+        da = '1'; await 1ns; print!("'1' with the pull-up: {} reads {}", wire, level);
+        eb = '1'; await 1ns; print!("'1' against '0': {} reads {}", wire, level);
+        ea = '0'; da = 'L'; db = 'L'; await 1ns; print!("a weak 'L' against it: {} reads {}", wire, level);
+        eb = '0'; await 0fs; print!("released, a delta later: {} reads {}", wire, level);
+        await 0fs; print!("two later: {} reads {}", wire, level);
+        await 0fs; print!("three later: {} reads {}", wire, level);
+        await 0fs; print!("four later: {} reads {}", wire, level);
+    }
+}
+
+// A vector is resolved element by element.
+#[test] entity ResolvedVector {}
+impl ResolvedVector {
+    let a: unsigned<4> = "ZZZZ"; let b: unsigned<4> = "ZZZZ"; let w: unsigned<4> = "ZZZZ";
+    let u: TwoVectors = { .a = a, .b = b, .w = w };
+    process {
+        await 1ns; print!("released: {} {} {} {}", w[3], w[2], w[1], w[0]);
+        a = "01ZH"; await 1ns; print!("one drives: {} {} {} {}", w[3], w[2], w[1], w[0]);
+        b = "1ZL0"; await 1ns; print!("both: {} {} {} {}", w[3], w[2], w[1], w[0]);
+        a = "X-WL"; b = "U1HH"; await 1ns; print!("metavalues: {} {} {} {}", w[3], w[2], w[1], w[0]);
+        a[2] = 'Z'; await 0fs; print!("one element, at once: {} {} {} {}", w[3], w[2], w[1], w[0]);
+        await 0fs; print!("a delta later: {} {} {} {}", w[3], w[2], w[1], w[0]);
+        await 0fs; print!("two later: {} {} {} {}", w[3], w[2], w[1], w[0]);
+    }
+}
+
+// An array of std_logic with two drivers is resolved element by element as well.
+#[test] entity ArrayWire {}
+impl ArrayWire {
+    let a: [Logic; 3] = ['Z', 'Z', 'Z']; let b: [Logic; 3] = ['Z', 'Z', 'Z']; let w: [Logic; 3] = ['Z', 'Z', 'Z'];
+    let u1: ArrayBuf = { .a = a, .y = w };
+    let u2: ArrayBuf = { .a = b, .y = w };
+    process {
+        print!("at start: {} {} {}", w[0], w[1], w[2]);
+        await 1ns; print!("released: {} {} {}", w[0], w[1], w[2]);
+        a = ['0', '1', 'Z']; await 1ns; print!("one drives: {} {} {}", w[0], w[1], w[2]);
+        b = ['1', 'H', 'L']; await 1ns; print!("both: {} {} {}", w[0], w[1], w[2]);
+        b[0] = '-'; a[2] = 'H'; await 1ns; print!("elements written: {} {} {}", w[0], w[1], w[2]);
+    }
+}
+
+// A record of std_logic with two drivers: each element is resolved on its own.
+#[test] entity RecordWire {}
+impl RecordWire {
+    let a: Pair = { .d = 'Z', .v = 'Z' }; let b: Pair = { .d = 'Z', .v = 'Z' }; let w: Pair = { .d = 'Z', .v = 'Z' };
+    let u1: PairBuf = { .a = a, .y = w };
+    let u2: PairBuf = { .a = b, .y = w };
+    process {
+        print!("at start: {} {}", w.d, w.v);
+        await 1ns; print!("released: {} {}", w.d, w.v);
+        a = { .d = '0', .v = '1' }; await 1ns; print!("one drives: {} {}", w.d, w.v);
+        b = { .d = '1', .v = 'H' }; await 1ns; print!("both: {} {}", w.d, w.v);
+        b.d = 'Z'; a.v = 'L'; await 1ns; print!("fields written: {} {}", w.d, w.v);
+    }
+}
+
+// A resolved signal has an event when its resolved value changes, not when a driver does: a
+// weak driver changing under a forcing '0' gives none, nor does a second 'X'.
+#[test] entity EventOnResolved {}
+impl EventOnResolved {
+    let a: Logic = '0'; let b: Logic = 'Z'; let w: Logic = 'Z';
+    let u: TwoProcesses = { .a = a, .b = b, .w = w };
+    watcher: process {
+        for n in 0..7 {
+            await w::event for 1ns;
+            print!("at {}: w {} event {}", now(), w, w::event);
+        }
+    }
+    driver: process {
+        await 1500ps; b = 'L';
+        await 1ns; b = 'H';
+        await 1ns; b = '1';
+        await 1ns; b = 'X';
+        await 1ns; a = '1';
+    }
+}

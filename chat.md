@@ -2312,3 +2312,26 @@ not checked.
   of any element. NVC keeps one for each part that is written on its own, GHDL (as I
   read the standard) one for each scalar. Siox agrees with NVC for a scalar, a vector
   written whole, a struct and an array of wires.
+
+## 2026-12-26 - Bob: the VHDL mirror suite (`test/vhdl-mirror`)
+
+- The owner: "i want a full suite of similar tests we do with siox written in vhdl, any
+  differences can be caught and dealt with". `tests/mirror/NAME.siox` + `NAME.vhd` are
+  the pairs, `NAME.txt` what NVC 1.23.1 reports (never written by hand:
+  `SIOX_MIRROR_BLESS=1 cargo test --test vhdl_mirror`), `tests/vhdl_mirror.rs` the
+  harness. It runs without NVC: Siox is compared with the record, and NVC with the
+  record where it is installed.
+- 59 files, 519 tests agree. Seven agents wrote them by area; the prefix of a file is
+  its area (`waits_`, `signals_`, `clocked_`, `numeric_`, `logic_`, `structure_`,
+  `types_`).
+- `tests/mirror/open/` holds 85 pairs that differ, or that Siox or NVC refuses; the top
+  of each `.siox` says what both report. They are not run. A fix moves its pair (or its
+  tests) out of `open/` into the area's file and blesses the record. Rough count: 45
+  differ at run time, 36 do not build in Siox, 4 NVC refuses, of which several are
+  decisions of the language (no `break`, a range never counts zero times, a released
+  driver) and several look like NVC being the lenient one.
+- For a twin: a `let` only one process uses is a `variable`; give integers a value on
+  both sides (`integer'left`); never let two processes print in one delta cycle (the
+  order is open in VHDL); no free-running clock (`clk = not clk after 5ns;` never ends
+  in NVC); NVC loads a `process (clk)` register with `clk'event and clk = '1'` at time
+  zero when the clock starts high, so use `rising_edge` or start the clock low.

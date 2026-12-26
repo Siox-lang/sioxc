@@ -1,0 +1,194 @@
+// Edges and events on a nine-valued `Logic`: `rising_edge`/`falling_edge` from and to every
+// value, in hardware and in a test process, a register on a weak clock, and what counts as an
+// event ('0' to 'L' does, 'X' to 'X' does not).
+module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+use std::sim::now;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+entity EdgeCount { s: Logic in, r: integer out, f: integer out, e: integer out }
+impl EdgeCount {
+    let rc: integer = 0; let fc: integer = 0; let ec: integer = 0;
+    process {
+        if s.rising() { rc = rc + 1; }
+        if s.falling() { fc = fc + 1; }
+        if s::event { ec = ec + 1; }
+    }
+    r = rc; f = fc; e = ec;
+}
+
+entity Reg { clk: Logic in, d: Logic in, q: Logic out }
+impl Reg {
+    let r: Logic = '0';
+    process { if clk.rising() { r = d; } }
+    q = r;
+}
+
+// `rising_edge` and `falling_edge` read the old and the new value through `to_x01`: an edge
+// goes from '0'/'L' to '1'/'H' or back, never from or to a metavalue. 0: no event, 1: an event
+// that is no edge, 2: rising, 3: falling.
+#[test] entity EdgeTable {}
+impl EdgeTable {
+    let s: Logic = 'U'; let r: integer = 0; let f: integer = 0; let e: integer = 0;
+    let u: EdgeCount = { .s = s, .r = r, .f = f, .e = e };
+    process {
+        for k in 0..8 {
+            let c: [integer; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+            for j in 0..8 {
+                s = VALS[k]; await 1ns;
+                let r0: integer = r; let f0: integer = f; let e0: integer = e;
+                s = VALS[j]; await 1ns;
+                c[j] = (e - e0) + (r - r0) + 2 * (f - f0);
+            }
+            print!("from {}: {} {} {} {} {} {} {} {} {}", VALS[k],
+                c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]);
+        }
+    }
+}
+
+// The same in a test process that waits on the clock: `rising_edge` holds in the delta cycle
+// of the event only.
+#[test] entity EdgeSeen {}
+impl EdgeSeen {
+    let clk: Logic = '0';
+    watcher: process {
+        for n in 0..9 {
+            await clk::event;
+            print!("{} to {}: rising {} falling {} edge {}", clk::old, clk, clk.rising(), clk.falling(), clk.edge());
+            if n == 0 { await 0fs; print!("a delta later: rising {} event {}", clk.rising(), clk::event); }
+        }
+    }
+    driver: process {
+        await 1ns; clk = '1';
+        await 1ns; clk = 'L';
+        await 1ns; clk = 'H';
+        await 1ns; clk = 'X';
+        await 1ns; clk = '1';
+        await 1ns; clk = 'Z';
+        await 1ns; clk = '0';
+        await 1ns; clk = 'W';
+        await 1ns; clk = 'H';
+        await 1ns; clk = '0';
+    }
+}
+
+// `wait until rising_edge(clk)` sleeps through 'U' to '0', '0' to 'X' and 'X' to '1' and wakes
+// at 'L' to 'H'.
+#[test] entity WaitForEdge {}
+impl WaitForEdge {
+    let clk: Logic = 'U';
+    waiter: process {
+        await clk.rising(); print!("rising at {} clk {} old {}", now(), clk, clk::old);
+        await clk.falling(); print!("falling at {} clk {} old {}", now(), clk, clk::old);
+    }
+    driver: process {
+        await 1ns; clk = '0';
+        await 1ns; clk = 'X';
+        await 1ns; clk = '1';
+        await 1ns; clk = 'L';
+        await 1ns; clk = 'H';
+        await 1ns; clk = 'Z';
+        await 1ns; clk = '0';
+        await 1ns; clk = '1';
+        await 1ns; clk = 'L';
+    }
+}
+
+// A register clocks on a weak clock ('L' to 'H') as on a strong one, and not on a clock that
+// comes out of 'U' or 'X'; a metavalue on `d` is stored as it is.
+#[test] entity WeakClock {}
+impl WeakClock {
+    let clk: Logic = 'U'; let d: Logic = '1'; let q: Logic = '0';
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        print!("at start q {}", q);
+        clk = '1'; await 1ns; print!("U to 1: q {}", q);
+        clk = 'L'; await 1ns; print!("1 to L: q {}", q);
+        clk = 'H'; await 0fs; print!("L to H, a delta later: q {}", q);
+        await 0fs; print!("two later: q {}", q);
+        await 0fs; print!("three later: q {}", q);
+        await 1ns; d = 'Z'; clk = 'X'; await 1ns; print!("H to X: q {}", q);
+        clk = '1'; await 1ns; print!("X to 1: q {}", q);
+        clk = '0'; await 1ns; clk = 'H'; await 1ns; print!("0 to H: q {}", q);
+        d = '-'; clk = 'L'; await 1ns; clk = '1'; await 1ns; print!("L to 1: q {}", q);
+    }
+}
+
+// A clock that is declared '1' gives no edge at time zero; one that a concurrent assignment
+// raises from '0' at time zero does.
+#[test] entity EdgeAtStart {}
+impl EdgeAtStart {
+    let high: Logic = '1'; let low: Logic = '0'; let raised: Logic = '0';
+    let r1: integer = 0; let f1: integer = 0; let e1: integer = 0;
+    let r2: integer = 0; let f2: integer = 0; let e2: integer = 0;
+    let u1: EdgeCount = { .s = high, .r = r1, .f = f1, .e = e1 };
+    let u2: EdgeCount = { .s = raised, .r = r2, .f = f2, .e = e2 };
+    raised = not low;
+    process {
+        print!("at start: declared high {} {} raised {} {} {}", r1, e1, raised, r2, e2);
+        await 0fs; print!("a delta later: {} {} raised {} {} {}", r1, e1, raised, r2, e2);
+        await 0fs; print!("two later: {} {} raised {} {} {}", r1, e1, raised, r2, e2);
+        await 0fs; print!("three later: {} {} raised {} {} {}", r1, e1, raised, r2, e2);
+        await 1ns; print!("at 1ns: {} {} {} raised {} {} {}", r1, f1, e1, r2, f2, e2);
+    }
+}
+
+// A change of strength is a change of value and so an event: '0' to 'L'. A write of the value
+// the signal has is none: 'X' to 'X', 'L' to 'L'.
+#[test] entity EventOnStrength {}
+impl EventOnStrength {
+    let s: Logic = '0';
+    watcher: process {
+        for n in 0..8 {
+            await s::event for 1ns;
+            print!("at {}: s {} event {} old {}", now(), s, s::event, s::old);
+        }
+    }
+    driver: process {
+        s = 'L';
+        await 1ns; s = 'L';
+        await 1ns; s = 'X';
+        await 1ns; s = 'X';
+        await 1ns; s = 'U';
+        await 1ns; s = '-';
+    }
+}
+
+// A vector has an event when one element changes, also from '1' to 'H'; a write of the same
+// elements is none.
+#[test] entity EventOnVector {}
+impl EventOnVector {
+    let v: unsigned<4> = "0101";
+    watcher: process {
+        for n in 0..6 {
+            await v::event for 1ns;
+            print!("at {}: v {} {} {} {} event {}", now(), v[3], v[2], v[1], v[0], v::event);
+        }
+    }
+    driver: process {
+        v[0] = 'H';
+        await 1ns; v = "010H";
+        await 1ns; v[3] = 'Z';
+        await 1ns; v[3] = 'Z';
+        await 1ns; v = "X10H";
+    }
+}
+
+// `wait until s = '1'` is not satisfied by 'H' or 'X': it wakes at the forcing '1' only.
+#[test] entity WaitForOne {}
+impl WaitForOne {
+    let s: Logic = 'U';
+    waiter: process {
+        await s == '1'; print!("woken at {} with {}", now(), s);
+        await s != '1' for 10ns; print!("then at {} with {}", now(), s);
+    }
+    driver: process {
+        await 1ns; s = 'H';
+        await 1ns; s = 'X';
+        await 1ns; s = '1';
+        await 1ns; s = '1';
+        await 1ns; s = 'H';
+    }
+}

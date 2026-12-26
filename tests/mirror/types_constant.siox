@@ -1,0 +1,147 @@
+// Constants against VHDL constants: at module level (a package) and in an
+// implementation (an architecture), computed from other constants and from
+// functions, constant arrays as lookup tables read with a constant and a
+// run-time index, a constant record and an array of records, constants that
+// depend on an entity parameter (a generic), constants as array lengths, loop
+// bounds and initial values, and a constant hidden by a variable of its name.
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+struct Pt { pub x: integer, pub y: integer }
+
+fn fact(n: integer) -> integer { if n <= 1 { return 1; } return n * fact(n - 1); }
+fn squares() -> [integer; 4] {
+    let r: [integer; 4] = [0, 0, 0, 0];
+    for i in 0..3 { r[i] = i * i; }
+    return r;
+}
+
+const N: integer = 4;
+const LAST: integer = N - 1;
+const AREA: integer = N * (N + 1) / 2;
+const FACT: integer = fact(N);
+const BIG: integer = fact(LAST) * AREA - N;
+const TABLE: [integer; 4] = [5, 6, 7, 8];
+const SCALED: [integer; 2] = [N, N * 2];
+const SQUARES: [integer; N] = squares();
+const ORIGIN: Pt = Pt { .x = 1, .y = N };
+const CORNERS: [Pt; 2] = [Pt { .x = 0, .y = 0 }, Pt { .x = N, .y = LAST }];
+const ON: Bit = '1';
+const SEVEN: unsigned<N> = 7;
+
+// A lookup table in the design: a fixed element and one chosen by a port.
+entity Rom { addr: integer in, fixed: integer out, chosen: integer out, sq: integer out }
+impl Rom {
+    const OFFSET: integer = 100;
+    const LOCAL: [integer; 4] = [OFFSET, OFFSET + N, OFFSET + FACT, OFFSET * 2];
+    fixed = TABLE[2] + OFFSET;
+    chosen = LOCAL[addr];
+    sq = SQUARES[addr] + SCALED[1];
+}
+
+// A constant that depends on the entity's parameter.
+entity Sized<W: integer> { top: integer out, ramp: integer out }
+impl<W: integer> Sized<W> {
+    const MAX: integer = W * W - 1;
+    const HALF: integer = (MAX + 1) / 2;
+    top = MAX;
+    ramp = HALF + W;
+}
+
+// Constants of the module are computed once, from constants and from functions.
+#[test] entity ConstModule {}
+impl ConstModule {
+    process {
+        print!("n {} last {} area {}", N, LAST, AREA);
+        print!("fact {} big {}", FACT, BIG);
+        print!("on {} seven {} of {} bits", ON, integer(SEVEN), SEVEN::length);
+        let v: integer = N;
+        v = v + LAST; print!("in an expression {}", v * FACT);
+    }
+}
+
+// A constant array is a lookup table: a constant index and one computed at run time.
+#[test] entity ConstTable {}
+impl ConstTable {
+    process {
+        print!("table {} {} scaled {} {}", TABLE[0], TABLE[LAST], SCALED[0], SCALED[1]);
+        let k: integer = 1; let n: integer = 0;
+        print!("at k {} then {}", TABLE[k], TABLE[k + 2]);
+        for i in 0..LAST { n = n * 10 + SQUARES[i]; }
+        print!("squares {} length {}", n, SQUARES::length);
+        n = 0; for x in TABLE { n = n + x; }
+        print!("sum {}", n);
+        k = TABLE[SQUARES[1]] - TABLE[0]; print!("a table indexes a table {}", k);
+    }
+}
+
+// A constant record, and a constant array of records.
+#[test] entity ConstRecord {}
+impl ConstRecord {
+    let p: Pt = ORIGIN;
+    reader: process { await p::event; await 1ns; print!("reader {} {}", p.x, p.y); }
+    process {
+        print!("origin {} {} as a start {} {}", ORIGIN.x, ORIGIN.y, p.x, p.y);
+        print!("corners {} {} {} {}", CORNERS[0].x, CORNERS[0].y, CORNERS[1].x, CORNERS[1].y);
+        p = CORNERS[1]; p.y = ORIGIN.y + CORNERS[1].y;
+        await 0fs; print!("assigned {} {}", p.x, p.y);
+        let k: integer = 0;
+        p.x = CORNERS[k].x + CORNERS[k + 1].x;
+        await 0fs; print!("by a run-time index {} {}", p.x, p.y);
+    }
+}
+
+// Constants of the implementation beside those of the module, in the design.
+#[test] entity ConstDesign {}
+impl ConstDesign {
+    let addr: integer = 0; let fixed: integer = 0; let chosen: integer = 0; let sq: integer = 0;
+    let u: Rom = { .addr = addr, .fixed = fixed, .chosen = chosen, .sq = sq };
+    process {
+        print!("at start {} {} {}", fixed, chosen, sq);
+        await 0fs; print!("a delta later {} {} {}", fixed, chosen, sq);
+        addr = 2; await 0fs; print!("addr written {} {} {}", fixed, chosen, sq);
+        await 0fs; print!("a delta later {} {} {}", fixed, chosen, sq);
+        addr = LAST; await 1ns; print!("last {} {} {}", fixed, chosen, sq);
+    }
+}
+
+// A constant computed from a parameter has a value for each instance.
+#[test] entity ConstGeneric {}
+impl ConstGeneric {
+    let t3: integer = 0; let r3: integer = 0; let t8: integer = 0; let r8: integer = 0;
+    let a: Sized<3> = { .top = t3, .ramp = r3 };
+    let b: Sized<(N * 2)> = { .top = t8, .ramp = r8 };
+    process {
+        print!("at start {} {} {} {}", t3, r3, t8, r8);
+        await 0fs; print!("a delta later {} {} {} {}", t3, r3, t8, r8);
+    }
+}
+
+// A constant gives an array its length, a loop its bounds and a signal its start.
+#[test] entity ConstBounds {}
+impl ConstBounds {
+    let a: [integer; N] = TABLE;
+    let s: unsigned<N> = SEVEN;
+    reader: process { await a::event; await 1ns; print!("reader {} {} {} {}", a[0], a[1], a[2], a[LAST]); }
+    process {
+        print!("starts as {} {} {} {} and {}", a[0], a[1], a[2], a[LAST], integer(s));
+        for i in 0..LAST { a[i] = a[LAST - i] + SQUARES[i]; }
+        print!("length {} high {}", a::length, a::high);
+        await 0fs; print!("after the loop {} {} {} {}", a[0], a[1], a[2], a[3]);
+        s = s + SEVEN + SEVEN; await 0fs; print!("wraps in {} bits to {}", s::length, integer(s));
+    }
+}
+
+// A variable of a process hides a signal and a constant of the same name; the
+// other processes still see the signal, and the constant is unchanged outside.
+#[test] entity NameHides {}
+impl NameHides {
+    let x: integer = 1;
+    reader: process { await 1ns; print!("the signal is {} and the constant {}", x, LAST); }
+    process {
+        let x: integer = 5; let LAST: integer = 40;
+        x = x + LAST; print!("the variable is {} at once", x);
+        await 2ns; print!("still {} and {}", x, LAST);
+    }
+}

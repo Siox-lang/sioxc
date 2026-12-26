@@ -1,0 +1,195 @@
+// The D register: what its output holds at the clock edge and one and two
+// delta cycles later, which data it takes when the data changes around the
+// edge, rising and falling edge registers, one on every change of the clock,
+// and two registers in a ring.
+module m;
+use std::logic::Bit;
+
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { let r: integer = 0; process { if clk.rising() { r = d; } } q = r; }
+
+entity RegFall { clk: Bit in, d: integer in, q: integer out }
+impl RegFall { let r: integer = 0; process { if clk.falling() { r = d; } } q = r; }
+
+// A register that drives its output port from the clocked process itself.
+entity RegOut { clk: Bit in, d: integer in, q: integer out }
+impl RegOut { process { if clk.rising() { q = d; } } }
+
+// One design with a register on each edge, the second fed by the first.
+entity BothEdges { clk: Bit in, d: integer in, up: integer out, down: integer out }
+impl BothEdges {
+    let r: integer = 0; let f: integer = 0;
+    process { if clk.rising() { r = d; } }
+    process { if clk.falling() { f = r; } }
+    up = r; down = f;
+}
+
+// A register on every change of the clock.
+entity RegAny { clk: Bit in, d: integer in, q: integer out }
+impl RegAny { let r: integer = 0; process { if clk::event { r = d; } } q = r; }
+
+// A register whose value feeds a concurrent assignment in the same design.
+entity RegPlus { clk: Bit in, d: integer in, q: integer out, y: integer out }
+impl RegPlus {
+    let r: integer = 0;
+    process { if clk.rising() { r = d; } }
+    q = r; y = r + 100;
+}
+
+// At the edge the register still holds its old value; it has the new one a
+// delta cycle later and keeps it.
+#[test] entity AtEdge {}
+impl AtEdge {
+    let clk: Bit = '0'; let d: integer = 7; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; print!("before the edge clk {} q {}", clk, q);
+        clk = '1'; print!("clock written clk {} q {}", clk, q);
+        await 0fs; print!("at the edge clk {} q {}", clk, q);
+        await 0fs; print!("one delta later q {}", q);
+        await 0fs; print!("two deltas later q {}", q);
+        await 1ns; print!("settled q {}", q);
+    }
+}
+
+// Data written together with the clock changes in the delta cycle of the
+// edge: the register takes the new value.
+#[test] entity SameDelta {}
+impl SameDelta {
+    let clk: Bit = '0'; let d: integer = 1; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; d = 2; clk = '1';
+        await 0fs; print!("at the edge d {} q {}", d, q);
+        await 0fs; print!("one delta later q {}", q);
+        await 0fs; print!("two deltas later q {}", q);
+        clk = '0'; await 1ns; clk = '1'; d = 3;
+        await 1ns; print!("second edge q {}", q);
+    }
+}
+
+// Data that changes one delta cycle before the edge is taken.
+#[test] entity DeltaBefore {}
+impl DeltaBefore {
+    let clk: Bit = '0'; let d: integer = 1; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; d = 2;
+        await 0fs; clk = '1'; print!("data changed d {} q {}", d, q);
+        await 0fs; print!("at the edge d {} q {}", d, q);
+        await 0fs; print!("one delta later q {}", q);
+        await 0fs; print!("two deltas later q {}", q);
+    }
+}
+
+// Data that changes one delta cycle after the edge is not taken.
+#[test] entity DeltaAfter {}
+impl DeltaAfter {
+    let clk: Bit = '0'; let d: integer = 1; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; d = 2; print!("at the edge d {} q {}", d, q);
+        await 0fs; print!("one delta later d {} q {}", d, q);
+        await 0fs; print!("two deltas later q {}", q);
+        await 1ns; print!("settled q {}", q);
+    }
+}
+
+// A falling edge register takes its data when the clock falls, not when it
+// rises. (Its clock starts high: see open/clocked_edge_at_start.)
+#[test] entity Falling {}
+impl Falling {
+    let clk: Bit = '1'; let d: integer = 4; let q: integer = 0;
+    let u: RegFall = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; print!("before the fall q {}", q);
+        clk = '0';
+        await 0fs; print!("at the fall q {}", q);
+        await 0fs; print!("one delta later q {}", q);
+        await 0fs; print!("two deltas later q {}", q);
+        await 1ns; d = 5; clk = '1';
+        await 1ns; print!("after the rise q {}", q);
+    }
+}
+
+// A register on each edge in one design: the falling one takes what the
+// rising one took half a period before.
+#[test] entity TwoEdges {}
+impl TwoEdges {
+    let clk: Bit = '0'; let d: integer = 5; let up: integer = 0; let down: integer = 0;
+    let u: BothEdges = { .clk = clk, .d = d, .up = up, .down = down };
+    process {
+        await 1ns; clk = '1';
+        await 1ns; print!("after the rise up {} down {}", up, down);
+        d = 6; clk = '0';
+        await 1ns; print!("after the fall up {} down {}", up, down);
+        clk = '1';
+        await 1ns; print!("after the next rise up {} down {}", up, down);
+        clk = '0';
+        await 0fs; await 0fs; print!("a delta after the fall up {} down {}", up, down);
+    }
+}
+
+// A register on any change of the clock takes data at both edges.
+#[test] entity AnyChange {}
+impl AnyChange {
+    let clk: Bit = '0'; let d: integer = 1; let q: integer = 0;
+    let u: RegAny = { .clk = clk, .d = d, .q = q };
+    process {
+        print!("at start q {}", q);
+        await 1ns; print!("no change yet q {}", q);
+        clk = '1'; await 1ns; print!("after the rise q {}", q);
+        d = 2; clk = '0'; await 1ns; print!("after the fall q {}", q);
+        d = 3; clk = '0'; await 1ns; print!("written but unchanged q {}", q);
+    }
+}
+
+// What follows the register combinationally follows it a delta cycle later.
+#[test] entity Follows {}
+impl Follows {
+    let clk: Bit = '0'; let d: integer = 3; let q: integer = 0; let y: integer = 0;
+    let u: RegPlus = { .clk = clk, .d = d, .q = q, .y = y };
+    process {
+        print!("at start q {} y {}", q, y);
+        await 0fs; print!("a delta later q {} y {}", q, y);
+        await 1ns; clk = '1';
+        await 0fs; print!("at the edge q {} y {}", q, y);
+        await 0fs; print!("one delta later q {} y {}", q, y);
+        await 0fs; print!("two deltas later q {} y {}", q, y);
+        await 0fs; print!("three deltas later q {} y {}", q, y);
+    }
+}
+
+// A process that drives the output port itself: one delta cycle fewer.
+#[test] entity Direct {}
+impl Direct {
+    let clk: Bit = '0'; let d: integer = 9; let q: integer = 0;
+    let u: RegOut = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("at the edge q {}", q);
+        await 0fs; print!("one delta later q {}", q);
+        await 0fs; print!("two deltas later q {}", q);
+    }
+}
+
+// Starts at 1 and takes its data plus one.
+entity RegOne { clk: Bit in, d: integer in, q: integer out }
+impl RegOne { let r: integer = 1; process { if clk.rising() { r = d + 1; } } q = r; }
+
+// Two registers in a ring through signals of the test: each takes what the
+// other held before the edge.
+#[test] entity Ring {}
+impl Ring {
+    let clk: Bit = '0'; let x: integer = 0; let y: integer = 0;
+    let a: RegOne = { .clk = clk, .d = y, .q = x };
+    let b: Reg = { .clk = clk, .d = x, .q = y };
+    process {
+        print!("at start x {} y {}", x, y);
+        await 1ns; print!("after 1ns x {} y {}", x, y);
+        clk = '1'; await 1ns; print!("after edge 1 x {} y {}", x, y);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 x {} y {}", x, y);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3 x {} y {}", x, y);
+    }
+}

@@ -1,0 +1,169 @@
+// Vectors of `Logic` that hold metavalues: the logical operators element by element on
+// `unsigned`, `signed` and a plain array, slices, element writes, concatenation, shifts
+// and resizing, in a process and through hardware.
+module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+use std::bits::signed;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+entity Wide { a: unsigned<4> in, b: unsigned<4> in, both: unsigned<4> out, either: unsigned<4> out, flipped: unsigned<4> out }
+impl Wide {
+    both = a and b;
+    either = a or b;
+    flipped = not a;
+}
+
+// `and` on a numeric_std vector is the std_logic table applied to each pair of elements.
+#[test] entity VectorAnd {}
+impl VectorAnd {
+    process {
+        let a: unsigned<9> = "UX01ZWLH-";
+        for k in 0..8 {
+            let b: unsigned<9> = "000000000";
+            for j in 0..8 { b[j] = VALS[k]; }
+            let r: unsigned<9> = a and b;
+            print!("{} and: {} {} {} {} {} {} {} {} {}", VALS[k], r[8], r[7], r[6], r[5], r[4], r[3], r[2], r[1], r[0]);
+        }
+    }
+}
+
+// `or` likewise.
+#[test] entity VectorOr {}
+impl VectorOr {
+    process {
+        let a: unsigned<9> = "UX01ZWLH-";
+        for k in 0..8 {
+            let b: unsigned<9> = "000000000";
+            for j in 0..8 { b[j] = VALS[k]; }
+            let r: unsigned<9> = a or b;
+            print!("{} or: {} {} {} {} {} {} {} {} {}", VALS[k], r[8], r[7], r[6], r[5], r[4], r[3], r[2], r[1], r[0]);
+        }
+    }
+}
+
+// `xor` likewise, on a signed vector.
+#[test] entity VectorXor {}
+impl VectorXor {
+    process {
+        let a: signed<9> = "UX01ZWLH-";
+        for k in 0..8 {
+            let b: signed<9> = "000000000";
+            for j in 0..8 { b[j] = VALS[k]; }
+            let r: signed<9> = a xor b;
+            print!("{} xor: {} {} {} {} {} {} {} {} {}", VALS[k], r[8], r[7], r[6], r[5], r[4], r[3], r[2], r[1], r[0]);
+        }
+    }
+}
+
+// `not`, `nand`, `nor` and `xnor` of vectors, against all '1', all 'L' and all 'Z'.
+#[test] entity VectorNegated {}
+impl VectorNegated {
+    process {
+        let a: unsigned<9> = "UX01ZWLH-";
+        let n: unsigned<9> = not a;
+        print!("not: {} {} {} {} {} {} {} {} {}", n[8], n[7], n[6], n[5], n[4], n[3], n[2], n[1], n[0]);
+        for k in 0..2 {
+            let b: unsigned<9> = "111111111";
+            if k == 1 { b = "LLLLLLLLL"; }
+            if k == 2 { b = "ZZZZZZZZZ"; }
+            let r: unsigned<9> = a nand b;
+            print!("{} nand: {} {} {} {} {} {} {} {} {}", b[0], r[8], r[7], r[6], r[5], r[4], r[3], r[2], r[1], r[0]);
+            r = a nor b;
+            print!("{} nor: {} {} {} {} {} {} {} {} {}", b[0], r[8], r[7], r[6], r[5], r[4], r[3], r[2], r[1], r[0]);
+            r = a xnor b;
+            print!("{} xnor: {} {} {} {} {} {} {} {} {}", b[0], r[8], r[7], r[6], r[5], r[4], r[3], r[2], r[1], r[0]);
+        }
+    }
+}
+
+// An array of std_logic that is no number has the same operators, and its `=` is the equality
+// of its elements: a metavalue equals itself.
+#[test] entity PlainArray {}
+impl PlainArray {
+    process {
+        let a: [Logic; 4] = ['0', '1', 'X', 'Z'];
+        let b: [Logic; 4] = ['0', '1', 'X', 'Z'];
+        let c: [Logic; 4] = ['1', '1', 'H', '-'];
+        let r: [Logic; 4] = a and c;
+        print!("and {} {} {} {}", r[0], r[1], r[2], r[3]);
+        r = a or c;
+        print!("or {} {} {} {}", r[0], r[1], r[2], r[3]);
+        r = not c;
+        print!("not {} {} {} {}", r[0], r[1], r[2], r[3]);
+        print!("equal to its copy {} to another {} differs {}", a == b, a == c, a != c);
+        b[2] = 'W';
+        print!("after 'X' became 'W': equal {} differs {}", a == b, a != b);
+    }
+}
+
+// A slice, an element write and a concatenation move metavalues as they are.
+#[test] entity SlicedAndJoined {}
+impl SlicedAndJoined {
+    process {
+        let v: unsigned<8> = "01XZWLH-";
+        let hi: unsigned<4> = v[7..4];
+        let lo: unsigned<4> = v[3..0];
+        print!("high {} {} {} {} low {} {} {} {}", hi[3], hi[2], hi[1], hi[0], lo[3], lo[2], lo[1], lo[0]);
+        let j: unsigned<8> = {lo, hi};
+        print!("swapped {} {} {} {} {} {} {} {}", j[7], j[6], j[5], j[4], j[3], j[2], j[1], j[0]);
+        v[5] = 'U'; v[1..0] = "ZZ";
+        print!("written {} {} {} {} {} {} {} {}", v[7], v[6], v[5], v[4], v[3], v[2], v[1], v[0]);
+        let m: unsigned<4> = v[5..2];
+        print!("middle {} {} {} {}", m[3], m[2], m[1], m[0]);
+    }
+}
+
+// `shift_left` and `shift_right` move metavalues along and fill with '0'; `resize` pads with
+// '0' or drops the left elements.
+#[test] entity ShiftedVector {}
+impl ShiftedVector {
+    process {
+        let v: unsigned<8> = "01XZWLH-";
+        let s: unsigned<8> = v << 2;
+        print!("left 2: {} {} {} {} {} {} {} {}", s[7], s[6], s[5], s[4], s[3], s[2], s[1], s[0]);
+        s = v >> 3;
+        print!("right 3: {} {} {} {} {} {} {} {}", s[7], s[6], s[5], s[4], s[3], s[2], s[1], s[0]);
+        let lo: unsigned<4> = v[3..0];
+        let w: unsigned<8> = unsigned<8>(lo);
+        print!("resized: {} {} {} {} {} {} {} {}", w[7], w[6], w[5], w[4], w[3], w[2], w[1], w[0]);
+        let t: unsigned<2> = unsigned<2>(lo);
+        print!("truncated: {} {}", t[1], t[0]);
+    }
+}
+
+// A signed vector extends and shifts right with its sign element, a metavalue as well.
+#[test] entity SignExtended {}
+impl SignExtended {
+    process {
+        let g: signed<4> = "X01H";
+        let e: signed<6> = signed<6>(g);
+        print!("extended: {} {} {} {} {} {}", e[5], e[4], e[3], e[2], e[1], e[0]);
+        let r: signed<4> = g >> 1;
+        print!("right 1: {} {} {} {}", r[3], r[2], r[1], r[0]);
+        r = g << 1;
+        print!("left 1: {} {} {} {}", r[3], r[2], r[1], r[0]);
+        let h: signed<4> = "H0Z1";
+        e = signed<6>(h);
+        print!("'H' as sign: {} {} {} {} {} {}", e[5], e[4], e[3], e[2], e[1], e[0]);
+        r = h >> 2;
+        print!("right 2: {} {} {} {}", r[3], r[2], r[1], r[0]);
+    }
+}
+
+// The same operators in concurrent assignments: the outputs follow a delta cycle after the
+// inputs, metavalues and all.
+#[test] entity WideGates {}
+impl WideGates {
+    let a: unsigned<4> = "0000"; let b: unsigned<4> = "1111";
+    let both: unsigned<4> = "0000"; let either: unsigned<4> = "0000"; let flipped: unsigned<4> = "0000";
+    let u: Wide = { .a = a, .b = b, .both = both, .either = either, .flipped = flipped };
+    process {
+        await 1ns; print!("clean: and {} {} {} {} or {} {} {} {}", both[3], both[2], both[1], both[0], either[3], either[2], either[1], either[0]);
+        a = "01XZ"; await 0fs; print!("written, a delta later: and {} {} {} {}", both[3], both[2], both[1], both[0]);
+        await 0fs; print!("two later: and {} {} {} {} not {} {} {} {}", both[3], both[2], both[1], both[0], flipped[3], flipped[2], flipped[1], flipped[0]);
+        b = "U0LH"; await 1ns; print!("and {} {} {} {} or {} {} {} {}", both[3], both[2], both[1], both[0], either[3], either[2], either[1], either[0]);
+        a = "1100"; b = "1010"; await 1ns; print!("clean again: and {} {} {} {} or {} {} {} {} not {} {} {} {}", both[3], both[2], both[1], both[0], either[3], either[2], either[1], either[0], flipped[3], flipped[2], flipped[1], flipped[0]);
+    }
+}

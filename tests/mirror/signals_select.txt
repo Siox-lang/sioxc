@@ -1,0 +1,68 @@
+== Conditional
+start y 0
+delta 1 y 2
+settled y 2 events 1
+select, delta 1 y 2
+select, delta 2 y 1
+the other input y 1 events 2
+the chosen input y 10 events 3
+all three at once y 21 events 4
+-> ok
+== FirstThatHolds
+start y 0
+delta 1 y 10
+x 50 y 50
+x 500 y 200
+x 200 y 200
+x 10, delta 2 y 10
+x 9, delta 2 y 10
+-> ok
+== SelectedByEnum
+start y 0
+delta 1 y 2
+idle, delta 1 y 2
+idle, delta 2 y 1
+stop y -1 events 3
+inputs while stopped y -1 events 3
+run y 7 events 4
+-> ok
+== SelectedOthers
+start y 0
+delta 1 y 33
+i 0 y 11
+i 1 y 22
+i 7 y 99
+i -1 y 99
+-> ok
+== CaseHolds
+idle y 0
+run, delta 1 y 0
+run, delta 2 y 3
+run, a changed y 4
+stop with new a y 4
+stopped y 4
+idle y 0
+-> ok
+== ChoiceThenRegister
+edge with select, delta 1 q 0
+edge with select, delta 2 q 2
+settled q 2
+next edge q 1
+data a delta before the edge q 8
+an edge later q 8
+-> ok
+== RegisterThenChoice
+before y 2
+delta 1 y 2
+delta 2 y 2
+delta 3 y 1
+a written, delta 1 y 1
+a written, delta 2 y 5
+-> ok
+== SelectBehindData
+before y 2 events 1
+delta 1 y 2
+delta 2 y 30
+delta 3 y 1
+settled y 1 events 3
+-> ok

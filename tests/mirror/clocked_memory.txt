@@ -1,0 +1,71 @@
+== ReadsAtOnce
+at start rd 0
+one delta later rd 12
+at the edge rd 12
+one delta later rd 12
+two deltas later rd 50
+address seen rd 50
+one delta later rd 13
+-> ok
+== WriteEnable
+not enabled rd 11
+enabled a delta late rd 11
+enabled rd 50
+cell 0 rd 10
+cell 2 rd 12
+-> ok
+== ReadOld
+before rd 0
+written and read rd 12
+read again rd 50
+-> ok
+== ReadNew
+written and read rd 50
+another cell written rd 50
+that cell read rd 60
+-> ok
+== ReadByAddress
+before rd 10
+one delta after the edge rd 10
+two deltas after the edge rd 50
+address changed, no edge rd 50
+next edge rd 13
+two deltas after edge 3 rd 80
+-> ok
+== TwoWrites
+cells 0 and 2: 705
+cell 3 twice: 7705
+cells 2 and 1: 7575
+-> ok
+== VectorAddress
+address 2: 3 then 4
+address 3: 4 then 1
+written: 200 then 1
+address 2: 3 then 200
+-> ok
+== RomReads
+at start now 0 registered 0
+one delta later now 15 registered 0
+at the edge now 15 registered 0
+one delta later now 4 registered 0
+two deltas later now 4 registered 4
+address a delta late now 3 registered 4
+-> ok
+== ReadVariable
+before rd 0
+one delta after the edge rd 0
+two deltas after the edge rd 50
+another cell rd 13
+the written cell rd 50
+-> ok
+== FifoWalk
+start dout 0 count 0 empty '1' full '0'
+five pushes dout 11 count 4 empty '0' full '1'
+push and pop when full dout 22 count 3 empty '0' full '0'
+push and pop dout 33 count 3 empty '0' full '0'
+pop dout 44 count 2 empty '0'
+pop dout 66 count 1 empty '0'
+pop dout 22 count 0 empty '1'
+pop dout 22 count 0 empty '1'
+pop dout 22 count 0 empty '1'
+-> ok

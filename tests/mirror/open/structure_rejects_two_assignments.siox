@@ -1,0 +1,16 @@
+// REJECTED BY BOTH (no run to compare). An integer output assigned by two
+// concurrent assignments of one entity: two drivers of an unresolved signal.
+// Siox: error[E-P014]: `TwoDrivers.u.y` is driven by 2 conflicting sources
+// NVC:  analyses; at elaboration "Fatal: (init): unresolved signal Y has multiple sources"
+// (the runner prints DIFFERS: Siox has no build, NVC has "== TwoDrivers / -> failed").
+// With std_logic both accept and resolve (structure_drivers: TwoAssigns).
+module m;
+entity Both { a: integer in, b: integer in, y: integer out }
+impl Both { y = a; y = b; }
+// An integer output assigned by two concurrent assignments of one entity.
+#[test] entity TwoDrivers {}
+impl TwoDrivers {
+    let a: integer = 1; let b: integer = 2; let y: integer = 0;
+    let u: Both = { .a = a, .b = b, .y = y };
+    process { await 1ns; print!("y {}", y); }
+}
