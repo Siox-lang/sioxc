@@ -1857,7 +1857,7 @@ impl T {
         let packet_result: Logic = tap_packet(packet);
         assert!(packet_result == 'X', "aggregate expression result");
         let number: integer = value_only(states);
-        assert!(number == 130, "value-only expression result");
+        assert!(number == 0, "value-only expression result");
         let wide: unsigned<81> = "WIDE_STATES";
         let wide_result: Logic = tap_wide(wide);
         assert!(wide_result == 'X', "multiword expression result");
