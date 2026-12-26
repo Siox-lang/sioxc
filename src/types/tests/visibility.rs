@@ -414,7 +414,7 @@ fn custom_operator_trait_does_not_define_language_operators() {
     assert!(
         sink.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == Some(codes::TYPE_MISMATCH)
-                && diagnostic.message.contains("no `+` operator")
+                && diagnostic.message.contains("no `+` for `Token`")
         }),
         "a same-leaf custom trait must not become the `Add` hook: {:#?}",
         sink.diagnostics()

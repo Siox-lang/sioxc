@@ -93,18 +93,17 @@ fn a_self_typed_right_operand_still_dispatches() {
 }
 
 #[test]
-fn a_nominal_array_newtype_falls_back_to_builtin_arithmetic() {
-    // `struct Q(unsigned<8>)` joins the array families, so `q * 3` is packed
-    // arithmetic on the word and needs no impl at all. Reporting here would
-    // reject a whole class of working designs — this is why the check is
-    // restricted to aggregates.
+fn a_newtype_has_no_operator_of_its_base() {
+    // Ruling of 2026-12-25: a newtype has the operators it defines or derives.
+    // `Q` multiplies by an `unsigned<8>`, which a literal is not read as, the
+    // same as for `Vec2`.
     let out = diagnostics(
         "newtype",
         "let q: Q; q = Q(4); let s: Q; s = q * 3; y = unsigned<8>(s);",
     );
     assert!(
-        !out.contains("E-P003"),
-        "a newtype over a vector must keep builtin arithmetic, got:\n{out}"
+        out.contains("no `*` operator for `Q` with a right operand of type `integer`"),
+        "`q * 3` must not be arithmetic on the word, got:\n{out}"
     );
 }
 

@@ -317,6 +317,21 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                // A newtype has the operators it defines or derives alone.
+                if let Some(role) = match op {
+                    UnOp::Neg => Some("neg"),
+                    UnOp::Not => Some("not"),
+                    UnOp::Custom { .. } => None,
+                } {
+                    let ty = self.type_of(rhs, sym);
+                    let symbol = if role == "neg" { "-" } else { role };
+                    if self.newtype_of(&ty).is_some()
+                        && !self.implements_role(&ty, role)
+                        && self.report_missing_operator(symbol, role, &ty, *span)
+                    {
+                        return;
+                    }
+                }
                 // `not` is per-bit boolean — bit-derived / Boolean operands only.
                 if matches!(op, UnOp::Not) {
                     let t = self.type_of(rhs, sym);
@@ -530,6 +545,9 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                if self.report_newtype_operator(op, lhs, rhs, *span, sym) {
+                    return;
+                }
                 // A constant must fit the sized vector it meets under any
                 // operator, as under a comparison: `x << 300` on an 8-bit
                 // vector reached code generation as a 9-bit `unsigned<8>`,
@@ -614,12 +632,16 @@ impl<'a> Checker<'a> {
                             .array_operand_element(&lhs_ty)
                             .zip(self.array_operand_element(&rhs_ty))
                             .is_some_and(|(left, right)| {
-                                self.checked_nominal_owner(left).is_some_and(|owner| {
-                                    self.checked_nominal_owner(right) == Some(owner)
-                                        && self.has_operator_impl(symbol, left)
-                                })
+                                // An open `T` is checked at each instance.
+                                matches!((left, right), (Ty::Error, Ty::Error))
+                                    || self.checked_nominal_owner(left).is_some_and(|owner| {
+                                        self.checked_nominal_owner(right) == Some(owner)
+                                            && self.has_operator_impl(symbol, left)
+                                    })
                             });
-                    if !matching && !lifted {
+                    // So are operands whose types are open.
+                    let open = matches!((&lhs_ty, &rhs_ty), (Ty::Error, Ty::Error));
+                    if !matching && !lifted && !open {
                         self.error(
                             codes::TYPE_MISMATCH,
                             *span,
@@ -724,7 +746,8 @@ impl<'a> Checker<'a> {
                                     | BinOp::Shl
                                     | BinOp::Shr
                             ))
-                            && self.is_packed_array_newtype(&self.type_of(lhs, sym));
+                            && self.is_packed_array_newtype(&self.type_of(lhs, sym))
+                            && self.newtype_of(&self.type_of(lhs, sym)).is_none();
                         if !intrinsic_enum_equality && !intrinsic_vector_operator {
                             let operator = if is_comparison(op) {
                                 super::operators::comparison_symbol(op)

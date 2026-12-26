@@ -121,10 +121,16 @@ pub(super) fn bind<'a>(
             Argument::Type(ty)
         } else {
             let value = match arg {
-                GenericArg::Positional(value) | GenericArg::Named { value, .. } => value,
+                GenericArg::Positional(value) | GenericArg::Named { value, .. } => {
+                    Cow::Borrowed(value)
+                }
+                // A call's `G<W>(x)`: a name there is parsed as a type.
+                GenericArg::PositionalType(Type::Path(path)) => {
+                    Cow::Owned(Expr::Path(path.clone()))
+                }
                 _ => return Err(ArgumentError::ExpectedValue { parameter, span }),
             };
-            if let Expr::Path(path) = value {
+            if let Expr::Path(path) = value.as_ref() {
                 if resolved.resolved(path.span).is_some_and(|id| {
                     matches!(
                         resolved.kind_of(id),
@@ -146,7 +152,7 @@ pub(super) fn bind<'a>(
                     return Err(ArgumentError::ExpectedValue { parameter, span });
                 }
             }
-            Argument::Value(Cow::Borrowed(value))
+            Argument::Value(value)
         };
         bindings.insert(id, argument);
     }

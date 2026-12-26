@@ -31,7 +31,7 @@ fn numbers_start_with_their_value() {
         "numbers",
         r#"module numbers;
 use std::bits::{unsigned, signed};
-struct Byte(unsigned<8>);
+#[derive(Eq)] struct Byte(unsigned<8>);
 fn twice(n: integer) -> integer { let r: integer = 0; for i in 0..1 { r = r + n; } return r; }
 fn pick(n: integer) -> integer { if n > 3 { return 40; } return 50; }
 entity E { a: integer out, b: Byte out, c: signed<8> out, d: real out, e: integer out, f: [integer<0..3>; 2] out }
