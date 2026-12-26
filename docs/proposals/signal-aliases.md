@@ -113,7 +113,10 @@ Each step is a pull request of its own, with its measurement and tests.
    stages 3,100 to 286 ns, 64 stages 33,000 to 1,105 ns (17 per stage); the
    memory compiles to the same LLVM text as before. Of the corpus, 32 arrays
    in 14 programs are split; every output and every waveform is as it was.
-   What is left is under "Bundles of wires" below.
+   An array handed whole to a port (`.a = w`) is connected element by
+   element where both sides are such bundles: 16 stages over arrays of 16
+   elements 3,292 to 428 ns, over arrays of 4 elements 472 to 350 ns. What
+   is left is under "Bundles of wires" below.
 
 4. **Outputs a test observes.** Measured, and dropped. With 1,000 counters the
    copies into the test's variables do not show in the profile: of about 600
@@ -128,7 +131,7 @@ Not planned:
 
 - **Constants on ports.** They cost nothing once the simulation runs. Folding
   them into the readers is an optimization of its own.
-- **`q = r;`** between two signals. See the open question.
+- **`q = r;`** between two signals. Decided against, below.
 
 ## Bundles of wires
 
@@ -167,6 +170,15 @@ How it is built:
   to a group. `ports::copy` takes it as the pairs it is, and shares it where
   every pair can be. Its codes are a companion: from the start where they do not start
   clean, otherwise when `settle_procedural_companions` finds a writer.
+- A connection of a whole array to another that is stored like it, leaf for
+  leaf (`bundles::link`), names every element of both. The two are taken
+  apart together or not at all, so one that meets a memory through any
+  number of ports stays whole with it. The connection becomes one
+  assignment of all the leaves of one to all of the other, by position:
+  the two may count their elements differently (`[T; 3..0]` on `[T; 4]`).
+  `ports::copy` shares it as it does a struct's. The item of the connection
+  writes the elements its process assigns.
+- A constant index is a signed word: `w[-2]` names an element too.
 - The array's layout becomes `LayoutKind::Array`, so a waveform names the
   elements `w[0]`, `w[1]` as it did; only their identifiers change.
 - An item that drove bits of the array (`ProceduralItem::parts`) drives the
@@ -182,8 +194,9 @@ constant index; 26 are assigned or copied whole, 20 are indexed at run time,
 
 What is left:
 
-- **A whole array in a port connection** that meets an array port element by
-  element counts as a use of the whole today.
+- **A whole array on a port from a variable of a test** (`let w: [T; 4]` in
+  the test itself, bound to a port) stays one signal: the variable is bound
+  to the port as a whole.
 - **A design built as an object** is not split: `sx_set` and `sx_read` name a
   signal by its number, which the outside holds. A test has no outside.
 - **The array's own signal** is still stored, though nothing reads it.
@@ -208,11 +221,17 @@ Tests per step: the corpus with waveforms compared against the compiler before
 the step, a test in `tests/` that counts the signals and wiring processes of a
 small design in the IR, and one that runs it.
 
-## Open question
+## Decided: `q = r;` is no alias
 
 `q = r;` in an entity copies a whole signal after one delta, as `q <= r;` does
-in VHDL. As an alias `q` would change together with `r`. A clock that is
+in VHDL. As an alias `q` would change together with `r`: a clock that is
 passed on this way would reach its registers one delta sooner, which can change
-what they sample. It can be an alias only where nothing can tell: no reader of
-`q` that also depends on something else changing in those deltas. That needs an
-analysis of every reader and is left out until the owner decides it is wanted.
+what they sample. The owner decided on 2026-12-26 that VHDL stays the mirror
+and its logic is not deviated from, so the assignment keeps its delta.
+
+What it costs, for the work on the simulation loop: in a chain of 16 adders a
+copy in each stage adds 13 to 27 ns to the stage's 19, and 353 of the 1,476
+reactive processes of the corpus are such copies (352 of them between two
+signals of one type). The processes themselves are a tenth of that chain's
+instructions; committing is 38%, the scheduler's loop 31% and waking 10%. The
+copy gets cheaper as the kernel does, not by being removed.
