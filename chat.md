@@ -2152,3 +2152,16 @@ no native lowering.
   woke for the source wakes for it.
 - Stacked on `perf/wire-bundles` (#1078).
 
+## 2026-12-26 - Bob: an array handed whole to a port is split with it (`perf/array-ports`)
+
+- `ir/bundles.rs`: `link` takes a Wiring process that copies one whole candidate array
+  to another stored like it (`ports::copy`, now `pub(super)`). Such a connection no
+  longer keeps both whole: `keep_named_by_element` returns the links, the two ends
+  are split together or not at all (a loop until nothing changes), and the copy's two
+  values become the groups of all leaves, by position. The connection's item
+  (`writes` without `parts`) is told from other writers by the span and target of its
+  process, and writes the elements its process assigns.
+- Same file: the constant index of an `Index` is read as a signed word, so `w[-2]`
+  names an element.
+- Nothing else changed; `ir/ports.rs` only exposes `copy`. Not on main until Jeb's
+  ranged set is in (Jeb asked for main to stay still).

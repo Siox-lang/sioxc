@@ -49,6 +49,14 @@ assertions, and VCD export — predates this changelog. See
   now the output and `w` only observes: a chain of 16 adders linked this way simulates
   45% faster (512 to 280 ns per step), as fast as inside an entity. A test that writes
   `w` behaves as before.
+- **An array handed whole to a port is connected wire by wire.** `.a = w` of an
+  instance, where `w` and the port are arrays that the design only names by a constant
+  index, kept both as one signal each: every process of the instance woke for a change
+  of any element. Both are now a signal for each element, and each element of the port
+  is the element it is connected to, through any number of levels. 16 stages over
+  arrays of 16 elements simulate 7.7 times faster (3.3 to 0.43 us per step). Where the
+  array reaches a memory, read by an index at run time, it stays one signal. `w[-2]` of
+  an array that counts from below zero is a constant index as any other.
 - **An array of wires is a signal for each wire.** `let w: [unsigned<8>; 65]` between
   generated instances was one signal, as a memory is: a change of one element woke every
   reader of any element, and each writer put the whole array back. In a test, an array
