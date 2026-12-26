@@ -405,6 +405,10 @@ assertions, and VCD export — predates this changelog. See
   (`let step: integer` on `step: integer<0..5> in`); it was "no native lowering".
 - A test can connect elements of an array, and parts of an array of structs, to
   ports of another range.
+- A struct copied to one whose numbers have another range (whole, by element, into
+  a local, nested, in a tuple, an `Option` or a payload enum) is converted and
+  checked field by field. A write of one variant of a payload enum is no longer
+  range-checked as another variant's payload.
 - Whole arrays of numbers or structs with different ranges are converted and
   checked element by element; arrays of structs took wrong values silently.
 - A port connected after its instance's declaration (`e.step = step;`) follows its
