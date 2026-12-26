@@ -514,8 +514,8 @@ impl<'a> Checker<'a> {
                 self.check_assign_range(target, value, ranged);
                 self.check_compound_target(target, value);
                 if matches!(value, Expr::Construct { .. }) {
-                    let entity = self.entity_id(&self.type_of(target, sym));
-                    self.check_instance_connections(entity, value, sym);
+                    let instance = self.type_of(target, sym);
+                    self.check_instance_connections(&instance, value, sym);
                 }
                 let custom_index = self.check_index_assign(target, value, sym);
                 if !custom_index {

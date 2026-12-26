@@ -176,29 +176,28 @@ impl<'a> Checker<'a> {
     /// is a store site, as a `let` is: `.a = [1, 2, 3]` or `.a = arr`
     /// converts through an `Into`, recorded for lowering, and a value with
     /// no conversion is an error. Unchecked, the port read zero in silence.
-    /// Scalar and record-struct ports are checked in elaboration.
     pub(super) fn check_port_connections(&mut self, l: &LetDecl, sym: &HashMap<String, Ty>) {
-        let entity =
-            l.ty.as_ref()
-                .and_then(|ty| self.declarations.entity_type_id(ty));
+        let instance = l.ty.as_ref().map_or(Ty::Error, |ty| self.ast_ty(ty));
         if let Some(value) = &l.value {
-            self.check_instance_connections(entity, value, sym);
+            self.check_instance_connections(&instance, value, sym);
         }
     }
 
-    /// The connections of an instance of `entity`, or of the entity the
+    /// The connections of an `instance`, by its type, or of the entity the
     /// construct names: also one assigned to an element of an instance array
     /// (`subs[k] = Sub { .. };`, #958).
     pub(super) fn check_instance_connections(
         &mut self,
-        entity: Option<DefId>,
+        instance: &Ty,
         value: &Expr,
         sym: &HashMap<String, Ty>,
     ) {
         let Expr::Construct { ty, args, .. } = value else {
             return;
         };
-        let entity = entity.or_else(|| self.declarations.entity_type_id(ty.as_ref()?));
+        let named = ty.as_ref().map(|ty| self.ast_ty(ty));
+        let instance = named.as_ref().unwrap_or(instance);
+        let entity = self.entity_id(instance);
         let Some(ports) = entity.and_then(|id| self.entities.get(&id)).cloned() else {
             return;
         };
@@ -213,7 +212,10 @@ impl<'a> Checker<'a> {
             let Some(port) = port else {
                 continue;
             };
-            if port.dir == Some(Direction::Out) || matches!(value, Expr::Construct { .. }) {
+            if self.check_connected_type(instance, port, value, sym)
+                || port.dir == Some(Direction::Out)
+                || matches!(value, Expr::Construct { .. })
+            {
                 continue;
             }
             self.type_literals(&port.ty, value, LiteralSite::Typed, sym);
@@ -243,6 +245,151 @@ impl<'a> Checker<'a> {
                     self.ty_display(&port.ty)
                 ),
             );
+        }
+    }
+
+    /// Report the connection of `value` to `port` of an `instance` if one is
+    /// not assignable to the other as its type stands: a connection converts
+    /// nothing. Whether it was reported. A literal reads through the port, and
+    /// elaboration, which has every width, compares those.
+    fn check_connected_type(
+        &mut self,
+        instance: &Ty,
+        port: &PortInfo,
+        value: &Expr,
+        sym: &HashMap<String, Ty>,
+    ) -> bool {
+        if !matches!(
+            value,
+            Expr::Path(_)
+                | Expr::Field { .. }
+                | Expr::Index { .. }
+                | Expr::Call { .. }
+                | Expr::Unary { .. }
+                | Expr::Binary { .. }
+        ) {
+            return false;
+        }
+        let Ty::Named(_, arguments) = instance else {
+            return false;
+        };
+        // A view gives the fields of its struct directions, no type.
+        let declared = without_views(&port.declared);
+        let declared = self.with_arguments(arguments.as_deref(), || self.ast_ty(&declared));
+        let declared = self.behind_view(declared);
+        let own = self.type_of(value, sym);
+        let own = self.behind_view(own);
+        let output = port.dir == Some(Direction::Out);
+        let (to, from) = if output {
+            (&own, &declared)
+        } else {
+            (&declared, &own)
+        };
+        // An array on a port of a newtype converts through an `Into`.
+        let newtype = matches!((to, from), (Ty::Named(..), Ty::Array { .. }))
+            && self.site_assignable(to, value, sym);
+        let vec = self.resolved.lang("vec");
+        // Bits of every kind connect to one another, alone and in vectors.
+        let bits = |checker: &Self| {
+            let (one, other) = (scalar_of(to), scalar_of(from));
+            let bit = |ty| checker.implements_role(ty, "logic_encoding");
+            (bit(one) && bit(other)).then(|| with_scalar(from, one))
+        };
+        let from = bits(self).unwrap_or_else(|| from.clone());
+        // What is computed there is assigned to the port, and widens as such.
+        let place = matches!(
+            value,
+            Expr::Path(_) | Expr::Field { .. } | Expr::Index { .. }
+        );
+        let computed = !place && self.assignable(to, value, sym);
+        if newtype || computed || compatible(to, &from, vec) {
+            return false;
+        }
+        let place = crate::syntax::pretty::expr_string(value);
+        let shown = |checker: &Self| {
+            format!(
+                "the port is `{}` but `{place}` is `{}`",
+                checker.applied_display(&declared),
+                checker.applied_display(&own)
+            )
+        };
+        if lengths(to) != lengths(&from)
+            && compatible(&without_lengths(to), &without_lengths(&from), vec)
+        {
+            let message = format!("width mismatch on port `{}`: {}", port.name, shown(self));
+            self.error(codes::TYPE_MISMATCH, expr_span(value), message);
+            return true;
+        }
+        let help = self.no_conversion_help(to, &from).unwrap_or_else(|| {
+            let to = self.applied_display(to);
+            match output {
+                true => format!("connect a signal of the port's type and convert it: `{to}(..)`"),
+                false => format!("convert it where it is connected, `{to}({place})`"),
+            }
+        });
+        self.error_with_help(
+            codes::TYPE_MISMATCH,
+            expr_span(value),
+            format!("type mismatch on port `{}`: {}", port.name, shown(self)),
+            help,
+        );
+        true
+    }
+
+    /// `ty`, or the struct whose view it is, also in an array.
+    fn behind_view(&self, ty: Ty) -> Ty {
+        match ty {
+            Ty::Array {
+                elem,
+                len,
+                family: None,
+                low,
+            } => Ty::Array {
+                elem: Box::new(self.behind_view(*elem)),
+                len,
+                family: None,
+                low,
+            },
+            ty => match self.view_backing_type(&ty) {
+                // A view of a generic struct does not say which.
+                Some(target) => match self.ast_ty(target) {
+                    Ty::Named(_, Some(_)) => Ty::Error,
+                    backing => backing,
+                },
+                None => ty,
+            },
+        }
+    }
+
+    /// `ty` with its type arguments, by which two types of one name differ.
+    fn applied_display(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Named(id, Some(arguments)) if !arguments.is_empty() => {
+                let arguments = (arguments.iter())
+                    .map(|(_, argument)| match argument {
+                        TypeArgument::Type(ty) => self.applied_display(ty),
+                        value => self.type_argument_display(value),
+                    })
+                    .collect::<Vec<_>>();
+                let name = self.ty_display(&Ty::named(*id));
+                format!("{name}<{}>", arguments.join(", "))
+            }
+            Ty::Array {
+                elem,
+                len,
+                family: None,
+                ..
+            } => format!("[{}; {len}]", self.applied_display(elem)),
+            // `struct Score(unsigned<8>);` is a vector with no width to write.
+            Ty::Array {
+                family: Some(family),
+                ..
+            } if (self.declarations.structure(*family))
+                .is_some_and(|family| family.params.params.is_empty()) =>
+            {
+                self.ty_display(&Ty::named(*family))
+            }
+            ty => self.ty_display(ty),
         }
     }
 
@@ -651,5 +798,75 @@ pub(super) fn widened(ty: &Ty) -> &Ty {
     match ty {
         Ty::Real => &Ty::Integer,
         ty => ty,
+    }
+}
+
+/// `ty` with the struct of each view it applies, to it or to its elements.
+fn without_views(ty: &Type) -> Type {
+    match ty {
+        Type::View { target, .. } => (**target).clone(),
+        Type::Indexed {
+            base,
+            index,
+            vector: false,
+            span,
+        } => Type::Indexed {
+            base: Box::new(without_views(base)),
+            index: index.clone(),
+            vector: false,
+            span: *span,
+        },
+        ty => ty.clone(),
+    }
+}
+
+/// What an array holds in the end, or the type itself.
+fn scalar_of(ty: &Ty) -> &Ty {
+    match ty {
+        Ty::Array { elem, .. } => scalar_of(elem),
+        ty => ty,
+    }
+}
+
+/// `ty` with `scalar` as [`scalar_of`] it.
+fn with_scalar(ty: &Ty, scalar: &Ty) -> Ty {
+    match ty {
+        Ty::Array {
+            elem,
+            len,
+            family,
+            low,
+        } => Ty::Array {
+            elem: Box::new(with_scalar(elem, scalar)),
+            len: *len,
+            family: *family,
+            low: *low,
+        },
+        _ => scalar.clone(),
+    }
+}
+
+/// The length of each array in `ty`, outermost first.
+fn lengths(ty: &Ty) -> Vec<u32> {
+    let (mut found, mut at) = (Vec::new(), ty);
+    while let Ty::Array { elem, len, .. } = at {
+        found.push(*len);
+        at = elem;
+    }
+    found
+}
+
+/// `ty` with the lengths of its arrays open.
+fn without_lengths(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Array {
+            elem, family, low, ..
+        } => Ty::Array {
+            elem: Box::new(without_lengths(elem)),
+            len: 0,
+            family: *family,
+            low: *low,
+        },
+        ty => ty.clone(),
     }
 }
