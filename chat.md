@@ -2093,6 +2093,20 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
 - `sx_design_fault` (`llvm/emit.rs`): one generated test for the scheduler after each
   process, in place of three calls; `sx_design_failure` in `runtime/process.c` names it.
 
+## 2026-12-25 - Bob: signal aliases, step 1 (`perf/signal-aliases`)
+
+- `docs/proposals/signal-aliases.md`: what can be one signal with what it is connected
+  to, what is left in the corpus and why, and the steps. Step 3 (an array signal per
+  element) changes how lowering stores arrays: not started, to be planned with Jeb.
+- `ir/ports.rs`: a port without a companion of codes is shared with a signal that has
+  one. `redirect` then adds that companion to what the port's readers wake for.
+  Nothing else changed: the debugger and the waveforms already ask the stored signal
+  for its codes.
+- `bound_together` (`ir/ports.rs`): the input ports one variable of a test drives with
+  the same part of itself are one signal; the variable keeps one binding to it. Found
+  on the way, not changed: an `integer` variable of a test on an `integer<0..5>` port
+  stops with "no native lowering for this process code yet" at its initializer.
+
 ## 2026-12-25 - Jeb: pattern names, let scope, lints in written code
 
 - `imports::name_patterns` (`syntax/imports.rs`) resolves a pattern's names
