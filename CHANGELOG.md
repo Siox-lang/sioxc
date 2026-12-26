@@ -301,6 +301,16 @@ assertions, and VCD export — predates this changelog. See
   `await … for <time>` does the same and still disarms its timer. NVC reports
   the same for the design of `tests/mirror/await_in_its_delta.vhd`. The process
   ABI is 27 (`sx_runtime_await_met` replaces `sx_runtime_settle_await`).
+- **A `struct` newtype has only the operators and comparisons it defines or
+  derives.** `a / b` on `struct Celsius(signed<8>);` divided the raw words (126
+  for -3 / 2). It is E-P003 now, with the edit that derives the operator;
+  `type Celsius = signed<8>;` still has everything of its base.
+- Connecting `integer` to `natural` is a type mismatch also with a range, behind
+  an alias or in a struct.
+- In a test, assignments outside processes are concurrent, unless another
+  statement such as `await` also stands there; two that drive the same bits are
+  E-P014. An instance placed in an array slot in a process or under a run-time
+  `if` is E-P020; it was connected wrongly or not at all.
 - **The instances of an entity run one copy of its code.** The processes of the
   instances shared a body, but each had an entry of its own that LLVM filled with
   that body again: 2,000 functions for 1,000 counters. They share the entry now
@@ -321,16 +331,6 @@ assertions, and VCD export — predates this changelog. See
   hardware is ready and whether an event is due are asked when they can matter,
   not in every delta cycle. No delta cycle moved: the corpus prints the same and
   its waveforms hold the same values.
-- **A `struct` newtype has only the operators and comparisons it defines or
-  derives.** `a / b` on `struct Celsius(signed<8>);` divided the raw words (126
-  for -3 / 2). It is E-P003 now, with the edit that derives the operator;
-  `type Celsius = signed<8>;` still has everything of its base.
-- Connecting `integer` to `natural` is a type mismatch also with a range, behind
-  an alias or in a struct.
-- In a test, assignments outside processes are concurrent, unless another
-  statement such as `await` also stands there; two that drive the same bits are
-  E-P014. An instance placed in an array slot in a process or under a run-time
-  `if` is E-P020; it was connected wrongly or not at all.
 - **A call evaluates every argument once, in source order, before its body**,
   however it is compiled, and a `let` runs where it is written, used or not, as in
   Rust: `pick(z, 7 / z)` with `z` 0 always stops. `and`, `or`, `nand` and `nor` of
