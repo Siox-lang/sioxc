@@ -2152,6 +2152,24 @@ no native lowering.
   woke for the source wakes for it.
 - Stacked on `perf/wire-bundles` (#1078).
 
+## 2026-12-26 - Jeb: derived operators for newtypes; ranged numbers convert
+
+- A newtype has only the operators it defines or derives (owner, 2026-12-25); the
+  checker reports "no `/` for `S`" with the derive as its edit. `syntax/macros.rs`
+  writes the operator impls; `Xor` writes `BinaryOperator<"xor", S, S>`. The
+  lowering that compared newtypes through their base is gone.
+- `Design::testbench_drives`: a test variable on a port of another range gets a
+  net of its own type, and a connection copies between the two with the port's
+  check. `Design::test_connected`: the statements of a test that became
+  connections, exactly. No new field in `Signal`; `alike` is unchanged.
+- A ranged number is extended by its source's sign (`llvm/process/entry.rs`), and
+  hardware-to-hardware connections read the source by its own sign
+  (`source_processes/wiring.rs`).
+
+Open: in hardware `c[x] = C { .. }` with a run-time index is still dropped; in a
+test `let c: C = { .a = x }; c.a = 1;` takes one of two drivers; `real` ranges are
+not checked.
+
 ## 2026-12-26 - Bob: an array handed whole to a port is split with it (`perf/array-ports`)
 
 - `ir/bundles.rs`: `link` takes a Wiring process that copies one whole candidate array

@@ -133,6 +133,14 @@ impl<'a> Lowering<'a> {
             if self.locals.contains_key(name) {
                 if let Some(own) = self.locals.insert(name.clone(), net) {
                     (self.port_aliases.entry(path.to_string()).or_default()).push((own, net));
+                    // What the net has must be in the port's range too.
+                    let signals = &self.out.signals;
+                    let (port, shared) = (&signals[own.0 as usize], &signals[net.0 as usize]);
+                    let number = port.integer || port.range.or(shared.range).is_some();
+                    if number && (port.width, port.range) != (shared.width, shared.range) {
+                        self.next_ctx();
+                        self.connect_whole(own, net);
+                    }
                 }
             }
         }
@@ -717,6 +725,12 @@ impl<'a> Lowering<'a> {
                 // Each leaf of the port is wired to the matching leaf of the
                 // parent's signal (`.s = link`: `s.valid` to `link.valid`).
                 for ((_, child, dir), parent) in leaves.into_iter().zip(parents) {
+                    let shared = (self.port_aliases.get(&sub_path).into_iter().flatten())
+                        .find(|(_, net)| parent == child && *net == child);
+                    let port = shared.map_or(child, |(own, _)| *own);
+                    let path = self.out.signals[parent.0 as usize].path.clone();
+                    let name = path.strip_prefix(&format!("{}.", self.cur_instance_path));
+                    self.check_kernels(port, &path, name.unwrap_or(&path), span);
                     // An `inout` leaf is already aliased to this parent net.
                     if parent == child {
                         continue;
@@ -902,6 +916,13 @@ impl<'a> Lowering<'a> {
                     self.check_indices(statement);
                     return;
                 }
+                // `dut.clk = clk;` is the connection `.clk = clk`.
+                if let Some(connection) = self.port_connection(statement, &instances) {
+                    if !self.has_unbound_parameters() {
+                        self.push_connection(statement, connection, bindings, instances);
+                    }
+                    return;
+                }
             }
             _ => return,
         }
@@ -927,7 +948,7 @@ impl<'a> Lowering<'a> {
     /// with the loop values it was built with. Its instances are structure
     /// that elaboration built. `None` for a statement that is not such a
     /// generate.
-    fn generate_leaves(&self, statement: &ast::Stmt) -> Option<GenerateLeaves> {
+    pub(super) fn generate_leaves(&self, statement: &ast::Stmt) -> Option<GenerateLeaves> {
         let mut leaves = GenerateLeaves::default();
         let mut place = GeneratePlace {
             env: self.cur_env.clone(),
@@ -1002,7 +1023,7 @@ impl<'a> Lowering<'a> {
 
     /// Whether `statement` places an instance in its array:
     /// `stage[1] = Sub { .. };` with `Sub` an entity.
-    fn places_instance(&self, statement: &ast::Stmt) -> bool {
+    pub(super) fn places_instance(&self, statement: &ast::Stmt) -> bool {
         let ast::Stmt::Assign {
             value: ast::Expr::Construct { ty: Some(ty), .. },
             ..
@@ -1150,23 +1171,23 @@ impl<'a> Lowering<'a> {
 
 /// What a generate builds, elaborated.
 #[derive(Default)]
-struct GenerateLeaves {
+pub(super) struct GenerateLeaves {
     /// Each statement it builds.
-    built: Vec<GenerateLeaf>,
+    pub(super) built: Vec<GenerateLeaf>,
     /// The untaken branches, whose signals are unbuilt.
     untaken: Vec<ast::Block>,
     /// The instances it places in their arrays, its loop values written in.
-    placed: Vec<ast::Stmt>,
+    pub(super) placed: Vec<ast::Stmt>,
 }
 
 /// A statement a generate builds.
-struct GenerateLeaf {
-    statement: ast::Stmt,
+pub(super) struct GenerateLeaf {
+    pub(super) statement: ast::Stmt,
     /// The loop values it was built with, outermost first.
     bindings: Vec<(String, i64)>,
     /// The instances of the generates around it: the name each declares
     /// and the one elaboration built it under, the innermost last.
-    instances: Vec<(String, String)>,
+    pub(super) instances: Vec<(String, String)>,
 }
 
 /// Where the elaboration of a generate stands.

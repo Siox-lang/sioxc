@@ -228,6 +228,11 @@ fn keep_named_by_element(design: &Design, bundles: &mut HashMap<u32, Bundle>) ->
     let outside = (design.connected.iter().chain(&design.meta_of))
         .flat_map(|(one, other)| [*one, *other])
         .chain(design.testbench_nets.values().map(|net| net.0))
+        .chain(
+            (design.testbench_drives.iter())
+                .flat_map(|(port, net)| [Some(*port), net.map(|net| net.0)])
+                .flatten(),
+        )
         .chain(design.metavalue_temps.iter().copied())
         .chain(
             (ir.storages.iter())

@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// An assignment outside a process, with the instances of the generates
+/// around it.
+type BareAssignment = (ast::Stmt, Vec<(String, String)>);
+
+/// A step from a name to a part of it.
+enum PlaceStep {
+    Field(String),
+    /// The elements between two indices, or any where they may change.
+    At(Option<(i64, i64)>),
+}
+
 impl<'a> Lowering<'a> {
     /// Combinational-loop lint (W-P010): what a write gives a signal depends
     /// on itself through continuous writes only, a zero-delay cycle with no
@@ -750,6 +761,226 @@ impl<'a> Lowering<'a> {
             false => self.push_item(span, body, None, Vec::new(), Vec::new()),
         }
         self.cur_ctx = saved;
+    }
+
+    /// `statement` as the connection of an instance's port that it is where
+    /// it stands outside a process: one that takes no delta cycle.
+    pub(super) fn port_connection(
+        &self,
+        statement: &ast::Stmt,
+        instances: &[(String, String)],
+    ) -> Option<ItemBody> {
+        let ast::Stmt::Assign {
+            target,
+            value,
+            after: None,
+            ..
+        } = statement
+        else {
+            return None;
+        };
+        let connects = self.is_instance_port(target) || self.is_instance_port(value);
+        (connects && self.is_net(target) && self.is_net(value)).then(|| {
+            let mut statement = statement.clone();
+            source_processes::name_built_instances(&mut statement, instances);
+            ItemBody::Connection {
+                assignment: Box::new(statement),
+                wiring: true,
+            }
+        })
+    }
+
+    /// Whether `place` is a port of an instance, or a part of one: a field of
+    /// a name that is laid out as no value is.
+    fn is_instance_port(&self, place: &ast::Expr) -> bool {
+        let (mut root, mut is_field) = (place, false);
+        while let ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } = root {
+            is_field |= matches!(root, ast::Expr::Field { .. });
+            root = base;
+        }
+        let Some(name) = expr_path(root).filter(|_| is_field) else {
+            return false;
+        };
+        let path = format!("{}.{name}", self.cur_instance_path);
+        !self.out.source_layouts.contains_key(&path)
+    }
+
+    /// Add the item of `statement`, which is the connection `body`.
+    pub(super) fn push_connection(
+        &mut self,
+        statement: &ast::Stmt,
+        body: ItemBody,
+        bindings: Vec<(String, i64)>,
+        instances: Vec<(String, String)>,
+    ) {
+        let label = match statement {
+            ast::Stmt::Assign { label, .. } => label.as_ref(),
+            _ => None,
+        };
+        let label = label.map(|label| format!("{}::{}", self.cur_instance_path, label.text));
+        self.push_item(ast::stmt_span(statement), body, label, bindings, instances);
+    }
+
+    /// The assignments a test has outside its processes, as its connections:
+    /// they follow what they read, as an entity's do. Where it has other
+    /// statements there, all of them are one process, in order, but for the
+    /// generates that only place instances, which elaboration connected.
+    pub(super) fn connect_bare_assignments(
+        &mut self,
+        impls: &[&ast::ImplDecl],
+        test: &str,
+        env: &HashMap<String, i64>,
+    ) {
+        let path = std::mem::replace(&mut self.cur_instance_path, test.into());
+        let outer = std::mem::replace(&mut self.cur_env, env.clone());
+        let assignments = self.bare_assignments(impls);
+        let statements = (impls
+            .iter()
+            .flat_map(|implementation| &implementation.items))
+        .filter_map(|item| match item {
+            ast::ImplItem::Stmt(statement) => Some(statement),
+            _ => None,
+        });
+        for statement in statements {
+            let places = || {
+                let leaves = self.generate_leaves(statement);
+                leaves.is_some_and(|leaves| {
+                    leaves.built.is_empty() && leaves.placed.iter().all(|slot| self.is_placed(slot))
+                })
+            };
+            if assignments.is_some() || places() {
+                self.out.test_connected.insert(ast::stmt_span(statement));
+            }
+        }
+        let assignments = assignments.unwrap_or_default();
+        self.reject_second_drivers(&assignments);
+        for (statement, instances) in assignments {
+            let body = self.port_connection(&statement, &instances);
+            let body = body.unwrap_or_else(|| {
+                let mut statement = statement.clone();
+                source_processes::name_built_instances(&mut statement, &instances);
+                ItemBody::Connection {
+                    assignment: Box::new(statement),
+                    wiring: false,
+                }
+            });
+            let span = ast::stmt_span(&statement);
+            let item = self.item(span, body, None, Vec::new(), Vec::new());
+            self.out.test_connections.push(item);
+        }
+        (self.cur_instance_path, self.cur_env) = (path, outer);
+    }
+
+    /// The assignments of `impls` outside a process, those of a generate each
+    /// with the instances around it, or `None` where there is another
+    /// statement.
+    fn bare_assignments(&self, impls: &[&ast::ImplDecl]) -> Option<Vec<BareAssignment>> {
+        let items = || {
+            impls
+                .iter()
+                .flat_map(|implementation| &implementation.items)
+        };
+        let arrays = source_processes::instance_arrays(items(), self.resolved);
+        let mut found = Vec::new();
+        let mut add = |statement: &ast::Stmt, instances: Vec<(String, String)>| {
+            if self.places_instance(statement) {
+                return self.is_placed(statement).then_some(());
+            }
+            let parts = source_processes::instance_array_statements(statement, &arrays);
+            let assigns = (parts.iter()).all(|part| matches!(part, ast::Stmt::Assign { .. }));
+            found.extend(parts.into_iter().map(|part| (part, instances.clone())));
+            assigns.then_some(())
+        };
+        for item in items() {
+            let ast::ImplItem::Stmt(statement) = item else {
+                continue;
+            };
+            match statement {
+                // A clock has a process of its own.
+                _ if crate::testbench::is_clock_statement(statement) => {}
+                ast::Stmt::Assign { .. } => add(statement, Vec::new())?,
+                _ => {
+                    let leaves = self.generate_leaves(statement)?;
+                    for slot in &leaves.placed {
+                        add(slot, Vec::new())?;
+                    }
+                    for leaf in leaves.built {
+                        add(&leaf.statement, leaf.instances)?;
+                    }
+                }
+            }
+        }
+        Some(found)
+    }
+
+    /// Whether elaboration connected the instance that `statement` places in
+    /// an array: it did where it knows the slot.
+    fn is_placed(&self, statement: &ast::Stmt) -> bool {
+        matches!(statement, ast::Stmt::Assign { target, .. } if self.is_net(target))
+    }
+
+    /// Report the assignments of a test that drive what another one drives:
+    /// what a test declares has no resolution (§3.12).
+    fn reject_second_drivers(&mut self, assignments: &[BareAssignment]) {
+        let mut driven: Vec<(String, Vec<PlaceStep>, crate::diag::Span)> = Vec::new();
+        for (statement, instances) in assignments {
+            let mut statement = statement.clone();
+            source_processes::name_built_instances(&mut statement, instances);
+            let ast::Stmt::Assign { target, span, .. } = &statement else {
+                continue;
+            };
+            let Some((name, steps)) = self.place_steps(target) else {
+                continue;
+            };
+            let shares = |other: &&(String, Vec<PlaceStep>, crate::diag::Span)| {
+                other.0 == name
+                    && (other.1.iter().zip(&steps)).all(|steps| match steps {
+                        (PlaceStep::Field(one), PlaceStep::Field(other)) => one == other,
+                        (PlaceStep::At(Some(one)), PlaceStep::At(Some(other))) => {
+                            one.0 <= other.1 && other.0 <= one.1
+                        }
+                        _ => true,
+                    })
+            };
+            if let Some((.., first)) = driven.iter().find(shares) {
+                let place = crate::syntax::pretty::expr_string(target);
+                let path = format!("{}.{place}", self.cur_instance_path);
+                self.sink.emit(
+                    crate::diag::Diagnostic::error(format!(
+                        "`{path}` is driven by 2 conflicting sources"
+                    ))
+                    .with_code(crate::diag::codes::CONFLICTING_DRIVERS)
+                    .at(*first)
+                    .label(*span, "conflicting source 2")
+                    .help(
+                        "assignments outside a process are concurrent; to make them \
+                         one after the other, write them in a `process`",
+                    ),
+                );
+            }
+            driven.push((name, steps, *span));
+        }
+    }
+
+    /// The name that `place` starts from and the steps from there to it.
+    fn place_steps(&self, place: &ast::Expr) -> Option<(String, Vec<PlaceStep>)> {
+        let (base, step) = match place {
+            ast::Expr::Field { base, field, .. } => (base, PlaceStep::Field(field.text.clone())),
+            ast::Expr::Index { base, index, .. } => {
+                let (lo, hi) = match index.as_ref() {
+                    ast::Expr::Range { lo, hi, .. } => (lo.as_ref(), hi.as_ref()),
+                    index => (index, index),
+                };
+                let ends = self.eval_const(lo, &self.cur_env);
+                let ends = ends.zip(self.eval_const(hi, &self.cur_env));
+                let ends = ends.map(|(one, other)| (one.min(other), one.max(other)));
+                (base, PlaceStep::At(ends))
+            }
+            _ => return Some((expr_path(place)?, Vec::new())),
+        };
+        let (name, mut steps) = self.place_steps(base)?;
+        steps.push(step);
+        Some((name, steps))
     }
 
     /// Whether a connection with `side` is of a net, as VHDL has it: a

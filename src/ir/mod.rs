@@ -140,7 +140,7 @@ impl<'a> OperatorImpls<'a> {
 }
 /// A value-range-constrained numeric type, as
 /// `(storage width, is_real, declared bounds)`.
-type NumericRangeInfo = (u32, bool, Option<(i64, i64)>);
+type NumericRangeInfo = (u32, ScalarDomain, Option<(i64, i64)>);
 
 #[cfg(test)]
 mod tests;
