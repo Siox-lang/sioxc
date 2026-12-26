@@ -144,3 +144,49 @@ impl Tb {{
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("3 3 7 18446744073709551003"), "{text}");
 }
+
+/// A `natural` has no sign, also in the message of the check it fails.
+#[test]
+fn a_number_above_the_integers_is_reported_as_it_is() {
+    for (name, bad, says) in [
+        (
+            "signal",
+            "a = big; await 1ns;",
+            "left its range 0..7 (it was BIG)",
+        ),
+        ("variable", "s = big;", "left its range 0..7 (it was BIG)"),
+        (
+            "result",
+            "print!(\"{}\", small(big));",
+            "value BIG is outside",
+        ),
+        ("field", "p.v = big;", "BIG"),
+        ("element", "xs[1] = big;", "BIG"),
+        ("vec", "v.push(big);", "value BIG is outside"),
+        ("whole", "v = w;", "value BIG is outside"),
+        ("integer", "i = j;", "left its range 0..7 (it was -3)"),
+    ] {
+        let source = format!(
+            "{DECLARED}
+#[test] entity Tb {{}}
+impl Tb {{
+    let big: natural = 18446744073709551615; let s: Small; let a: natural; let i: integer<0..7>; let j: integer = -3;
+    let p: Pair<Small>; let xs: [Small; 2]; let v: Vec<Small>; let w: Vec<natural>;
+    let y: Small; let e: E = {{ .a = a, .y = y }};
+    process {{ w.push(big); {bad} print!(\"after\"); }}
+}}
+"
+        );
+        let (compilation, binary) = compile(&format!("big_{name}"), &source);
+        let said = compilation.render_diagnostics();
+        assert!(
+            compilation.succeeded(),
+            "{name}: {said} {:?}",
+            compilation.failure
+        );
+        let output = Command::new(&binary).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let says = says.replace("BIG", "18446744073709551615");
+        assert!(text.contains(&says), "{name}: {text}");
+    }
+}

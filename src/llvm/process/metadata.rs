@@ -631,7 +631,7 @@ pub(super) fn emit_source_locations<'ctx>(
         .collect::<Vec<_>>();
     let index_values = index_sites
         .iter()
-        .map(|site| u64::from(site.value))
+        .map(|site| u64::from(site.value) | u64::from(site.natural) << 1)
         .collect::<Vec<_>>();
     let index_locations = index_sites
         .iter()
@@ -724,6 +724,10 @@ pub(super) fn emit_source_locations<'ctx>(
         .iter()
         .map(|signal| signal.range.unwrap_or_default().1 as u64)
         .collect::<Vec<_>>();
+    let mut signal_natural = (design.signals.iter())
+        .map(|signal| design.source_layouts.get(&signal.path))
+        .map(|layout| u64::from(layout.is_some_and(SourceLayout::is_natural)))
+        .collect::<Vec<_>>();
     let mut signal_locations = design
         .signals
         .iter()
@@ -734,21 +738,23 @@ pub(super) fn emit_source_locations<'ctx>(
         })
         .collect::<Vec<_>>();
     for &(place, left, right) in &places {
-        let (name, span) = match place {
+        let (name, span, layout) = match place {
             StaticPlaceRoot::Storage(storage) => {
                 let storage = &design.process_ir.storages[storage.0 as usize];
-                (storage.name.clone(), storage.span)
+                (storage.name.clone(), storage.span, &storage.layout)
             }
             StaticPlaceRoot::Local(process, local) => {
                 let local =
                     &design.process_ir.processes[process.0 as usize].locals[local.0 as usize];
-                (local.name.clone(), local.span)
+                (local.name.clone(), local.span, &local.layout)
             }
             StaticPlaceRoot::Signal(_) => unreachable!("signals have their own entries"),
         };
         signal_names.push(name);
         signal_left.push(left as u64);
         signal_right.push(right as u64);
+        let natural = layout.as_ref().is_some_and(SourceLayout::is_natural);
+        signal_natural.push(natural.into());
         signal_locations.push(
             sources
                 .and_then(|sources| sources.location(span))
@@ -771,6 +777,7 @@ pub(super) fn emit_source_locations<'ctx>(
     );
     u64_table(context, module, "sx_range_signal_left", &signal_left);
     u64_table(context, module, "sx_range_signal_right", &signal_right);
+    u64_table(context, module, "sx_range_signal_natural", &signal_natural);
     string_table(
         context,
         module,

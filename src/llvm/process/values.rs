@@ -1589,6 +1589,7 @@ fn process_value_built<'ctx>(
                 left: *left,
                 right: *right,
                 value: *of_value,
+                natural: design.is_natural(*index),
             };
             let site = index_site(context, builder, design, checked, index_sites)?;
             let offending = if process_value_is_signed(design, *index) {
