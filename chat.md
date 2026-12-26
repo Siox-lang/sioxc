@@ -2193,7 +2193,6 @@ not checked.
   cycles included; how it is compiled is free; a deliberate difference is the owner's and
   is documented, anything else is a bug.
 
-
 ## 2026-12-26 - Bob: the simulation loop (`perf/sim-loop`)
 
 - `docs/proposals/simulation-loop.md`: what a delta cycle costs by instruction (chain of
