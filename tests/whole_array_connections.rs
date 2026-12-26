@@ -22,7 +22,7 @@ let s0: Mid = { .a = w0, .y = w1 }; let s1: Stage = { .a = w1, .y = w2 };
 y = w2[0] + w2[3]; z = w2[1]; }
 #[test] entity T {}
 impl T { let a: unsigned<8> = 0; let y: unsigned<8>; let z: unsigned<8>; let t: Top = { .a = a, .y = y, .z = z };
-process { print!(\"start {} {}\", y, z); for i in 1..5 { a = unsigned<8>(i % 256); await 1ns; print!(\"{} {}\", y, z); }
+process { await 1ns; print!(\"start {} {}\", y, z); for i in 1..5 { a = unsigned<8>(i % 256); await 1ns; print!(\"{} {}\", y, z); }
   a = \"X000000Z\"; await 1ns; print!(\"codes {} {} {}\", y[7] == 'X', y[0] == 'X', z); a = 9; await 1ns; print!(\"{} {}\", y, z); } }
 ";
 
@@ -62,7 +62,7 @@ y = w2[0].x + w2[1].x; m = w2[0].i.n; go = if w2[0].i.op == Op::Go { '1' } else 
 impl T { let clk: Logic = '0'; let a: unsigned<8> = 0; let n: integer<0..9> = 0;
 let y: unsigned<8>; let m: integer<0..9>; let go: Logic; let r: unsigned<8>;
 let t: Top = { .clk = clk, .a = a, .n = n, .y = y, .m = m, .go = go, .r = r };
-process { for i in 1..4 { a = unsigned<8>(i); n = i; clk = '1'; await 1ns; clk = '0'; await 1ns; print!(\"{} {} {} {}\", y, m, go, r); }
+process { for i in 1..4 { a = unsigned<8>(i); n = i; await 1ns; clk = '1'; await 1ns; clk = '0'; await 1ns; print!(\"{} {} {} {}\", y, m, go, r); }
   a = \"X000000Z\"; await 1ns; print!(\"codes {} {}\", y[7] == 'X', y[0] == 'X'); } }
 ";
 
@@ -78,7 +78,7 @@ let s0: Stage = { .a = w0, .y = w1 }; let s1: Stage = { .a = w1, .y = w2 };
 y = w2[0] + w2[3]; z = w2[1] + w1[-2] + w1[1]; }
 #[test] entity T {}
 impl T { let a: unsigned<8> = 0; let y: unsigned<8>; let z: unsigned<8>; let t: Top = { .a = a, .y = y, .z = z };
-process { print!(\"start {} {}\", y, z); for i in 1..5 { a = unsigned<8>(i % 256); await 1ns; print!(\"{} {}\", y, z); } } }
+process { await 1ns; print!(\"start {} {}\", y, z); for i in 1..5 { a = unsigned<8>(i % 256); await 1ns; print!(\"{} {}\", y, z); } } }
 ";
 
 /// One array to three ports, and a register that shifts handed to a port.
@@ -95,7 +95,7 @@ let s0: Sum = { .a = w, .y = y }; let s1: Sum = { .a = w, .y = z }; let p: Pick 
 #[test] entity T {}
 impl T { let clk: Logic = '0'; let a: unsigned<8> = 0; let y: unsigned<8>; let z: unsigned<8>; let q: unsigned<8>;
 let t: Top = { .clk = clk, .a = a, .y = y, .z = z, .q = q };
-process { print!(\"start {} {} {}\", y, z, q); for i in 1..5 { a = unsigned<8>(i % 256); clk = '1'; await 1ns; clk = '0'; await 1ns; print!(\"{} {} {}\", y, z, q); } } }
+process { await 1ns; print!(\"start {} {} {}\", y, z, q); for i in 1..5 { a = unsigned<8>(i % 256); await 1ns; clk = '1'; await 1ns; clk = '0'; await 1ns; print!(\"{} {} {}\", y, z, q); } } }
 ";
 
 fn sioxc(name: &str, source: &str, arguments: &[&str]) -> (std::path::PathBuf, String) {
