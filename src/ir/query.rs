@@ -321,6 +321,29 @@ impl Design {
         sites
     }
 
+    /// The layout of the place at `path`, also of a part of what has one:
+    /// `Tb.s[1].v` in an array of structs.
+    pub fn place_layout(&self, path: &str) -> Option<&SourceLayout> {
+        if let Some(layout) = self.source_layouts.get(path) {
+            return Some(layout);
+        }
+        let (whole, part) = path.split_at(path.rfind(['.', '['])?);
+        match (&self.place_layout(whole)?.kind, part.strip_prefix('.')) {
+            (LayoutKind::Struct { fields, .. }, Some(name)) => (fields.iter())
+                .find(|field| field.name == name)
+                .map(|field| &field.layout),
+            (
+                LayoutKind::Array { element, .. }
+                | LayoutKind::Packed {
+                    element: Some(element),
+                    ..
+                },
+                None,
+            ) => Some(element),
+            _ => None,
+        }
+    }
+
     /// Whether the value `id` is a `natural`.
     pub fn is_natural(&self, id: crate::ir::process::ProcessValueId) -> bool {
         let index = id.0 as usize;

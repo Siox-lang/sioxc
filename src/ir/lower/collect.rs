@@ -736,7 +736,7 @@ impl<'a> Lowering<'a> {
             // any assignment (§3.26): the name is a net of its own type, and
             // the connection copies one to the other and checks the range.
             // So does an array of structs that is one signal.
-            let layout = self.out.source_layouts.get(&format!("{name}.{tbname}"));
+            let layout = self.out.place_layout(&format!("{name}.{tbname}"));
             let numbers = (layout.cloned()).filter(source_processes::holds_numbers);
             let kernels = ports.iter().map(|&(port, _, span)| (port, span));
             for (port, span) in kernels.collect::<Vec<_>>() {

@@ -2228,10 +2228,13 @@ fn register_test_storages(
         let ImplItem::Let(declaration) = item else {
             continue;
         };
+        // Entity instance declarations, also of an array, deliberately have no
+        // testbench storage and are represented by the hierarchy instead.
+        if declaration_is_entity(declaration, resolved) {
+            continue;
+        }
         let name = &declaration.name.text;
         let Some(layout) = design.source_layouts.get(&format!("{root_path}.{name}")) else {
-            // Entity instance declarations deliberately have no testbench
-            // storage layout and are represented by the hierarchy instead.
             continue;
         };
         let id = ProcessStorageId(process_ir.storages.len() as u32);
@@ -24141,6 +24144,13 @@ fn signal_reference(
         return Some(vec![net(SignalId(id))]);
     }
 
+    // A net of a testbench is a part of what it declares, whose storage has
+    // the others.
+    let stored = assignment_base(expression)
+        .and_then(|path| testbench_storage(path, process.owner, context));
+    if stored.is_some() {
+        return None;
+    }
     let field_prefix = format!("{qualified}.");
     let index_prefix = format!("{qualified}[");
     let signals = context

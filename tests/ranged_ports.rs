@@ -585,3 +585,92 @@ impl Tb {
     let said = text(&ran.unwrap_or_else(|| panic!("{}", text(&built))));
     assert!(said.contains("3 2 -1 300\n5\n"), "{said}");
 }
+
+/// Each element of an array goes to a port of its own range, also where
+/// another element, or none, converts.
+#[test]
+fn elements_are_connected_one_by_one() {
+    let source = "module m;
+entity P { a: integer<0..5> in, y: integer<0..50> out } impl P { y = a * 10; }
+#[test] entity Tb {}
+impl Tb {
+  let xs: [integer<0..9>; 3] = [1, 2, 3]; let ys: [integer; 3]; let zs: [integer<0..30>; 2];
+  let p: P = { .a = xs[0], .y = ys[0] };
+  let q: P = { .a = xs[1], .y = ys[1] };
+  let r: P; r.a = xs[2]; ys[2] = r.y;
+  let s: [P; 2]; for i in 0..1 { s[i] = P { .a = xs[i], .y = zs[i] }; }
+  process {
+    await 1ns; print!(\"{} {} {} {} {}\", ys[0], ys[1], ys[2], zs[0], zs[1]);
+    xs[1] = 3; xs[2] = 5; await 1ns; print!(\"{} {} {} {} {}\", ys[0], ys[1], ys[2], zs[0], zs[1]);
+    BAD await 1ns; print!(\"came {} {} {} {} {}\", ys[0], ys[1], ys[2], zs[0], zs[1]);
+  }
+}
+";
+    for (bad, says) in [
+        ("", "came 10 30 50 10 30"),
+        ("xs[2] = 7;", "`Tb.r.a` left its range 0..5 (it was 7)"),
+        ("xs[1] = 5;", "`Tb.zs[1]` left its range 0..30 (it was 50)"),
+    ] {
+        let (built, ran) = run("elements", &source.replace("BAD", bad), &["-A", "warnings"]);
+        let said = text(&ran.unwrap_or_else(|| panic!("{}", text(&built))));
+        assert!(said.contains("10 20 30 10 20\n10 30 50 10 30\n"), "{said}");
+        assert!(said.contains(says), "{bad}: {said}");
+    }
+}
+
+/// An input that a connection converts for and the net of the test beside it
+/// stay one signal each, however their elements are named.
+#[test]
+fn a_converted_array_stays_whole() {
+    let source = "module m;
+struct F<T> { pub v: T, pub u: unsigned<4> }
+entity P { p: F<integer<0..5>> in, y: integer out } impl P { y = p.v * 10 + integer(p.u); }
+entity A { p: [F<integer<0..5>>; 2] in, y: integer out, q: [F<integer<0..5>>; 2] out } impl A { y = p[1].v * 10 + integer(p[0].u); q[0].v = p[1].v; q[1].u = p[0].u; }
+#[test] entity Tb {}
+impl Tb { let s: [F<integer>; 2]; let y: integer; let z: integer; let o: [F<integer<-9..99>>; 2];
+  let p: P = { .p = s[1], .y = y }; let a: A = { .p = s, .y = z, .q = o };
+  process { s[1].v = 4; s[0].u = 7; s[1].u = 2; await 1ns; print!(\"{} {} {} {}\", y, z, o[0].v, o[1].u); s[1].v = 9; await 1ns; print!(\"came {} {}\", y, z); } }
+";
+    let (built, ran) = run("whole", source, &["-A", "warnings"]);
+    let said = text(&ran.unwrap_or_else(|| panic!("{}", text(&built))));
+    assert!(said.contains("42 47 4 7\n"), "{said}");
+    assert!(said.contains("outside declared range 0..5"), "{said}");
+    let file = std::env::temp_dir().join(format!("siox_whole_{}.siox", std::process::id()));
+    std::fs::write(&file, source).unwrap();
+    let listed = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+        .args(["--test", "--emit", "ir"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    let listed = text(&listed);
+    for whole in ["Tb.a.p", "Tb.s#"] {
+        assert!(listed.contains(&format!("signal {whole} : ")), "{listed}");
+    }
+}
+
+/// A variable between two instances has its own range beside theirs, also
+/// where it only observes.
+#[test]
+fn an_observing_variable_is_checked() {
+    let source = "module m;
+entity S { x: integer in, y: integer<0..20> out } impl S { y = x * 2; }
+entity D { a: integer<0..9> in, y: integer out } impl D { y = a + 100; }
+#[test] entity Tb {}
+impl Tb { let x: integer = 1; let y: integer<-5..15>; let z: integer; let w: integer<0..20>; let zz: integer;
+  let s: S = { .x = x, .y = y }; let d: D = { .a = y, .y = z };
+  let s2: S = { .x = x, .y = w }; let d2: D = { .a = w, .y = zz };
+  process { await 1ns; print!(\"{} {} {} {}\", y, z, w, zz); x = 4; await 1ns; print!(\"{} {} {} {}\", y, z, w, zz); BAD await 1ns; print!(\"came {} {}\", y, z); } }
+";
+    for (bad, says) in [
+        ("", "came 8 108"),
+        ("x = 6;", "`Tb.d2.a` left its range 0..9 (it was 12)"),
+        ("x = 9;", "left its range"),
+    ] {
+        let (built, ran) = run("observes", &source.replace("BAD", bad), &["-A", "warnings"]);
+        let said = text(&ran.unwrap_or_else(|| panic!("{}", text(&built))));
+        assert!(said.contains("2 102 2 102\n8 108 8 108\n"), "{said}");
+        assert!(said.contains(says), "{bad}: {said}");
+    }
+}
