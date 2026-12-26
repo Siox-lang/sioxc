@@ -1,0 +1,25 @@
+== ToInteger
+'U': unsigned 0 signed 0
+'X': unsigned 0 signed 0
+'0': unsigned 5 signed -3
+'1': unsigned 7 signed -1
+'Z': unsigned 0 signed 0
+'W': unsigned 0 signed 0
+'L': unsigned 5 signed -3
+'H': unsigned 7 signed -1
+'-': unsigned 0 signed 0
+-> ok
+== UnknownAddress
+address "1X" reads 10
+address "H1" reads 13
+-> ok
+== MemoryInDesign
+address "10" gives 12, level "1101" is -3
+address "1X" gives 10, level "1Z01" is 0
+address "H1" gives 13, level "HH0H" is -3
+address "UU" gives 10, level "0000" is 0
+-> ok
+== LongVector
+known: 5 -5
+with a metavalue: 0 0
+-> ok

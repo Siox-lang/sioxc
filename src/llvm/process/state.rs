@@ -1215,6 +1215,33 @@ pub(super) fn process_meta_operand_unknown<'ctx>(
     packed_meta_unknown(context, builder, packed, elements, encoding)
 }
 
+/// As [`process_meta_operand_unknown`], and `None` too for a value known to
+/// hold no metavalue (a literal, a vector with no plane for them): what reads
+/// such a value has nothing to test.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn meta_operand_unknown<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    id: ProcessValueId,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    process_meta_operand_unknown(
+        context,
+        module,
+        builder,
+        design,
+        id,
+        active,
+        index_sites,
+        cache,
+    )
+    .filter(|unknown| !unknown.is_const())
+}
+
 pub(super) fn state_value<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
