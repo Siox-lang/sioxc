@@ -63,7 +63,8 @@ extern const char *const sx_source_location_texts[];
 extern const uint32_t sx_index_site_count;
 extern const int64_t sx_index_site_left[];
 extern const int64_t sx_index_site_right[];
-/* Whether the site checks a value of a ranged type, not an index. */
+/* Bit 0: the site checks a value of a ranged type, not an index. Bit 1: it
+ * checks a `natural`. */
 extern const int64_t sx_index_site_value[];
 extern const char *const sx_index_site_locations[];
 extern const uint32_t sx_range_site_count;
@@ -72,6 +73,7 @@ extern const uint32_t sx_range_signal_count;
 extern const char *const sx_range_signal_names[];
 extern const int64_t sx_range_signal_left[];
 extern const int64_t sx_range_signal_right[];
+extern const int64_t sx_range_signal_natural[];
 extern const char *const sx_range_signal_locations[];
 
 extern void sx_reset_test(uint32_t root);
@@ -160,6 +162,11 @@ static int sx_argument_count;
  * as one that never settles; zero is no limit. The default is NVC's. */
 static uint64_t sx_delta_limit = 10000;
 static void sx_set_error(const char *format, ...);
+/* `value` in decimal, that of a `natural` without a sign. */
+static const char *sx_number(char text[24], int64_t value, int natural) {
+    snprintf(text, 24, natural ? "%llu" : "%lld", (unsigned long long)value);
+    return text;
+}
 static sx_runtime_string *sx_runtime_string_for(uint64_t handle);
 static uint64_t sx_runtime_string_register(char *bytes, uint32_t *values,
                                            size_t length, const char *what);
@@ -663,15 +670,17 @@ static int sx_runtime_elements_walk(uint64_t handle, const uint64_t *map, uint64
             while (tag < rest && sx_bits_at(words, tag[0], tag[1]) == tag[2]) tag += 3;
             if (tag < rest) continue;
             uint64_t value = sx_bits_at(words, offset, width);
-            if (kind == 0) {
+            if (kind == 0 || kind == 3) {
                 int64_t low = (int64_t)rest[0], high = (int64_t)rest[1];
                 /* A range below zero is of a signed field. */
                 unsigned spare = (unsigned)(64 - width);
                 int64_t number = low < 0 ? (int64_t)(value << spare) >> spare
                                          : (int64_t)value;
                 if (number < low || number > high) {
-                    sx_set_error("value %lld is outside declared range %lld..%lld",
-                                 (long long)number, (long long)low, (long long)high);
+                    char text[24];
+                    sx_set_error("value %s is outside declared range %lld..%lld",
+                                 sx_number(text, number, kind == 3), (long long)low,
+                                 (long long)high);
                     return 0;
                 }
                 continue;
@@ -2135,9 +2144,10 @@ __attribute__((noinline, cold)) static int sx_design_failure(void) {
     if (index) {
         uint32_t site = index - 1;
         if (site < sx_index_site_count) {
-            sx_set_error("%s %lld is outside declared range %lld..%lld",
-                         sx_index_site_value[site] ? "value" : "index",
-                         (long long)sx_index_value(),
+            char text[24];
+            sx_set_error("%s %s is outside declared range %lld..%lld",
+                         sx_index_site_value[site] & 1 ? "value" : "index",
+                         sx_number(text, sx_index_value(), sx_index_site_value[site] & 2),
                          (long long)sx_index_site_left[site],
                          (long long)sx_index_site_right[site]);
             sx_append_error_location(sx_index_site_locations[site]);
@@ -2178,11 +2188,12 @@ __attribute__((noinline, cold)) static int sx_design_failure(void) {
                 (long long)sx_range_value());
             return 1;
         }
-        sx_set_error("`%s` left its range %lld..%lld (it was %lld)",
+        char text[24];
+        sx_set_error("`%s` left its range %lld..%lld (it was %s)",
                      sx_range_signal_names[id],
                      (long long)sx_range_signal_left[id],
                      (long long)sx_range_signal_right[id],
-                     (long long)sx_range_value());
+                     sx_number(text, sx_range_value(), sx_range_signal_natural[id] != 0));
         const char *location = sx_range_signal_locations[id];
         if (site && site <= sx_range_site_count &&
             sx_range_site_locations[site - 1][0])

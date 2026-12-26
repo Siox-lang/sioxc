@@ -975,6 +975,16 @@ fn process_value_signed_here(
     {
         return Ok(false);
     }
+    // So is one of a type over `integer` that is held in just the bits it
+    // needs: `2ns` is 2000000 in 21 bits, the highest of them set.
+    if matches!(
+        value.kind,
+        ProcessValueKind::Number(ProcessNumber::Integer(_))
+    ) && matches!(value.ty, Some(siox::types::Ty::Named(..)))
+        && value.bit_width.is_some_and(|width| width < 64)
+    {
+        return Ok(false);
+    }
     let event = matches!(
         value.kind,
         ProcessValueKind::Signal {

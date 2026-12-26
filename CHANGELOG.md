@@ -12,6 +12,10 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **`#[derive]` writes operators** for a newtype: `Add`, `Sub`, `Mul`, `Div`,
+  `Rem`, `Neg`, `Not`, `And`, `Or`, `Xor`, `Shl`, `Shr`, beside `Eq` and `Ord`;
+  generic newtypes and newtypes of newtypes included. A failure in one is
+  reported at the line that uses the operator.
 - **Unused variables are reported** (`unused_variable`, W-P023), as rustc does: a
   `let` of a function or process, a parameter, a name a pattern binds or a loop
   variable that nothing reads, with the edit that silences it (`_x`, or
@@ -49,6 +53,14 @@ assertions, and VCD export — predates this changelog. See
   now the output and `w` only observes: a chain of 16 adders linked this way simulates
   45% faster (512 to 280 ns per step), as fast as inside an entity. A test that writes
   `w` behaves as before.
+- **An array handed whole to a port is connected wire by wire.** `.a = w` of an
+  instance, where `w` and the port are arrays that the design only names by a constant
+  index, kept both as one signal each: every process of the instance woke for a change
+  of any element. Both are now a signal for each element, and each element of the port
+  is the element it is connected to, through any number of levels. 16 stages over
+  arrays of 16 elements simulate 7.7 times faster (3.3 to 0.43 us per step). Where the
+  array reaches a memory, read by an index at run time, it stays one signal. `w[-2]` of
+  an array that counts from below zero is a constant index as any other.
 - **An array of wires is a signal for each wire.** `let w: [unsigned<8>; 65]` between
   generated instances was one signal, as a memory is: a change of one element woke every
   reader of any element, and each writer put the whole array back. In a test, an array
@@ -253,6 +265,16 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A `struct` newtype has only the operators and comparisons it defines or
+  derives.** `a / b` on `struct Celsius(signed<8>);` divided the raw words (126
+  for -3 / 2). It is E-P003 now, with the edit that derives the operator;
+  `type Celsius = signed<8>;` still has everything of its base.
+- Connecting `integer` to `natural` is a type mismatch also with a range, behind
+  an alias or in a struct.
+- In a test, assignments outside processes are concurrent, unless another
+  statement such as `await` also stands there; two that drive the same bits are
+  E-P014. An instance placed in an array slot in a process or under a run-time
+  `if` is E-P020; it was connected wrongly or not at all.
 - **The instances of an entity run one copy of its code.** The processes of the
   instances shared a body, but each had an entry of its own that LLVM filled with
   that body again: 2,000 functions for 1,000 counters. They share the entry now
@@ -403,6 +425,26 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **Numbers of different ranges convert where they are connected or assigned.**
+  A negative number of a ranged type keeps its sign when it is written to a wider
+  `integer` signal (-4 became 252) and through a port of another range (-3 arrived
+  as 5), and a value outside the destination's range stops the test at the
+  connection. A test's variable may be connected to a port of another range
+  (`let step: integer` on `step: integer<0..5> in`); it was "no native lowering".
+- A test can connect elements of an array, and parts of an array of structs, to
+  ports of another range.
+- A struct copied to one whose numbers have another range (whole, by element, into
+  a local, nested, in a tuple, an `Option` or a payload enum) is converted and
+  checked field by field. A write of one variant of a payload enum is no longer
+  range-checked as another variant's payload.
+- Whole arrays of numbers or structs with different ranges are converted and
+  checked element by element; arrays of structs took wrong values silently.
+- A port connected after its instance's declaration (`e.step = step;`) follows its
+  source in a test, and takes no delta in hardware.
+- The range of a `natural<lo..hi>` is checked; a `natural` above 2^63 - 1 is
+  reported without a sign.
+- `G<W>(x)` in a generic body builds a generic newtype; `G<8>(-9) / G<8>(2)` uses
+  `G`'s own operator, and a range pattern on a newtype uses its own order.
 - **A pattern's name that is a variant or constant in scope matches it**, as in
   Rust: `Some(Idle)` after `use self::State::Idle` took every `Some`, because
   `Idle` was read as a new name. `LIMIT => ..` matches the constant's value; a
