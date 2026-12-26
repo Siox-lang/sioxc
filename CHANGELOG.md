@@ -265,6 +265,15 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A process goes on after `await` in the delta cycle that met its edge or
+  condition**, as a process of VHDL does after `wait until`. It went on once the
+  design had settled, so after `await clk.rising();` it read a register after
+  that edge; it now reads the value from before it, and what it writes next is
+  sampled at the edge after. A test that reads a registered value right after
+  an edge waits for it (`await clk.falling();`, or one edge more).
+  `await … for <time>` does the same and still disarms its timer. NVC reports
+  the same for the design of `tests/mirror/await_in_its_delta.vhd`. The process
+  ABI is 27 (`sx_runtime_await_met` replaces `sx_runtime_settle_await`).
 - **A `struct` newtype has only the operators and comparisons it defines or
   derives.** `a / b` on `struct Celsius(signed<8>);` divided the raw words (126
   for -3 / 2). It is E-P003 now, with the edit that derives the operator;

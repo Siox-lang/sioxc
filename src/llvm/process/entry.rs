@@ -1070,34 +1070,50 @@ pub(super) fn process_entry<'ctx>(
                     .unwrap();
             }
             ProcessTerminator::Suspend {
-                operation: siox::ir::ProcessSuspendOp::SettleAwait,
+                operation: siox::ir::ProcessSuspendOp::AwaitMet,
+                arguments,
+                resume,
+                ..
+            } if arguments.is_empty() => {
+                // Nothing to disarm: the process goes on.
+                builder
+                    .build_unconditional_branch(blocks[resume.0 as usize])
+                    .unwrap();
+            }
+            ProcessTerminator::Suspend {
+                operation: siox::ir::ProcessSuspendOp::AwaitMet,
                 arguments,
                 resume,
                 ..
             } => {
-                let emitted = arguments.first().copied().and_then(|delay| {
-                    emit_settle_await(
+                let failed = arguments.first().copied().and_then(|delay| {
+                    emit_await_met(
                         context,
                         module,
                         &builder,
                         design,
                         process.id,
-                        *resume,
                         delay,
                         index_sites,
                         &mut cache,
                     )
                 });
-                builder
-                    .build_return(Some(&i8.const_int(
-                        u64::from(if emitted.is_some() {
-                            PROCESS_SETTLING
-                        } else {
-                            PROCESS_UNSUPPORTED
-                        }),
-                        false,
-                    )))
-                    .unwrap();
+                match failed {
+                    // The process goes on where it would have resumed. A
+                    // timeout below zero failed the test: it stops, and the
+                    // scheduler finds the failure.
+                    Some(failed) => {
+                        let stop = context.append_basic_block(function, "await.stop");
+                        builder
+                            .build_conditional_branch(failed, stop, blocks[resume.0 as usize])
+                            .unwrap();
+                        builder.position_at_end(stop);
+                        builder
+                            .build_return(Some(&i8.const_int(u64::from(PROCESS_COMPLETED), false)))
+                            .unwrap();
+                    }
+                    None => unsupported(&builder),
+                }
             }
             ProcessTerminator::Suspend {
                 operation: siox::ir::ProcessSuspendOp::Settle,

@@ -2229,3 +2229,23 @@ not checked.
   `pending` is written as before. `sx.process.stage.range` lists a ranged signal always.
   The word and masked helpers are as they were. Anything new that stages a whole value
   and needs the commit to see it unchanged (a check at commit time) must list it itself.
+
+
+## 2026-12-26 - Bob: a met `await` goes on in its delta cycle (`fix/await-in-its-delta`)
+
+- The owner called it a bug that a test process saw a register after the edge it waited
+  for. NVC (1.23.1, now installed here) shows the value from before the edge:
+  `tests/mirror/await_in_its_delta.vhd` beside `tests/await_in_its_delta.rs`, which runs
+  NVC where it is installed.
+- `src/ir/lower/source_processes.rs`: the met path of an `await` no longer ends in a
+  `Settle`. It ends in `ProcessSuspendOp::AwaitMet` (replaces `SettleAwait`), which goes
+  on at its resume block without returning to the scheduler; with a timeout it calls
+  `sx_runtime_await_met[_signed]` (replace `sx_runtime_settle_await[_signed]`) to disarm
+  the timer. The block also ends the condition for `sensitivity::of_condition`.
+  `PROCESS_ABI_VERSION` and `SX_PROCESS_ABI` are 27.
+- Four programs of siox-tests read a count right after an edge and are rewritten
+  (`await_forms_test`, `await_unmet_test`, `counter_test`, `generate_shape_test`); the
+  same branch name there and in siox-paper.
+- Three more differences from VHDL remain, measured against NVC and with the owner:
+  a level condition that holds is not waited for, the design settles after each write of
+  a test, and a timed wait that ends where an update is due sees the update.

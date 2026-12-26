@@ -898,8 +898,8 @@ pub enum ProcessSuspendOp {
     AwaitCondition,
     /// `await <condition> for <time>`: as [`Self::AwaitCondition`], and also
     /// resume at `timeout` once the delay in the suspension's one argument
-    /// has passed. The runtime arms the timer at the first suspension and a
-    /// [`Self::Settle`] (the condition held) disarms it.
+    /// has passed. The runtime arms the timer at the first suspension and an
+    /// [`Self::AwaitMet`] (the condition held) disarms it.
     AwaitConditionFor {
         /// Where the process resumes when the time runs out.
         timeout: ProcessBlockId,
@@ -907,12 +907,17 @@ pub enum ProcessSuspendOp {
     /// Publish a foreground drive, settle reactive processes to a fixed
     /// point, then resume at the same simulation time.
     Settle,
-    /// The settle that ends an `await <condition> for <time>`: as
-    /// [`Self::Settle`], and it disarms the await's timer. Only this one does,
-    /// so a settle inside the condition (a helper writing a signal) leaves the
-    /// timer armed. Its optional argument is the timeout, checked for sign
-    /// even when the condition held at once.
-    SettleAwait,
+    /// The condition of an `await` held: go on at `resume` in the same delta
+    /// cycle, as a process of VHDL goes on after `wait until`. It ends the
+    /// condition: what is read after it does not wake the wait.
+    ///
+    /// With `await <condition> for <time>` its argument is the timeout, and
+    /// it disarms the await's timer. Only this disarms it, so a settle inside
+    /// the condition (a helper writing a signal) leaves the timer armed. The
+    /// timeout is checked for sign even when the condition held at once; a
+    /// negative one fails the test, and only then does the process stop
+    /// here.
+    AwaitMet,
 }
 
 /// A typed process operand. Composite expressions refer to earlier arena
@@ -2285,7 +2290,7 @@ impl ProcessIr {
                     operation:
                         ProcessSuspendOp::AwaitTime
                         | ProcessSuspendOp::AwaitConditionFor { .. }
-                        | ProcessSuspendOp::SettleAwait,
+                        | ProcessSuspendOp::AwaitMet,
                     arguments,
                     ..
                 } = &block.terminator

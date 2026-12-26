@@ -16,7 +16,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 26,
+    SX_PROCESS_ABI = 27,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -2051,15 +2051,23 @@ void sx_runtime_settle(uint32_t process, uint32_t resume_block) {
     sx_suspension_kind = SX_SUSPENSION_SETTLE;
 }
 
-/* The settle ending an `await <condition> for <time>`: the condition held,
- * so its timer, the only resume event a running process can own, must not
- * fire. Only this settle disarms it; a settle inside the condition (a helper
- * writing a signal) leaves it armed. */
-void sx_runtime_settle_await(uint32_t process, uint32_t resume_block,
-                             uint64_t delay) {
+/* The condition of an `await <condition> for <time>` held, so its timer, the
+ * only resume event a running process can own, must not fire. Only this
+ * disarms it; a settle inside the condition (a helper writing a signal)
+ * leaves it armed. The process goes on in the delta cycle that met the
+ * condition, as after `wait until … for …` in VHDL. Gives 1 if the test
+ * failed. */
+uint32_t sx_runtime_await_met(uint32_t process, uint64_t delay) {
     (void)delay;
-    sx_runtime_settle(process, resume_block);
-    if (sx_error) return;
+    if (sx_error) return 1;
+    if (!sx_running || sx_current_process == UINT32_MAX) {
+        sx_fail("a met await registered outside a running process");
+        return 1;
+    }
+    if (process != sx_current_process || process >= sx_process_count) {
+        sx_fail_id("invalid awaiting Process IR process", process);
+        return 1;
+    }
     if (sx_armed_timeouts) {
         for (sx_event **at = &sx_events; *at; at = &(*at)->next) {
             if ((*at)->timeout && (*at)->target == process) {
@@ -2071,19 +2079,19 @@ void sx_runtime_settle_await(uint32_t process, uint32_t resume_block,
             }
         }
     }
+    return 0;
 }
 
 /* The same for a timeout computed at run time: a negative one fails the
  * test even when the condition held at once and no timer was armed. */
-void sx_runtime_settle_await_signed(uint32_t process, uint32_t resume_block,
-                                    uint64_t delay) {
-    if (sx_error) return;
+uint32_t sx_runtime_await_met_signed(uint32_t process, uint64_t delay) {
+    if (sx_error) return 1;
     if ((int64_t)delay < 0) {
         sx_set_error("`await ... for` was given a negative time (%lld fs)",
                      (long long)(int64_t)delay);
-        return;
+        return 1;
     }
-    sx_runtime_settle_await(process, resume_block, delay);
+    return sx_runtime_await_met(process, delay);
 }
 
 void sx_runtime_suspend_condition(uint32_t process, uint32_t recheck_block) {
