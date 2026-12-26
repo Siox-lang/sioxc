@@ -383,6 +383,19 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A pattern's name that is a variant or constant in scope matches it**, as in
+  Rust: `Some(Idle)` after `use self::State::Idle` took every `Some`, because
+  `Idle` was read as a new name. `LIMIT => ..` matches the constant's value; a
+  parameter or local of the name still binds.
+- **`let x: integer = x + 1;` reads the outer `x`.** In a process it silently
+  read the new variable's default value: a port holding 4 gave 1. A name read
+  above its only declaration is "unknown value".
+- No lint is reported in `std` or in code the compiler wrote when `std` is
+  stored: `Some(3)` gave an `incomplete_struct_literal` warning in
+  `<sum types of core::option>`.
+- A tuple type may hold applied types as a generic argument:
+  `Option<(Option<integer>, integer)>`.
+- A macro of another module can `match` on a call.
 - **A newtype's constructor is as wide as the newtype and converts as its base
   does.** `W(1)` of `struct W(unsigned<8>)` was one bit wide, so a selection
   between it and another `W` was cut; `S(x)` over `signed<8>` took the bits of a

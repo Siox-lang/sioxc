@@ -1078,17 +1078,14 @@ impl Compiler {
         // A dependency's lints are its own compilation's to report, and
         // `core`/`std`'s are never the user's (#902), as rustc's never are.
         // Nor are the compiler's own generated sources' (`<sum types of
-        // m>`), whose `#![allow]` met a command-line `-F` (#907).
+        // m>`), whose `#![allow]` met a command-line `-F` (#907). What was
+        // checked before (a stored `std`, a compiled library) is checked again
+        // where the program instantiates it.
         let dependency_files: Vec<_> = result
             .modules
             .iter()
             .filter(|module| {
-                let generated = result
-                    .sources
-                    .get(module.span.file)
-                    .is_some_and(|file| file.name.starts_with("<sum types of "));
-                generated
-                    || result.library_files.contains(&module.span.file)
+                result.library_files.contains(&module.span.file)
                     || Some(module.span.file) != result.entry_file
                         && (in_dependency(module, &request.module_sources)
                             || matches!(
@@ -1101,6 +1098,8 @@ impl Compiler {
                             ))
             })
             .map(|module| module.span.file)
+            .chain(done.modules.iter().map(|module| module.span.file))
+            .chain(generated_files(&result.sources))
             .collect();
         // Their directives govern only lints that are dropped anyway.
         let directives = result
@@ -1149,6 +1148,8 @@ impl Compiler {
             &mut resolved,
             &mut result.sources,
         );
+        let written = generated_files(&result.sources);
+        result.diagnostics.cap_lints_in(written);
         result.stats.definitions = Some(resolved.defs().len());
         crate::types::refresh_enum_values(
             &result.modules,
@@ -1791,6 +1792,14 @@ impl Frontend<'_> {
         let typed = crate::types::check_unit(modules, &resolved, sink, typed);
         (resolved, typed)
     }
+}
+
+/// The files the compiler wrote: `<sum types of m>`, `<derive Eq for P>`.
+fn generated_files(sources: &SourceMap) -> Vec<FileId> {
+    (sources.iter().zip(0..))
+        .filter(|(file, _)| file.name.starts_with('<'))
+        .map(|(_, id)| FileId(id))
+        .collect()
 }
 
 /// `a::b` of `module a::b;`.
