@@ -259,17 +259,15 @@ impl<'a> Checker<'a> {
         value: &Expr,
         sym: &HashMap<String, Ty>,
     ) -> bool {
-        if !matches!(
+        let place = matches!(
             value,
-            Expr::Path(_)
-                | Expr::Field { .. }
-                | Expr::Index { .. }
-                | Expr::Call { .. }
-                | Expr::Unary { .. }
-                | Expr::Binary { .. }
-        ) {
-            return false;
-        }
+            Expr::Path(_) | Expr::Field { .. } | Expr::Index { .. }
+        );
+        let typed = place
+            || matches!(
+                value,
+                Expr::Call { .. } | Expr::Unary { .. } | Expr::Binary { .. }
+            );
         let Ty::Named(_, arguments) = instance else {
             return false;
         };
@@ -277,9 +275,13 @@ impl<'a> Checker<'a> {
         let declared = without_views(&port.declared);
         let declared = self.with_arguments(arguments.as_deref(), || self.ast_ty(&declared));
         let declared = self.behind_view(declared);
-        let own = self.type_of(value, sym);
-        let own = self.behind_view(own);
         let output = port.dir == Some(Direction::Out);
+        // Typed alone, a literal would keep that type, not its port's.
+        if !typed && (output || self.sign_conflicts(&declared, value, sym).is_empty()) {
+            return false;
+        }
+        let own = self.stored_type(&declared, value, sym);
+        let own = self.behind_view(own);
         let (to, from) = if output {
             (&own, &declared)
         } else {
@@ -296,13 +298,14 @@ impl<'a> Checker<'a> {
             (bit(one) && bit(other)).then(|| with_scalar(from, one))
         };
         let from = bits(self).unwrap_or_else(|| from.clone());
+        let signs_differ = match place {
+            true => self.signs_differ(to, &from),
+            false => !self.sign_conflicts(to, value, sym).is_empty(),
+        };
         // What is computed there is assigned to the port, and widens as such.
-        let place = matches!(
-            value,
-            Expr::Path(_) | Expr::Field { .. } | Expr::Index { .. }
-        );
         let computed = !place && self.assignable(to, value, sym);
-        if newtype || computed || compatible(to, &from, vec) {
+        let fits = !typed || newtype || computed || compatible(to, &from, vec);
+        if fits && !signs_differ {
             return false;
         }
         let place = crate::syntax::pretty::expr_string(value);
@@ -313,7 +316,8 @@ impl<'a> Checker<'a> {
                 checker.applied_display(&own)
             )
         };
-        if lengths(to) != lengths(&from)
+        if !signs_differ
+            && lengths(to) != lengths(&from)
             && compatible(&without_lengths(to), &without_lengths(&from), vec)
         {
             let message = format!("width mismatch on port `{}`: {}", port.name, shown(self));
@@ -327,12 +331,13 @@ impl<'a> Checker<'a> {
                 false => format!("convert it where it is connected, `{to}({place})`"),
             }
         });
-        self.error_with_help(
-            codes::TYPE_MISMATCH,
-            expr_span(value),
-            format!("type mismatch on port `{}`: {}", port.name, shown(self)),
-            help,
-        );
+        let message = format!("type mismatch on port `{}`: {}", port.name, shown(self));
+        if output {
+            self.error_with_help(codes::TYPE_MISMATCH, expr_span(value), message, help);
+        } else {
+            let to = to.clone();
+            self.report_store_mismatch(message, &to, value, Some(help), sym);
+        }
         true
     }
 
@@ -361,6 +366,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether the declaration of a vector family says how wide it is:
+    /// `struct Score(unsigned<8>);`, which has no width to write.
+    fn fixes_its_width(&self, family: DefId) -> bool {
+        let base = (self.declarations.structure(family)).and_then(|family| family.base.as_ref());
+        let base = base.and_then(|base| self.declarations.normalize_type(base));
+        matches!(base.as_deref(), Some(Type::Indexed { index: Some(width), .. })
+            if self.index_shape(width).0 != 0)
+    }
+
     /// `ty` with its type arguments, by which two types of one name differ.
     fn applied_display(&self, ty: &Ty) -> String {
         match ty {
@@ -380,15 +394,10 @@ impl<'a> Checker<'a> {
                 family: None,
                 ..
             } => format!("[{}; {len}]", self.applied_display(elem)),
-            // `struct Score(unsigned<8>);` is a vector with no width to write.
             Ty::Array {
                 family: Some(family),
                 ..
-            } if (self.declarations.structure(*family))
-                .is_some_and(|family| family.params.params.is_empty()) =>
-            {
-                self.ty_display(&Ty::named(*family))
-            }
+            } if self.fixes_its_width(*family) => self.ty_display(&Ty::named(*family)),
             ty => self.ty_display(ty),
         }
     }
@@ -690,23 +699,20 @@ impl<'a> Checker<'a> {
         // A field is a store site: an `impl Into` converts into it, as into a
         // `let` (conversions proposal).
         if !matches!(expected, Ty::Error) && !self.site_assignable(&expected, value, sym) {
-            let actual = self.type_of(value, sym);
             let Some(owner) = self.definition_key(owner) else {
                 return;
             };
-            self.error_with_help(
-                codes::TYPE_MISMATCH,
-                expr_span(value),
-                format!(
-                    "cannot initialize `{owner}.{field}` ({}) with {}",
-                    self.ty_display(&expected),
-                    self.ty_display(&actual)
-                ),
-                format!(
-                    "convert the value explicitly to {}",
-                    self.ty_display(&expected)
-                ),
+            let actual = self.stored_type(&expected, value, sym);
+            let message = format!(
+                "cannot initialize `{owner}.{field}` ({}) with {}",
+                self.ty_display(&expected),
+                self.ty_display(&actual)
             );
+            let help = format!(
+                "convert the value explicitly to {}",
+                self.ty_display(&expected)
+            );
+            self.report_store_mismatch(message, &expected, value, Some(help), sym);
         }
         // A field's constant must fit it: `{ .y = 20 }` into an
         // `unsigned<4>` field stored 4 (#489).

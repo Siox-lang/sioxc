@@ -23,6 +23,8 @@ fn one_mistake_is_one_error() {
         ("vector", "F<unsigned<8>>", "F<signed<8>>", true),
         ("bit", "F<Bit>", "F<Logic>", true),
         ("ranged", "integer<0..7>", "natural<0..7>", true),
+        ("sign", "signed<8>", "unsigned<8>", false),
+        ("signs", "[unsigned<8>; 2]", "[signed<8>; 2]", false),
         ("enum", "Bool", "integer", false),
     ] {
         for (way, entity, connection) in [
@@ -157,8 +159,6 @@ fn what_may_differ_still_connects() {
         ("logic", "Logic in", "Bit"),
         ("bits", "unsigned<8> in", "[Bit; 8]"),
         ("rows", "[unsigned<8>; 2] in", "[[Bit; 8]; 2]"),
-        ("sign", "signed<8> in", "unsigned<8>"),
-        ("signs", "[signed<8>; 2] in", "[unsigned<8>; 2]"),
         ("labels", "unsigned<8> in", "unsigned<15..8>"),
         ("range", "F<integer<0..7>> in", "F<integer>"),
     ] {

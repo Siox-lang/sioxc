@@ -254,12 +254,12 @@ impl Shr<signed, signed> for signed {
         // Shifted out entirely: all sign. The shift below needs
         // `rhs < self::length`. Compared as kernel words: `signed`'s own
         // order shifts, so it would call back here.
-        if places({ rhs }) >= self::length {
+        if places(unsigned<rhs::length>(rhs)) >= self::length {
             return resize(sign, self::length);
         }
         // Shifted up past the vacated places, the copies fill only those.
         return (resize(self, self::length) >> rhs)
-            or resize(sign << (self::length - places({ rhs })), self::length);
+            or resize(sign << (self::length - places(unsigned<rhs::length>(rhs))), self::length);
     }
 }
 
@@ -347,7 +347,7 @@ impl From<signed> for real {
         // A negative value is minus its magnitude, the bits complemented
         // plus one: subtracting 2^length from their unsigned reading
         // cancelled to 0 in a `real` (#921).
-        let word: unsigned<value::length> = { value };
+        let word: unsigned<value::length> = unsigned<value::length>(value);
         let negative: integer = 0;
         if (word >> (value::length - 1)) != 0 { negative = 1; }
         let chunks: integer = (value::length + 31) / 32;
@@ -371,11 +371,9 @@ impl From<integer> for signed {
         // A negative value is the complement of the one as far below -1 as it
         // is, which has the sign in every bit above its 64 too.
         if value < 0 {
-            let negative: signed<Self::length> = { not unsigned<Self::length>(-1 - value) };
-            return negative;
+            return signed<Self::length>(not unsigned<Self::length>(-1 - value));
         }
-        let converted: signed<Self::length> = { unsigned<Self::length>(value) };
-        return converted;
+        return signed<Self::length>(unsigned<Self::length>(value));
     }
 }
 
@@ -391,9 +389,15 @@ impl From<signed> for signed {
     }
 }
 
+// The bits of a word of either sign, which each of them reads its own way:
+// `unsigned` and `signed` become one another only by a written conversion.
+#[vector]
+struct Raw<W: integer>([Logic; W]);
+
 impl From<unsigned> for signed {
     static fn from(value: unsigned) -> signed {
-        let result: signed<Self::length> = { value };
+        let bits: Raw<Self::length> = { value };
+        let result: signed<Self::length> = { bits };
         return result;
     }
 }
@@ -402,8 +406,7 @@ impl From<unsigned> for signed {
 
 // The bits of `x` as an `unsigned` of its own length.
 fn word_of(x: signed) -> unsigned {
-    let word: unsigned<x::length> = { x };
-    return word;
+    return unsigned<x::length>(x);
 }
 
 // `x` is below zero: its top bit is a `'1'`.
@@ -1059,8 +1062,7 @@ impl signed {
         }
         let zero: unsigned<Self::length + 6> = 0;
         if minus { word = zero - word; }
-        let bits: signed<Self::length> = { resize(word, Self::length) };
-        return Ok(bits);
+        return Ok(signed<Self::length>(resize(word, Self::length)));
     }
 }
 

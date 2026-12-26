@@ -509,18 +509,14 @@ impl<'a> Checker<'a> {
             return;
         }
         if !matches!(lhs, Ty::Error) && !self.site_assignable(&lhs, value, sym) {
-            let rhs = self.type_of(value, sym);
-            let mut diag = Diagnostic::error(format!(
+            let rhs = self.stored_type(&lhs, value, sym);
+            let message = format!(
                 "cannot initialize {} with {} without an explicit conversion",
                 self.ty_display(&lhs),
                 self.ty_display(&rhs)
-            ))
-            .with_code(codes::TYPE_MISMATCH)
-            .at(expr_span(value));
-            if let Some(h) = strlit_help(&lhs, value) {
-                diag = diag.help(h);
-            }
-            self.sink.emit(diag);
+            );
+            let help = strlit_help(&lhs, value);
+            self.report_store_mismatch(message, &lhs, value, help, sym);
         }
         self.check_literal_fit(&lhs, value);
     }
@@ -646,7 +642,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if !matches!(lhs, Ty::Error) && !self.site_assignable(&lhs, value, sym) {
-            let rhs = self.type_of(value, sym);
+            let rhs = self.stored_type(&lhs, value, sym);
             let help = strlit_help(&lhs, value)
                 .or_else(|| self.no_conversion_help(&lhs, &rhs))
                 .unwrap_or_else(|| {
@@ -655,16 +651,12 @@ impl<'a> Checker<'a> {
                         self.ty_display(&lhs)
                     )
                 });
-            self.sink.emit(
-                Diagnostic::error(format!(
-                    "cannot assign {} to {} without an explicit conversion",
-                    self.ty_display(&rhs),
-                    self.ty_display(&lhs)
-                ))
-                .with_code(codes::TYPE_MISMATCH)
-                .at(expr_span(value))
-                .help(help),
+            let message = format!(
+                "cannot assign {} to {} without an explicit conversion",
+                self.ty_display(&rhs),
+                self.ty_display(&lhs)
             );
+            self.report_store_mismatch(message, &lhs, value, Some(help), sym);
         }
         self.check_literal_fit(&lhs, value);
     }
@@ -1112,7 +1104,7 @@ impl<'a> Checker<'a> {
             && self.assignable(ty, operand, sym)
     }
 
-    fn is_literal(expression: &Expr) -> bool {
+    pub(super) fn is_literal(expression: &Expr) -> bool {
         matches!(
             expression,
             Expr::Int { text, .. } if !text.contains('.')

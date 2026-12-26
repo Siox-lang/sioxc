@@ -725,20 +725,17 @@ impl<'a> Checker<'a> {
                             if !matches!(expected, Ty::Error)
                                 && !self.site_assignable(expected, value, sym) =>
                         {
-                            let actual = self.type_of(value, sym);
-                            self.error_with_help(
-                                codes::TYPE_MISMATCH,
-                                expr_span(value),
-                                format!(
-                                    "cannot return {} from a function declared to return {}",
-                                    self.ty_display(&actual),
-                                    self.ty_display(expected)
-                                ),
-                                format!(
-                                    "return a {}, or convert the value explicitly",
-                                    self.ty_display(expected)
-                                ),
+                            let actual = self.stored_type(expected, value, sym);
+                            let message = format!(
+                                "cannot return {} from a function declared to return {}",
+                                self.ty_display(&actual),
+                                self.ty_display(expected)
                             );
+                            let help = format!(
+                                "return a {}, or convert the value explicitly",
+                                self.ty_display(expected)
+                            );
+                            self.report_store_mismatch(message, expected, value, Some(help), sym);
                         }
                         (Some(expected), None) if !matches!(expected, Ty::Error) => {
                             self.error(
