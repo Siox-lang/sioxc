@@ -9782,21 +9782,26 @@ fn lower_pattern(
 }
 
 /// Whether a match needs its arms as conditions rather than decoded
-/// patterns: an expression range (through `Ord`), or a bit pattern on a type
-/// that says how it matches (`Match`).
+/// patterns: an expression range (through `Ord`), any range on a newtype over
+/// a vector, whose order is its own, or a bit pattern on a type that says how
+/// it matches (`Match`).
 fn match_needs_guards(
     arms: &[ast::MatchArm],
     scrutinee_type: Option<&crate::types::Ty>,
     context: &LoweringContext<'_>,
 ) -> bool {
-    fn guarded(pattern: &ast::Pattern, matches: bool) -> bool {
+    fn guarded(pattern: &ast::Pattern, matches: bool, newtype: bool) -> bool {
         match pattern {
             ast::Pattern::Bounds { .. } => true,
+            ast::Pattern::Range { lo, hi, .. } => newtype && lo != hi,
             ast::Pattern::BitPattern { .. } => matches,
-            ast::Pattern::Or { alts, .. } => alts.iter().any(|pattern| guarded(pattern, matches)),
+            ast::Pattern::Or { alts, .. } => {
+                (alts.iter()).any(|pattern| guarded(pattern, matches, newtype))
+            }
             _ => false,
         }
     }
+    let newtype = scrutinee_type.is_some_and(|ty| vector_under(ty, context).is_some());
     let matches = scrutinee_type
         .and_then(|ty| match ty {
             crate::types::Ty::Array { elem, .. } => process_impl_owner(elem, context),
@@ -9805,7 +9810,7 @@ fn match_needs_guards(
         .and_then(|owner| context.functions.get_associated_of(Some(owner), "matches"))
         .is_some();
     matches!(scrutinee_type, Some(crate::types::Ty::Tuple(_)))
-        || arms.iter().any(|arm| guarded(&arm.pattern, matches))
+        || (arms.iter()).any(|arm| guarded(&arm.pattern, matches, newtype))
 }
 
 /// A `match` scrutinee lowered once: a value, or a tuple literal's
@@ -13617,53 +13622,6 @@ fn lower_conversion_of_newtype(
     Some(with_unwrapped(&[(span, value, base)], context, |context| {
         value_ref_with_type_inner(expression, process, context, contextual_type)
     }))
-}
-
-/// `a < b` of newtypes over a vector with no order or equality of their own is
-/// that of their base: read as words, -3 was above 0.
-fn lower_comparison_of_newtypes(
-    (operator, at): (&ast::BinOp, crate::diag::Span),
-    lhs: &ast::Expr,
-    rhs: &ast::Expr,
-    process: &ProcessCfg,
-    context: &mut LoweringContext<'_>,
-    return_type: Option<&crate::types::Ty>,
-) -> Option<ProcessValueId> {
-    let symbol = crate::syntax::pretty::bin_op(operator);
-    if !ast::is_comparison_operator(symbol) {
-        return None;
-    }
-    let mut operands = Vec::new();
-    for operand in [lhs, rhs] {
-        let Some(ty) = operand_type(operand, process, context) else {
-            continue;
-        };
-        let Some(mut base) = vector_under(&ty, context) else {
-            continue;
-        };
-        let owner = process_impl_owner(&ty, context)?;
-        let input = process_operator_input(&ty, context);
-        let own = [None, input.as_ref()].into_iter().any(|input| {
-            (context.functions)
-                .select_binary_operator(symbol, owner, input)
-                .is_some()
-        });
-        if own {
-            return None;
-        }
-        while let Some(under) = vector_under(&base, context) {
-            base = under;
-        }
-        let value = value_ref_with_type(operand, process, context, Some(&ty));
-        let (value, base) = as_vector_under(value, base, process, context)?;
-        operands.push((ast::expr_span(operand), value, base));
-    }
-    if operands.is_empty() {
-        return None;
-    }
-    with_unwrapped(&operands, context, |context| {
-        inline_process_binary_operator((operator, at), lhs, rhs, process, context, return_type)
-    })
 }
 
 /// The type under a newtype without fields, `signed<8>` of `struct S(signed<8>);`.
@@ -18637,11 +18595,6 @@ fn inline_process_binary_operator(
     context: &mut LoweringContext<'_>,
     return_type: Option<&crate::types::Ty>,
 ) -> Option<ProcessValueId> {
-    if let Some(value) =
-        lower_comparison_of_newtypes((operator, at), lhs, rhs, process, context, return_type)
-    {
-        return Some(value);
-    }
     let right_type = operand_type(rhs, process, context);
     // A literal on the left takes the right operand's type, as one on the
     // right takes the left's: `255 xor a`, and `102 / (c and c)`, which
@@ -20345,7 +20298,8 @@ fn inline_pattern_condition(
             let signed = ty
                 .as_ref()
                 .is_some_and(|ty| process_type_is_signed(ty, context.resolved));
-            if !signed && *lo < 0 {
+            let newtype = (ty.as_ref()).is_some_and(|ty| vector_under(ty, context).is_some());
+            if !signed && *lo < 0 || newtype && lo != hi {
                 return None;
             }
             let bound = |value: i64, context: &mut LoweringContext<'_>| {
