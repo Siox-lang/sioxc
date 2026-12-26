@@ -622,10 +622,10 @@ impl<'a> Checker<'a> {
         let Type::Path(p) = base.as_ref() else {
             return None;
         };
-        if !self
-            .resolved
-            .resolved(p.span)
-            .is_some_and(|owner| self.resolved.builtin("integer") == Some(owner))
+        let kernel = self.resolved.resolved(p.span)?;
+        if !["integer", "natural"]
+            .map(|name| self.resolved.builtin(name))
+            .contains(&Some(kernel))
         {
             return None;
         }

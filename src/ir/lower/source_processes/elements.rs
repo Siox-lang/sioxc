@@ -14,8 +14,8 @@ type Tag = [u64; 3];
 
 /// What the runtime does with a part of an element.
 enum Part {
-    /// Stop the run where the integer lies outside the range.
-    Check(i64, i64),
+    /// Stop the run where the integer, or `natural`, lies outside the range.
+    Check(i64, i64, bool),
     /// Enter the array: its elements have a map of their own.
     Enter(Vec<u64>),
     /// Give the element a copy of the array, then enter that.
@@ -25,7 +25,12 @@ enum Part {
 /// Add to `map` what is done with the part of an element at bit `offset`.
 fn place(part: Part, offset: u32, width: u32, tags: &[Tag], map: &mut Vec<u64>) {
     let (kind, low, high, inner) = match part {
-        Part::Check(low, high) => (0, low as u64, high as u64, Vec::new()),
+        Part::Check(low, high, natural) => (
+            if natural { 3 } else { 0 },
+            low as u64,
+            high as u64,
+            Vec::new(),
+        ),
         Part::Enter(inner) => (1, 0, 0, inner),
         Part::Copy(inner) => (2, 0, 0, inner),
     };
@@ -136,7 +141,8 @@ fn integers(
     if let Some((low, high)) = ranges::declared_range(wanted) {
         let width = own.map_or(Some(64), SourceLayout::field_width);
         if let Some(width @ 1..=64) = width {
-            place(Part::Check(low, high), offset, width, tags, map);
+            let check = Part::Check(low, high, wanted.is_natural());
+            place(check, offset, width, tags, map);
         }
         return;
     }

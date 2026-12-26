@@ -273,7 +273,7 @@ impl InLayout<'_> {
                     }
                     // A narrow constrained integer field widens by its own
                     // range, as a variable of it does.
-                    integer_scalar(layout) && integer_scalar(selected.layout) && has(id)
+                    number_scalar(layout) && number_scalar(selected.layout) && has(id)
                 })
             }
             ProcessValueKind::Index { base, index } => {

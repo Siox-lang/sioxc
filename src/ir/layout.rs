@@ -369,6 +369,17 @@ impl SourceLayout {
         matches!(&self.kind, LayoutKind::Packed { family, .. } if family.is_empty())
     }
 
+    /// Whether this is a `natural`.
+    pub fn is_natural(&self) -> bool {
+        matches!(
+            self.kind,
+            LayoutKind::Scalar {
+                domain: ScalarDomain::Natural,
+                ..
+            }
+        )
+    }
+
     /// The element of an array of vectors or structs in one signal, each
     /// element in a field.
     pub fn composite_element(&self) -> Option<&SourceLayout> {

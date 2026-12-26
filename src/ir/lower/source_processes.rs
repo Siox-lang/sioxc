@@ -29,6 +29,7 @@ mod cfg_calls;
 mod constants;
 mod elements;
 mod ranges;
+pub(super) use ranges::{holds_numbers, same_ranges};
 mod wiring;
 
 #[derive(Clone, Copy)]
@@ -1808,13 +1809,19 @@ impl<'a> Procedures<'a> {
             // hoist a later initializer across an earlier statement/await. DUT
             // instance declarations are not Process storage and stay outside this
             // legacy ordering rule.
-            let wired = (design.test_connections.iter()).any(|item| item.path == root_path);
+            let connections = design.test_connections.iter();
+            let connections: Vec<_> = connections.filter(|item| item.path == root_path).collect();
+            let wired = !connections.is_empty();
+            // A statement outside a process that is a connection.
+            let concurrent =
+                |statement: &Stmt| design.test_connected.contains(&ast::stmt_span(statement));
             let mut saw_legacy_statement = false;
             let mut ordered_initializers = std::collections::HashSet::new();
             for item in &items {
                 match item {
                     ImplItem::Stmt(statement)
-                        if !crate::testbench::is_clock_statement(statement) =>
+                        if !crate::testbench::is_clock_statement(statement)
+                            && !concurrent(statement) =>
                     {
                         saw_legacy_statement = true;
                     }
@@ -1890,7 +1897,7 @@ impl<'a> Procedures<'a> {
 
             // The computed connections of its instances: concurrent
             // assignments, as an entity's are.
-            for item in (design.test_connections.iter()).filter(|item| item.path == root_path) {
+            for item in &connections {
                 let ItemBody::Connection {
                     assignment: connection,
                     wiring,
@@ -1989,6 +1996,7 @@ impl<'a> Procedures<'a> {
                         process_ir.processes.push(lowered);
                         test_processes.push(id);
                     }
+                    ImplItem::Stmt(statement) if concurrent(statement) => {}
                     ImplItem::Stmt(_) => legacy_items.push(*item),
                     ImplItem::Let(declaration)
                         if saw_legacy_statement
@@ -2402,6 +2410,18 @@ pub(super) fn testbench_bindings(
             }
         }
     }
+    // An input of another range is driven by its connection, from the net of
+    // the testbench's own type.
+    bindings.retain_mut(
+        |binding| match design.testbench_drives.get(&binding.signal.0) {
+            Some(Some(net)) if binding.direction == LayoutDirection::In => {
+                binding.signal = *net;
+                true
+            }
+            Some(None) if binding.direction == LayoutDirection::In => false,
+            _ => true,
+        },
+    );
     // Several outputs onto one projection read their shared, resolved net.
     let shared: Vec<(String, SignalId)> = bindings
         .iter()
@@ -3294,18 +3314,7 @@ fn lower_legacy_process(
     let entity = context.hierarchy.instance(owner).entity_id;
     let all_items =
         crate::testbench::implementation_items(context.modules, context.resolved, entity);
-    let instance_arrays: std::collections::HashSet<String> = all_items
-        .iter()
-        .filter_map(|item| match item {
-            ImplItem::Let(declaration)
-                if matches!(declaration.ty, Some(ast::Type::Indexed { .. }))
-                    && declaration_is_entity(declaration, context.resolved) =>
-            {
-                Some(declaration.name.text.clone())
-            }
-            _ => None,
-        })
-        .collect();
+    let instance_arrays = instance_arrays(all_items.iter().copied(), context.resolved);
     let mut current = Some(ProcessBlockId(0));
     for item in items {
         let Some(block) = current else { break };
@@ -3332,11 +3341,29 @@ fn lower_legacy_process(
     process
 }
 
+/// The arrays of instances that `items` declare.
+pub(super) fn instance_arrays<'i>(
+    items: impl Iterator<Item = &'i ImplItem>,
+    resolved: &Resolved,
+) -> std::collections::HashSet<String> {
+    items
+        .filter_map(|item| match item {
+            ImplItem::Let(declaration)
+                if matches!(declaration.ty, Some(ast::Type::Indexed { .. }))
+                    && declaration_is_entity(declaration, resolved) =>
+            {
+                Some(declaration.name.text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// A testbench's instance arrays (`let stage: Cell[N];`) are hardware, so a
 /// `for` over constant bounds that touches one is a generate loop: unrolled,
 /// each slot named by its index. Building a slot (`stage[i] = Cell { .din =
 /// x }`, or `= { .. }`) writes the ports it names (#290).
-fn instance_array_statements(
+pub(super) fn instance_array_statements(
     statement: &Stmt,
     arrays: &std::collections::HashSet<String>,
 ) -> Vec<Stmt> {
@@ -4574,7 +4601,7 @@ fn assignment_base(target: &ast::Expr) -> Option<&ast::Path> {
 /// Write into `statement` the names elaboration built a generate's
 /// `instances` under, which it reads by the names they are declared by:
 /// `s.y` in `for i in 0..N { let s: Sub = {}; y[i] = s.y; }` is `s_0.y`.
-fn name_built_instances(statement: &mut Stmt, instances: &[(String, String)]) {
+pub(super) fn name_built_instances(statement: &mut Stmt, instances: &[(String, String)]) {
     if instances.iter().all(|(declared, built)| declared == built) {
         return;
     }
@@ -7610,9 +7637,12 @@ fn checked_range(
             context,
         )
     };
-    let above = (i128::from(low) > least).then(|| compare(ProcessBinaryOp::SignedGe, low, context));
-    let below =
-        (i128::from(high) < most).then(|| compare(ProcessBinaryOp::SignedLe, high, context));
+    let (ge, le) = match &ty {
+        Some(crate::types::Ty::Natural) => (ProcessBinaryOp::Ge, ProcessBinaryOp::Le),
+        _ => (ProcessBinaryOp::SignedGe, ProcessBinaryOp::SignedLe),
+    };
+    let above = (i128::from(low) > least).then(|| compare(ge, low, context));
+    let below = (i128::from(high) < most).then(|| compare(le, high, context));
     let valid = match (above, below) {
         (Some(above), Some(below)) => push_value(
             span,
@@ -7648,7 +7678,9 @@ fn checked_range(
 
 /// A struct literal written to a struct of signals is each field written to
 /// its own: `w = TABLE[i]` stages each field's lookup, where the struct was
-/// built whole, values and codes apart, and taken apart into its signals.
+/// built whole, values and codes apart, and taken apart into its signals. So
+/// is a list of numbers written to an array of them, each in the bits and
+/// checked against the range of its element.
 fn split_struct_writes(process_ir: &mut ProcessIr, design: &Design) {
     if process_ir.value_layouts.len() != process_ir.values.len() {
         process_ir
@@ -7672,27 +7704,34 @@ fn split_struct_writes(process_ir: &mut ProcessIr, design: &Design) {
             else {
                 return None;
             };
-            if signals.len() < 2
-                || !matches!(
-                    process_ir.values.get(value.0 as usize)?.kind,
-                    ProcessValueKind::Construct { .. }
-                )
-            {
+            if signals.len() < 2 {
                 return None;
             }
-            let LayoutKind::Struct { fields, .. } =
-                &process_value_source_layout(target, process_ir)?.kind
-            else {
-                return None;
-            };
+            let layout = process_value_source_layout(target, process_ir)?;
+            let written: Vec<(&SourceLayout, ProcessValueId)> =
+                match (&process_ir.values.get(value.0 as usize)?.kind, &layout.kind) {
+                    (ProcessValueKind::Construct { .. }, LayoutKind::Struct { fields, .. }) => {
+                        (fields.iter())
+                            .map(|field| {
+                                let written = constructed_field(value, &field.name, process_ir)?;
+                                Some((&field.layout, written))
+                            })
+                            .collect::<Option<_>>()?
+                    }
+                    (ProcessValueKind::Array(elements), LayoutKind::Array { element, .. })
+                        if ranges::is_ranged_list(element) =>
+                    {
+                        elements.iter().map(|value| (&**element, *value)).collect()
+                    }
+                    _ => return None,
+                };
             let mut at = 0usize;
             let mut parts = Vec::new();
-            for field in fields {
-                let count = usize::try_from(field.layout.leaf_count()?).ok()?;
+            for (layout, written) in written {
+                let count = usize::try_from(layout.leaf_count()?).ok()?;
                 let leaves = signals.get(at..at + count)?.to_vec();
                 at += count;
-                let written = constructed_field(value, &field.name, process_ir)?;
-                parts.push((leaves, field.layout.clone(), written));
+                parts.push((leaves, layout.clone(), written));
             }
             (at == signals.len()).then_some((node.span, parts))
         })();
@@ -11480,8 +11519,11 @@ fn apply_process_declared_ranges(
         // `integer<0..9>`: the checked type is `integer`, the range a
         // constraint the local keeps for its runtime check (#165).
         ast::Type::Generic { base, args, .. }
-            if context.functions.declarations().scalar_type_id(base)
-                == context.resolved.builtin("integer") =>
+            if (context.functions.declarations().scalar_type_id(base)).is_some_and(|id| {
+                ["integer", "natural"]
+                    .map(|name| context.resolved.builtin(name))
+                    .contains(&Some(id))
+            }) =>
         {
             if let (
                 [ast::GenericArg::Positional(ast::Expr::Range { lo, hi, .. })],
@@ -23689,6 +23731,19 @@ fn source_value_width(
         // So is an element of a fixed array of them, `[String; 2]` (#871).
         ProcessValueKind::Index { base, index } if holds_handles(*base, *index, context) => {
             return Some(64);
+        }
+        // A literal is as wide as its own type's fields: a storage of the
+        // type may hold narrower ones (`Pair<integer<0..5>>`).
+        ProcessValueKind::Construct { .. }
+            if matches!(ty, Some(crate::types::Ty::Named(_, Some(_)))) =>
+        {
+            let span = crate::diag::Span::new(crate::diag::FileId(0), 0..0);
+            if let Some(width) = ty
+                .and_then(|ty| process_aggregate_layout_for_type(ty, span, context))
+                .and_then(|layout| layout.packed_width())
+            {
+                return Some(width);
+            }
         }
         // A fixed array field is in its struct's frame: `xs` of `struct S {
         // xs: [integer<0..3>; 2] }` is 4 bits, not the 128 of its type.

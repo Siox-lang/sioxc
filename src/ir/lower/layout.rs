@@ -446,16 +446,12 @@ impl<'a> Lowering<'a> {
             };
         }
 
-        if let Some((width, real, value_range)) = self.ranged_numeric(&ty) {
+        if let Some((width, domain, value_range)) = self.ranged_numeric(&ty) {
             return SourceLayout {
                 span,
                 kind: LayoutKind::Scalar {
                     width,
-                    domain: if real {
-                        ScalarDomain::Real
-                    } else {
-                        ScalarDomain::Integer
-                    },
+                    domain,
                     nominal: None,
                     owner: None,
                     value_range,
@@ -610,8 +606,8 @@ impl<'a> Lowering<'a> {
     }
 
     /// The storage width of a value-range-constrained numeric type
-    /// (`integer<left..right>` / `real<left..right>`), if `ty` is one. Returns
-    /// `(width, is_real, declared bounds)`.
+    /// (`integer<left..right>`, `natural<..>` or `real<..>`), if `ty` is one.
+    /// Returns `(width, kernel, declared bounds)`.
     pub(super) fn ranged_numeric(&self, ty: &ast::Type) -> Option<NumericRangeInfo> {
         let ast::Type::Generic { base, args, .. } = ty else {
             return None;
@@ -621,15 +617,18 @@ impl<'a> Lowering<'a> {
         };
         // The kernel the head resolves to, never its spelling.
         let kernel = self.free_fns.type_path_id(p)?;
-        let real = self.resolved.builtin("real") == Some(kernel);
-        if !real && self.resolved.builtin("integer") != Some(kernel) {
-            return None;
-        }
+        let kernels = [
+            ("integer", ScalarDomain::Integer),
+            ("natural", ScalarDomain::Natural),
+            ("real", ScalarDomain::Real),
+        ];
+        let (_, domain) =
+            (kernels.into_iter()).find(|(name, _)| self.resolved.builtin(name) == Some(kernel))?;
         let [ast::GenericArg::Positional(arg)] = args.as_slice() else {
             return None;
         };
-        if real {
-            return Some((64, true, None)); // range is a constraint, storage is f64
+        if domain == ScalarDomain::Real {
+            return Some((64, domain, None)); // range is a constraint, storage is f64
         }
         let EvaluatedIndex::Range(a, b) = self.eval_index(arg, &self.cur_env)? else {
             return None;
@@ -644,10 +643,10 @@ impl<'a> Lowering<'a> {
                 (hi as i128) < (1i128 << w.min(63)) || w >= 64
             };
             if fits {
-                return Some((w, false, Some((lo, hi))));
+                return Some((w, domain, Some((lo, hi))));
             }
         }
-        Some((64, false, None))
+        Some((64, domain, None))
     }
 
     /// The bit width of `ty` if it names a known enum or a fieldless nominal
