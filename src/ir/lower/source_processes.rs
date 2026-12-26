@@ -3155,22 +3155,31 @@ fn declared_signal_type(
     Some(ty)
 }
 
-/// The signals `value` is an element or field of.
-fn projected_signals(value: ProcessValueId, ir: &ProcessIr) -> Option<Vec<SignalId>> {
+/// The event of the signals, or of the test's signal, that `value` is an
+/// element or field of.
+fn projected_event(value: ProcessValueId, ir: &ProcessIr) -> Option<ProcessValueKind> {
+    let state = ProcessSignalState::Event;
     match &ir.values.get(value.0 as usize)?.kind {
         ProcessValueKind::Signal {
             signals,
             state: ProcessSignalState::Current,
-        } => Some(signals.clone()),
+        } => Some(ProcessValueKind::Signal {
+            signals: signals.clone(),
+            state,
+        }),
+        ProcessValueKind::Storage(storage) => Some(ProcessValueKind::StorageState {
+            storage: *storage,
+            state,
+        }),
         ProcessValueKind::Index { base, .. }
         | ProcessValueKind::Field { base, .. }
-        | ProcessValueKind::PackedSlice { base, .. } => projected_signals(*base, ir),
+        | ProcessValueKind::PackedSlice { base, .. } => projected_event(*base, ir),
         _ => None,
     }
 }
 
-/// `value`, an element or field of a signal's current value, as it was in
-/// the signal's old value: the same projection of it.
+/// `value`, an element or field of the current value of a signal or of a
+/// test's signal, as it was in the old value: the same projection of it.
 fn projected_old(
     value: ProcessValueId,
     context: &mut LoweringContext<'_>,
@@ -3183,6 +3192,10 @@ fn projected_old(
                 state: ProcessSignalState::Current,
             } => ProcessValueKind::Signal {
                 signals,
+                state: ProcessSignalState::Old,
+            },
+            ProcessValueKind::Storage(storage) => ProcessValueKind::StorageState {
+                storage,
                 state: ProcessSignalState::Old,
             },
             ProcessValueKind::Index { base, index } => ProcessValueKind::Index {
@@ -21471,14 +21484,11 @@ fn value_ref_with_type_inner(
                     // changed in this delta cycle and this part of it with
                     // it. The old value stays after the change, so that it
                     // differs says nothing of this delta cycle by itself.
-                    match (state, projected_signals(base, context.process_ir)) {
-                        (Some(ProcessSignalState::Event), Some(signals)) => {
+                    match (state, projected_event(base, context.process_ir)) {
+                        (Some(ProcessSignalState::Event), Some(event)) => {
                             let truth = bool_type(context.resolved);
                             let mut push = |kind| push_value(span, truth.clone(), Some(1), kind, context);
-                            let changed = push(ProcessValueKind::Signal {
-                                signals,
-                                state: ProcessSignalState::Event,
-                            });
+                            let changed = push(event);
                             let differs = push(ProcessValueKind::Binary {
                                 operation: ProcessBinaryOp::Ne,
                                 left: base,

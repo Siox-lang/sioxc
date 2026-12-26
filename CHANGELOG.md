@@ -482,6 +482,7 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A test reads the event and the old value of a part of its signal.** `xs[0]::event`, `xs[0]::old`, `p.a::event`, `p.a::old` and `await a[1]::event;` in a process of a test did not build ("no native lowering for this process code yet"); they are the signal's event and that part of its old value, as in a design.
 - **A design write through an index out of range stops the test.** `r[k] = d` in a process of a design, with `k` outside the array's labels, wrote nothing and went on; it fails at the statement as a read with that index does, and as a write in a test did (language 3.23).
 - **A port has one connection; a further read of it is an assignment.** `tap = s1.y;` beside `.y = m` made `tap` another name of `m`, a delta cycle early; it is `tap <= m` now, as is a read of an input (`x = inst.a;`). Ports of an element of an instance array wired one by one (`st[0].a = a; y = st[0].y;`) are connections as on a plain instance, where each cost a delta cycle.
 - **`d::old` of a design input starts with the value its test declares.** A test's `let x: integer = 5;` connected to an input `d` gave `d::old` 0 until `x` changed; it is 5, as `'last_value` of a port is that of its actual. The values all signals hold once the declarations have run are their values before.

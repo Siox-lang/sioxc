@@ -1,0 +1,6 @@
+== ElementOfArray
+element event true other false old 1
+-> ok
+== FieldOfRecord
+field event true other false old 1
+-> ok

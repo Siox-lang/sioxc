@@ -1,6 +1,4 @@
--- OPEN: 'event and 'last_value of one element of an array signal and of one field of a
--- record signal, read in a process of the testbench. Siox does not build the twin
--- ("no native lowering for this process code yet"). See the .siox file.
+-- 'event and 'last_value of one element of an array signal and of one field of a record.
 
 entity elementofarray is end;
 architecture t of elementofarray is

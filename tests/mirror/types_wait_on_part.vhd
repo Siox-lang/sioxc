@@ -1,4 +1,4 @@
--- The twin of open/types_wait_on_part.siox: see there what differs.
+-- A process waits on one element of an array signal, or on one field of a record signal.
 entity waitelement is end;
 architecture t of waitelement is
   type int3 is array (0 to 2) of integer;
