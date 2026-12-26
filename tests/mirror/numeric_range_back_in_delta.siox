@@ -1,0 +1,43 @@
+// A signal of a design is checked against its range at the assignment, whatever the same
+// process assigns after it in that delta cycle.
+module m;
+use std::logic::Bit;
+
+entity Hold { clk: Bit in, n: integer in, q: integer out }
+impl Hold {
+    let r: integer<0..9> = 0;
+    process { if clk.rising() { r = n; r = 3; } }
+    q = r;
+}
+
+// VHDL: the assignment of 10 to a signal of range 0 to 9 is the error, whatever is assigned after it.
+#[test] entity BackInDelta {}
+impl BackInDelta {
+    let clk: Bit = '0'; let n: integer = 10; let q: integer = 0;
+    let u: Hold = { .clk = clk, .n = n, .q = q };
+    process {
+        await 1ns; print!("q {}", q);
+        clk = '1'; print!("edge written");
+        await 1ns; print!("q {}", q);
+    }
+}
+
+entity Clamp { n: integer in, q: integer out }
+impl Clamp {
+    let r: integer<0..9> = 0;
+    process { r = n; if n > 9 { r = 9; } }
+    q = r;
+}
+
+// A default that a later branch replaces is checked all the same; in range, the last write counts.
+#[test] entity DefaultThenClamp {}
+impl DefaultThenClamp {
+    let n: integer = 4; let q: integer = 0;
+    let u: Clamp = { .n = n, .q = q };
+    process {
+        await 1ns; print!("q {}", q);
+        n = 9; await 1ns; print!("q {}", q);
+        n = 12; print!("12 written");
+        await 1ns; print!("q {}", q);
+    }
+}

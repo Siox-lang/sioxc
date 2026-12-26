@@ -1,8 +1,9 @@
 //! Signals declared in a generate `for` or `if` (VHDL's signals in a
 //! `generate` block). A `let` in a generate body that a process of the body
-//! uses is a signal of that scope, not a temporary (a process wrote the
-//! temporary to no effect); one the concurrent statements alone use stays an
-//! immediate block local. Before scoped blocks are flattened, this pass
+//! uses, or that a port of an instance of the body is connected to, is a
+//! signal of that scope, not a temporary (a process wrote the temporary to
+//! no effect, and a port has no temporary to be); one the concurrent
+//! statements alone use stays an immediate block local. Before scoped blocks are flattened, this pass
 //! hoists each signal to the implementation, so every later stage sees an
 //! ordinary signal, named the way the generate's instances are:
 //!
@@ -457,11 +458,12 @@ impl Hoist<'_> {
         record: &str,
         fields: &mut Vec<Hoisted>,
     ) {
-        // Only a `let` a process of this generate uses is state of the scope:
+        // Only a `let` that a process of this generate uses, or that a port
+        // of an instance of it is connected to, is a signal of the scope:
         // one the concurrent statements alone use stays the immediate block
         // local it was (it may even shadow a port), computed where it stands.
         let mut in_processes = HashSet::new();
-        process_names(&mut block.clone(), &mut in_processes);
+        signal_names(&mut block.clone(), self.is_entity, &mut in_processes);
         let mut renames: HashMap<String, Vec<Step>> = HashMap::new();
         let mut kept = Vec::with_capacity(block.stmts.len());
         for mut statement in std::mem::take(&mut block.stmts) {
@@ -865,26 +867,44 @@ fn array_root(e: &Expr) -> Option<&Path> {
 
 /// Every plain name read or written free inside a process of a generate body,
 /// nested generate bodies included, respecting process-local `let`/`for`
-/// shadowing (#846).
-fn process_names(block: &mut Block, names: &mut HashSet<String>) {
+/// shadowing (#846); and every name a connection of an instance of the body
+/// reads (`let s: Sub = { .a = a, .y = m };`), which a port is connected to.
+fn signal_names(block: &mut Block, is_entity: &dyn Fn(&Path) -> bool, names: &mut HashSet<String>) {
+    let instance = |ty: &Type| head(ty).is_some_and(is_entity);
     for statement in &mut block.stmts {
         match statement {
             Stmt::Process(process) => {
                 let mut shadowed = HashSet::new();
                 collect_free_block(&mut process.body, &mut shadowed, names);
             }
-            Stmt::For { body, .. } => process_names(body, names),
+            Stmt::Let(declaration) if declaration.ty.as_ref().is_some_and(instance) => {
+                if let Some(value) = &mut declaration.value {
+                    collect_free_expr(value, &HashSet::new(), names);
+                }
+            }
+            Stmt::Assign {
+                value: value @ Expr::Construct { ty: Some(_), .. },
+                ..
+            } => {
+                let Expr::Construct { ty: Some(ty), .. } = &*value else {
+                    continue;
+                };
+                if instance(ty) {
+                    collect_free_expr(value, &HashSet::new(), names);
+                }
+            }
+            Stmt::For { body, .. } => signal_names(body, is_entity, names),
             Stmt::If(chain) => {
-                process_names(&mut chain.then, names);
+                signal_names(&mut chain.then, is_entity, names);
                 let mut link = chain.else_.as_deref_mut();
                 while let Some(branch) = link {
                     match branch {
                         ElseBranch::Block(block) => {
-                            process_names(block, names);
+                            signal_names(block, is_entity, names);
                             link = None;
                         }
                         ElseBranch::If(next) => {
-                            process_names(&mut next.then, names);
+                            signal_names(&mut next.then, is_entity, names);
                             link = next.else_.as_deref_mut();
                         }
                     }

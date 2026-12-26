@@ -11,9 +11,9 @@
 //!
 //! — naming a signal rather than the expression, with no code and no span.
 //!
-//! `Bit(sh[0])` is how this is met in practice: shifting a bit out of a vector
-//! yields `Logic`, and narrowing that to `Bit` is exactly the conversion std
-//! declines to provide, because `Bit` has nowhere to put `'X'` or `'Z'`.
+//! `Bit(sh[0])` is how this was met in practice: shifting a bit out of a vector
+//! yields `Logic`. std converts that now (`impl From<Logic> for Bit`, VHDL's
+//! `to_bit`), so the type with no route here is an enum of the test's own.
 //!
 //! The negative controls are the point of the fix — the three routes that do
 //! exist have to keep working, or the check has simply banned conversions.
@@ -28,6 +28,7 @@ fn testbench_diagnostics(name: &str, body: &str) -> String {
         "module m;\n\
          use std::logic::{{Bit, Logic, ULogic}};\n\
          use std::bits::{{unsigned}};\n\
+         enum Level {{ Low, High }}\n\
          #[test] entity T {{}}\n\
          impl T {{ {body} await 1ns; print!(\"r={{}}\", o); }}\n"
     );
@@ -60,6 +61,7 @@ fn diagnostics(name: &str, body: &str, out_ty: &str) -> String {
         "module m;\n\
          use std::logic::{{Bit, Logic, ULogic}};\n\
          use std::bits::{{unsigned}};\n\
+         enum Level {{ Low, High }}\n\
          entity E {{ y: {out_ty} out }}\n\
          impl E {{ {body} }}\n"
     );
@@ -77,10 +79,10 @@ fn diagnostics(name: &str, body: &str, out_ty: &str) -> String {
 }
 
 #[test]
-fn narrowing_logic_to_bit_is_reported() {
-    let out = diagnostics("bitlogic", "let l: Logic = '1'; y = Bit(l);", "Bit");
+fn a_conversion_with_no_route_is_reported() {
+    let out = diagnostics("levellogic", "let l: Logic = '1'; y = Level(l);", "Level");
     assert!(
-        out.contains("no conversion from `Logic` to `Bit`"),
+        out.contains("no conversion from `Logic` to `Level`"),
         "expected a conversion error, got:\n{out}"
     );
     assert!(out.contains("E-P003"), "and a stable code, got:\n{out}");
@@ -91,30 +93,24 @@ fn narrowing_logic_to_bit_is_reported() {
 }
 
 #[test]
-fn a_bit_taken_out_of_a_vector_is_reported_the_same_way() {
+fn a_bit_taken_out_of_a_vector_converts() {
     // The shape that actually turns up: `sh[0]` on an `unsigned<8>` is a
-    // `Logic`, and this is the line anyone writes in a shift register.
+    // `Logic`, and this is the line anyone writes in a shift register. std
+    // has `impl From<Logic> for Bit`, as std_logic_1164 has `to_bit`.
     let out = diagnostics(
         "vecbit",
         "let sh: unsigned<8> = 165; y = Bit(sh[0]);",
         "Bit",
     );
-    assert!(
-        out.contains("no conversion from `Logic` to `Bit`"),
-        "expected a conversion error, got:\n{out}"
-    );
+    assert!(!out.contains("error"), "`Bit(sh[0])` converts, got:\n{out}");
 }
 
 #[test]
-fn widening_without_a_from_impl_is_reported_too() {
-    // `Logic` derives from `ULogic`, and `Bit` is unrelated to both, so there
-    // is no route in this direction either even though every `Bit` value is a
-    // legal `Logic`. std provides `From<Bit> for ULogic` and not this one.
+fn a_bit_widens_to_logic() {
+    // `Logic` derives from `ULogic`, and `Bit` is unrelated to both: the route
+    // is std's `impl From<Bit> for Logic`, VHDL's `to_stdulogic`.
     let out = diagnostics("logicbit", "let b: Bit = '1'; y = Logic(b);", "Logic");
-    assert!(
-        out.contains("no conversion from `Bit` to `Logic`"),
-        "expected a conversion error, got:\n{out}"
-    );
+    assert!(!out.contains("error"), "`Logic(b)` converts, got:\n{out}");
 }
 
 #[test]
@@ -166,9 +162,9 @@ fn native_test_lowering_refuses_the_same_conversions() {
     // guard checked only that the target was an enum. The shared frontend must
     // now reject the invalid conversion before Process lowering.
     for body in [
-        "let l: Logic = 'X'; let o: Bit; o = Bit(l);",
-        "let l: Logic = '1'; let o: Bit; o = Bit(l);",
-        "let b: Bit = '1'; let o: Logic; o = Logic(b);",
+        "let l: Logic = 'X'; let o: Level; o = Level(l);",
+        "let b: Bit = '1'; let o: Level; o = Level(b);",
+        "let v: Level = Level::High; let o: Logic; o = Logic(v);",
     ] {
         let out = testbench_diagnostics("tbbad", body);
         assert!(
@@ -180,15 +176,21 @@ fn native_test_lowering_refuses_the_same_conversions() {
 
 #[test]
 fn the_testbench_engine_still_makes_the_legal_ones() {
-    // The three routes that exist, through the emitter this time: an explicit
+    // The routes that exist, through the emitter this time: an explicit
     // `From` impl, and a derivation chain in both directions. Rejecting these
-    // would trade a wrong answer for a broken language.
-    for body in [
-        "let b: Bit = '1'; let o: ULogic; o = ULogic(b);",
-        "let u: ULogic = '1'; let o: Logic; o = Logic(u);",
-        "let l: Logic = '1'; let o: ULogic; o = ULogic(l);",
+    // would trade a wrong answer for a broken language. `Bit(l)` is VHDL's
+    // `to_bit`: '1' for '1' and 'H', '0' for every other value.
+    for (body, result) in [
+        ("let b: Bit = '1'; let o: ULogic; o = ULogic(b);", "r='1'"),
+        ("let u: ULogic = '1'; let o: Logic; o = Logic(u);", "r='1'"),
+        ("let l: Logic = '1'; let o: ULogic; o = ULogic(l);", "r='1'"),
+        ("let b: Bit = '1'; let o: Logic; o = Logic(b);", "r='1'"),
+        ("let l: Logic = 'H'; let o: Bit; o = Bit(l);", "r='1'"),
+        ("let l: Logic = 'X'; let o: Bit = '1'; o = Bit(l);", "r='0'"),
+        ("let u: ULogic = 'H'; let o: Bit; o = Bit(u);", "r='1'"),
     ] {
         let out = testbench_diagnostics("tbok", body);
+        assert!(out.contains(result), "`{body}` gives {result}, got:\n{out}");
         assert!(
             !out.contains("no conversion from"),
             "the testbench must still allow `{body}`, got:\n{out}"

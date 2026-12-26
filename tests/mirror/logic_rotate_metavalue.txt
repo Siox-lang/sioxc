@@ -1,0 +1,12 @@
+== RotatedVector
+left 3: 'Z' 'W' 'L' 'H' '-' '0' '1' 'X'
+right 1: '-' '0' '1' 'X' 'Z' 'W' 'L' 'H'
+weak only, left 1: 'H' 'L' 'L'
+-> ok
+== RotatedInDesign
+by 3: 'Z' 'W' '1' 'X' / 'L' 'H' 'Z' 'W'
+by 0: '0' '1' 'H' '-' / '0' '1' 'H' '-'
+by 11: 'Z' 'W' '1' 'X' / 'L' 'H' 'Z' 'W'
+long, left 69: '1' '0' '0' 'Z'
+long, right 2: 'Z' '1' '0' '0'
+-> ok

@@ -92,6 +92,8 @@ pub struct FunctionIndex<'a> {
     runtime: HashMap<DefId, String>,
     /// What [`Self::shrinks_arrays_named`] found, by name.
     shrinking: std::cell::RefCell<HashMap<String, bool>>,
+    /// Whether a function or method of a name may wait, once asked.
+    waiting: std::cell::RefCell<HashMap<String, bool>>,
     /// The modules declaring each struct, enum and view name, built on first
     /// use: a nominal key looked for namesakes by scanning every definition,
     /// std's included, on each call.
@@ -143,6 +145,7 @@ impl<'a> FunctionIndex<'a> {
             intrinsics: std::collections::HashSet::new(),
             runtime: HashMap::new(),
             shrinking: Default::default(),
+            waiting: Default::default(),
             namesakes: std::sync::OnceLock::new(),
             enum_codes: std::cell::OnceCell::new(),
             constant_words: HashMap::new(),
@@ -366,17 +369,44 @@ impl<'a> FunctionIndex<'a> {
         shrinks
     }
 
-    fn calls_resize(&self, mut pending: Vec<String>) -> bool {
+    /// Whether a function or method `name` may wait (`await`), itself or in
+    /// what it calls: by name, as [`Self::shrinks_arrays_named`].
+    pub(crate) fn waits_named(&self, name: &str) -> bool {
+        if let Some(known) = self.waiting.borrow().get(name) {
+            return *known;
+        }
+        let waits = self.calls(vec![name.to_string()], &|name, _| name == "await");
+        (self.waiting.borrow_mut()).insert(name.to_string(), waits);
+        waits
+    }
+
+    fn calls_resize(&self, pending: Vec<String>) -> bool {
+        self.calls(pending, &|_, function| {
+            function.is_some_and(|it| self.intrinsic(it) == Some(Intrinsic::ArrayResize))
+        })
+    }
+
+    /// Whether one of the functions and methods named in `pending`, or one
+    /// that they call by name, is `found`: asked of each name, and of each
+    /// function of that name.
+    fn calls(
+        &self,
+        mut pending: Vec<String>,
+        found: &dyn Fn(&str, Option<&ast::FnDecl>) -> bool,
+    ) -> bool {
         let mut seen = std::collections::HashSet::new();
         while let Some(name) = pending.pop() {
             if !seen.insert(name.clone()) {
                 continue;
             }
+            if found(&name, None) {
+                return true;
+            }
             let free = self.declarations.functions();
             let associated = self.associated.values().filter_map(|it| it.get(&name));
             let named = free.filter(|it| it.name.text == name);
             for function in named.chain(associated.copied()) {
-                if self.intrinsic(function) == Some(Intrinsic::ArrayResize) {
+                if found(&name, Some(function)) {
                     return true;
                 }
                 crate::syntax::visit::read::function(function, &mut |_| {}, &mut |expression| {

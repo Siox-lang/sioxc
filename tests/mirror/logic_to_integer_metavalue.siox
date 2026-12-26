@@ -1,0 +1,68 @@
+// The integer value of a vector that holds a metavalue: numeric_std `to_integer` warns and
+// gives 0 for the whole number, whatever the other elements are; 'L' and 'H' count as '0'
+// and '1'. A memory read at such an address reads word 0.
+module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+use std::bits::signed;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+// "01m1" and "11m1" as integers, for every m.
+#[test] entity ToInteger {}
+impl ToInteger {
+    process {
+        for k in 0..8 {
+            let a: unsigned<4> = "0101";
+            a[1] = VALS[k];
+            let g: signed<4> = "1101";
+            g[1] = VALS[k];
+            print!("{}: unsigned {} signed {}", VALS[k], integer(a), integer(g));
+        }
+    }
+}
+
+// A memory read at an address that holds an 'X' reads word 0.
+#[test] entity UnknownAddress {}
+impl UnknownAddress {
+    process {
+        let mem: [integer; 4] = [10, 11, 12, 13];
+        let addr: unsigned<2> = "1X";
+        print!("address \"1X\" reads {}", mem[integer(addr)]);
+        addr = "H1";
+        print!("address \"H1\" reads {}", mem[integer(addr)]);
+    }
+}
+
+// A memory in a design: when its address holds an 'X' it gives word 0, and the number of a
+// signed input with a metavalue is 0, a delta cycle after the input changes.
+entity Rom { addr: unsigned<2> in, level: signed<4> in, data: integer out, number: integer out }
+impl Rom {
+    let mem: [integer; 4] = [10, 11, 12, 13];
+    data = mem[integer(addr)];
+    number = integer(level);
+}
+
+#[test] entity MemoryInDesign {}
+impl MemoryInDesign {
+    let addr: unsigned<2> = "10"; let level: signed<4> = "1101";
+    let data: integer = 0; let number: integer = 0;
+    let u: Rom = { .addr = addr, .level = level, .data = data, .number = number };
+    process {
+        await 1ns; print!("address \"10\" gives {}, level \"1101\" is {}", data, number);
+        addr = "1X"; level = "1Z01"; await 1ns; print!("address \"1X\" gives {}, level \"1Z01\" is {}", data, number);
+        addr = "H1"; level = "HH0H"; await 1ns; print!("address \"H1\" gives {}, level \"HH0H\" is {}", data, number);
+        addr = "UU"; level = "0000"; await 1ns; print!("address \"UU\" gives {}, level \"0000\" is {}", data, number);
+    }
+}
+
+// A vector longer than an integer with a metavalue in it is 0 too, and no number out of range.
+#[test] entity LongVector {}
+impl LongVector {
+    process {
+        let w: unsigned<70> = 5; let g: signed<70> = -5;
+        print!("known: {} {}", integer(w), integer(g));
+        w[69] = 'X'; g[3] = 'U';
+        print!("with a metavalue: {} {}", integer(w), integer(g));
+    }
+}

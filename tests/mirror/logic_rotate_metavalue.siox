@@ -1,0 +1,40 @@
+// Rotating a vector that holds metavalues and weak values: numeric_std `rotate_left` and
+// `rotate_right` move the elements round as they are; no element is read as a number.
+module m;
+use std::bits::unsigned;
+
+// A rotation only moves elements.
+#[test] entity RotatedVector {}
+impl RotatedVector {
+    process {
+        let v: unsigned<8> = "01XZWLH-";
+        let s: unsigned<8> = v.rotate_left(3);
+        print!("left 3: {} {} {} {} {} {} {} {}", s[7], s[6], s[5], s[4], s[3], s[2], s[1], s[0]);
+        s = v.rotate_right(1);
+        print!("right 1: {} {} {} {} {} {} {} {}", s[7], s[6], s[5], s[4], s[3], s[2], s[1], s[0]);
+        let w: unsigned<3> = "LHL";
+        let r: unsigned<3> = w.rotate_left(1);
+        print!("weak only, left 1: {} {} {}", r[2], r[1], r[0]);
+    }
+}
+
+// A rotation in a design, by a count that changes, and of a vector longer than a word.
+entity Rotator { v: unsigned<8> in, n: integer in, left: unsigned<8> out, right: unsigned<8> out }
+impl Rotator { left = v.rotate_left(n); right = v.rotate_right(n); }
+
+#[test] entity RotatedInDesign {}
+impl RotatedInDesign {
+    let v: unsigned<8> = "01XZWLH-"; let n: integer = 3;
+    let left: unsigned<8> = 0; let right: unsigned<8> = 0;
+    let u: Rotator = { .v = v, .n = n, .left = left, .right = right };
+    process {
+        await 1ns; print!("by 3: {} {} {} {} / {} {} {} {}", left[7], left[6], left[1], left[0], right[7], right[6], right[1], right[0]);
+        n = 0; await 1ns; print!("by 0: {} {} {} {} / {} {} {} {}", left[7], left[6], left[1], left[0], right[7], right[6], right[1], right[0]);
+        n = 11; await 1ns; print!("by 11: {} {} {} {} / {} {} {} {}", left[7], left[6], left[1], left[0], right[7], right[6], right[1], right[0]);
+        let w: unsigned<70> = 1; w[1] = 'Z';
+        let t: unsigned<70> = w.rotate_left(69);
+        print!("long, left 69: {} {} {} {}", t[69], t[68], t[1], t[0]);
+        t = w.rotate_right(2);
+        print!("long, right 2: {} {} {} {}", t[69], t[68], t[1], t[0]);
+    }
+}

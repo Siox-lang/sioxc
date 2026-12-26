@@ -1943,6 +1943,32 @@ fn process_value_built<'ctx>(
                 } else {
                     builder.build_int_truncate(word, ty, "pv.number").ok()?
                 };
+                // With a metavalue in it the vector has no number: it reads
+                // as 0, whatever its other elements are, and is in range.
+                let unknown = meta_operand_unknown(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    *operand,
+                    active,
+                    index_sites,
+                    cache,
+                );
+                let number = match unknown {
+                    Some(unknown) => builder
+                        .build_select(unknown, ty.const_zero(), number, "pv.number.known")
+                        .ok()?
+                        .into_int_value(),
+                    None => number,
+                };
+                let word = match unknown {
+                    Some(unknown) => builder
+                        .build_select(unknown, word.get_type().const_zero(), word, "pv.word.known")
+                        .ok()?
+                        .into_int_value(),
+                    None => word,
+                };
                 let failed = if bits > 64 {
                     // Its 64 low bits, extended as the result is, are not it.
                     let same = match natural {
@@ -2242,6 +2268,19 @@ fn process_value_built<'ctx>(
             )?
         }
         ProcessValueKind::RawResize { operand } => {
+            // `integer(u)`: the number of a vector, which has none with a
+            // metavalue in it and reads as 0 then.
+            let number_of = (matches!(
+                value.ty,
+                Some(siox::types::Ty::Integer | siox::types::Ty::Natural)
+            ) && matches!(
+                design.process_ir.values.get(operand.0 as usize)?.ty,
+                Some(siox::types::Ty::Array {
+                    family: Some(_),
+                    ..
+                })
+            ))
+            .then_some(*operand);
             let integer = matches!(
                 design
                     .process_ir
@@ -2302,10 +2341,29 @@ fn process_value_built<'ctx>(
             } else {
                 operand
             };
-            if signed_integer_to_signed {
+            let resized = if signed_integer_to_signed {
                 fit_signed(builder, operand, width)?
             } else {
                 fit(builder, operand, width)?
+            };
+            let unknown = number_of.and_then(|vector| {
+                meta_operand_unknown(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    vector,
+                    active,
+                    index_sites,
+                    cache,
+                )
+            });
+            match unknown {
+                Some(unknown) => builder
+                    .build_select(unknown, ty.const_zero(), resized, "pv.number.known")
+                    .ok()?
+                    .into_int_value(),
+                None => resized,
             }
         }
         ProcessValueKind::Binary {

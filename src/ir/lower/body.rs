@@ -667,6 +667,7 @@ impl<'a> Lowering<'a> {
             }
             for (field, value) in &norm {
                 let field = field.as_str();
+                self.connect_where_built(&sub_path, field);
                 // The child port's leaves: the port itself (`s`) plus any
                 // flattened struct/array members (`s.valid`, `bus[0]`).
                 let dot = format!("{field}.");
@@ -784,6 +785,10 @@ impl<'a> Lowering<'a> {
             }
         }
 
+        let directions = (edecl.ports.iter())
+            .map(|port| (port.name.text.clone(), port.dir))
+            .collect();
+        self.instance_ports.insert(path.to_string(), directions);
         // Restore the caller's scope.
         self.lower_stack.pop();
         self.locals = saved_locals;

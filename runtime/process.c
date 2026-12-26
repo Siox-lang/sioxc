@@ -41,7 +41,6 @@ extern const uint32_t sx_process_count;
 extern sx_process_entry const sx_process_entries[];
 extern const uint32_t *const sx_process_contexts[];
 extern const uint32_t sx_process_roots[];
-extern const uint32_t sx_process_owners[];
 extern const uint32_t sx_process_initial_blocks[];
 extern const uint8_t sx_process_activations[];
 /* The reactive processes sensitive to each signal, then to each storage. */
@@ -77,6 +76,8 @@ extern const int64_t sx_range_signal_natural[];
 extern const char *const sx_range_signal_locations[];
 
 extern void sx_reset_test(uint32_t root);
+/* The signals have the values they start with: also their values before. */
+extern void sx_process_start(void);
 extern uint8_t sx_process_commit(void);
 /* What the last commit changed, by index into the waiters: a signal, or the
  * signal count plus a storage. */
@@ -2019,6 +2020,24 @@ void sx_runtime_suspend_time(uint32_t process, uint32_t resume_block,
     sx_suspension_kind = SX_SUSPENSION_TIME;
 }
 
+/* `x = v after t` for a `time` computed at run time: signed, so a negative
+ * one is no delay, as VHDL's "illegal negative delay". A literal delay goes
+ * to `sx_runtime_schedule`, unsigned up to the end of the timeline. */
+void sx_runtime_schedule_signed(uint32_t site, uint64_t delay, const uint64_t *words,
+                                uint32_t word_count, uint32_t waveform,
+                                uint32_t offset, uint32_t width, uint8_t reverse,
+                                const uint32_t *lane_offsets,
+                                const uint32_t *lane_widths, uint32_t lane_count) {
+    if (sx_error) return;
+    if ((int64_t)delay < 0) {
+        sx_set_error("`after` was given a negative time (%lld fs)",
+                     (long long)(int64_t)delay);
+        return;
+    }
+    sx_runtime_schedule(site, delay, words, word_count, waveform, offset, width,
+                        reverse, lane_offsets, lane_widths, lane_count);
+}
+
 /* `await t` for a `time` computed at run time: signed, so a negative one
  * cannot be waited for. A literal delay goes to `sx_runtime_suspend_time`,
  * unsigned up to the end of the timeline. */
@@ -2322,10 +2341,8 @@ static void sx_wake_conditions(const sx_schedule *schedule, uint64_t *ready,
 
 /* Make ready in `ready` what waits for a change of the last commit: the
  * processes sensitive to what changed, and those waiting for a condition that
- * reads it. `bootstrap` includes the hardware of other tests, which settles
- * once before any stimulus. */
-static void sx_wake(const sx_schedule *schedule, uint64_t *ready,
-                    int bootstrap) {
+ * reads it. */
+static void sx_wake(const sx_schedule *schedule, uint64_t *ready) {
     const sx_process_state *state = schedule->state;
     uint64_t *filled = ready + sx_set_words();
     /* The lists of awaited conditions are walked where the design has one. */
@@ -2338,10 +2355,7 @@ static void sx_wake(const sx_schedule *schedule, uint64_t *ready,
             /* A plain process is of the test and neither stopped, suspended
              * nor settling: it is ready. The tests are for the others. */
             if (!sx_plain(&state[process])) {
-                int included = !state[process].unselected ||
-                               (bootstrap && sx_process_owners[process] !=
-                                                 sx_process_roots[process]);
-                if (!included || state[process].stopped ||
+                if (state[process].unselected || state[process].stopped ||
                     state[process].suspended || state[process].settling)
                     continue;
             }
@@ -2656,7 +2670,6 @@ int sx_runtime_run_test(uint32_t test) {
     uint32_t begin, end;
     uint32_t initialization_cursor = 0, initializer = UINT32_MAX;
     int initializing = 1;
-    int foreground_started = 0;
     /* Stimulus processes of the test which have not ended. */
     uint32_t foreground_running = 0;
     /* Delta cycles since time last advanced or the design last settled. */
@@ -2871,7 +2884,7 @@ int sx_runtime_run_test(uint32_t test) {
                 }
             }
             if (changed && !initializing)
-                sx_wake(&schedule, schedule.next, !foreground_started);
+                sx_wake(&schedule, schedule.next);
             schedule.ready = schedule.next;
             schedule.next = ready;
             sx_set_clear(schedule.next);
@@ -2890,13 +2903,16 @@ int sx_runtime_run_test(uint32_t test) {
         if (!initializing) sx_wave_sample(sx_now);
 
         if (initializing && (initializer == UINT32_MAX || state[initializer].stopped)) {
-            // Reset has always initialized all roots in the combined object.
-            // Serialize their CFGs in object/declaration order, even under a
-            // test filter; ordinary stimulus and clocks remain unselected.
+            /* The declarations of the test that runs, one after the other in
+             * the order of the object. Those of the other tests of the file
+             * do not run, nor does their hardware: a test is a design of its
+             * own, as a testbench of VHDL is elaborated by itself. */
             initializer = UINT32_MAX;
             while (initialization_cursor < sx_process_count) {
                 uint32_t process = initialization_cursor++;
-                if (sx_process_activations[process] != 2) continue;
+                if (sx_process_activations[process] != 2 ||
+                    state[process].unselected)
+                    continue;
                 initializer = process;
                 resume_blocks[process] = sx_process_initial_blocks[process];
                 sx_set_add(ready, process);
@@ -2913,12 +2929,12 @@ int sx_runtime_run_test(uint32_t test) {
                 result = 1;
                 goto done;
             }
-            // Bootstrap nested hardware for every reset root as before, but
-            // only now, after all source initializer CFGs have completed.
+            sx_process_start();
+            /* The hardware of the test starts only now, after all its
+             * declarations have run. */
             for (uint32_t process = 0; process < sx_process_count; ++process) {
-                int nested_hardware = sx_process_owners[process] != sx_process_roots[process];
                 if (sx_process_activations[process] == 1 &&
-                    (!state[process].unselected || nested_hardware)) {
+                    !state[process].unselected) {
                     resume_blocks[process] = sx_process_initial_blocks[process];
                     sx_set_add(ready, process);
                 }
@@ -2933,13 +2949,6 @@ int sx_runtime_run_test(uint32_t test) {
                     !state[process].suspended)
                     sx_set_add(ready, process);
             }
-            continue;
-        }
-
-        /* The hardware of every root settles once at time zero: until then a
-         * change also wakes the hardware of the other tests. */
-        if (!foreground_started && !initializing) {
-            foreground_started = 1;
             continue;
         }
 
@@ -3002,7 +3011,7 @@ int sx_runtime_run_test(uint32_t test) {
             state[initializer].suspended = SX_SUSPENSION_NONE;
             sx_set_add(ready, initializer);
         }
-        if (changed && !initializing) sx_wake(&schedule, ready, 0);
+        if (changed && !initializing) sx_wake(&schedule, ready);
     }
 
 done:

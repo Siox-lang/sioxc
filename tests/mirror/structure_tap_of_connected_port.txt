@@ -1,0 +1,18 @@
+== Tap
+settled 12 11
+w1 12 11
+w2 12 11
+w3 22 21
+-> ok
+== TwoReads
+settled 11 11
+w1 11 11
+w2 21 11
+w3 21 21
+-> ok
+== InputRead
+settled 11 10
+w1 11 10
+w2 21 20
+w3 21 20
+-> ok

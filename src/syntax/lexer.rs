@@ -11,7 +11,7 @@
 //! - A `'c'`-shaped run is a character literal. Other apostrophes become
 //!   [`TokenKind::Tick`] so the parser can diagnose retired attribute syntax.
 //! - Numbers: decimal, `0x` hex, `0b` binary integers, and decimal floats
-//!   (`1000.0`). Numeric suffixes (`100n`, `1000.0f`) are intentionally *not*
+//!   (`1000.0`, `1.5e3`, `1e3`). Numeric suffixes (`100n`, `1000.0f`) are intentionally *not*
 //!   consumed here — they lex as a following identifier and are the parser's
 //!   problem (see token.rs note). A `.` only starts a fraction when a digit
 //!   follows, so range syntax like `31..0` is never mistaken for a float.
@@ -194,8 +194,8 @@ impl<'a> Lexer<'a> {
     }
 
     /// Consume a numeric literal: an optional `0x`/`0b` radix prefix, digits
-    /// with `_` separators, and a fractional part for decimals only. A suffix
-    /// lexes separately as a trailing identifier.
+    /// with `_` separators, and a fractional part and an exponent for decimals
+    /// only. A suffix lexes separately as a trailing identifier.
     fn number(&mut self, sink: &mut DiagnosticSink, start: usize) -> TokenKind {
         // Optional `0x` / `0b` radix prefix, otherwise plain decimal. Only
         // decimal numbers can carry a fractional part.
@@ -229,16 +229,42 @@ impl<'a> Lexer<'a> {
 
         // A `.` followed by a digit is a fractional part and makes this a float.
         // Requiring the trailing digit keeps range syntax (`31..0`) as integers.
+        let mut kind = TokenKind::Int;
         if is_decimal && self.peek() == Some(b'.') && self.peek_at(1).is_some_and(is_dec_digit) {
             self.bump(); // `.`
-            while self.peek().is_some_and(is_dec_digit)
-                || (self.peek() == Some(b'_') && self.peek_at(1).is_some_and(is_dec_digit))
-            {
-                self.bump();
-            }
-            return TokenKind::Float;
+            self.decimal_digits();
+            kind = TokenKind::Float;
         }
-        TokenKind::Int
+        // An exponent makes a float too, as in Rust: `1.5e3`, `2.5e-1`, `1e3`.
+        // Its digits must follow, so `2em` and `1eV` keep their suffix. A hex
+        // literal took its `e` as a digit above.
+        let signed = matches!(self.peek_at(1), Some(b'+' | b'-'));
+        if is_decimal
+            && matches!(self.peek(), Some(b'e' | b'E'))
+            && (self.peek_at(1 + usize::from(signed))).is_some_and(is_dec_digit)
+        {
+            self.pos += 1 + usize::from(signed);
+            let exponent = self.pos;
+            self.decimal_digits();
+            // What a `real` can hold ends near 1e308: more digits are a slip.
+            if self.pos - exponent > 4 {
+                sink.emit(
+                    Diagnostic::error("the exponent of a real literal has at most four digits")
+                        .at(self.span(exponent, self.pos)),
+                );
+            }
+            kind = TokenKind::Float;
+        }
+        kind
+    }
+
+    /// Consume decimal digits and the `_` separators between them.
+    fn decimal_digits(&mut self) {
+        while self.peek().is_some_and(is_dec_digit)
+            || (self.peek() == Some(b'_') && self.peek_at(1).is_some_and(is_dec_digit))
+        {
+            self.bump();
+        }
     }
 
     /// At an opening `'`, whether what follows is a `'c'`-shaped character
@@ -621,6 +647,32 @@ mod tests {
         assert_eq!(kinds("31..0"), vec![Int, DotDot, Int, Eof]);
         // A trailing dot with no digit is not a fraction.
         assert_eq!(kinds("1.foo"), vec![Int, Dot, Ident, Eof]);
+    }
+
+    #[test]
+    /// An exponent makes a float, with or without a fraction and a sign; an
+    /// `e` with no digit behind it is a suffix, and a hex digit `e` a digit.
+    fn exponents_make_floats() {
+        assert_eq!(
+            kinds("1.5e3 2.5e-1 1e3 4E+2 1_0e1_0"),
+            vec![Float, Float, Float, Float, Float, Eof]
+        );
+        assert_eq!(kinds("1.5e3ns"), vec![Float, Ident, Eof]);
+        assert_eq!(
+            kinds("2em 1eV 3e"),
+            vec![Int, Ident, Int, Ident, Int, Ident, Eof]
+        );
+        assert_eq!(kinds("2e-x"), vec![Int, Ident, Minus, Ident, Eof]);
+        assert_eq!(kinds("0x1e3 0xe-1"), vec![Int, Int, Minus, Int, Eof]);
+        assert_eq!(kinds("0b1e3"), vec![Int, Ident, Eof]);
+        assert_eq!(kinds("1..2e3"), vec![Int, DotDot, Float, Eof]);
+    }
+
+    #[test]
+    /// An exponent no `real` reaches is reported where it stands.
+    fn an_exponent_of_five_digits_is_reported() {
+        assert_eq!(lex("1e9999"), (vec![Float, Eof], 0));
+        assert_eq!(lex("1e10000"), (vec![Float, Eof], 1));
     }
 
     #[test]

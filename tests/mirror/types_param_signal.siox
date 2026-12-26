@@ -1,0 +1,15 @@
+// A parameter that a function only reads is the value at the call, also after a wait in
+// the function during which the signal given for it changes.
+module m;
+
+fn show_later(v: integer) { await 2ns; print!("the parameter is {}", v); }
+
+// A value passed in is the value at the call, also after a wait.
+#[test] entity CopySignal {}
+impl CopySignal {
+    let v: integer = 1;
+    other: process { await 1ns; v = 2; }
+    process {
+        show_later(v); print!("v is {}", v);
+    }
+}

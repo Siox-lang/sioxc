@@ -2,7 +2,8 @@
 // Siox reports: `sum 144 of 9 bits`, `greater true`, ok (both operands become signed<9>).
 // NVC does not analyse: `no matching operator "+" [UNSIGNED, SIGNED ...]`, `no matching operator ">"
 //   [UNSIGNED, SIGNED return BOOLEAN]`.
-// The owner decided that mixing signed and unsigned needs a written conversion.
+// Decided (owner, 2026-12-27): it is allowed, and the result wraps, for a vector is bits and not a range.
+// Storing a signed in an unsigned or the reverse does need a written conversion.
 module m;
 use std::bits::{unsigned, signed};
 

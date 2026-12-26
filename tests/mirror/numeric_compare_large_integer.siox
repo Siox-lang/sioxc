@@ -1,0 +1,80 @@
+// numeric: a vector compared with an integer it cannot hold. numeric_std compares the numbers:
+// the integer is not cut to the vector's bits first.
+module m;
+use std::bits::{unsigned, signed};
+
+// VHDL: an unsigned is compared with an integer by number: 200 is less than 300 and is not 456.
+#[test] entity OfUnsigned {}
+impl OfUnsigned {
+    process {
+        let a: unsigned<8> = 200; let n: integer = 300;
+        print!("200 against 300: less {} equal {} greater {}", a < n, a == n, a > n);
+        n = 456;
+        print!("200 against 456: less {} equal {} greater {}", a < n, a == n, a > n);
+    }
+}
+
+// VHDL: a signed is compared with an integer by number: 100 is less than 300 and is not 356.
+#[test] entity OfSigned {}
+impl OfSigned {
+    process {
+        let s: signed<8> = 100; let n: integer = 300;
+        print!("100 against 300: less {} equal {} greater {}", s < n, s == n, s > n);
+        n = 356;
+        print!("100 against 356: less {} equal {} greater {}", s < n, s == n, s > n);
+        n = -200;
+        print!("100 against -200: less {} equal {} greater {}", s < n, s == n, s > n);
+    }
+}
+
+// The integer on the left, with each of the six comparisons.
+#[test] entity IntegerOnTheLeft {}
+impl IntegerOnTheLeft {
+    process {
+        let a: unsigned<8> = 200; let s: signed<8> = -56; let n: integer = 456;
+        print!("456 against 200: {} {} {} {} {} {}", n < a, n <= a, n == a, n != a, n >= a, n > a);
+        n = 200;
+        print!("200 against -56: {} {} {} {} {} {}", n < s, n <= s, n == s, n != s, n >= s, n > s);
+        n = -56;
+        print!("-56 against -56: {} {} {} {} {} {}", n < s, n <= s, n == s, n != s, n >= s, n > s);
+    }
+}
+
+// A comparator in a design: its output follows the numbers.
+entity Below { a: unsigned<8> in, n: integer in, below: Bool out, same: Bool out }
+impl Below { below = a < n; same = a == n; }
+
+#[test] entity InDesign {}
+impl InDesign {
+    let a: unsigned<8> = 200; let n: integer = 300; let below: Bool = false; let same: Bool = false;
+    let u: Below = { .a = a, .n = n, .below = below, .same = same };
+    process {
+        await 1ns; print!("200 against 300: below {} same {}", below, same);
+        n = 456; await 1ns; print!("200 against 456: below {} same {}", below, same);
+        n = 200; await 1ns; print!("200 against 200: below {} same {}", below, same);
+        n = 44; await 1ns; print!("200 against 44: below {} same {}", below, same);
+    }
+}
+
+// A metavalue in the vector: every comparison is false and `!=` is true, as between vectors.
+#[test] entity MetavalueBesideInteger {}
+impl MetavalueBesideInteger {
+    process {
+        let a: unsigned<8> = "0000X001"; let s: signed<8> = "1Z000000"; let n: integer = 300;
+        print!("unsigned: {} {} {} {} {} {}", a < n, a <= n, a == n, a != n, a >= n, a > n);
+        print!("signed: {} {} {} {} {} {}", s < n, s <= n, s == n, s != n, s >= n, s > n);
+    }
+}
+
+// A vector longer than an integer: its numbers are compared too.
+#[test] entity LongerThanAnInteger {}
+impl LongerThanAnInteger {
+    process {
+        let a: unsigned<70> = 5; let s: signed<70> = -5; let n: integer = 5;
+        print!("5 against 5: {} {} {} / {} {} {}", a < n, a == n, a > n, s < n, s == n, s > n);
+        a = a << 66; s = s << 64;
+        print!("far above and far below: {} {} {} / {} {} {}", a < n, a == n, a > n, s < n, s == n, s > n);
+        n = -2000000000;
+        print!("against -2000000000: {} {} {}", s < n, s == n, s > n);
+    }
+}

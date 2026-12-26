@@ -1249,6 +1249,7 @@ fn inline_selected_call(
     let mut frame_arguments = Vec::new();
     let mut bindings = HashMap::new();
     let mut lowered_arguments = std::borrow::Cow::Borrowed(arguments);
+    let held = arguments_to_hold(function, &parameters, arguments, receiver, context);
     for (position, (parameter, original)) in parameters.iter().zip(arguments).enumerate() {
         let definition = context.resolved.declared(parameter.name.as_ref()?.span)?;
         let mut argument = normalize_value(*original, true, block, process, context, memo)?;
@@ -1281,6 +1282,8 @@ fn inline_selected_call(
             let copy = frame_copy(argument, process, context, *block);
             frame_parameters.push(copy);
             copy
+        } else if held[position] && !written {
+            capture_into_local(argument, context, process, *block)
         } else {
             capture_parameter_argument(argument, written, context, process, *block)
         };

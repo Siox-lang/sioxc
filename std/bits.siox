@@ -667,11 +667,14 @@ impl unsigned {
     }
 
     // Shifted left by `n` places, the bits off the top coming back in at the
-    // bottom.
+    // bottom. The elements only move, as in numeric_std: a metavalue or a
+    // weak value arrives as it left. Two copies side by side, shifted down,
+    // have the rotated vector in their low half.
     pub fn rotate_left(n: integer) -> unsigned {
         let s: integer = n - (n / self::length) * self::length;
         if s < 0 { s = s + self::length; }
-        return resize(self << s, self::length) + (self >> (self::length - s));
+        let twice: unsigned<2 * self::length> = { self, self };
+        return resize(twice >> (self::length - s), self::length);
     }
 
     // Shifted right by `n` places, the bits off the bottom coming in at the top.

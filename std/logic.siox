@@ -152,6 +152,35 @@ impl From<Bool> for Bit {
 // drivers fold instead of erroring.
 pub enum Logic(ULogic);
 
+// `Logic(b)`, std_logic_1164's `to_stdulogic` assigned to a `std_logic`.
+impl From<Bit> for Logic {
+    static fn from(v: Bit) -> Logic {
+        if v == '1' {
+            return '1';
+        }
+        return '0';
+    }
+}
+
+// `Bit(l)`, std_logic_1164's `to_bit`: `'1'` and the weak `'H'` are `'1'`,
+// every other value `'0'`, the metavalues too.
+impl From<ULogic> for Bit {
+    static fn from(v: ULogic) -> Bit {
+        if v == '1' or v == 'H' {
+            return '1';
+        }
+        return '0';
+    }
+}
+impl From<Logic> for Bit {
+    static fn from(v: Logic) -> Bit {
+        if v == '1' or v == 'H' {
+            return '1';
+        }
+        return '0';
+    }
+}
+
 impl LogicEncoding for Bit {
     fn to_bool() -> Bool {
         return self == '1';

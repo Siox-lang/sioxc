@@ -1,0 +1,29 @@
+== OfUnsigned
+200 against 300: less true equal false greater false
+200 against 456: less true equal false greater false
+-> ok
+== OfSigned
+100 against 300: less true equal false greater false
+100 against 356: less true equal false greater false
+100 against -200: less false equal false greater true
+-> ok
+== IntegerOnTheLeft
+456 against 200: false false false true true true
+200 against -56: false false false true true true
+-56 against -56: false true true false true false
+-> ok
+== InDesign
+200 against 300: below true same false
+200 against 456: below true same false
+200 against 200: below false same true
+200 against 44: below false same false
+-> ok
+== MetavalueBesideInteger
+unsigned: false false false true false false
+signed: false false false true false false
+-> ok
+== LongerThanAnInteger
+5 against 5: false true false / true false false
+far above and far below: false false true / true false false
+against -2000000000: true false false
+-> ok

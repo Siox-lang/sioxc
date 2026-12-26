@@ -1070,10 +1070,13 @@ pub enum Pattern {
 /// without matching each shape by hand.
 #[derive(Clone, Debug)]
 pub enum Expr {
-    /// An integer literal, possibly with a radix prefix (`0x`, `0b`, `0o`).
+    /// An integer literal, possibly with a radix prefix (`0x`, `0b`, `0o`),
+    /// or a real literal: its text has a `.`.
     Int {
         /// The literal exactly as written, prefix and digit separators
         /// included; it is parsed later so diagnostics can quote the source.
+        /// A real with an exponent is the exception: the parser writes it out
+        /// in plain decimal digits (`1.5e3` is `1500.0`).
         text: String,
         /// The literal's extent.
         span: Span,

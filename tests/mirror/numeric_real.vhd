@@ -102,3 +102,15 @@ begin
     wait;
   end process;
 end;
+
+entity exponent is end;
+architecture t of exponent is begin
+  process
+    variable a : real := 1.5e3; variable b : real := 2.5e-1; variable c : real := 4.0E+2; variable d : real := 1.0e0;
+  begin
+    report "values " & real'image(a) & " " & real'image(b) & " " & real'image(c) & " " & real'image(d);
+    wait for 1.5e3 ns; report "at " & integer'image(now / 1 fs);
+    wait for 2.5e-1 ns; report "at " & integer'image(now / 1 fs);
+    wait;
+  end process;
+end;

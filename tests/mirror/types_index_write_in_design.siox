@@ -1,0 +1,42 @@
+// A process of a design that writes an array element with an index out of range stops the
+// simulation at that assignment, clocked or combinational, as a read with it does.
+module m;
+use std::logic::Bit;
+
+// A register file: the element chosen by `k` takes `d` at the rising edge.
+entity Store { clk: Bit in, k: integer in, d: integer in, q: [integer; 4] out }
+impl Store {
+    let r: [integer; 4] = [0, 0, 0, 0];
+    process { if clk.rising() { r[k] = d; } }
+    q = r;
+}
+
+// Combinational: all zero but the element chosen by `k`.
+entity Place { k: integer in, d: integer in, q: [integer; 4] out }
+impl Place { process { q = [0, 0, 0, 0]; q[k] = d; } }
+
+// A clocked write with an index out of range stops at the edge.
+#[test] entity StoreOutside {}
+impl StoreOutside {
+    let clk: Bit = '0'; let k: integer = 3; let d: integer = 5; let q: [integer; 4] = [0, 0, 0, 0];
+    let u: Store = { .clk = clk, .k = k, .d = d, .q = q };
+    process {
+        clk = '1'; await 1ns; print!("stored {} {} {} {}", q[0], q[1], q[2], q[3]);
+        clk = '0'; k = 4; d = 6; await 1ns;
+        clk = '1'; await 0fs; print!("at the edge");
+        await 0fs; print!("a delta later {} {} {} {}", q[0], q[1], q[2], q[3]);
+        await 1ns; print!("later {} {} {} {}", q[0], q[1], q[2], q[3]);
+    }
+}
+
+// A combinational write with an index out of range stops when the index arrives.
+#[test] entity PlaceOutside {}
+impl PlaceOutside {
+    let k: integer = 3; let d: integer = 5; let q: [integer; 4] = [0, 0, 0, 0];
+    let u: Place = { .k = k, .d = d, .q = q };
+    process {
+        await 1ns; print!("placed {} {} {} {}", q[0], q[1], q[2], q[3]);
+        k = 4; await 0fs; print!("the index is {}", k);
+        await 0fs; print!("a delta later {} {} {} {}", q[0], q[1], q[2], q[3]);
+    }
+}

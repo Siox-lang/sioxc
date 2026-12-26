@@ -1,0 +1,4 @@
+== SliceCompare
+slice with slice true false
+slice with aggregate true
+-> ok

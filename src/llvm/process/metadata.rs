@@ -585,8 +585,15 @@ pub(super) fn emit_source_locations<'ctx>(
         for process in &design.process_ir.processes {
             for block in &process.blocks {
                 for instruction in &block.instructions {
-                    if let ProcessInstruction::Runtime { span, .. } = instruction {
-                        insert(*span);
+                    match instruction {
+                        ProcessInstruction::Runtime { span, .. } => insert(*span),
+                        // A delayed write whose delay may turn out negative.
+                        ProcessInstruction::Schedule { delay, span, .. }
+                            if computed_time(design, *delay) =>
+                        {
+                            insert(*span)
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -877,10 +884,6 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         .iter()
         .map(|process| process.root.0)
         .collect::<Vec<_>>();
-    let owners = scheduled
-        .iter()
-        .map(|process| process.owner.0)
-        .collect::<Vec<_>>();
     let initial_blocks = scheduled
         .iter()
         .map(|process| process.entry.0)
@@ -946,7 +949,6 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     let (condition_processes, condition_blocks): (Vec<_>, Vec<_>) = conditions.into_iter().unzip();
 
     u32_table(context, module, "sx_process_roots", &roots);
-    u32_table(context, module, "sx_process_owners", &owners);
     u32_table(
         context,
         module,
