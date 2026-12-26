@@ -1,0 +1,78 @@
+== VectorAnd
+'U' and: 'U' 'U' '0' 'U' 'U' 'U' '0' 'U' 'U'
+'X' and: 'U' 'X' '0' 'X' 'X' 'X' '0' 'X' 'X'
+'0' and: '0' '0' '0' '0' '0' '0' '0' '0' '0'
+'1' and: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'Z' and: 'U' 'X' '0' 'X' 'X' 'X' '0' 'X' 'X'
+'W' and: 'U' 'X' '0' 'X' 'X' 'X' '0' 'X' 'X'
+'L' and: '0' '0' '0' '0' '0' '0' '0' '0' '0'
+'H' and: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'-' and: 'U' 'X' '0' 'X' 'X' 'X' '0' 'X' 'X'
+-> ok
+== VectorOr
+'U' or: 'U' 'U' 'U' '1' 'U' 'U' 'U' '1' 'U'
+'X' or: 'U' 'X' 'X' '1' 'X' 'X' 'X' '1' 'X'
+'0' or: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'1' or: '1' '1' '1' '1' '1' '1' '1' '1' '1'
+'Z' or: 'U' 'X' 'X' '1' 'X' 'X' 'X' '1' 'X'
+'W' or: 'U' 'X' 'X' '1' 'X' 'X' 'X' '1' 'X'
+'L' or: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'H' or: '1' '1' '1' '1' '1' '1' '1' '1' '1'
+'-' or: 'U' 'X' 'X' '1' 'X' 'X' 'X' '1' 'X'
+-> ok
+== VectorXor
+'U' xor: 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U'
+'X' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'0' xor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'1' xor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'Z' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'W' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'L' xor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'H' xor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'-' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+-> ok
+== VectorNegated
+not: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'1' nand: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'1' nor: '0' '0' '0' '0' '0' '0' '0' '0' '0'
+'1' xnor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'L' nand: '1' '1' '1' '1' '1' '1' '1' '1' '1'
+'L' nor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'L' xnor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'Z' nand: 'U' 'X' '1' 'X' 'X' 'X' '1' 'X' 'X'
+'Z' nor: 'U' 'X' 'X' '0' 'X' 'X' 'X' '0' 'X'
+'Z' xnor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+-> ok
+== PlainArray
+and '0' '1' 'X' 'X'
+or '1' '1' '1' 'X'
+not '0' '0' '0' 'X'
+equal to its copy true to another false differs true
+after 'X' became 'W': equal false differs true
+-> ok
+== SlicedAndJoined
+high '0' '1' 'X' 'Z' low 'W' 'L' 'H' '-'
+swapped 'W' 'L' 'H' '-' '0' '1' 'X' 'Z'
+written '0' '1' 'U' 'Z' 'W' 'L' 'Z' 'Z'
+middle 'U' 'Z' 'W' 'L'
+-> ok
+== ShiftedVector
+left 2: 'X' 'Z' 'W' 'L' 'H' '-' '0' '0'
+right 3: '0' '0' '0' '0' '1' 'X' 'Z' 'W'
+resized: '0' '0' '0' '0' 'W' 'L' 'H' '-'
+truncated: 'H' '-'
+-> ok
+== SignExtended
+extended: 'X' 'X' 'X' '0' '1' 'H'
+right 1: 'X' 'X' '0' '1'
+left 1: '0' '1' 'H' '0'
+'H' as sign: 'H' 'H' 'H' '0' 'Z' '1'
+right 2: 'H' 'H' 'H' '0'
+-> ok
+== WideGates
+clean: and '0' '0' '0' '0' or '1' '1' '1' '1'
+written, a delta later: and '0' '0' '0' '0'
+two later: and '0' '1' 'X' 'X' not '1' '0' 'X' 'X'
+and '0' '0' '0' 'X' or 'U' '1' 'X' '1'
+clean again: and '1' '0' '0' '0' or '1' '1' '1' '0' not '0' '0' '1' '1'
+-> ok

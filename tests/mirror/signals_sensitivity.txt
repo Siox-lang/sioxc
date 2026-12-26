@@ -1,0 +1,74 @@
+== AnyOfThree
+start y 0
+delta 1 y 321
+a written, delta 2 y 324
+b written, delta 2 y 354
+c written, delta 1 y 354
+c written, delta 2 y 654
+-> ok
+== OneRunForTwo
+at first n 0
+both in one delta n 1
+a delta apart n 3
+the same values n 3
+-> ok
+== ClockAlone
+no edge q 0
+edge, delta 1 q 0
+edge, delta 2 q 2
+data while high q 2
+falling q 2
+next edge q 4
+-> ok
+== ReadsOutside
+start q 0 y 0
+delta 1 q 0 y 11
+e changed, clock low q 0 y 21
+edge q 1 y 21
+e and d changed, clock high q 1 y 31
+falling with e q 1 y 41
+edge with e, delta 2 q 2 y 51
+-> ok
+== GuardedByEvent
+at first gated 0 plain 6 n 0
+delta 1 gated 0 plain 6 n 0
+delta 2 gated 10 plain 10 n 1
+down gated 2 plain 2 n 2
+the same gated 2 plain 2 n 2
+-> ok
+== EachEdge
+declared high: ups 0 downs 0 any 0
+fell: ups 0 downs 1 any 1
+rose: ups 1 downs 1 any 2
+no pulse: ups 1 downs 1 any 2
+a delta wide: ups 2 downs 2 any 4
+-> ok
+== LatchHolds
+closed q 0
+opened, delta 1 q 0
+opened, delta 2 q 7
+open, data changed q 8
+closed with new data q 8
+closed q 8
+-> ok
+== ResetAtOnce
+loaded q 5
+reset, delta 1 q 5
+reset, delta 2 q 0
+released, clock high q 0
+edge under reset q 0
+released with the edge q 5
+-> ok
+== LateClock
+delta 1 q 0 raced 0
+delta 2 q 0 raced 0
+delta 3 q 0 raced 6
+delta 4 q 0 raced 6
+second edge q 6 raced 6
+-> ok
+== WakesItself
+delta 1 y 0
+delta 2 y 0
+delta 3 y 10
+delta 4 y 10
+-> ok

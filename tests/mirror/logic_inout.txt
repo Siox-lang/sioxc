@@ -1,0 +1,44 @@
+== TakeTurns
+none drives: wire 'Z' a reads 'Z' b reads 'Z'
+a enabled, a delta later: wire 'Z' b reads 'Z'
+two later: wire 'Z' b reads 'Z'
+three later: wire '1' b reads '1'
+b drives: wire '0' a reads '0' b reads '0'
+b drives 'H': wire 'H' a reads 'H'
+released: wire 'Z' a reads 'Z' b reads 'Z'
+-> ok
+== ReadBack
+a alone: wire '1' a reads '1'
+against '0': wire 'X' a reads 'X' b reads 'X'
+against 'L': wire '1' a reads '1' b reads '1'
+against 'U': wire 'U' a reads 'U'
+against '-': wire 'X' a reads 'X'
+both '1': wire '1' a reads '1'
+-> ok
+== ThroughHierarchy
+none drives: wire 'Z' a reads 'Z' b reads 'Z'
+the wrapped pad drives: wire '1' b reads '1'
+both drive: wire 'X' a reads 'X' b reads 'X'
+the plain pad drives: wire '0' a reads '0'
+-> ok
+== PulledPin
+released: a reads 'H' b reads 'H'
+a pulls low: a reads '0' b reads '0'
+b drives '1' against it: a reads 'X' b reads 'X'
+b alone: a reads '1' b reads '1'
+released again: a reads 'H' b reads 'H'
+-> ok
+== WideBus
+none drives: 'Z' 'Z' 'Z' 'Z'
+a drives: b reads '0' '1' '0' '1'
+both drive: a reads '0' 'X' 'X' '1'
+a weak or released: '0' '0' '1' '1'
+released: 'Z' 'Z' 'Z' 'Z'
+-> ok
+== OpenDrain
+none pulls: a reads '1' b reads '1'
+a pulls: a reads '0' b reads '0'
+both pull: a reads '0' b reads '0'
+b pulls: a reads '0' b reads '0'
+b's request is 'X': a reads '1' b reads '1'
+-> ok

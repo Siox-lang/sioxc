@@ -1,0 +1,71 @@
+== EdgeTable
+from 'U': 0 1 1 1 1 1 1 1 1
+from 'X': 1 0 1 1 1 1 1 1 1
+from '0': 1 1 0 2 1 1 1 2 1
+from '1': 1 1 3 0 1 1 3 1 1
+from 'Z': 1 1 1 1 0 1 1 1 1
+from 'W': 1 1 1 1 1 0 1 1 1
+from 'L': 1 1 1 2 1 1 0 2 1
+from 'H': 1 1 3 1 1 1 3 0 1
+from '-': 1 1 1 1 1 1 1 1 0
+-> ok
+== EdgeSeen
+'0' to '1': rising true falling false edge true
+a delta later: rising false event false
+'1' to 'L': rising false falling true edge true
+'L' to 'H': rising true falling false edge true
+'H' to 'X': rising false falling false edge true
+'X' to '1': rising false falling false edge true
+'1' to 'Z': rising false falling false edge true
+'Z' to '0': rising false falling false edge true
+'0' to 'W': rising false falling false edge true
+'W' to 'H': rising false falling false edge true
+'H' to '0': rising false falling true edge true
+-> ok
+== WaitForEdge
+rising at 5000000 clk 'H' old 'L'
+falling at 9000000 clk 'L' old '1'
+-> ok
+== WeakClock
+at start q 'U'
+U to 1: q '0'
+1 to L: q '0'
+L to H, a delta later: q '0'
+two later: q '0'
+three later: q '1'
+H to X: q '1'
+X to 1: q '1'
+0 to H: q 'Z'
+L to 1: q '-'
+-> ok
+== EdgeAtStart
+at start: declared high 0 0 raised '0' 0 0
+a delta later: 0 0 raised '1' 0 0
+two later: 0 0 raised '1' 0 0
+three later: 0 0 raised '1' 1 1
+at 1ns: 0 0 0 raised 1 0 1
+-> ok
+== EventOnStrength
+at 0: s 'L' event true old '0'
+at 1000000: s 'L' event false old '0'
+at 2000000: s 'L' event false old '0'
+at 2000000: s 'X' event true old 'L'
+at 3000000: s 'X' event false old 'L'
+at 4000000: s 'X' event false old 'L'
+at 4000000: s 'U' event true old 'X'
+at 5000000: s 'U' event false old 'X'
+at 5000000: s '-' event true old 'U'
+-> ok
+== EventOnVector
+at 0: v '0' '1' '0' 'H' event true
+at 1000000: v '0' '1' '0' 'H' event false
+at 2000000: v '0' '1' '0' 'H' event false
+at 2000000: v 'Z' '1' '0' 'H' event true
+at 3000000: v 'Z' '1' '0' 'H' event false
+at 4000000: v 'Z' '1' '0' 'H' event false
+at 4000000: v 'X' '1' '0' 'H' event true
+-> ok
+== WaitForOne
+woken at 3000000 with '1'
+then at 5000000 with 'H'
+-> ok

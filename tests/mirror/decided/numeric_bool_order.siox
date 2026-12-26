@@ -1,0 +1,17 @@
+// open (numeric): the order of `boolean` and of `bit`. Siox rejects what VHDL accepts.
+// Siox does not build: `error[E-P003]: no `<` operator for `Bool` with a right operand of type
+//   `Bool``, the same for `<=` and `>`, and for `Bit`.
+// NVC reports: `boolean true false true`, `bit true false true`, ok: both are enumeration types,
+//   ordered by position.
+module m;
+use std::logic::Bit;
+
+// VHDL: boolean and bit are enumeration types and have an order: false < true, '0' < '1'.
+#[test] entity Ordered {}
+impl Ordered {
+    process {
+        let f: Bool = false; let t: Bool = true; let o: Bit = '0'; let i: Bit = '1';
+        print!("boolean {} {} {}", f < t, t <= f, t > f);
+        print!("bit {} {} {}", o < i, i <= o, i > o);
+    }
+}

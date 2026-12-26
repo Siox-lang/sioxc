@@ -213,6 +213,23 @@ Where Siox differs on purpose, that is the owner's decision, and it is written
 down in the documentation beside the VHDL it differs from. Without that, a
 difference is a bug.
 
+The mirror suite holds this up. `tests/mirror/NAME.siox` is a file of small
+tests and `tests/mirror/NAME.vhd` the same tests as VHDL testbenches: a test
+`Name` has the twin `entity name`, and a `print!` is a `report`.
+`tests/vhdl_mirror.rs` compares what each test reports, and whether it passes,
+with what NVC reported for its twin (`NAME.txt`, written by NVC with
+`SIOX_MIRROR_BLESS=1`, never by hand). A change to behaviour that can be
+written in both languages comes with a test in a pair. The twin is an honest
+translation: the same initial values, statements and waits; neither file is
+bent to make the two agree. A pair that does not agree goes to
+`tests/mirror/open/` with what each side reports at its top, and is a bug to
+fix or a difference for the owner to decide. A pair for a difference that is
+decided is in `tests/mirror/decided/`.
+
+The owner's measure (2026-12-26): what breaks the logic of a design against
+VHDL, process by process and signal by signal, is changed; what is an
+improvement on VHDL is kept.
+
 Decided so far:
 
 - `/` and `%` by zero on `unsigned`, `signed`, `ufixed` and `sfixed` stop the
@@ -222,3 +239,27 @@ Decided so far:
 - A newtype is a completely new type: it has what it defines, and `#[derive]`
   reuses an implementation of its base. A VHDL derived type inherits the
   operators of its base. `type` is the alias that keeps them.
+- A range follows the direction of its bounds, for there is no keyword for it:
+  `0..2` is 0, 1, 2 and `2..0` is 2, 1, 0, so `0..n` with `n` below 0 counts
+  down where VHDL's `0 to n` is a null range.
+- `integer` has 64 bits, as in VHDL-2019; in VHDL-2008 it has 32.
+- An `unsigned` and a `signed` meet in one operation without a conversion, and
+  the result is the right number in a vector one bit wider; `numeric_std` has
+  no such operator. An `integer` beside a vector may be negative (`u + n`).
+- `a * b` has the width of its operands, as `a + b` has; storing it in a wider
+  vector is a type error, not a silent loss. `numeric_std` gives the sum of
+  the widths.
+- Narrowing a `signed` keeps the low bits, as wrapping arithmetic does;
+  `numeric_std.resize` keeps the sign bit.
+- A stored number must fit: `let u: unsigned<8> = n;` stops the test for 300,
+  where `to_unsigned` truncates with a warning; `unsigned<8>(n)` truncates.
+- `and` binds tighter than `xor`, and `xor` tighter than `or`; VHDL forbids
+  mixing them without parentheses.
+- Ordering and equality come from `#[derive]` or an `impl`: an enum, `Logic`,
+  `Bool` and an array have no `<`, and a struct has no `==`, unless written.
+  VHDL predefines them.
+- A `Logic` is not a condition: `if s == '1'`, not `if s`.
+- A test fails when one of its processes waits for something that can no
+  longer happen, and ends when its processes are done although a clock still
+  runs. A VHDL simulation ends without a word in the first case and never in
+  the second.

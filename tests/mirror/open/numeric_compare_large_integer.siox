@@ -1,0 +1,34 @@
+// open (numeric): a vector compared with an integer it cannot hold.
+// Siox reports: OfUnsigned `200 against 300: less false equal false greater true`,
+//   `200 against 456: less false equal true greater false`. OfSigned
+//   `100 against 300: less false equal false greater true`,
+//   `100 against 356: less false equal true greater true` (equal and greater at once),
+//   `100 against -200: less false equal false greater true`. The integer is cut to 8 bits first.
+// NVC reports: less true, equal false, greater false for 300, 456 and 356; the -200 line agrees.
+//   numeric_std compares the numbers.
+module m;
+use std::bits::{unsigned, signed};
+
+// VHDL: an unsigned is compared with an integer by number: 200 is less than 300 and is not 456.
+#[test] entity OfUnsigned {}
+impl OfUnsigned {
+    process {
+        let a: unsigned<8> = 200; let n: integer = 300;
+        print!("200 against 300: less {} equal {} greater {}", a < n, a == n, a > n);
+        n = 456;
+        print!("200 against 456: less {} equal {} greater {}", a < n, a == n, a > n);
+    }
+}
+
+// VHDL: a signed is compared with an integer by number: 100 is less than 300 and is not 356.
+#[test] entity OfSigned {}
+impl OfSigned {
+    process {
+        let s: signed<8> = 100; let n: integer = 300;
+        print!("100 against 300: less {} equal {} greater {}", s < n, s == n, s > n);
+        n = 356;
+        print!("100 against 356: less {} equal {} greater {}", s < n, s == n, s > n);
+        n = -200;
+        print!("100 against -200: less {} equal {} greater {}", s < n, s == n, s > n);
+    }
+}

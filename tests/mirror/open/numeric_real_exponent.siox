@@ -1,0 +1,13 @@
+// open (numeric): a real literal with an exponent. Siox rejects what VHDL accepts.
+// Siox does not build: `error[E-P001]: unknown literal suffix `e3`` and `unknown literal suffix `e``.
+// NVC reports: `values 1500 0.25`, ok.
+module m;
+
+// VHDL: a real literal may have an exponent: 1.5e3 is 1500.
+#[test] entity Exponent {}
+impl Exponent {
+    process {
+        let a: real = 1.5e3; let b: real = 2.5e-1;
+        print!("values {} {}", a, b);
+    }
+}

@@ -1,0 +1,23 @@
+// OPEN: arrays have no order in Siox; in VHDL a one-dimensional array of a
+// discrete type has one, element by element from the left.
+// Siox does not build:
+//   error[E-P003]: [integer; 3] has no `<`: a plain array has no ordering
+//   error[E-P003]: [integer; 3] has no `>`: a plain array has no ordering
+// NVC reports:
+//   below true above false
+//   below false above true
+// Equality of arrays agrees (types_array.siox, ArrayVariable).
+// VHDL rule: the ordering operators are defined for any one-dimensional array
+// type whose elements are of a discrete type; the left elements decide first
+// (LRM 9.2.3).
+module m;
+
+// Arrays are ordered by their first elements that differ.
+#[test] entity ArrayOrder {}
+impl ArrayOrder {
+    process {
+        let a: [integer; 3] = [1, 2, 3]; let b: [integer; 3] = [1, 3, 0];
+        print!("below {} above {}", a < b, a > b);
+        b[1] = 2; print!("below {} above {}", a < b, a > b);
+    }
+}

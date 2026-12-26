@@ -1,0 +1,14 @@
+// REJECTED BY BOTH (no run to compare). An output port connected to an expression.
+// Siox: error[E-P018]: `y` is an `out` port, so it must be connected to a signal it can drive, not to a value
+// NVC:  Error: actual associated with port Y of mode OUT must be a static signal name or OPEN   (at analysis)
+// (the runner prints "SAME (0 tests, 0 lines)": neither side builds).
+module m;
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+// An output connected to an expression.
+#[test] entity OutToExpr {}
+impl OutToExpr {
+    let a: integer = 1; let y: integer = 0;
+    let u: Inc = { .a = a, .y = y + 1 };
+    process { await 1ns; print!("y {}", y); }
+}

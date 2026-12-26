@@ -1,0 +1,68 @@
+== ElemIn
+another element: y '0'
+written y '0'
+w1 y '0'
+w2 y '1'
+-> ok
+== ElemOut
+start '0' '0' '0' '0'
+d1 '1' '0' '0' '0'
+w1 '1' '0' '0' '0'
+w2 '0' '0' '1' '0'
+-> ok
+== Slices
+settled 67
+written 67
+w1 73
+w2 169
+w3 169
+-> ok
+== ArrayElems
+start 5 0 0
+d1 5 6 1
+d2 5 6 7
+w1 50 6 7
+w2 50 51 7
+w3 50 51 52
+-> ok
+== Fields
+start 5 0
+d1 5 6
+written 5 6
+w1 50 6
+w2 50 51
+-> ok
+== WholeRecord
+start 0 0
+d1 2 1
+written 2 1
+w1 2 1
+w2 2 9
+-> ok
+== WholeArray
+start 0
+d1 6
+written 6
+w1 6
+w2 24
+two more written 60
+-> ok
+== Gathered
+settled 6
+written 6
+w1 6
+w2 6
+w3 24
+-> ok
+== SliceOfArray
+start 0
+d1 9
+w1 9
+w2 36
+-> ok
+== FieldOfElement
+start 0
+d1 4
+w1 4
+w2 31
+-> ok

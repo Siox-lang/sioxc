@@ -1,0 +1,106 @@
+== TableAnd
+'U' and: 'U' 'U' '0' 'U' 'U' 'U' '0' 'U' 'U'
+'X' and: 'U' 'X' '0' 'X' 'X' 'X' '0' 'X' 'X'
+'0' and: '0' '0' '0' '0' '0' '0' '0' '0' '0'
+'1' and: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'Z' and: 'U' 'X' '0' 'X' 'X' 'X' '0' 'X' 'X'
+'W' and: 'U' 'X' '0' 'X' 'X' 'X' '0' 'X' 'X'
+'L' and: '0' '0' '0' '0' '0' '0' '0' '0' '0'
+'H' and: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'-' and: 'U' 'X' '0' 'X' 'X' 'X' '0' 'X' 'X'
+-> ok
+== TableOr
+'U' or: 'U' 'U' 'U' '1' 'U' 'U' 'U' '1' 'U'
+'X' or: 'U' 'X' 'X' '1' 'X' 'X' 'X' '1' 'X'
+'0' or: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'1' or: '1' '1' '1' '1' '1' '1' '1' '1' '1'
+'Z' or: 'U' 'X' 'X' '1' 'X' 'X' 'X' '1' 'X'
+'W' or: 'U' 'X' 'X' '1' 'X' 'X' 'X' '1' 'X'
+'L' or: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'H' or: '1' '1' '1' '1' '1' '1' '1' '1' '1'
+'-' or: 'U' 'X' 'X' '1' 'X' 'X' 'X' '1' 'X'
+-> ok
+== TableXor
+'U' xor: 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U'
+'X' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'0' xor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'1' xor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'Z' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'W' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'L' xor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'H' xor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'-' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+-> ok
+== TableNand
+'U' nand: 'U' 'U' '1' 'U' 'U' 'U' '1' 'U' 'U'
+'X' nand: 'U' 'X' '1' 'X' 'X' 'X' '1' 'X' 'X'
+'0' nand: '1' '1' '1' '1' '1' '1' '1' '1' '1'
+'1' nand: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'Z' nand: 'U' 'X' '1' 'X' 'X' 'X' '1' 'X' 'X'
+'W' nand: 'U' 'X' '1' 'X' 'X' 'X' '1' 'X' 'X'
+'L' nand: '1' '1' '1' '1' '1' '1' '1' '1' '1'
+'H' nand: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'-' nand: 'U' 'X' '1' 'X' 'X' 'X' '1' 'X' 'X'
+-> ok
+== TableNor
+'U' nor: 'U' 'U' 'U' '0' 'U' 'U' 'U' '0' 'U'
+'X' nor: 'U' 'X' 'X' '0' 'X' 'X' 'X' '0' 'X'
+'0' nor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'1' nor: '0' '0' '0' '0' '0' '0' '0' '0' '0'
+'Z' nor: 'U' 'X' 'X' '0' 'X' 'X' 'X' '0' 'X'
+'W' nor: 'U' 'X' 'X' '0' 'X' 'X' 'X' '0' 'X'
+'L' nor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'H' nor: '0' '0' '0' '0' '0' '0' '0' '0' '0'
+'-' nor: 'U' 'X' 'X' '0' 'X' 'X' 'X' '0' 'X'
+-> ok
+== TableXnor
+'U' xnor: 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U'
+'X' xnor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'0' xnor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'1' xnor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'Z' xnor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'W' xnor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+'L' xnor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'H' xnor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'-' xnor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X'
+-> ok
+== TableNot
+not: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+not not: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+-> ok
+== TableUnresolved
+'U' and: 'U' 'U' '0' 'U' 'U' 'U' '0' 'U' 'U'
+'U' nor: 'U' 'U' 'U' '0' 'U' 'U' 'U' '0' 'U'
+'U' xnor: 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' not 'U'
+'1' and: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X'
+'1' nor: '0' '0' '0' '0' '0' '0' '0' '0' '0'
+'1' xnor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X' not '0'
+'Z' and: 'U' 'X' '0' 'X' 'X' 'X' '0' 'X' 'X'
+'Z' nor: 'U' 'X' 'X' '0' 'X' 'X' 'X' '0' 'X'
+'Z' xnor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X' not 'X'
+'L' and: '0' '0' '0' '0' '0' '0' '0' '0' '0'
+'L' nor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X'
+'L' xnor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X' not '1'
+-> ok
+== HardXor
+'U' xor: 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' 'U' not 'U'
+'X' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X' not 'X'
+'0' xor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X' not '1'
+'1' xor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X' not '0'
+'Z' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X' not 'X'
+'W' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X' not 'X'
+'L' xor: 'U' 'X' '0' '1' 'X' 'X' '0' '1' 'X' not '1'
+'H' xor: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X' not '0'
+'-' xor: 'U' 'X' 'X' 'X' 'X' 'X' 'X' 'X' 'X' not 'X'
+-> ok
+== HardNand
+'U' nand: 'U' 'U' '1' 'U' 'U' 'U' '1' 'U' 'U' not 'U'
+'X' nand: 'U' 'X' '1' 'X' 'X' 'X' '1' 'X' 'X' not 'X'
+'0' nand: '1' '1' '1' '1' '1' '1' '1' '1' '1' not '1'
+'1' nand: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X' not '0'
+'Z' nand: 'U' 'X' '1' 'X' 'X' 'X' '1' 'X' 'X' not 'X'
+'W' nand: 'U' 'X' '1' 'X' 'X' 'X' '1' 'X' 'X' not 'X'
+'L' nand: '1' '1' '1' '1' '1' '1' '1' '1' '1' not '1'
+'H' nand: 'U' 'X' '1' '0' 'X' 'X' '1' '0' 'X' not '0'
+'-' nand: 'U' 'X' '1' 'X' 'X' 'X' '1' 'X' 'X' not 'X'
+-> ok

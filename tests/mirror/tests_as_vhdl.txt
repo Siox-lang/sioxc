@@ -1,0 +1,31 @@
+== Start
+at start y 0
+a delta later y 4
+written a 3 y 4
+after 1ns a 7 y 8
+-> ok
+== Pulse
+no wait between: 0
+a wait between: 1
+-> ok
+== Cross
+reader sees 0
+a delta later 1
+-> ok
+== Timed
+at the edge clk '1' n 0
+a delta later n 0
+two later n 1
+-> ok
+== Held
+woken at 4000000 with 5
+timed out at 10000000
+-> ok
+== Own
+own 5
+own 6
+-> ok
+== Called
+through the call y 7
+after the write y 11
+-> ok

@@ -1,0 +1,162 @@
+// What a port is connected to, on the way in: a signal, an expression, a call,
+// a constant. In VHDL a port whose actual is a signal name, or one function of a
+// signal name (a conversion), is that signal; any other expression is a signal of
+// its own, assigned concurrently, so its value arrives a delta cycle later.
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+use std::bits::signed;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Buf { a: Bit in, y: Bit out }
+impl Buf { y = a; }
+
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { process { if clk.rising() { q = d; } } }
+
+entity Neg { a: signed<8> in, y: integer out }
+impl Neg { y = integer(a); }
+
+entity Wrap { p: integer in, y: integer out }
+impl Wrap { let u: Inc = { .a = p * 2, .y = y }; }
+
+fn twice(v: integer) -> integer { return v * 2; }
+fn sum(v: integer, w: integer) -> integer { return v + w; }
+const K: integer = 41;
+
+// A signal name as the actual: the port changes with the signal.
+#[test] entity ByName {}
+impl ByName {
+    let x: integer = 3; let y: integer = 0;
+    let u: Inc = { .a = x, .y = y };
+    process {
+        await 1ns; x = 10; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+        await 0fs; print!("w3 y {}", y);
+    }
+}
+
+// An expression as the actual: one delta cycle more than a name.
+#[test] entity ByExpr {}
+impl ByExpr {
+    let x: integer = 3; let y: integer = 0;
+    let u: Inc = { .a = x + 1, .y = y };
+    process {
+        await 1ns; x = 10; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+        await 0fs; print!("w3 y {}", y);
+        await 0fs; print!("w4 y {}", y);
+    }
+}
+
+// The signal behind an expression starts at the type's first value, not at the
+// value of the expression: the port gets that a delta cycle after the start.
+#[test] entity ExprStart {}
+impl ExprStart {
+    let x: Bit = '1'; let z: Bit = '1'; let direct: Bit = '0'; let through: Bit = '0';
+    let u1: Buf = { .a = x, .y = direct };
+    let u2: Buf = { .a = x and z, .y = through };
+    process {
+        print!("start {} {}", direct, through);
+        await 0fs; print!("d1 {} {}", direct, through);
+        await 0fs; print!("d2 {} {}", direct, through);
+        await 0fs; print!("d3 {} {}", direct, through);
+    }
+}
+
+// One function of a signal name is a conversion: no delta cycle, also at the start.
+#[test] entity ByCall {}
+impl ByCall {
+    let x: integer = 3; let y: integer = 0;
+    let u: Inc = { .a = twice(x), .y = y };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("d1 y {}", y);
+        await 1ns; x = 10; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+        await 0fs; print!("w3 y {}", y);
+    }
+}
+
+// A call with two signals is an expression like any other: a delta cycle more.
+#[test] entity TwoArgs {}
+impl TwoArgs {
+    let x: integer = 3; let z: integer = 100; let y: integer = 0;
+    let u: Inc = { .a = sum(x, z), .y = y };
+    process {
+        await 1ns; x = 10; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+        await 0fs; print!("w3 y {}", y);
+        z = 200;
+        await 0fs; await 0fs; print!("z, two deltas y {}", y);
+        await 0fs; print!("z, three deltas y {}", y);
+    }
+}
+
+// A constant or a literal as the actual: the port holds it from the start.
+#[test] entity Fixed {}
+impl Fixed {
+    let y1: integer = 0; let y2: integer = 0;
+    let u1: Inc = { .a = K, .y = y1 };
+    let u2: Inc = { .a = 5, .y = y2 };
+    process {
+        print!("start {} {}", y1, y2);
+        await 0fs; print!("d1 {} {}", y1, y2);
+        await 0fs; print!("d2 {} {}", y1, y2);
+        await 1ns; print!("later {} {}", y1, y2);
+    }
+}
+
+// A type conversion of a signal name is a conversion as well: no delta cycle.
+#[test] entity Converted {}
+impl Converted {
+    let x: unsigned<8> = 3; let y: integer = 0;
+    let u: Neg = { .a = signed<8>(x), .y = y };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("d1 y {}", y);
+        await 1ns; x = 250; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+        await 0fs; print!("w3 y {}", y);
+    }
+}
+
+// A clock through an expression arrives a delta cycle late: the second register
+// of a row then takes what the first has just taken, instead of what it held.
+#[test] entity LateClock {}
+impl LateClock {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: integer = 7;
+    let m1: integer = 0; let q1: integer = 0; let m2: integer = 0; let q2: integer = 0;
+    let a1: Reg = { .clk = clk, .d = d, .q = m1 };
+    let a2: Reg = { .clk = clk, .d = m1, .q = q1 };
+    let b1: Reg = { .clk = clk, .d = d, .q = m2 };
+    let b2: Reg = { .clk = clk and en, .d = m2, .q = q2 };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("d1 {} {} {} {}", m1, q1, m2, q2);
+        await 0fs; print!("d2 {} {} {} {}", m1, q1, m2, q2);
+        await 0fs; print!("d3 {} {} {} {}", m1, q1, m2, q2);
+        await 1ns; print!("after the edge {} {} {} {}", m1, q1, m2, q2);
+    }
+}
+
+// An expression as the actual one level down, of a port of the entity around it.
+#[test] entity Inner {}
+impl Inner {
+    let x: integer = 3; let y: integer = 0;
+    let u: Wrap = { .p = x, .y = y };
+    process {
+        await 1ns; x = 10; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+        await 0fs; print!("w3 y {}", y);
+        await 0fs; print!("w4 y {}", y);
+    }
+}

@@ -1,0 +1,52 @@
+== Arithmetic
+values 1.5 0.25 -2.5 2
+sum 1.75 difference 1.25
+product 0.375 quotient 6
+negative -1 6.25 -1.25
+minus -1.5 abs 2.5 1.5
+grouping 2 3.5
+large 20000000000 small 0.0015
+-> ok
+== Order
+less false true true
+equal true false unequal true
+at the ends true true
+sign true true
+a tenth three times is not three tenths: false
+-> ok
+== Rounding
+floor 1 2 -2 2 -3
+ceil 2 3 -1 3 -2
+round 2 3 -2 2 -3
+trunc 1 2 -1 2 -2
+as integers -2 -1 -2 -2
+-> ok
+== Whole
+as real 7 halved 3.5
+integer division 3 real division 3.5
+back 14
+negative -3
+negative as real -7
+mixed 8.5
+-> ok
+== Digits
+third 0.333 0.333333
+two thirds 0.667
+root of two 1.414214
+exact -2.5 -2.50
+whole 2.00
+-> ok
+== TooLarge
+a million 1000000
+before
+-> failed
+== Summing
+written 0
+written 0
+written 0
+a delta later 0.5
+i 1 acc 1
+i 2 acc 1.5
+i 3 acc 2
+the other process saw 0
+-> ok

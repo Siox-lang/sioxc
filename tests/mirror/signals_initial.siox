@@ -1,0 +1,184 @@
+// Initial values: what a signal and an output hold at time zero before anything ran,
+// after the first delta cycle and once the design settled; a concurrent assignment whose
+// result differs from the declared value of its target; inputs nothing is connected to;
+// which edges and events the initial evaluation gives.
+module m;
+use std::logic::Bit;
+
+enum Mode { idle, run, stop }
+
+// Counts the events of an integer and of a Bit.
+entity Events { x: integer in, n: integer out }
+impl Events { process { if x::event { n = n + 1; } } }
+
+entity BitEvents { x: Bit in, n: integer out }
+impl BitEvents { process { if x::event { n = n + 1; } } }
+
+// Counts rising edges.
+entity Edges { x: Bit in, n: integer out }
+impl Edges { process { if x.rising() { n = n + 1; } } }
+
+// A signal declared with a value holds it before anything ran; an output fed from it
+// still holds its own start value then and gets the signal's value a delta later.
+entity Holds { y: integer out, b: Bit out, m: Mode out }
+impl Holds {
+    let r: integer = 7; let c: Bit = '1'; let s: Mode = Mode::stop;
+    y = r; b = c; m = s;
+}
+
+#[test] entity DeclaredValues {}
+impl DeclaredValues {
+    let y: integer; let b: Bit; let m: Mode;
+    let u: Holds = { .y = y, .b = b, .m = m };
+    process {
+        print!("start y {} b {} stop {}", y, b, m == Mode::stop);
+        await 0fs; print!("delta 1 y {} b {} stop {}", y, b, m == Mode::stop);
+        await 0fs; print!("delta 2 y {} b {} stop {}", y, b, m == Mode::stop);
+        await 1ns; print!("settled y {} b {} stop {}", y, b, m == Mode::stop);
+    }
+}
+
+// A concurrent assignment whose result differs from the declared value of its target:
+// the declared value is there for one delta cycle and is seen by who reads the target.
+entity Replaced { a: integer in, t: integer out, y: integer out }
+impl Replaced { let s: integer = 5; s = a + 1; t = s; y = s * 10; }
+
+#[test] entity OverruledInDesign {}
+impl OverruledInDesign {
+    let a: integer = 1; let t: integer; let y: integer; let events: integer;
+    let u: Replaced = { .a = a, .t = t, .y = y };
+    let e: Events = { .x = t, .n = events };
+    process {
+        print!("start t {} y {} events {}", t, y, events);
+        await 0fs; print!("delta 1 t {} y {} events {}", t, y, events);
+        await 0fs; print!("delta 2 t {} y {} events {}", t, y, events);
+        await 0fs; print!("delta 3 t {} y {} events {}", t, y, events);
+        await 0fs; print!("delta 4 t {} y {} events {}", t, y, events);
+        await 1ns; print!("settled t {} y {} events {}", t, y, events);
+    }
+}
+
+// The same in the test itself: a concurrent assignment of the test replaces the declared
+// value of its target a delta cycle after the start.
+#[test] entity OverruledInTest {}
+impl OverruledInTest {
+    let a: integer = 3; let s: integer = 10; let t: integer = 20;
+    s = a + 1;
+    t = s + 1;
+    process {
+        print!("start s {} t {}", s, t);
+        await 0fs; print!("delta 1 s {} t {}", s, t);
+        await 0fs; print!("delta 2 s {} t {}", s, t);
+        await 0fs; print!("delta 3 s {} t {}", s, t);
+    }
+}
+
+// An assignment that computes the declared value of its target gives nother event at time zero;
+// one that computes another value gives one event, a delta cycle after the start.
+entity Twice { a: integer in, same: integer out, other: integer out }
+impl Twice { same = a * 2; other = a * 2 + 1; }
+
+#[test] entity EventAtZero {}
+impl EventAtZero {
+    let a: integer = 0; let same: integer; let other: integer;
+    let nsame: integer; let nother: integer;
+    let u: Twice = { .a = a, .same = same, .other = other };
+    let e1: Events = { .x = same, .n = nsame };
+    let e2: Events = { .x = other, .n = nother };
+    process {
+        print!("start same {} other {} events {} {}", same, other, nsame, nother);
+        await 0fs; print!("delta 1 same {} other {} events {} {}", same, other, nsame, nother);
+        await 0fs; print!("delta 2 same {} other {} events {} {}", same, other, nsame, nother);
+        await 1ns; print!("settled same {} other {} events {} {}", same, other, nsame, nother);
+    }
+}
+
+// A clock declared '1' is nother rising edge at time zero: nothing is clocked.
+#[test] entity HighAtZero {}
+impl HighAtZero {
+    let clk: Bit = '1'; let n: integer; let events: integer;
+    let u: Edges = { .x = clk, .n = n };
+    let e: BitEvents = { .x = clk, .n = events };
+    process {
+        print!("start n {} events {}", n, events);
+        await 0fs; print!("delta 1 n {} events {}", n, events);
+        await 1ns; print!("settled n {} events {}", n, events);
+        clk = '0';
+        await 1ns; clk = '1';
+        await 1ns; print!("after an edge n {} events {}", n, events);
+    }
+}
+
+// A clock declared '0' that a concurrent assignment makes '1' at time zero is a rising edge
+// in the second delta cycle of time zero.
+entity Ones { a: Bit in, y: Bit out }
+impl Ones { y = not a; }
+
+#[test] entity RisesAtZero {}
+impl RisesAtZero {
+    let a: Bit = '0'; let clk: Bit; let n: integer; let events: integer;
+    let g: Ones = { .a = a, .y = clk };
+    let u: Edges = { .x = clk, .n = n };
+    let e: BitEvents = { .x = clk, .n = events };
+    process {
+        print!("start clk {} n {} events {}", clk, n, events);
+        await 0fs; print!("delta 1 clk {} n {} events {}", clk, n, events);
+        await 0fs; print!("delta 2 clk {} n {} events {}", clk, n, events);
+        await 0fs; print!("delta 3 clk {} n {} events {}", clk, n, events);
+        await 1ns; print!("settled clk {} n {} events {}", clk, n, events);
+    }
+}
+
+// A register declared with a value shows it on its output a delta cycle after the start,
+// without a clock edge; the first edge replaces it.
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { let r: integer = 6; process { if clk.rising() { r = d; } } q = r; }
+
+#[test] entity RegisterStart {}
+impl RegisterStart {
+    let clk: Bit = '0'; let d: integer = 2; let q: integer;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        print!("start q {}", q);
+        await 0fs; print!("delta 1 q {}", q);
+        await 1ns; print!("no edge yet q {}", q);
+        clk = '1';
+        await 0fs; print!("edge delta 1 q {}", q);
+        await 0fs; print!("edge delta 2 q {}", q);
+        await 0fs; print!("edge delta 3 q {}", q);
+    }
+}
+
+// A combinational process runs once at time zero, as a concurrent assignment does.
+entity Sum { a: integer in, b: integer in, y: integer out }
+impl Sum { process { y = a + b; } }
+
+#[test] entity ProcessAtZero {}
+impl ProcessAtZero {
+    let a: integer = 2; let b: integer = 3; let y: integer;
+    let u: Sum = { .a = a, .b = b, .y = y };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("delta 1 y {}", y);
+        a = 10;
+        await 0fs; print!("written, delta 1 y {}", y);
+        await 0fs; print!("written, delta 2 y {}", y);
+    }
+}
+
+// An input nothing is connected to reads the start value of its type and never changes
+// (in VHDL an open input must have a default: the same value is written there).
+entity Loose { a: integer in, b: Bit in, k: integer in, y: integer out, z: Bit out }
+impl Loose { y = a + k; z = not b; }
+
+#[test] entity OpenInput {}
+impl OpenInput {
+    let k: integer = 4; let y: integer; let z: Bit;
+    let u: Loose = { .k = k, .y = y, .z = z };
+    process {
+        print!("start y {} z {}", y, z);
+        await 0fs; print!("delta 1 y {} z {}", y, z);
+        await 1ns; k = 9;
+        await 1ns; print!("settled y {} z {}", y, z);
+    }
+}

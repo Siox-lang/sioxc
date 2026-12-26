@@ -1,0 +1,44 @@
+// OPEN: does not build. A signal declared inside a generate body (`if` or `for`)
+// and connected to a port of an instance of that body.
+// Siox: "sioxc: cannot generate native code:
+//         - process ProcessId(3) block ProcessBlockId(0) has StagedSignal assignment to incompatible place ProcessValueId(4)
+//         - process ProcessId(3) block ProcessBlockId(0) assignment snapshot target ProcessValueId(4) has no packed width"
+//       (with an assignment `m = a * 2;` driving it and an instance reading it:
+//        "no native lowering for this process code yet", at the connection)
+// NVC:  start 0 / d1 1 / d2 11 / w2 11 / w3 17 / -> ok
+// With `m` declared at the level of the implementation the same design builds
+// and agrees (structure_generate: ThreeWays). A generate signal that only a
+// process and an assignment use builds too (structure_generate: OwnSignals).
+module m;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Dbl { a: integer in, y: integer out }
+impl Dbl { y = a * 2; }
+
+entity Maybe<K: integer> { a: integer in, y: integer out }
+impl<K: integer> Maybe<K> {
+    if K > 0 {
+        let m: integer = 0;
+        let s1: Dbl = { .a = a, .y = m };
+        let s2: Inc = { .a = m, .y = y };
+    } else {
+        y = a;
+    }
+}
+
+// A signal of a generate block connects two instances of that block.
+#[test] entity BlockSignal {}
+impl BlockSignal {
+    let a: integer = 5; let y: integer = 0;
+    let u: Maybe<K = 1> = { .a = a, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        await 0fs; print!("d2 {}", y);
+        a = 8;
+        await 0fs; await 0fs; print!("w2 {}", y);
+        await 0fs; print!("w3 {}", y);
+    }
+}

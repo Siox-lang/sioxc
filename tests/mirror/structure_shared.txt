@@ -1,0 +1,47 @@
+== SharedByTwo
+constants 5 20 20
+in the test 3 20
+d1 8 -2
+w1 8 -2
+w2 20 12
+clamped 20 20
+-> ok
+== CalledAtTheEdge
+d1 0
+d2 7
+edge 2 20
+-> ok
+== Recursive
+fact 1 24 120
+d1 24
+written, still 24 24
+w1 720 24
+w2 720 720
+-> ok
+== Lookup
+in the test 10 80
+d1 20 150
+w1 20
+w2 80
+-> ok
+== SharedEnum
+up 5
+up 10
+hold 10
+down, and up at the edge 15
+-> ok
+== SharedRecord
+in the test 25
+d1 25
+written 25 25
+w1 16 25
+w2 16 16
+-> ok
+== Hidden
+inside 1001 outside 6 here 5
+-> ok
+== ConstParam
+settled 11 16
+w4 11 16
+w5 12 16
+-> ok

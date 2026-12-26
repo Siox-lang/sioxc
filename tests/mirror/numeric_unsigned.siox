@@ -1,0 +1,155 @@
+// numeric: `unsigned<N>` against `numeric_std.unsigned`: wrap of + and -, operands of two widths,
+// an integer beside a vector, shifts, resize, slices and concatenation with their index direction,
+// conversion to and from `integer`, division, and a vector as a signal. Vectors print as integers.
+module m;
+use std::bits::unsigned;
+use std::math::{mod, min, max};
+
+// numeric_std "+" and "-" are modular: a result that does not fit loses its upper bits.
+#[test] entity Wrap {}
+impl Wrap {
+    process {
+        let a: unsigned<8> = 250; let b: unsigned<8> = 10;
+        let s: unsigned<8> = a + b; print!("add {}", s);
+        s = b - a; print!("sub {}", s);
+        print!("in an expression {} {}", a + b, b - a);
+        let x: unsigned<9> = resize(a, 9) + resize(b, 9); print!("sum, widened first {}", x);
+        let y: unsigned<9> = resize(a + b, 9); print!("sum, widened after {}", y);
+    }
+}
+
+// "+" of two widths has the width of the wider operand; comparison is by number, whatever the widths.
+#[test] entity Widths {}
+impl Widths {
+    process {
+        let a: unsigned<8> = 250; let c: unsigned<4> = 10;
+        let s: unsigned<8> = a + c; print!("wide + narrow {}", s);
+        s = c + a; print!("narrow + wide {}", s);
+        s = a - c; print!("wide - narrow {}", s);
+        s = c - a; print!("narrow - wide {}", s);
+        print!("compare {} {} {} {}", a > c, c < a, a == c, a != c);
+        c = 15; a = 15;
+        print!("equal numbers {} {} {}", a == c, a <= c, a < c);
+        print!("lengths {} {}", (a + c)::length, (c + a)::length);
+    }
+}
+
+// An integer beside a vector takes the vector's width: "+"(unsigned, natural).
+#[test] entity WithInt {}
+impl WithInt {
+    process {
+        let a: unsigned<8> = 250; let n: integer = 100;
+        print!("plus a literal {}", a + 10);
+        let s: unsigned<8> = a + 10; print!("stored {}", s);
+        s = a - 251; print!("minus a literal {}", s);
+        s = a + n; print!("plus an integer {}", s);
+        s = n + a; print!("an integer plus {}", s);
+        print!("compare with a literal {} {} {}", a == 250, a < 251, a > 250);
+        n = 250;
+        print!("compare with an integer {} {} {}", a == n, a >= n, a < n);
+    }
+}
+
+// shift_left and shift_right fill with '0'; a count of the width or more leaves nothing.
+#[test] entity Shift {}
+impl Shift {
+    process {
+        let a: unsigned<8> = 0xB5; let n: integer = 3;
+        let s: unsigned<8> = a << 1; print!("left 1 {}", s);
+        s = a << n; print!("left 3 {}", s);
+        s = a >> n; print!("right 3 {}", s);
+        n = 7; s = a << n; print!("left 7 {}", s);
+        s = a >> n; print!("right 7 {}", s);
+        n = 8; s = a << n; print!("left 8 {}", s);
+        s = a >> n; print!("right 8 {}", s);
+        n = 100; s = a << n; print!("left 100 {}", s);
+        s = a >> n; print!("right 100 {}", s);
+        n = 0; s = a << n; print!("left 0 {}", s);
+        print!("rotate {} {}", a.rotate_left(3), a.rotate_right(3));
+    }
+}
+
+// resize of an unsigned adds zeros on the left or keeps the rightmost bits.
+#[test] entity Resized {}
+impl Resized {
+    process {
+        let a: unsigned<8> = 0xB5;
+        let up: unsigned<12> = resize(a, 12); print!("wider {}", up);
+        let down: unsigned<4> = resize(a, 4); print!("narrower {}", down);
+        let same: unsigned<8> = resize(a, 8); print!("as wide {}", same);
+        let one: unsigned<1> = resize(a, 1); print!("one bit {}", one);
+        up = resize(down, 12); print!("down and up {}", up);
+    }
+}
+
+// A `downto` vector: the left index is the most significant bit; a slice and `&` keep that order.
+#[test] entity Slice {}
+impl Slice {
+    process {
+        let a: unsigned<8> = 0xB5;
+        let hi: unsigned<4> = a[7..4]; let lo: unsigned<4> = a[3..0];
+        print!("high {} low {}", hi, lo);
+        print!("bits {} {} {} {}", a[7], a[6], a[1], a[0]);
+        print!("left {} right {} length {}", a::left, a::right, a::length);
+        let j: unsigned<8> = { lo, hi }; print!("swapped {}", j);
+        let k: unsigned<12> = { a, lo }; print!("joined {}", k);
+        let m: unsigned<3> = a[5..3]; print!("middle {}", m);
+        a[3..0] = 0xA; print!("slice written {}", a);
+        a[7] = '0'; print!("bit written {}", a);
+        let i: integer = 6; a[i] = '1'; print!("bit {} written {}", i, a);
+    }
+}
+
+// A `to` vector: index 0 is the most significant bit.
+#[test] entity Ascend {}
+impl Ascend {
+    process {
+        let x: unsigned<0..7> = 0x80;
+        print!("x {} left {} right {}", x, x::left, x::right);
+        print!("bits {} {}", x[0], x[7]);
+        let t: unsigned<0..3> = x[0..3]; print!("first four {}", t);
+        x[4..7] = 0x5; print!("last four written {}", x);
+        x[1] = '1'; print!("bit 1 written {}", x);
+    }
+}
+
+// to_integer gives the number; to_unsigned of a number too large keeps the low bits (NVC warns).
+#[test] entity ToInt {}
+impl ToInt {
+    process {
+        let a: unsigned<8> = 200; let n: integer = integer(a);
+        print!("as integer {}", n + 100);
+        n = 77; let f: unsigned<8> = unsigned<8>(n); print!("fits {}", f);
+        n = 300; f = unsigned<8>(n); print!("too large {}", f);
+        n = 256; f = unsigned<8>(n); print!("one too large {}", f);
+        let w: unsigned<31> = 0x7FFFFFFF; print!("31 bits {}", integer(w));
+    }
+}
+
+// "/" truncates, "rem" and "mod" agree for unsigned; the result has the left operand's width.
+#[test] entity Divide {}
+impl Divide {
+    process {
+        let a: unsigned<8> = 200; let b: unsigned<8> = 7; let c: unsigned<4> = 3;
+        print!("div {} rem {} mod {}", a / b, a % b, mod(a, b));
+        print!("by a narrower {} {}", a / c, a % c);
+        print!("by a literal {} {}", a / 9, a % 9);
+        print!("smaller by larger {} {}", b / a, b % a);
+        print!("minimum {} maximum {}", min(a, b), max(a, b));
+    }
+}
+
+// A vector as a signal wraps like a variable and is seen a delta cycle after the write.
+#[test] entity Rollover {}
+impl Rollover {
+    let c: unsigned<2> = 2;
+    let seen: unsigned<2> = 0;
+    process { await 1ns; seen = c; }
+    process {
+        for i in 0..2 {
+            c = c + 1; print!("written {}", c);
+            await 0fs; print!("a delta later {}", c);
+        }
+        await 1ns; print!("the other process saw {}", seen);
+    }
+}

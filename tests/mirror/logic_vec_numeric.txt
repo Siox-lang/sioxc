@@ -1,0 +1,84 @@
+== ComparedVectors
+'U': eq false ne true lt false le false gt false ge false itself false
+'X': eq false ne true lt false le false gt false ge false itself false
+'0': eq true ne false lt false le true gt false ge true itself true
+'1': eq false ne true lt false le false gt true ge true itself true
+'Z': eq false ne true lt false le false gt false ge false itself false
+'W': eq false ne true lt false le false gt false ge false itself false
+'L': eq true ne false lt false le true gt false ge true itself true
+'H': eq false ne true lt false le false gt true ge true itself true
+'-': eq false ne true lt false le false gt false ge false itself false
+-> ok
+== ComparedWithInteger
+'U': eq 5 false ne 5 true lt 6 false gt 4 false
+'X': eq 5 false ne 5 true lt 6 false gt 4 false
+'0': eq 5 true ne 5 false lt 6 true gt 4 true
+'1': eq 5 false ne 5 true lt 6 false gt 4 true
+'Z': eq 5 false ne 5 true lt 6 false gt 4 false
+'W': eq 5 false ne 5 true lt 6 false gt 4 false
+'L': eq 5 true ne 5 false lt 6 true gt 4 true
+'H': eq 5 false ne 5 true lt 6 false gt 4 true
+'-': eq 5 false ne 5 true lt 6 false gt 4 false
+-> ok
+== SumWithMetavalue
+'U': sum 'X' 'X' 'X' 'X' difference 'X' 'X' 'X' 'X' next 'X' 'X' 'X' 'X'
+'X': sum 'X' 'X' 'X' 'X' difference 'X' 'X' 'X' 'X' next 'X' 'X' 'X' 'X'
+'0': sum '1' '0' '0' '0' difference '1' '1' '1' '0' next '0' '1' '1' '0'
+'1': sum '0' '0' '0' '0' difference '0' '1' '1' '0' next '1' '1' '1' '0'
+'Z': sum 'X' 'X' 'X' 'X' difference 'X' 'X' 'X' 'X' next 'X' 'X' 'X' 'X'
+'W': sum 'X' 'X' 'X' 'X' difference 'X' 'X' 'X' 'X' next 'X' 'X' 'X' 'X'
+'L': sum '1' '0' '0' '0' difference '1' '1' '1' '0' next '0' '1' '1' '0'
+'H': sum '0' '0' '0' '0' difference '0' '1' '1' '0' next '1' '1' '1' '0'
+'-': sum 'X' 'X' 'X' 'X' difference 'X' 'X' 'X' 'X' next 'X' 'X' 'X' 'X'
+-> ok
+== ProductWithMetavalue
+'U': product 'X' 'X' 'X' 'X' quotient 'X' 'X' 'X' 'X' rest 'X' 'X' 'X' 'X'
+'X': product 'X' 'X' 'X' 'X' quotient 'X' 'X' 'X' 'X' rest 'X' 'X' 'X' 'X'
+'0': product '1' '1' '1' '1' quotient '0' '0' '0' '1' rest '0' '0' '1' '0'
+'1': product '0' '1' '1' '1' quotient '0' '1' '0' '0' rest '0' '0' '0' '1'
+'Z': product 'X' 'X' 'X' 'X' quotient 'X' 'X' 'X' 'X' rest 'X' 'X' 'X' 'X'
+'W': product 'X' 'X' 'X' 'X' quotient 'X' 'X' 'X' 'X' rest 'X' 'X' 'X' 'X'
+'L': product '1' '1' '1' '1' quotient '0' '0' '0' '1' rest '0' '0' '1' '0'
+'H': product '0' '1' '1' '1' quotient '0' '1' '0' '0' rest '0' '0' '0' '1'
+'-': product 'X' 'X' 'X' 'X' quotient 'X' 'X' 'X' 'X' rest 'X' 'X' 'X' 'X'
+-> ok
+== SignedWithMetavalue
+'U': negated 'X' 'X' 'X' 'X' doubled 'X' 'X' 'X' 'X' negative false not negative false
+'X': negated 'X' 'X' 'X' 'X' doubled 'X' 'X' 'X' 'X' negative false not negative false
+'0': negated '0' '1' '0' '0' doubled '1' '0' '0' '0' negative true not negative false
+'1': negated '0' '0' '1' '1' doubled '1' '0' '1' '0' negative true not negative false
+'Z': negated 'X' 'X' 'X' 'X' doubled 'X' 'X' 'X' 'X' negative false not negative false
+'W': negated 'X' 'X' 'X' 'X' doubled 'X' 'X' 'X' 'X' negative false not negative false
+'L': negated '0' '1' '0' '0' doubled '1' '0' '0' '0' negative true not negative false
+'H': negated '0' '0' '1' '1' doubled '1' '0' '1' '0' negative true not negative false
+'-': negated 'X' 'X' 'X' 'X' doubled 'X' 'X' 'X' 'X' negative false not negative false
+-> ok
+== WeakNumbers
+values 4 3 -4
+sum '0' '1' '1' '1' is 7
+equal to 4 true to itself true to "0100" true
+-> ok
+== AdderWithUnknown
+clean: '0' '0' '1' '1' same false
+'X' written, a delta later: '0' '0' '1' '1'
+two later: 'X' 'X' 'X' 'X' same false
+both "000X": 'X' 'X' 'X' 'X' same false
+weak: '0' '1' '0' '0' same true
+a 'Z': 'X' 'X' 'X' 'X' same false
+-> ok
+== CounterFromUnknown
+before a clock: 'X' 'X' 'X' 'X'
+clocked: 'X' 'X' 'X' 'X'
+clocked: 'X' 'X' 'X' 'X'
+reset: '0' '0' '0' '0'
+counts: '0' '0' '0' '1'
+reset 'X', counts on: '0' '0' '1' '0'
+-> ok
+== ChosenByUnknown
+select "01": '1'
+select "0X": '0'
+select "0H": '1'
+select "Z1": '0'
+select "L1": '1'
+select "-1": '0'
+-> ok

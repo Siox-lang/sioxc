@@ -1,0 +1,71 @@
+== RangeDown
+d3 10 d2 20 d1 30 d0 40
+left 3 right 0 low 0 high 3
+length 4 ascending false
+left to right 10203040
+written 11 20 30 41
+aggregate d3 1 d0 4
+reader 1 2 3 4
+-> ok
+== RangeOffset
+e2 10 e3 20 e4 30 e5 40
+left 2 right 5 low 2 high 5
+length 4 ascending true of a true
+by index 12 23 34 45
+d3 12 d0 45 a0 12 a3 45
+equal across directions true
+-> ok
+== SliceVariable
+ascending 1 to 3: 10 20 30
+descending 4 to 2: 40 30 20
+slice to slice: 40 50 20 30 40 50
+aggregate: 40 50 1 2 3 50
+overlapping: 40 40 50 1 3 50
+descending: 50 40 30 20 50 40
+equal to a slice true false
+-> ok
+== SliceSignal
+written: 0 10 20 30 40
+a delta later: 0 11 21 30 40
+two slices: 11 21 21 0 11
+slice then element: 11 1 9 3 11
+overlapping: 11 11 1 9 11
+reader 11 11 1 9 11
+-> ok
+== Rows
+m02 3 m10 4
+elements: 10 2 3 4 5 60
+a row: 4 5 60 4 50 60
+aggregate row: 4 5 60 7 8 9
+looped 2 rows, weighted sum 24
+whole: 0 0 0 1 1 1
+reader 0 0 0 1 1 1
+-> ok
+== IndexComputed
+picked 20
+k still 1
+a 10 21 30 40 y 20
+y 40
+a 10 21 5 31 y 10
+found 5 at 2
+-> ok
+== IndexReadOutside
+guarded: 0
+pass 0 reading at 3
+read 40
+pass 1 reading at 4
+-> failed
+== IndexWriteOutside
+written at 3
+a3 1 k 4
+writing with k 4
+-> failed
+== IndexDesignOutside
+in range y 40
+k written
+the index is 4 y 40
+-> failed
+== RowOutside
+in range 6
+row 0 column 3
+-> failed

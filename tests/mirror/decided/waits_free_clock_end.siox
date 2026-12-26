@@ -1,0 +1,49 @@
+// OPEN: how a test with a free-running clock ends.
+// VHDL: `clk <= not clk after 5 ns;` goes on for ever; the simulation ends
+// only by `std.env.finish` or `std.env.stop` (or a stop time).
+// Siox: the test ends, ok, when its processes have ended; the clock in the
+// background does not keep it alive.
+// EndsItself: Siox "at 12000000 clk '0'", ok. NVC reports the same line and
+//   then runs until the harness stops it after 30 s: failed.
+// EndsByFinish: the lines of the test agree, both ok; Siox adds the line
+//   "finish at 25000000 fs", NVC the note "FINISH called".
+// EndsByStop: the line of the test agrees, both ok; Siox adds no line, NVC
+//   the note "STOP called".
+// The last two are differences of what is printed only; they stand here
+// because they keep a free-running clock out of the pairs that must be SAME.
+module m;
+use std::logic::Bit;
+use std::sim::now;
+
+// No end written: the reader ends, the clock goes on.
+#[test] entity EndsItself {}
+impl EndsItself {
+    let clk: Bit = '0';
+    clk = not clk after 5ns;
+    reader: process { await 12ns; print!("at {} clk {}", now(), clk); }
+}
+
+// A reader that waits for the time of an edge of a free-running clock sees
+// the edge done; it ends the simulation by finish.
+#[test] entity EndsByFinish {}
+impl EndsByFinish {
+    let clk: Bit = '0';
+    clk = not clk after 5ns;
+    reader: process {
+        print!("at start clk {}", clk);
+        await 5ns; print!("at {} clk {} event {}", now(), clk, clk::event);
+        await 5ns; print!("at {} clk {} event {}", now(), clk, clk::event);
+        await 2ns; print!("at {} clk {} event {}", now(), clk, clk::event);
+        await clk.rising(); print!("rise at {}", now());
+        await clk.rising(); print!("rise at {}", now());
+        finish();
+    }
+}
+
+// The same end by stop.
+#[test] entity EndsByStop {}
+impl EndsByStop {
+    let clk: Bit = '0';
+    clk = not clk after 5ns;
+    reader: process { await 12ns; print!("at {} clk {}", now(), clk); stop(); }
+}

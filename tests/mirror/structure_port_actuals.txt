@@ -1,0 +1,62 @@
+== ByName
+written y 4
+w1 y 4
+w2 y 11
+w3 y 11
+-> ok
+== ByExpr
+written y 5
+w1 y 5
+w2 y 5
+w3 y 12
+w4 y 12
+-> ok
+== ExprStart
+start '0' '0'
+d1 '1' '0'
+d2 '1' '1'
+d3 '1' '1'
+-> ok
+== ByCall
+start y 0
+d1 y 7
+written y 7
+w1 y 7
+w2 y 21
+w3 y 21
+-> ok
+== TwoArgs
+written y 104
+w1 y 104
+w2 y 104
+w3 y 111
+z, two deltas y 111
+z, three deltas y 211
+-> ok
+== Fixed
+start 0 0
+d1 42 6
+d2 42 6
+later 42 6
+-> ok
+== Converted
+start y 0
+d1 y 3
+written y 3
+w1 y 3
+w2 y -6
+w3 y -6
+-> ok
+== LateClock
+d1 0 0 0 0
+d2 7 0 7 0
+d3 7 0 7 7
+after the edge 7 0 7 7
+-> ok
+== Inner
+written y 7
+w1 y 7
+w2 y 7
+w3 y 21
+w4 y 21
+-> ok

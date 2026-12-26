@@ -1,0 +1,237 @@
+// Registers in a chain: shift registers, two registers that swap, a register
+// feeding logic feeding a register, a pipeline of instances, and the race of
+// a register whose clock arrives a delta cycle late.
+module m;
+use std::logic::Bit;
+
+entity Shift { clk: Bit in, d: integer in, q0: integer out, q1: integer out, q2: integer out }
+impl Shift {
+    let a: integer = 0; let b: integer = 0; let c: integer = 0;
+    process { if clk.rising() { a = d; b = a; c = b; } }
+    q0 = a; q1 = b; q2 = c;
+}
+
+// The same with the statements the other way round.
+entity ShiftBack { clk: Bit in, d: integer in, q0: integer out, q1: integer out, q2: integer out }
+impl ShiftBack {
+    let a: integer = 0; let b: integer = 0; let c: integer = 0;
+    process { if clk.rising() { c = b; b = a; a = d; } }
+    q0 = a; q1 = b; q2 = c;
+}
+
+entity ShiftArray { clk: Bit in, d: integer in, first: integer out, last: integer out, sum: integer out }
+impl ShiftArray {
+    let taps: [integer; 4] = [1, 2, 3, 4];
+    process {
+        if clk.rising() {
+            for i in 1..3 { taps[i] = taps[i - 1]; }
+            taps[0] = d;
+        }
+    }
+    first = taps[0]; last = taps[3]; sum = taps[0] + taps[1] + taps[2] + taps[3];
+}
+
+entity Swap { clk: Bit in, a: integer out, b: integer out }
+impl Swap {
+    let x: integer = 1; let y: integer = 2;
+    process { if clk.rising() { x = y; y = x; } }
+    a = x; b = y;
+}
+
+entity SwapTwo { clk: Bit in, a: integer out, b: integer out }
+impl SwapTwo {
+    let x: integer = 1; let y: integer = 2;
+    process { if clk.rising() { x = y; } }
+    process { if clk.rising() { y = x; } }
+    a = x; b = y;
+}
+
+entity Between { clk: Bit in, d: integer in, mid: integer out, q: integer out }
+impl Between {
+    let r1: integer = 0; let w: integer = 0; let r2: integer = 0;
+    process { if clk.rising() { r1 = d; } }
+    w = r1 * 2;
+    process { if clk.rising() { r2 = w + 1; } }
+    mid = w; q = r2;
+}
+
+// The second register's clock is the first one's, one assignment later.
+entity Late { clk: Bit in, d: integer in, q1: integer out, q2: integer out }
+impl Late {
+    let clk2: Bit = '0'; let r1: integer = 0; let r2: integer = 0;
+    clk2 = clk;
+    process { if clk.rising() { r1 = d; } }
+    process { if clk2.rising() { r2 = r1; } }
+    q1 = r1; q2 = r2;
+}
+
+// The first register's clock is the late one.
+entity Early { clk: Bit in, d: integer in, q1: integer out, q2: integer out }
+impl Early {
+    let clk2: Bit = '0'; let r1: integer = 0; let r2: integer = 0;
+    clk2 = clk;
+    process { if clk2.rising() { r1 = d; } }
+    process { if clk.rising() { r2 = r1; } }
+    q1 = r1; q2 = r2;
+}
+
+// Clock and data are both one assignment late.
+entity Even { clk: Bit in, d: integer in, q1: integer out, q2: integer out }
+impl Even {
+    let clk2: Bit = '0'; let r1: integer = 0; let w: integer = 0; let r2: integer = 0;
+    clk2 = clk;
+    process { if clk.rising() { r1 = d; } }
+    w = r1;
+    process { if clk2.rising() { r2 = w; } }
+    q1 = r1; q2 = r2;
+}
+
+entity Stage { clk: Bit in, d: integer in, q: integer out }
+impl Stage { let r: integer = 0; process { if clk.rising() { r = d + 1; } } q = r; }
+
+entity Pipe { clk: Bit in, d: integer in, q: integer out }
+impl Pipe {
+    let s1: integer = 0; let s2: integer = 0;
+    let a: Stage = { .clk = clk, .d = d, .q = s1 };
+    let b: Stage = { .clk = clk, .d = s1, .q = s2 };
+    let c: Stage = { .clk = clk, .d = s2, .q = q };
+}
+
+// Each register takes its neighbour's value from before the edge.
+#[test] entity ShiftForward {}
+impl ShiftForward {
+    let clk: Bit = '0'; let d: integer = 1;
+    let q0: integer = 0; let q1: integer = 0; let q2: integer = 0;
+    let u: Shift = { .clk = clk, .d = d, .q0 = q0, .q1 = q1, .q2 = q2 };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; await 0fs; await 0fs; print!("two deltas after edge 1: {} {} {}", q0, q1, q2);
+        d = 2; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2: {} {} {}", q0, q1, q2);
+        d = 3; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3: {} {} {}", q0, q1, q2);
+        d = 4; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 4: {} {} {}", q0, q1, q2);
+    }
+}
+
+// The order of the assignments in the clocked process changes nothing.
+#[test] entity ShiftReversed {}
+impl ShiftReversed {
+    let clk: Bit = '0'; let d: integer = 1;
+    let q0: integer = 0; let q1: integer = 0; let q2: integer = 0;
+    let u: ShiftBack = { .clk = clk, .d = d, .q0 = q0, .q1 = q1, .q2 = q2 };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("after edge 1: {} {} {}", q0, q1, q2);
+        d = 2; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2: {} {} {}", q0, q1, q2);
+        d = 3; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3: {} {} {}", q0, q1, q2);
+    }
+}
+
+// A loop over an array of registers shifts every element by one place.
+#[test] entity ArrayLoop {}
+impl ArrayLoop {
+    let clk: Bit = '0'; let d: integer = 10;
+    let first: integer = 0; let last: integer = 0; let sum: integer = 0;
+    let u: ShiftArray = { .clk = clk, .d = d, .first = first, .last = last, .sum = sum };
+    process {
+        print!("at start first {} last {} sum {}", first, last, sum);
+        await 1ns; print!("after 1ns first {} last {} sum {}", first, last, sum);
+        clk = '1'; await 1ns; print!("after edge 1 first {} last {} sum {}", first, last, sum);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 first {} last {} sum {}", first, last, sum);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3 first {} last {} sum {}", first, last, sum);
+    }
+}
+
+// Two registers assigned from each other at one edge swap.
+#[test] entity SwapOne {}
+impl SwapOne {
+    let clk: Bit = '0'; let a: integer = 0; let b: integer = 0;
+    let u: Swap = { .clk = clk, .a = a, .b = b };
+    process {
+        await 1ns; print!("before a {} b {}", a, b);
+        clk = '1'; await 0fs; await 0fs; print!("one delta after the edge a {} b {}", a, b);
+        await 0fs; print!("two deltas after the edge a {} b {}", a, b);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 a {} b {}", a, b);
+    }
+}
+
+// The same when each register has a process of its own.
+#[test] entity SwapApart {}
+impl SwapApart {
+    let clk: Bit = '0'; let a: integer = 0; let b: integer = 0;
+    let u: SwapTwo = { .clk = clk, .a = a, .b = b };
+    process {
+        await 1ns; print!("before a {} b {}", a, b);
+        clk = '1'; await 1ns; print!("after edge 1 a {} b {}", a, b);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 a {} b {}", a, b);
+    }
+}
+
+// Logic between two registers: the second takes what the logic made of the
+// first one's old value.
+#[test] entity LogicBetween {}
+impl LogicBetween {
+    let clk: Bit = '0'; let d: integer = 5; let mid: integer = 0; let q: integer = 0;
+    let u: Between = { .clk = clk, .d = d, .mid = mid, .q = q };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("at edge 1 mid {} q {}", mid, q);
+        await 0fs; print!("one delta later mid {} q {}", mid, q);
+        await 0fs; print!("two deltas later mid {} q {}", mid, q);
+        await 0fs; print!("three deltas later mid {} q {}", mid, q);
+        await 0fs; print!("four deltas later mid {} q {}", mid, q);
+        d = 7; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 mid {} q {}", mid, q);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3 mid {} q {}", mid, q);
+    }
+}
+
+// The race: a register on a clock that is one delta cycle late takes the new
+// value of a register on the clock itself, at the same edge.
+#[test] entity LateClock {}
+impl LateClock {
+    let clk: Bit = '0'; let d: integer = 5; let q1: integer = 0; let q2: integer = 0;
+    let u: Late = { .clk = clk, .d = d, .q1 = q1, .q2 = q2 };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("at the edge q1 {} q2 {}", q1, q2);
+        await 0fs; print!("one delta later q1 {} q2 {}", q1, q2);
+        await 0fs; print!("two deltas later q1 {} q2 {}", q1, q2);
+        await 0fs; print!("three deltas later q1 {} q2 {}", q1, q2);
+        d = 6; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 q1 {} q2 {}", q1, q2);
+    }
+}
+
+// The other way round there is no race: the late register is the source.
+#[test] entity LateSource {}
+impl LateSource {
+    let clk: Bit = '0'; let d: integer = 5; let q1: integer = 0; let q2: integer = 0;
+    let u: Early = { .clk = clk, .d = d, .q1 = q1, .q2 = q2 };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("after edge 1 q1 {} q2 {}", q1, q2);
+        d = 6; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 q1 {} q2 {}", q1, q2);
+    }
+}
+
+// Data that is one assignment late as well arrives with the late clock: the
+// old value is taken.
+#[test] entity LateBoth {}
+impl LateBoth {
+    let clk: Bit = '0'; let d: integer = 5; let q1: integer = 0; let q2: integer = 0;
+    let u: Even = { .clk = clk, .d = d, .q1 = q1, .q2 = q2 };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("after edge 1 q1 {} q2 {}", q1, q2);
+        d = 6; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 q1 {} q2 {}", q1, q2);
+    }
+}
+
+// A clock handed down through ports is no later: instances in a row are a
+// pipeline, one stage an edge.
+#[test] entity Pipeline {}
+impl Pipeline {
+    let clk: Bit = '0'; let d: integer = 10; let q: integer = 0;
+    let u: Pipe = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("after edge 1 q {}", q);
+        d = 20; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 q {}", q);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3 q {}", q);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 4 q {}", q);
+    }
+}

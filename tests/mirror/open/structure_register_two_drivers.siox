@@ -1,0 +1,30 @@
+// OPEN: Siox rejects, VHDL accepts. A clocked process and a concurrent
+// assignment of one entity on one std_logic output. In VHDL these are two
+// drivers of a resolved signal. Siox resolves two concurrent assignments
+// (structure_drivers: TwoAssigns) but refuses a clocked writer among them.
+// Siox: error[E-P014]: `ProcessAndAssign.u.y` is written by 2 processes, and at least one writes it clocked
+//       help: each process is a separate driver; registers do not resolve across processes yet, so write this one from a single process
+// NVC:  start 'U' / d1 'U' / clocked 1, Z: '1' / clocked 1, 0: 'X' / clocked 1, 1: '1' / -> ok
+module m;
+use std::logic::Bit;
+use std::logic::Logic;
+
+entity Mixed { clk: Bit in, a: Logic in, b: Logic in, y: Logic out }
+impl Mixed {
+    process { if clk.rising() { y = a; } }
+    y = b;
+}
+
+// A clocked process and a concurrent assignment on one std_logic output.
+#[test] entity ProcessAndAssign {}
+impl ProcessAndAssign {
+    let clk: Bit = '0'; let a: Logic = '1'; let b: Logic = 'Z'; let y: Logic = 'U';
+    let u: Mixed = { .clk = clk, .a = a, .b = b, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        await 1ns; clk = '1'; await 1ns; print!("clocked 1, Z: {}", y);
+        b = '0'; await 0fs; await 0fs; print!("clocked 1, 0: {}", y);
+        b = '1'; await 0fs; await 0fs; print!("clocked 1, 1: {}", y);
+    }
+}

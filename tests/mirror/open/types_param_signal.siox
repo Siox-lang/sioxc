@@ -1,0 +1,26 @@
+// OPEN: a value parameter given a signal is read anew after a wait in the
+// function, not kept as the value at the call.
+// Siox reports:
+//   the parameter is 2
+//   v is 2
+// NVC reports:
+//   the parameter is 1
+//   v is 2
+// With an expression for the argument (`show_later(v + 0)`) both report 1
+// (types_subprogram.siox, ProcWaits).
+// VHDL rule: a parameter of class constant (the default for mode `in`) holds the
+// value of the actual at the call for the whole call, also when the actual is a
+// signal that changes while the procedure waits (LRM 4.2.2.2).
+module m;
+
+fn show_later(v: integer) { await 2ns; print!("the parameter is {}", v); }
+
+// A value passed in is the value at the call, also after a wait.
+#[test] entity CopySignal {}
+impl CopySignal {
+    let v: integer = 1;
+    other: process { await 1ns; v = 2; }
+    process {
+        show_later(v); print!("v is {}", v);
+    }
+}

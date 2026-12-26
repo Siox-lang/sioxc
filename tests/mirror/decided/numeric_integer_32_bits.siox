@@ -1,0 +1,52 @@
+// open (numeric): the range of `integer`.
+// Siox's `integer` has 64 bits (`integer::high` is 9223372036854775807). NVC's has 32 as the harness
+// runs it (--std=2008: integer'high is 2147483647); with --std=2019 NVC has 64 bits as well.
+// Siox reports: PastHigh `high 2147483647`, `past 2147483648`, ok. Product `before`,
+//   `product halved twice 1`, ok. NegatedLow `low -2147483648`, `negated 2147483648`, ok.
+//   WideVector `31 ones 2147483647`, `bit 31 alone 2147483648`, ok.
+// NVC reports: the first line of each, then failed: `result of 2147483647 + 1 cannot be represented
+//   as INTEGER` and the like, at the operation that leaves 32 bits.
+module m;
+use std::bits::unsigned;
+
+// VHDL: a sum past integer'high is an error.
+#[test] entity PastHigh {}
+impl PastHigh {
+    process {
+        let a: integer = 2147483647;
+        print!("high {}", a);
+        a = a + 1;
+        print!("past {}", a);
+    }
+}
+
+// VHDL: a product past integer'high is an error, also when the final result would fit again.
+#[test] entity Product {}
+impl Product {
+    process {
+        let a: integer = 65536; let b: integer = 65536;
+        print!("before");
+        print!("product halved twice {}", a * b / b / b);
+    }
+}
+
+// VHDL: there is no positive counterpart of integer'low.
+#[test] entity NegatedLow {}
+impl NegatedLow {
+    process {
+        let a: integer = -2147483647; let b: integer = a - 1;
+        print!("low {}", b);
+        print!("negated {}", -b);
+    }
+}
+
+// VHDL: to_integer of a vector whose number is past integer'high is an error.
+#[test] entity WideVector {}
+impl WideVector {
+    process {
+        let w: unsigned<32> = 0x7FFFFFFF;
+        print!("31 ones {}", integer(w));
+        w = w + 1;
+        print!("bit 31 alone {}", integer(w));
+    }
+}

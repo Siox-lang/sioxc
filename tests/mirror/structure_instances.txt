@@ -1,0 +1,78 @@
+== TwoDeep
+start y 0
+d1 y 1
+d2 y 5
+d3 y 5
+w0 y 5
+w1 y 5
+w2 y 12
+w3 y 12
+-> ok
+== ThreeDeep
+start y 0
+d1 y 1
+d2 y 2
+d3 y 6
+d4 y 6
+w0 y 6
+w1 y 6
+w2 y 6
+w3 y 13
+w4 y 13
+-> ok
+== Twins
+one edge on c1: 1 0
+one edge on c2: 1 1
+second on c1: 2 1
+two deltas after c2: 2 1
+three deltas after c2: 2 2
+-> ok
+== Feed
+start 0 0 0
+d1 1 1 1
+d2 1 2 2
+d3 1 2 3
+w0 1 2 3
+w1 21 2 3
+w2 21 22 3
+w3 21 22 23
+-> ok
+== ReadBack
+start n 0 t 0
+d1 n 0 t 0
+d2 n 1 t 0
+d3 n 1 t 2
+end n 2 t 4
+-> ok
+== OpenIn
+start y 0 yb '0' yc 'U'
+d1 y 1 yb '1' yc 'U'
+d2 y 1 yb '1' yc 'U'
+later y 1 yb '1' yc 'U'
+-> ok
+== OpenOut
+start y 0 s 0
+d1 y 5 s 104
+w0 y 5 s 104
+w1 y 10 s 109
+-> ok
+== Later
+start y 0
+d1 y 4
+d2 y 4
+w0 y 4
+w1 y 8
+w2 y 8
+-> ok
+== Clocked
+edge 1 q 0
+edge 2, at the edge q 0
+edge 2, a delta later q 5
+edge 3 q 6
+-> ok
+== Positional
+start 0
+d1 4
+w1 4
+w2 31
+-> ok

@@ -1,0 +1,62 @@
+== SampleAtAndBetween
+at 5000000 clk '0'
+at 7500000 clk '1'
+at 10000000 clk '1'
+a delta later clk '0'
+at 14999999 clk '0'
+at 15000000 clk '0'
+at 15000001 clk '1'
+-> ok
+== EdgeTimes
+rise 0 at 2000000
+fall 0 at 4000000
+rise 1 at 6000000
+fall 1 at 8000000
+rise 2 at 10000000
+fall 2 at 12000000
+-> ok
+== EdgeAtStart
+set rose at 0
+high rose at 6000000
+-> ok
+== DutyCycle
+pulse 0 from 3000000 lasts 1000000
+pulse 1 from 7000000 lasts 1000000
+pulse 2 from 11000000 lasts 1000000
+-> ok
+== TwoClocks
+0 at 2000000 a '1' b '0'
+1 at 3000000 a '1' b '1'
+2 at 4000000 a '0' b '1'
+3 at 6000000 a '1' b '0'
+4 at 8000000 a '0' b '0'
+-> ok
+== Divider
+edge 0 at 1000000 half '0'
+between half '1'
+edge 1 at 3000000 half '1'
+between half '0'
+edge 2 at 5000000 half '0'
+between half '1'
+edge 3 at 7000000 half '1'
+between half '0'
+-> ok
+== DerivedClock
+on clk read 0
+on gated read 1
+-> ok
+== WokenTogether
+edge at 5000000 clk '1' n 0
+a delta later n 1
+level at 15000000 clk '1' n 1
+low at 20000000 clk '0' n 2
+-> ok
+== DelayedEdges
+at start clk '0'
+at 5000000 clk '1' event true
+at 10000000 clk '0' event true
+at 12000000 clk '0' event false
+rise at 15000000
+fall at 20000000
+at 25000000 clk '0' event false
+-> ok

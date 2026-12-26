@@ -1,0 +1,32 @@
+== UninitialisedSignal
+at start 'U'
+a delta later 'U'
+at 1ns 'U' event false
+a delta later '1' event true old 'U'
+-> ok
+== UninitialisedVariable
+variables 'U' 'U'
+is 'U' true is 'X' false not 'U' and '0' '0'
+written '0'
+-> ok
+== UninitialisedAggregate
+array 'U' 'U' 'U'
+record 'U' 'U'
+at 1ns 'U' 'U' 'U'
+a delta later 'U' 'U' 'H' record 'U' 'L'
+-> ok
+== UninitialisedPort
+at start a 'U' y 'U' n 'U' z 'U'
+a delta later y 'U' n 'U' z 'U'
+a written: y 'U' n 'U' z 'U'
+a delta later y '0' n '1' z 'U'
+at 1ns y '0' n '1' z 'U'
+-> ok
+== UninitialisedRegister
+at start q 'U' nq 'U'
+before a clock q 'U' nq 'U'
+edge, a delta later q 'U' nq 'U'
+two later q 'U' nq 'U'
+three later q '1' nq '0'
+four later q '1' nq '0'
+-> ok

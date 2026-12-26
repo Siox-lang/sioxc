@@ -1,0 +1,101 @@
+// numeric: `real` against VHDL `real` (both IEEE-754 double): arithmetic, comparison, the rounding
+// functions of ieee.math_real, conversion from and to `integer` for whole values, a value too large
+// for an integer, and a real signal. Values are chosen to print alike: NVC's
+// `real'image` writes 15 digits, Siox the shortest text that reads back.
+module m;
+use std::math::{floor, ceil, round, trunc, sqrt, abs};
+
+// The four operations, on values a double holds exactly.
+#[test] entity Arithmetic {}
+impl Arithmetic {
+    process {
+        let a: real = 1.5; let b: real = 0.25; let c: real = -2.5; let two: real = 2.0;
+        print!("values {} {} {} {}", a, b, c, two);
+        print!("sum {} difference {}", a + b, a - b);
+        print!("product {} quotient {}", a * b, a / b);
+        print!("negative {} {} {}", a + c, c * c, c / two);
+        print!("minus {} abs {} {}", -a, abs(c), abs(a));
+        print!("grouping {} {}", a + b * two, (a + b) * two);
+        print!("large {} small {}", 10000000000.0 * two, 0.0015 + 0.0);
+    }
+}
+
+// Comparison of reals, also across zero.
+#[test] entity Order {}
+impl Order {
+    process {
+        let a: real = 1.5; let b: real = 0.25; let c: real = -2.5;
+        print!("less {} {} {}", a < b, b < a, c < b);
+        print!("equal {} {} unequal {}", a == 1.5, a == b, a != b);
+        print!("at the ends {} {}", a <= 1.5, a >= 1.5);
+        print!("sign {} {}", c < 0.0, -c > a);
+        print!("a tenth three times is not three tenths: {}", 0.1 + 0.1 + 0.1 == 0.3);
+    }
+}
+
+// floor, ceil, round (halves away from zero) and trunc of math_real, on both sides of zero.
+#[test] entity Rounding {}
+impl Rounding {
+    process {
+        let a: real = 1.5; let b: real = 2.5; let c: real = -1.5; let d: real = 2.4; let e: real = -2.6;
+        print!("floor {} {} {} {} {}", floor(a), floor(b), floor(c), floor(d), floor(e));
+        print!("ceil {} {} {} {} {}", ceil(a), ceil(b), ceil(c), ceil(d), ceil(e));
+        print!("round {} {} {} {} {}", round(a), round(b), round(c), round(d), round(e));
+        print!("trunc {} {} {} {} {}", trunc(a), trunc(b), trunc(c), trunc(d), trunc(e));
+        print!("as integers {} {} {} {}", integer(floor(c)), integer(ceil(c)), integer(round(c)), integer(trunc(e)));
+    }
+}
+
+// integer to real is exact; a whole real to integer is that number.
+#[test] entity Whole {}
+impl Whole {
+    process {
+        let n: integer = 7; let r: real = real(n);
+        print!("as real {} halved {}", r, r / 2.0);
+        print!("integer division {} real division {}", n / 2, real(n) / 2.0);
+        let k: integer = integer(r * 2.0); print!("back {}", k);
+        k = integer(-3.0); print!("negative {}", k);
+        r = real(-n); print!("negative as real {}", r);
+        print!("mixed {}", 1.5 + real(n));
+    }
+}
+
+// A number of digits after the point is asked for: to_string(value, digits) in VHDL.
+#[test] entity Digits {}
+impl Digits {
+    process {
+        let third: real = 1.0 / 3.0; let c: real = -2.5;
+        print!("third {:.3} {:.6}", third, third);
+        print!("two thirds {:.3}", 2.0 * third);
+        print!("root of two {:.6}", sqrt(2.0));
+        print!("exact {:.1} {:.2}", c, c);
+        print!("whole {:.2}", 2.0);
+    }
+}
+
+// A real beyond every integer converted to an integer is an error.
+#[test] entity TooLarge {}
+impl TooLarge {
+    process {
+        let r: real = 1000000.0; let n: integer = 0;
+        n = integer(r); print!("a million {}", n);
+        r = r * r * r * r * r;
+        print!("before");
+        n = integer(r);
+        print!("after {}", n);
+    }
+}
+
+// A real signal adds up delta by delta.
+#[test] entity Summing {}
+impl Summing {
+    let acc: real = 0.0;
+    let seen: real = 0.0;
+    process { await 1ns; seen = acc; }
+    process {
+        for i in 1..3 { acc = acc + 0.5; print!("written {}", acc); }
+        await 0fs; print!("a delta later {}", acc);
+        for i in 1..3 { acc = acc + 0.5; await 0fs; print!("i {} acc {}", i, acc); }
+        await 1ns; print!("the other process saw {}", seen);
+    }
+}

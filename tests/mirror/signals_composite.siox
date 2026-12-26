@@ -1,0 +1,143 @@
+// Signals with parts (a vector, an array, a record): a write to one element or field, the
+// event of the whole, two writes to parts in one delta cycle, events and old values of one
+// element or field read in a design, and two processes that each drive their own elements.
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+struct Pair { pub a: integer, pub b: Bit }
+
+// Counts the events of a vector as a whole.
+entity VecEvents { v: unsigned<4> in, n: integer out }
+impl VecEvents { process { if v::event { n = n + 1; } } }
+
+// Writes to two elements in one delta cycle are one event of the vector; a later write of
+// the whole overrides an earlier element write, a later element write goes on top of it.
+#[test] entity VectorElement {}
+impl VectorElement {
+    let v: unsigned<4> = "0000"; let n: integer;
+    let u: VecEvents = { .v = v, .n = n };
+    process {
+        await 1ns; v[0] = '1'; v[3] = '1'; print!("written {}{}{}{}", v[3], v[2], v[1], v[0]);
+        await 0fs; print!("delta 1 {}{}{}{} event {}", v[3], v[2], v[1], v[0], v::event);
+        await 1ns; print!("counted {}", n);
+        v = "1001"; await 0fs; print!("the same value: event {}", v::event);
+        await 1ns; v[1] = '1'; v = "0000"; v[2] = '1';
+        await 0fs; print!("element, whole, element: {}{}{}{} event {}", v[3], v[2], v[1], v[0], v::event);
+        await 1ns; print!("counted {}", n);
+    }
+}
+
+// Counts the events of an array as a whole and of its element 1, and keeps what that
+// element was before.
+entity ArrEvents { xs: [integer; 3] in, n: integer out, n1: integer out, was: integer out }
+impl ArrEvents {
+    process {
+        if xs::event { n = n + 1; }
+        if xs[1]::event { n1 = n1 + 1; was = xs[1]::old; }
+    }
+}
+
+// A write to one element is an event of the array and of that element only; the other
+// elements keep their values and their old values.
+#[test] entity ArrayElement {}
+impl ArrayElement {
+    let xs: [integer; 3] = [1, 2, 3]; let n: integer; let n1: integer; let was: integer;
+    let u: ArrEvents = { .xs = xs, .n = n, .n1 = n1, .was = was };
+    process {
+        await 1ns; xs[0] = 10; print!("written {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("delta 1 {} {} {} event {}", xs[0], xs[1], xs[2], xs::event);
+        await 1ns; print!("whole {} element {} was {}", n, n1, was);
+        xs[1] = 20; xs[2] = 30;
+        await 0fs; print!("delta 1 {} {} {} event {}", xs[0], xs[1], xs[2], xs::event);
+        await 1ns; print!("whole {} element {} was {}", n, n1, was);
+        xs[1] = 21;
+        await 1ns; print!("whole {} element {} was {}", n, n1, was);
+        xs[1] = 21; xs[0] = 10;
+        await 1ns; print!("the same values: whole {} element {} was {}", n, n1, was);
+    }
+}
+
+// A write to one field of a record is an event of the record; a process waiting on the
+// record wakes at a change of either field.
+#[test] entity RecordField {}
+impl RecordField {
+    let p: Pair = { .a = 1, .b = '0' }; let seen: integer = 0;
+    process {
+        await 1ns; p.a = 5; print!("written a {} b {}", p.a, p.b);
+        await 0fs; print!("delta 1 a {} b {} event {}", p.a, p.b, p::event);
+        await 0fs; print!("delta 2 event {}", p::event);
+        await 1ns; p.b = '1';
+        await 0fs; print!("delta 1 a {} b {} event {}", p.a, p.b, p::event);
+        await 1ns; print!("woken {}", seen);
+    }
+    process { await p::event; seen = seen + 1; await p::event; seen = seen + 1; }
+}
+
+// Counts the events of a record as a whole and of its field a, and keeps what the field
+// was before.
+entity RecEvents { p: Pair in, n: integer out, na: integer out, was: integer out }
+impl RecEvents {
+    process {
+        if p::event { n = n + 1; }
+        if p.a::event { na = na + 1; was = p.a::old; }
+    }
+}
+
+// In a design the event and the old value of one field are its own: a change of the other
+// field is an event of the record and not of this field.
+#[test] entity RecordInDesign {}
+impl RecordInDesign {
+    let p: Pair = { .a = 1, .b = '0' }; let n: integer; let na: integer; let was: integer;
+    let u: RecEvents = { .p = p, .n = n, .na = na, .was = was };
+    process {
+        await 1ns; p.b = '1';
+        await 1ns; print!("b: whole {} field {} was {}", n, na, was);
+        p.a = 5;
+        await 1ns; print!("a: whole {} field {} was {}", n, na, was);
+        p.a = 6; p.b = '0';
+        await 1ns; print!("both: whole {} field {} was {}", n, na, was);
+        p = { .a = 6, .b = '0' };
+        await 1ns; print!("the same record: whole {} field {} was {}", n, na, was);
+    }
+}
+
+// Two processes each drive their own elements of one array: a change of one input moves
+// only its elements, and both changing in one delta cycle is one event of the array.
+entity Halves { a: integer in, b: integer in, xs: [integer; 4] out, n: integer out }
+impl Halves {
+    process { xs[0] = a; xs[1] = a + 1; }
+    process { xs[2] = b; xs[3] = b + 1; }
+    process { if xs::event { n = n + 1; } }
+}
+
+#[test] entity DriversPerElement {}
+impl DriversPerElement {
+    let a: integer = 1; let b: integer = 5; let xs: [integer; 4]; let n: integer;
+    let u: Halves = { .a = a, .b = b, .xs = xs, .n = n };
+    process {
+        print!("start {} {} {} {}", xs[0], xs[1], xs[2], xs[3]);
+        await 0fs; print!("delta 1 {} {} {} {}", xs[0], xs[1], xs[2], xs[3]);
+        await 1ns; print!("counted {}", n);
+        a = 2; await 1ns; print!("a: {} {} {} {} counted {}", xs[0], xs[1], xs[2], xs[3], n);
+        a = 3; b = 7; await 1ns; print!("both: {} {} {} {} counted {}", xs[0], xs[1], xs[2], xs[3], n);
+    }
+}
+
+// A concurrent assignment of one element reads another element of the same array: a
+// chain along the array, one delta cycle an element.
+entity Ripple { a: integer in, xs: [integer; 3] out }
+impl Ripple { xs[0] = a; xs[1] = xs[0] + 1; xs[2] = xs[1] + 1; }
+
+#[test] entity ChainAlongArray {}
+impl ChainAlongArray {
+    let a: integer = 0; let xs: [integer; 3];
+    let u: Ripple = { .a = a, .xs = xs };
+    process {
+        await 1ns; a = 10; print!("written {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("delta 1 {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("delta 2 {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("delta 3 {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("delta 4 {} {} {}", xs[0], xs[1], xs[2]);
+    }
+}

@@ -1,0 +1,27 @@
+// OPEN: a slice whose bounds are known only at run time does not build in
+// Siox; VHDL takes it and checks the bounds when the slice is read.
+// Siox does not build:
+//   error[E-P017]: `a[k..k + 1]` has bounds known only at run time
+// NVC reports:
+//   slice 30 40
+//   from 5
+//   -> failed          (index 6 outside of range 0 to 5)
+// VHDL rule: the bounds of a slice are any expressions of the index type; it
+// is an error if a bound of a non-null slice is outside the index range
+// (LRM 8.5).
+module m;
+
+// A slice taken at a position computed at run time; one that reaches past the
+// array stops the test there.
+#[test] entity SliceRuntime {}
+impl SliceRuntime {
+    process {
+        let a: [integer; 6] = [0, 10, 20, 30, 40, 50];
+        let k: integer = 3;
+        let s: [integer; 2] = a[k..k + 1];
+        print!("slice {} {}", s[0], s[1]);
+        k = 5; print!("from 5");
+        s = a[k..k + 1];
+        print!("not reached {}", s[0]);
+    }
+}

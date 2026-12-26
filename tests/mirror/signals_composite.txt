@@ -1,0 +1,44 @@
+== VectorElement
+written '0''0''0''0'
+delta 1 '1''0''0''1' event true
+counted 1
+the same value: event false
+element, whole, element: '0''1''0''0' event true
+counted 2
+-> ok
+== ArrayElement
+written 1 2 3
+delta 1 10 2 3 event true
+whole 1 element 0 was 0
+delta 1 10 20 30 event true
+whole 2 element 1 was 2
+whole 3 element 2 was 20
+the same values: whole 3 element 2 was 20
+-> ok
+== RecordField
+written a 1 b '0'
+delta 1 a 5 b '0' event true
+delta 2 event false
+delta 1 a 5 b '1' event true
+woken 2
+-> ok
+== RecordInDesign
+b: whole 1 field 0 was 0
+a: whole 2 field 1 was 1
+both: whole 3 field 2 was 5
+the same record: whole 3 field 2 was 5
+-> ok
+== DriversPerElement
+start 0 0 0 0
+delta 1 1 2 5 6
+counted 1
+a: 2 3 5 6 counted 2
+both: 3 4 7 8 counted 3
+-> ok
+== ChainAlongArray
+written 0 1 2
+delta 1 0 1 2
+delta 2 10 1 2
+delta 3 10 11 2
+delta 4 10 11 12
+-> ok

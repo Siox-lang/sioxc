@@ -1,0 +1,65 @@
+// OPEN: a register whose clock already stands at the active level at time zero.
+//
+// Siox:  no edge at time zero, the register keeps what it starts with
+//          StartsHigh: at start q 0 / after 1ns q 0 / after the fall q 0 / after the rise q 8
+//          StartsLow:  at start q 0 / after 1ns q 0 / after the rise q 0 / after the fall q 4
+//          ByFunction: after 1ns q 0 / after the fall q 0 / after the rise q 8
+// NVC 1.23.1: the register loads at time zero
+//          StartsHigh: at start q 0 / after 1ns q 8 / after the fall q 8 / after the rise q 8
+//          StartsLow:  at start q 0 / after 1ns q 4 / after the rise q 4 / after the fall q 4
+//          ByFunction: after 1ns q 0 / after the fall q 0 / after the rise q 8   (the same as Siox)
+//
+// Reading: Siox follows the standard here and NVC does not. No event has
+// happened in the first run of a process, so `clk'event` is false there
+// (IEEE 1076-2008, 14.7.5.2 and 16.2.6). NVC takes `clk'event` for true in a
+// `process (clk)` that tests `clk'event and clk = '1'`: it loads when the
+// clock starts at that level. NVC itself gives the standard's answer for the
+// same register written with `rising_edge(clk)` (test ByFunction), with
+// `wait on clk`, with a second signal in the sensitivity list, or with a
+// `report` in front of the `if`.
+module m;
+use std::logic::Bit;
+
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { let r: integer = 0; process { if clk.rising() { r = d; } } q = r; }
+
+entity RegFall { clk: Bit in, d: integer in, q: integer out }
+impl RegFall { let r: integer = 0; process { if clk.falling() { r = d; } } q = r; }
+
+// A clock that starts high: a rising edge register.
+#[test] entity StartsHigh {}
+impl StartsHigh {
+    let clk: Bit = '1'; let d: integer = 8; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        print!("at start q {}", q);
+        await 1ns; print!("after 1ns q {}", q);
+        clk = '0'; await 1ns; print!("after the fall q {}", q);
+        clk = '1'; await 1ns; print!("after the rise q {}", q);
+    }
+}
+
+// A clock that starts low: a falling edge register.
+#[test] entity StartsLow {}
+impl StartsLow {
+    let clk: Bit = '0'; let d: integer = 4; let q: integer = 0;
+    let u: RegFall = { .clk = clk, .d = d, .q = q };
+    process {
+        print!("at start q {}", q);
+        await 1ns; print!("after 1ns q {}", q);
+        clk = '1'; await 1ns; print!("after the rise q {}", q);
+        clk = '0'; await 1ns; print!("after the fall q {}", q);
+    }
+}
+
+// The same as StartsHigh; its twin uses `rising_edge(clk)`.
+#[test] entity ByFunction {}
+impl ByFunction {
+    let clk: Bit = '1'; let d: integer = 8; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; print!("after 1ns q {}", q);
+        clk = '0'; await 1ns; print!("after the fall q {}", q);
+        clk = '1'; await 1ns; print!("after the rise q {}", q);
+    }
+}

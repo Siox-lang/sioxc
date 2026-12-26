@@ -1,0 +1,16 @@
+// OPEN: VHDL rejects, Siox accepts. An input port nothing connects. VHDL allows
+// that only for a port with a default expression; Siox has no port defaults and
+// gives every unconnected input the default of its type (0 here).
+// Siox: builds and runs: y 1 / -> ok
+// NVC:  Error: missing actual for port A of mode IN without a default expression   (at analysis)
+// With `a : in integer := 0` in the twin both agree (structure_instances: OpenIn).
+module m;
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+// An input nothing connects, of a type whose port has no default in VHDL.
+#[test] entity OpenNoDefault {}
+impl OpenNoDefault {
+    let y: integer = 0;
+    let u: Inc = { .y = y };
+    process { await 1ns; print!("y {}", y); }
+}

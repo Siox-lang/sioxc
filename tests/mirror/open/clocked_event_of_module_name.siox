@@ -1,0 +1,36 @@
+// OPEN: `m::event` of a port `m` in a module that is named `m` too.
+//
+// Siox:  does not build:
+//   error[E-P001]: unknown value `m::event`
+//     impl Changes { let c: integer = 0; process { if m::event { c = c + 1; } } n = c; }
+//                                                     ^
+//   It is the one error reported. With the port alone renamed to `md` (the test's
+//   signal still `m`, its `m::old` still read) the pair builds and agrees.
+// NVC:   NameOfModule:
+//          one change 1 was 0
+//          the same value 1 was 0
+//          two more 3 was 4
+//        -> ok
+//
+// Reading: nothing of VHDL's behaviour is at stake, `m'event` is the event
+// of the signal `m` wherever it stands. In the design Siox seems to read
+// `m::event` as a path into the module `m` (every pair of this suite starts
+// with `module m;`) and does not find the port in scope; `m::old` of the
+// test's own signal `m` is found.
+module m;
+
+// Counts the changes of its input.
+entity Changes { m: integer in, n: integer out }
+impl Changes { let c: integer = 0; process { if m::event { c = c + 1; } } n = c; }
+
+// The event and the value before of a signal named as the module.
+#[test] entity NameOfModule {}
+impl NameOfModule {
+    let m: integer = 0; let n: integer = 0;
+    let u: Changes = { .m = m, .n = n };
+    process {
+        await 1ns; m = 1; await 1ns; print!("one change {} was {}", n, m::old);
+        m = 1; await 1ns; print!("the same value {} was {}", n, m::old);
+        m = 4; await 1ns; m = 5; await 1ns; print!("two more {} was {}", n, m::old);
+    }
+}

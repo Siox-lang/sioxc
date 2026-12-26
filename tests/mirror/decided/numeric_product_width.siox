@@ -1,0 +1,30 @@
+// open (numeric): the width of a product of vectors.
+// Siox reports: InExpression `8 by 8 196`, `8 by 4 196`, `lengths 8 8`, ok. Stored `before`,
+//   `stored 196`, ok. `a * b` has the width of an operand and wraps.
+// NVC reports: InExpression `8 by 8 2500`, `8 by 4 2500`, `lengths 16 12`, ok. Stored `before`,
+//   failed: `value length 16 does not match variable S length 8`. numeric_std's "*" has as many
+//   bits as both operands together and loses nothing.
+module m;
+use std::bits::unsigned;
+
+// VHDL: "*" of numeric_std has as many bits as both operands together: 250 * 10 is 2500.
+#[test] entity InExpression {}
+impl InExpression {
+    process {
+        let a: unsigned<8> = 250; let b: unsigned<8> = 10; let c: unsigned<4> = 10;
+        print!("8 by 8 {}", a * b);
+        print!("8 by 4 {}", a * c);
+        print!("lengths {} {}", (a * b)::length, (a * c)::length);
+    }
+}
+
+// VHDL: the 16-bit product does not fit an 8-bit variable: the assignment is an error.
+#[test] entity Stored {}
+impl Stored {
+    process {
+        let a: unsigned<8> = 250; let b: unsigned<8> = 10;
+        print!("before");
+        let s: unsigned<8> = a * b;
+        print!("stored {}", s);
+    }
+}

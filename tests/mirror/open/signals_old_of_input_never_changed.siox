@@ -1,0 +1,51 @@
+// OPEN: `d::old` of an input of a design, read before the input changed for the first
+// time, when the test declares the connected signal with a value.
+//
+// Siox:  the start value of the type, not the declared value
+//          IntegerInput: never changed: seen 0 / changed once: seen 5
+//          BitInput:     never changed: seen '0'
+// NVC 1.23.1: the declared value
+//          IntegerInput: never changed: seen 5 / changed once: seen 5
+//          BitInput:     never changed: seen '1'
+//
+// Reading: Siox is off here, by its own rule too. A port is the signal it is connected
+// to, and 'last_value of a signal that has not changed yet is the value the signal was
+// declared with (IEEE 1076-2008, 16.2, the predefined attributes of signals; NVC reads it
+// so). The Siox language text says the same: "before the first change it is the value x
+// starts with".
+// Only this case is off. Right in Siox, all checked against NVC: the same read after the
+// first change (second line of IntegerInput); the same read in the test itself
+// (`x::old` in a process of the test reads 5); a design signal declared with 5 and read
+// in the design; and a design signal declared with 5 handed to an instance below.
+module m;
+use std::logic::Bit;
+
+entity Was { d: integer in, t: Bit in, seen: integer out }
+impl Was { process { if t::event { seen = d::old; } } }
+
+entity WasBit { d: Bit in, t: Bit in, seen: Bit out }
+impl WasBit { process { if t::event { seen = d::old; } } }
+
+// 'last_value of a port whose actual holds its declared value still.
+#[test] entity IntegerInput {}
+impl IntegerInput {
+    let x: integer = 5; let t: Bit = '0'; let seen: integer;
+    let u: Was = { .d = x, .t = t, .seen = seen };
+    process {
+        await 1ns; t = '1';
+        await 1ns; print!("never changed: seen {}", seen);
+        x = 6; await 1ns; t = '0';
+        await 1ns; print!("changed once: seen {}", seen);
+    }
+}
+
+// The same of a Bit declared '1'.
+#[test] entity BitInput {}
+impl BitInput {
+    let x: Bit = '1'; let t: Bit = '0'; let seen: Bit;
+    let u: WasBit = { .d = x, .t = t, .seen = seen };
+    process {
+        await 1ns; t = '1';
+        await 1ns; print!("never changed: seen {}", seen);
+    }
+}

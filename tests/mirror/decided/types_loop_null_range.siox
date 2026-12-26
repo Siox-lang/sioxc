@@ -1,0 +1,32 @@
+// OPEN: a `for` range in Siox is never empty: `0..n` with n below 0 counts
+// down; VHDL's `0 to n` is then a null range and the loop does not run.
+// Siox reports:
+//   n 2: 3 passes, last 2
+//   n 0: 1 passes, last 0
+//   n -1: 2 passes, last -1
+//   n -2: 3 passes, last -2
+// NVC reports:
+//   n 2: 3 passes, last 2
+//   n 0: 1 passes, last 0
+//   n -1: 0 passes, last 99
+//   n -2: 0 passes, last 99
+// language.md says so ("a range never counts zero iterations. `for i in
+// 0..(N - 1)` with `N = 0` is therefore `0..-1`, two iterations counting
+// down"), so this is the language as designed; it is here because the loop
+// over `0..length - 1` of something empty runs in Siox and not in VHDL.
+// VHDL rule: a range `L to R` with L > R is a null range; a loop over it
+// executes no iteration (LRM 5.2.1, 10.10).
+module m;
+
+// A loop over a range whose right bound is below its left does not run.
+#[test] entity LoopNullRange {}
+impl LoopNullRange {
+    process {
+        let ns: [integer; 4] = [2, 0, -1, -2];
+        for n in ns {
+            let c: integer = 0; let last: integer = 99;
+            for i in 0..n { c = c + 1; last = i; }
+            print!("n {}: {} passes, last {}", n, c, last);
+        }
+    }
+}

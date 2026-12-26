@@ -1,0 +1,18 @@
+// OPEN: a parameter cannot have a default value in Siox; in VHDL it can.
+// Siox does not build:
+//   error: expected `)` to close a parameter list
+//     fn scale(a: integer, k: integer = 2) -> integer { return a * k; }
+//                                     ^
+// NVC reports:
+//   scale 6 15
+// VHDL rule: an interface constant may have a default expression, used when the
+// call leaves the parameter out (LRM 6.5.2, 6.5.7.1).
+module m;
+
+fn scale(a: integer, k: integer = 2) -> integer { return a * k; }
+
+// A parameter left out of a call takes its default.
+#[test] entity ParamDefault {}
+impl ParamDefault {
+    process { print!("scale {} {}", scale(3), scale(3, 5)); }
+}

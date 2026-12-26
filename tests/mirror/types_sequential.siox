@@ -1,0 +1,221 @@
+// Sequential statements against VHDL's: `if`/`else if`, `match` as `case` with
+// ranges and a default and as `case?` with don't-care bits, `for` over a range (both ends included, as `to` and
+// `downto`), `while`, leaving a loop early, nested loops, the scope of a loop
+// variable, signal assignments in a loop, variables that keep their value over
+// the waits of a process, a variable declared in a loop body, and the
+// variables of a hardware process.
+// Siox has no `break`/`continue` (open/types_loop_exit) and a range is never
+// empty (open/types_loop_null_range).
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+// A process variable that keeps its value (`static let`) beside one that is
+// set anew at each run of the process (`let`).
+entity Counts { clk: Bit in, kept: integer out, fresh: integer out }
+impl Counts {
+    process {
+        static let n: integer = 0;
+        let m: integer = 0;
+        if clk.rising() { n = n + 1; m = m + 1; kept = n; fresh = m; }
+    }
+}
+
+// Combinational logic with a loop and a variable: the number of ones, and the
+// highest index that holds a one (the last assignment in the loop wins).
+entity Scan { v: unsigned<4> in, ones: integer out, top: integer out }
+impl Scan {
+    process {
+        let n: integer = 0;
+        top = -1;
+        for i in 0..3 { if v[i] == '1' { n = n + 1; top = i; } }
+        ones = n;
+    }
+}
+
+fn grade(x: integer) -> integer {
+    if x < 0 { return -1; }
+    else if x == 0 { return 0; }
+    else if x < 10 and x != 5 { return 1; }
+    else if x == 5 or x == 10 { return 2; }
+    else { return 3; }
+}
+
+// The first condition that holds takes the branch; the others are not tried.
+#[test] entity IfChain {}
+impl IfChain {
+    process {
+        print!("grades {} {} {} {}", grade(-4), grade(0), grade(4), grade(5));
+        print!("grades {} {} {}", grade(9), grade(10), grade(11));
+        let a: integer = 3; let b: integer = 0;
+        if a > 2 { b = 1; if a > 5 { b = 2; } else { b = b + 10; } } else { b = 99; }
+        print!("nested {}", b);
+        if b > 100 { b = 0; } else if b > 10 { b = b + 1; if b == 12 { b = -b; } }
+        print!("else if {}", b);
+        if not (a == 3) or b > 0 { a = 0; }
+        print!("untaken {}", a);
+    }
+}
+
+// A signal written in one `if` still has its value in the next one.
+#[test] entity IfSignal {}
+impl IfSignal {
+    let s: integer = 0; let t: integer = 0;
+    reader: process { await s::event; await 1ns; print!("reader {} {}", s, t); }
+    process {
+        if s == 0 { s = 1; }
+        if s == 1 { t = 1; } else { t = 2; }
+        print!("at once {} {}", s, t);
+        await 0fs; print!("a delta later {} {}", s, t);
+        if s == 1 { s = 5; t = s; } else if t == 2 { t = 3; }
+        await 0fs; print!("again {} {}", s, t);
+    }
+}
+
+// A case takes the one choice that holds the value: a value, several, a range, others.
+#[test] entity CaseRanges {}
+impl CaseRanges {
+    process {
+        let xs: [integer; 8] = [-3, 0, 9, 10, 15, 20, 21, 100];
+        for x in xs {
+            let r: integer = 0;
+            match x {
+                0..9 => { r = 1; }
+                10 | 20 => { r = 2; }
+                11..19 => { r = 3; }
+                21 => { r = 4; r = r + 1; }
+                _ => { r = -1; }
+            }
+            let e: integer = match x { ..-1 => 0 - x, 0..20 => x * 2, _ => 0 };
+            print!("x {} choice {} value {}", x, r, e);
+        }
+    }
+}
+
+// A `for` range has both its ends, runs up or down, has its bounds computed
+// once, and its variable hides one of that name outside the loop.
+#[test] entity LoopRanges {}
+impl LoopRanges {
+    process {
+        let n: integer = 0; let i: integer = 77; let c: integer = 0;
+        for i in 0..3 { n = n * 10 + i; }
+        print!("up {}", n);
+        n = 0; for i in 3..1 { n = n * 10 + i; }
+        print!("down {}", n);
+        n = 0; for i in 5..5 { n = n + i; c = c + 1; }
+        print!("one value: {} in {} pass", n, c);
+        n = 3; c = 0;
+        for i in 1..n { n = n + i; c = c + 1; }
+        print!("bounds once: {} passes, n {}", c, n);
+        print!("i outside {}", i);
+        n = 0; for a in 1..3 { for b in a..3 { n = n * 10 + b - a; } }
+        print!("nested {}", n);
+        n = 0; for a in 2..0 { for b in 0..a { n = n + a * b; } }
+        print!("inner bound from outer {}", n);
+    }
+}
+
+// In a loop a signal keeps its value: every pass reads the same, the last write holds.
+#[test] entity LoopSignal {}
+impl LoopSignal {
+    let s: integer = 1; let a: [integer; 4] = [1, 2, 3, 4];
+    reader: process { await s::event; await 1ns; print!("reader {} {} {} {} {}", s, a[0], a[1], a[2], a[3]); }
+    process {
+        let v: integer = 1;
+        for i in 1..4 { s = s + i; v = v + i; }
+        print!("in the loop: signal {} variable {}", s, v);
+        await 0fs; print!("a delta later: signal {}", s);
+        for i in 1..3 { a[i] = a[i - 1]; }
+        await 0fs; print!("shifted {} {} {} {}", a[0], a[1], a[2], a[3]);
+        for i in 0..3 { a[0] = a[0] + a[i]; }
+        await 0fs; print!("summed into a signal {}", a[0]);
+    }
+}
+
+// A `while` tests before each pass; a variable keeps its value over the waits
+// of the process; a variable declared in the loop body starts anew each pass.
+#[test] entity WhileWaits {}
+impl WhileWaits {
+    let clk: Bit = '0'; let ticks: integer = 0;
+    clock: process { for _ in 1..8 { await 1ns; clk = not clk; } }
+    reader: process { await 4ns; print!("reader at 4 ns: ticks {}", ticks); }
+    process {
+        let n: integer = 5; let seen: integer = 0;
+        while n < 5 { n = n + 1; seen = seen + 1; }
+        print!("no pass: {} {}", n, seen);
+        while n < 8 {
+            await clk.rising();
+            let t: integer = 0;
+            t = t + n; n = n + 1; seen = seen + t;
+            ticks = ticks + 1;
+            print!("pass n {} t {} seen {} ticks {}", n, t, seen, ticks);
+        }
+        await 0fs; print!("after: n {} seen {} ticks {}", n, seen, ticks);
+        while ticks != 4 { ticks = ticks + 1; await 0fs; }
+        print!("signal in the condition: {}", ticks);
+    }
+}
+
+// Leaving a loop early and skipping a pass (in VHDL `exit` and `next`; Siox
+// writes them with a condition).
+#[test] entity LoopLeave {}
+impl LoopLeave {
+    process {
+        let xs: [integer; 6] = [4, 7, 0, 9, 7, 2];
+        let n: integer = 0; let found: integer = -1; let done: Bool = false;
+        for i in 0..5 { if not done { if xs[i] == 0 { done = true; } else { n = n + xs[i]; } } }
+        print!("sum to the first zero {}", n);
+        for i in 0..5 { if found < 0 and xs[i] == 7 { found = i; } }
+        print!("first 7 at {}", found);
+        n = 0; for i in 0..5 { if xs[i] % 2 == 0 { n = n * 10 + xs[i]; } }
+        print!("odd ones skipped {}", n);
+        n = 0; done = false;
+        for a in 0..2 { for b in 0..2 { if not done { if a * b == 2 { done = true; } else { n = n + 1; } } } }
+        print!("both loops left after {} passes", n);
+        n = 0; let k: integer = 0;
+        while k < 6 and xs[k] != 9 { n = n + 1; k = k + 1; }
+        print!("while stopped at {} after {}", k, n);
+    }
+}
+
+// A hardware process: a variable that keeps its value over the runs of the
+// process, and one that is set at each run.
+#[test] entity ProcessVariable {}
+impl ProcessVariable {
+    let clk: Bit = '0'; let kept: integer = 0; let fresh: integer = 0;
+    let u: Counts = { .clk = clk, .kept = kept, .fresh = fresh };
+    process {
+        for i in 1..3 {
+            clk = '1'; await 1ns; print!("edge {} kept {} fresh {}", i, kept, fresh);
+            clk = '0'; await 1ns; print!("falling {} kept {} fresh {}", i, kept, fresh);
+        }
+    }
+}
+
+// A combinational process with a loop: its outputs follow the input a delta later.
+#[test] entity LoopHardware {}
+impl LoopHardware {
+    let v: unsigned<4> = 0b0000; let ones: integer = 0; let top: integer = 0;
+    let u: Scan = { .v = v, .ones = ones, .top = top };
+    process {
+        print!("at start ones {} top {}", ones, top);
+        await 0fs; print!("a delta later ones {} top {}", ones, top);
+        v = 0b0110; await 0fs; print!("written: ones {} top {}", ones, top);
+        await 0fs; print!("a delta later ones {} top {}", ones, top);
+        v = 0b1011; await 1ns; print!("ones {} top {}", ones, top);
+        v[3] = '0'; v[0] = '0'; await 1ns; print!("ones {} top {}", ones, top);
+    }
+}
+
+fn kind(v: unsigned<4>) -> integer {
+    match v { "00--" => { return 0; } "01-1" => { return 1; } "1---" => { return 2; } _ => { return 3; } }
+}
+
+// A matching case: a choice with don't-care bits takes every value that fits.
+#[test] entity CasePattern {}
+impl CasePattern {
+    process {
+        let vs: [unsigned<4>; 6] = [0b0010, 0b0101, 0b0110, 0b1111, 0b0111, 0b1000];
+        for v in vs { print!("v {} kind {}", integer(v), kind(v)); }
+    }
+}

@@ -1,0 +1,193 @@
+// What several entities share: constants, functions and types of the module
+// against those of a VHDL package; a constant inside an implementation against
+// one of an architecture. A call is part of the expression: no delta cycle.
+module m;
+use std::logic::Bit;
+
+const STEP: integer = 5;
+const LIMIT: integer = STEP * 4;
+const TABLE: [integer; 4] = [10, 20, 40, 80];
+const STAGES: integer = 2;
+const FROM_CALL: integer = clamp(STEP * 100);
+
+fn clamp(v: integer) -> integer {
+    if v > LIMIT { return LIMIT; }
+    return v;
+}
+
+fn mix(a: integer, b: integer) -> integer {
+    let t: integer = a * 2;
+    let u: integer = t + b;
+    return clamp(u);
+}
+
+fn fact(n: integer) -> integer {
+    if n <= 1 { return 1; }
+    return n * fact(n - 1);
+}
+
+enum Mode { Hold, Up, Down }
+
+struct Pt { pub x: integer, pub y: integer }
+
+fn dist(p: Pt) -> integer { return p.x * p.x + p.y * p.y; }
+
+fn next(m: Mode, v: integer) -> integer {
+    match m {
+        Mode::Hold => { return v; }
+        Mode::Up => { return clamp(v + STEP); }
+        Mode::Down => { return v - STEP; }
+    }
+}
+
+// Two entities on the same constant and the same function.
+entity Up { a: integer in, y: integer out }
+impl Up { y = clamp(a + STEP); }
+
+entity Dn { a: integer in, y: integer out }
+impl Dn { y = clamp(a - STEP); }
+
+// A function with locals, called in a clocked process.
+entity Mixer { clk: Bit in, a: integer in, b: integer in, q: integer out }
+impl Mixer { process { if clk.rising() { q = mix(a, b); } } }
+
+// A table read by two entities.
+entity Rom { i: integer<0..3> in, y: integer out }
+impl Rom { y = TABLE[i]; }
+
+entity RomSum { y: integer out }
+impl RomSum { y = TABLE[0] + TABLE[1] + TABLE[2] + TABLE[3]; }
+
+// A type of the module on a port, and a function over it.
+entity Stepper { clk: Bit in, m: Mode in, n: integer out }
+impl Stepper { process { if clk.rising() { n = next(m, n); } } }
+
+entity Far { p: Pt in, y: integer out }
+impl Far { y = dist(p); }
+
+// A constant of the implementation hides nothing outside it.
+entity Local { a: integer in, y: integer out }
+impl Local {
+    const STEP: integer = 1000;
+    y = a + STEP;
+}
+
+// A constant of the module as a parameter and as a length.
+entity Row<N: integer> { a: integer in, y: integer out }
+impl<N: integer> Row<N> {
+    let w: [integer; N + 1];
+    w[0] = a;
+    for i in 0..(N - 1) { let s: Up = { .a = w[i], .y = w[i + 1] }; }
+    y = w[N];
+}
+
+// One constant and one function, in two entities and in the test.
+#[test] entity SharedByTwo {}
+impl SharedByTwo {
+    let a: integer = 3; let u: integer = 0; let d: integer = 0;
+    let e1: Up = { .a = a, .y = u };
+    let e2: Dn = { .a = a, .y = d };
+    process {
+        print!("constants {} {} {}", STEP, LIMIT, FROM_CALL);
+        print!("in the test {} {}", clamp(a), clamp(a * 10));
+        await 0fs; print!("d1 {} {}", u, d);
+        a = 17;
+        await 0fs; print!("w1 {} {}", u, d);
+        await 0fs; print!("w2 {} {}", u, d);
+        a = 40;
+        await 0fs; await 0fs; print!("clamped {} {}", u, d);
+    }
+}
+
+// A function that calls another, in a clocked process: the result at the edge.
+#[test] entity CalledAtTheEdge {}
+impl CalledAtTheEdge {
+    let clk: Bit = '0'; let a: integer = 2; let b: integer = 3; let q: integer = 0;
+    let e: Mixer = { .clk = clk, .a = a, .b = b, .q = q };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("d1 {}", q);
+        await 0fs; print!("d2 {}", q);
+        a = 50; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge 2 {}", q);
+    }
+}
+
+// A function that calls itself: in the test, in a constant, in a concurrent assignment.
+#[test] entity Recursive {}
+impl Recursive {
+    const F5: integer = fact(5);
+    let n: integer = 4; let y: integer = 0;
+    y = fact(n);
+    process {
+        print!("fact {} {} {}", fact(1), fact(n), F5);
+        await 0fs; print!("d1 {}", y);
+        n = 6; print!("written, still {} {}", fact(n), y);
+        await 0fs; print!("w1 {} {}", fact(n), y);
+        await 0fs; print!("w2 {} {}", fact(n), y);
+    }
+}
+
+// A table of the module read by two entities and by the test.
+#[test] entity Lookup {}
+impl Lookup {
+    let i: integer<0..3> = 1; let y: integer = 0; let sum: integer = 0;
+    let e1: Rom = { .i = i, .y = y };
+    let e2: RomSum = { .y = sum };
+    process {
+        print!("in the test {} {}", TABLE[0], TABLE[3]);
+        await 0fs; print!("d1 {} {}", y, sum);
+        i = 3;
+        await 0fs; print!("w1 {}", y);
+        await 0fs; print!("w2 {}", y);
+    }
+}
+
+// An enumeration of the module on a port.
+#[test] entity SharedEnum {}
+impl SharedEnum {
+    let clk: Bit = '0'; let m: Mode = Mode::Up; let n: integer = 0;
+    let e: Stepper = { .clk = clk, .m = m, .n = n };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("up {}", n);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("up {}", n);
+        clk = '0'; m = Mode::Hold; await 1ns; clk = '1'; await 1ns; print!("hold {}", n);
+        clk = '0'; m = Mode::Down; await 1ns; clk = '1'; m = Mode::Up; await 1ns; print!("down, and up at the edge {}", n);
+    }
+}
+
+// A record of the module on a port and as the argument of a function.
+#[test] entity SharedRecord {}
+impl SharedRecord {
+    let p: Pt = { .x = 3, .y = 4 }; let y: integer = 0;
+    let e: Far = { .p = p, .y = y };
+    process {
+        print!("in the test {}", dist(p));
+        await 0fs; print!("d1 {}", y);
+        p.x = 0; print!("written {} {}", dist(p), y);
+        await 0fs; print!("w1 {} {}", dist(p), y);
+        await 0fs; print!("w2 {} {}", dist(p), y);
+    }
+}
+
+// A constant inside an implementation hides the one of the module there only.
+#[test] entity Hidden {}
+impl Hidden {
+    let a: integer = 1; let y1: integer = 0; let y2: integer = 0;
+    let e1: Local = { .a = a, .y = y1 };
+    let e2: Up = { .a = a, .y = y2 };
+    process { await 1ns; print!("inside {} outside {} here {}", y1, y2, STEP); }
+}
+
+// A constant of the module as a parameter.
+#[test] entity ConstParam {}
+impl ConstParam {
+    let a: integer = 1; let y: integer = 0; let z: integer = 0;
+    let e1: Row<N = STAGES> = { .a = a, .y = y };
+    let e2: Row<N = (STAGES + 1)> = { .a = a, .y = z };
+    process {
+        await 1ns; print!("settled {} {}", y, z);
+        a = 2;
+        await 0fs; await 0fs; await 0fs; await 0fs; print!("w4 {} {}", y, z);
+        await 0fs; print!("w5 {} {}", y, z);
+    }
+}

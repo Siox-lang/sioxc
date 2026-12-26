@@ -1,0 +1,62 @@
+== ElseOfEdge
+at start q 0 z 0
+one delta in q 0 z 0
+two deltas in q 0 z 5
+data changes q 0 z 7
+rise with data q 8 z 7
+data, clock high q 8 z 10
+fall with data q 8 z 11
+-> ok
+== BothInOne
+at first a 0 b 0
+fall a 0 b 1
+rise a 2 b 1
+fall a 2 b 3
+-> ok
+== EdgeAndLevel
+not enabled q 0
+enable rises, clock high q 0
+enabled q 5
+-> ok
+== TwoClockChain
+a rises q 1
+b rises q 11
+both fall q 11
+both rise q 12
+a rises, b falls q 13
+-> ok
+== OwnOutput
+at the edge q 0 y 0
+one delta later q 1 y 0
+two deltas later q 1 y 2
+after edge 2 q 2 y 4
+-> ok
+== ResetValue
+under reset q 3
+value changes under reset q 4
+released with a new value q 4
+value changes, no reset q 4
+edge q 5
+-> ok
+== ArrayClock
+first rises: 1 0
+second rises: 1 1
+first falls: 1 1
+first rises, second falls: 2 1
+written whole: 2 2
+written whole, second kept: 3 2
+-> ok
+== StructClock
+not enabled q 0
+enable changes, clock high q 0
+enabled q 5
+enable pulses q 5
+-> ok
+== ElementPort
+after edge 1 q1 5 q2 0
+after edge 2 q1 6 q2 5
+-> ok
+== ExpressionPort
+after fall 1 q1 5 q2 5
+after fall 2 q1 6 q2 6
+-> ok

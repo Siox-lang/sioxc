@@ -1,0 +1,17 @@
+// REJECTED BY BOTH (no run to compare). A clocked process and a concurrent
+// assignment of one entity drive one integer output.
+// Siox: error[E-P014]: `ProcessAndAssign.u.y` is written by 2 processes, and at least one writes it clocked
+// NVC:  analyses; at elaboration "Fatal: (init): unresolved signal Y has multiple sources"
+// (the runner prints DIFFERS: Siox has no build, NVC has "== ProcessAndAssign / -> failed").
+// With std_logic VHDL accepts and Siox still rejects: open/structure_register_two_drivers.
+module m;
+use std::logic::Bit;
+entity Both { clk: Bit in, a: integer in, y: integer out }
+impl Both { process { if clk.rising() { y = a; } } y = a + 1; }
+// A process and a concurrent assignment of one entity drive one integer output.
+#[test] entity ProcessAndAssign {}
+impl ProcessAndAssign {
+    let clk: Bit = '0'; let a: integer = 1; let y: integer = 0;
+    let u: Both = { .clk = clk, .a = a, .y = y };
+    process { await 1ns; print!("y {}", y); }
+}

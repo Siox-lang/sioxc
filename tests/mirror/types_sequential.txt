@@ -1,0 +1,79 @@
+== IfChain
+grades -1 0 1 2
+grades 1 2 3
+nested 11
+else if -12
+untaken 3
+-> ok
+== IfSignal
+at once 0 0
+a delta later 1 2
+again 5 1
+reader 5 1
+-> ok
+== CaseRanges
+x -3 choice -1 value 3
+x 0 choice 1 value 0
+x 9 choice 1 value 18
+x 10 choice 2 value 20
+x 15 choice 3 value 30
+x 20 choice 2 value 40
+x 21 choice 5 value 0
+x 100 choice -1 value 0
+-> ok
+== LoopRanges
+up 123
+down 321
+one value: 5 in 1 pass
+bounds once: 3 passes, n 9
+i outside 77
+nested 12010
+inner bound from outer 7
+-> ok
+== LoopSignal
+in the loop: signal 1 variable 11
+a delta later: signal 5
+shifted 1 1 2 3
+summed into a signal 4
+reader 5 4 1 2 3
+-> ok
+== WhileWaits
+no pass: 5 0
+pass n 6 t 5 seen 5 ticks 0
+pass n 7 t 6 seen 11 ticks 1
+reader at 4 ns: ticks 2
+pass n 8 t 7 seen 18 ticks 2
+after: n 8 seen 18 ticks 3
+signal in the condition: 4
+-> ok
+== LoopLeave
+sum to the first zero 11
+first 7 at 1
+odd ones skipped 402
+both loops left after 5 passes
+while stopped at 3 after 3
+-> ok
+== ProcessVariable
+edge 1 kept 1 fresh 1
+falling 1 kept 1 fresh 1
+edge 2 kept 2 fresh 1
+falling 2 kept 2 fresh 1
+edge 3 kept 3 fresh 1
+falling 3 kept 3 fresh 1
+-> ok
+== LoopHardware
+at start ones 0 top 0
+a delta later ones 0 top -1
+written: ones 0 top -1
+a delta later ones 2 top 2
+ones 3 top 3
+ones 1 top 1
+-> ok
+== CasePattern
+v 2 kind 0
+v 5 kind 1
+v 6 kind 3
+v 15 kind 2
+v 7 kind 1
+v 8 kind 2
+-> ok

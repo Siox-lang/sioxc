@@ -1,0 +1,38 @@
+// OPEN: a `fn` that writes a parameter given a signal reads its own write back
+// at once; in VHDL the signal still has its value until the next delta.
+// Siox reports:
+//   still 7
+//   a delta later 27
+//   returned 28 a still 27
+//   a delta later 28
+//   reader 28
+// NVC reports:
+//   still 7
+//   a delta later 17
+//   returned 17 a still 17
+//   a delta later 18
+//   reader 18
+// The same statements written in the process itself agree (`a[1] = a[1] + 1;`
+// twice counts once: types_array.siox, ElementWrite), two calls that each
+// write once agree (types_subprogram.siox, ProcSignal), and the same function
+// called in a clocked process of the DESIGN agrees too (ProcDesign there): only
+// a call in a process of a test reads its write back.
+// VHDL rule: reading a signal, also through a signal parameter, gives its
+// current value; an assignment only schedules a new one (LRM 10.5.2, 4.2.2.3).
+module m;
+
+fn read_back(n: integer, v: integer) { n = n + v; n = n + v; }
+fn seen(n: integer) -> integer { n = n + 1; return n; }
+
+// In a procedure a signal parameter reads as the signal does.
+#[test] entity ReadBack {}
+impl ReadBack {
+    let a: integer = 7; let r: integer = 0;
+    reader: process { await a::event; await 1ns; print!("reader {}", a); }
+    process {
+        read_back(a, 10); print!("still {}", a);
+        await 0fs; print!("a delta later {}", a);
+        r = seen(a); print!("returned {} a still {}", r, a);
+        await 0fs; print!("a delta later {}", a);
+    }
+}

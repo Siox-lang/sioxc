@@ -1,0 +1,127 @@
+// `wait until` without a timeout: a condition that holds already, one that
+// holds for one delta cycle only, conditions over two signals, over a signal
+// and a variable, through a function, over a field and an element.
+module m;
+use std::sim::now;
+
+// A condition that holds already is waited for all the same: the wait needs
+// an event on a signal of the condition.
+#[test] entity HoldsAlready {}
+impl HoldsAlready {
+    let m: integer = 5;
+    waiter: process {
+        await m == 5; print!("woken at {} m {}", now(), m);
+        await m == 5; print!("woken again at {} m {}", now(), m);
+    }
+    writer: process { await 3ns; m = 6; await 1ns; m = 5; await 2ns; m = 4; await 2ns; m = 5; }
+}
+
+// A condition that holds for one delta cycle wakes the waiter in that delta
+// cycle; a delta later it reads the signal changed back.
+#[test] entity OneDeltaTrue {}
+impl OneDeltaTrue {
+    let x: integer = 0;
+    writer: process { await 2ns; x = 1; await 0fs; x = 0; }
+    waiter: process {
+        await x == 1; print!("woken at {} x {}", now(), x);
+        await 0fs; print!("a delta later x {}", x);
+        await x == 0 for 3ns; print!("no event on x until {}", now());
+    }
+}
+
+// Two writes without a wait between them are one: a condition the first
+// would meet is never met.
+#[test] entity NoPulse {}
+impl NoPulse {
+    let x: integer = 0;
+    writer: process { await 2ns; x = 1; x = 0; await 2ns; x = 2; }
+    waiter: process {
+        await x == 1 for 3ns; print!("waiter at {} x {}", now(), x);
+        await x == 2; print!("waiter at {} x {}", now(), x);
+    }
+}
+
+// A condition over two signals is read at an event on either of them.
+#[test] entity TwoSignals {}
+impl TwoSignals {
+    let a: integer = 0; let b: integer = 0;
+    writer: process { await 1ns; a = 1; await 1ns; b = 1; await 1ns; a = 0; await 1ns; b = 2; await 1ns; a = 2; }
+    waiter: process {
+        await a == 1 and b == 1; print!("both at {} a {} b {}", now(), a, b);
+        await a == b; print!("equal at {} a {} b {}", now(), a, b);
+        await a == 0 or b == 0 for 4ns; print!("neither is 0 at {} a {} b {}", now(), a, b);
+    }
+}
+
+// Both signals change in one delta cycle and the condition holds as it did
+// before: the wait ends, for there was an event.
+#[test] entity StillTrue {}
+impl StillTrue {
+    let a: integer = 4; let b: integer = 6;
+    writer: process { await 1ns; a = 5; await 1ns; a = 6; b = 4; }
+    waiter: process { await a + b == 10; print!("sum at {} a {} b {}", now(), a, b); }
+}
+
+// A write of the value a signal holds is no event and the condition is not
+// read; an event on the other signal of the condition ends the wait.
+#[test] entity SameValue {}
+impl SameValue {
+    let x: integer = 5; let y: integer = 0;
+    writer: process { await 1ns; x = 5; await 1ns; y = 1; await 1ns; x = 5; await 1ns; x = 6; await 1ns; x = 5; }
+    waiter: process { await x == 5 or y == 7; print!("woken at {} x {}", now(), x); }
+}
+
+// A condition over a signal and a variable is read at an event on the signal.
+#[test] entity SignalAndVariable {}
+impl SignalAndVariable {
+    let x: integer = 0;
+    writer: process { for _ in 0..5 { await 1ns; x = x + 1; } }
+    waiter: process {
+        let want: integer = 2;
+        await x == want; print!("first at {} x {}", now(), x);
+        want = want * 2;
+        await x == want; print!("second at {} x {}", now(), x);
+    }
+}
+
+// A condition met in the first delta cycle of time zero: the write of
+// another process at the start is an event one delta cycle later.
+#[test] entity AtTimeZero {}
+impl AtTimeZero {
+    let x: integer = 0; let go: Bool = false;
+    writer: process { x = 2; go = true; }
+    waiter: process { await x == 2; print!("x at {} is {}", now(), x); }
+    flag: process { await go; let t: integer = now() / 1fs; await 1ns; print!("go was seen at {}", t); }
+}
+
+// A condition that reads a signal through a function is read at an event
+// on that signal.
+fn twice(v: integer) -> integer { return v * 2; }
+
+#[test] entity ThroughCall {}
+impl ThroughCall {
+    let x: integer = 0;
+    writer: process { for _ in 0..3 { await 1ns; x = x + 1; } }
+    waiter: process {
+        await twice(x) == 4; print!("at {} x {}", now(), x);
+        await twice(x) > 4 for 5ns; print!("at {} x {}", now(), x);
+    }
+}
+
+// A condition over a field of a struct or an element of an array is read
+// at an event on that field or element.
+struct Pair { pub a: integer, pub b: Bool }
+
+#[test] entity FieldAndElement {}
+impl FieldAndElement {
+    let p: Pair = { .a = 0, .b = false }; let xs: [integer; 3] = [0, 0, 0];
+    writer: process { await 1ns; p.a = 5; xs[0] = 5; await 1ns; p.b = true; await 1ns; xs[1] = 5; await 1ns; p.a = 6; xs[2] = 5; }
+    onfield: process {
+        await p.b; print!("field b at {} a {}", now(), p.a);
+        await p.a == 6; print!("field a at {} a {}", now(), p.a);
+    }
+    onelement: process {
+        await xs[1] == 5; let t: integer = now() / 1fs; let seen: integer = xs[0] + xs[1] + xs[2];
+        await 500ps; print!("element 1 at {} sum then {}", t, seen);
+    }
+}

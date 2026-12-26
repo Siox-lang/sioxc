@@ -1,0 +1,40 @@
+// OPEN: the event or the old value of one element of an array, or of one field of a
+// record, read in a process of a test.
+//
+// Siox:  does not build:
+//          sioxc: no native lowering for this process code yet (process 1 block 2)
+//        pointing at the `print!` that reads it. Each of the four reads below fails alone:
+//        `xs[0]::event`, `xs[0]::old`, `p.a::event`, `p.a::old`.
+// NVC 1.23.1:
+//          ElementOfArray: element event true other false old 1
+//          FieldOfRecord:  field event true other false old 1
+//
+// Reading: VHDL allows 'event and 'last_value on any signal name, also an element or a
+// field of a signal (IEEE 1076-2008, 16.2), and Siox does too in a design: the same
+// reads in a hardware process build and agree with NVC (signals_composite, tests
+// ArrayElement and RecordInDesign). The event of the whole (`xs::event`, `p::event`)
+// builds in a test and agrees as well. Only the part, in a test, is missing.
+module m;
+use std::logic::Bit;
+
+struct Pair { pub a: integer, pub b: Bit }
+
+// 'event and 'last_value of one element of an array signal.
+#[test] entity ElementOfArray {}
+impl ElementOfArray {
+    let xs: [integer; 3] = [1, 2, 3];
+    process {
+        await 1ns; xs[0] = 10;
+        await 0fs; print!("element event {} other {} old {}", xs[0]::event, xs[1]::event, xs[0]::old);
+    }
+}
+
+// 'event and 'last_value of one field of a record signal.
+#[test] entity FieldOfRecord {}
+impl FieldOfRecord {
+    let p: Pair = { .a = 1, .b = '0' };
+    process {
+        await 1ns; p.a = 5;
+        await 0fs; print!("field event {} other {} old {}", p.a::event, p.b::event, p.a::old);
+    }
+}

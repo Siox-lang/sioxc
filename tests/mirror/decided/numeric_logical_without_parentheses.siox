@@ -1,0 +1,32 @@
+// open (numeric): and, or, xor mixed without parentheses.
+// Siox reports: OfBool `t or f and f = true`, `t xor t and f = true`, `t or t xor t = true`.
+//   OfVector `a or b and c = 206`, `a xor b and c = 198`, `a or b xor c = 219`. Siox groups
+//   `and` first, then `xor`, then `or`.
+// NVC reports: OfBool false, false, false. OfVector 14, 6, 209. NVC groups from the left.
+// The standard gives these operators no order and forbids the mix without parentheses; NVC 1.23.1
+// accepts it all the same. numeric_bitwise has the same expressions with the parentheses written.
+module m;
+use std::bits::unsigned;
+
+// VHDL: and, or, xor have no order among them. The standard forbids a mix without parentheses;
+// NVC takes it and groups from the left.
+#[test] entity OfBool {}
+impl OfBool {
+    process {
+        let t: Bool = true; let f: Bool = false;
+        print!("t or f and f = {}", t or f and f);
+        print!("t xor t and f = {}", t xor t and f);
+        print!("t or t xor t = {}", t or t xor t);
+    }
+}
+
+// The same on vectors.
+#[test] entity OfVector {}
+impl OfVector {
+    process {
+        let a: unsigned<8> = 0xCA; let b: unsigned<8> = 0x5C; let c: unsigned<8> = 0x0F;
+        print!("a or b and c = {}", a or b and c);
+        print!("a xor b and c = {}", a xor b and c);
+        print!("a or b xor c = {}", a or b xor c);
+    }
+}

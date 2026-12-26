@@ -1,0 +1,15 @@
+// open (numeric): a slice against the direction of its vector. Siox takes what VHDL rejects.
+// Siox reports: `bits 4 to 7 of 181 13`, ok: the four bits in reversed order.
+// NVC does not analyse: `range direction of slice TO does not match prefix DOWNTO`.
+module m;
+use std::bits::unsigned;
+
+// VHDL: a slice against the direction of the vector (`a(4 to 7)` of a `downto` vector) is an error.
+#[test] entity Reversed {}
+impl Reversed {
+    process {
+        let a: unsigned<8> = 0xB5;
+        let r: unsigned<4> = a[4..7];
+        print!("bits 4 to 7 of 181 {}", r);
+    }
+}

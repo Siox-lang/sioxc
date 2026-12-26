@@ -1,0 +1,21 @@
+// OPEN: two functions of one name that differ in a parameter's type cannot be
+// declared in Siox; VHDL overloads subprograms by their parameter types.
+// Siox does not build:
+//   error[E-P002]: duplicate item `show`
+//   error[E-P003]: cannot pass Bit to a integer parameter of `show` without an explicit conversion
+// NVC reports:
+//   show 4 100
+// (Siox chooses by type through traits and methods instead.)
+// VHDL rule: subprograms of one name are overloaded when their parameter and
+// result type profiles differ; the call chooses by its arguments (LRM 4.5).
+module m;
+use std::logic::Bit;
+
+fn show(a: integer) -> integer { return a + 1; }
+fn show(a: Bit) -> integer { if a == '1' { return 100; } return 200; }
+
+// The function whose parameter type fits the argument is called.
+#[test] entity FnOverload {}
+impl FnOverload {
+    process { let b: Bit = '1'; print!("show {} {}", show(3), show(b)); }
+}
