@@ -101,13 +101,14 @@ Each step is a pull request of its own, with its measurement and tests.
 
    Expected for the second: the chain in a test as fast as in an entity.
 
-3. **Array elements.** Done for arrays of vectors in a test
+3. **Array elements.** Done for arrays of vectors and of structs in a test
    (`src/ir/bundles.rs`). An array signal that is a bundle of wires is a
-   signal per element. A connection to `w[3]` is then a connection to a whole
-   signal, which is shared as any other. Measured on the chains above: 16
+   signal per element, or per field of a struct element. A connection to
+   `w[3]` is then a connection to a whole signal, or of a struct's signals to
+   a struct's, which is shared as any other. Measured on the chains above: 16
    stages 3,100 to 286 ns, 64 stages 33,000 to 1,105 ns (17 per stage); the
-   memory compiles to the same LLVM text as before. Of the corpus, 23 arrays
-   in 11 programs are split; every output and every waveform is as it was.
+   memory compiles to the same LLVM text as before. Of the corpus, 32 arrays
+   in 14 programs are split; every output and every waveform is as it was.
    What is left is under "Bundles of wires" below.
 
 4. **Outputs a test observes.** Measured, and dropped. With 1,000 counters the
@@ -153,9 +154,14 @@ itself is unchanged, and the values of a build keep their order.
 
 How it is built:
 
-- An element's signal is named `w[3]`, as the leaves of an array of views are
-  (`storage::kept_apart`), and starts with what the array's first value had
-  there. Its codes are a companion: from the start where they do not start
+- An element's signal is named `w[3]`, and that of a field `w[3].valid`, as
+  the leaves of an array of views are (`storage::kept_apart`). It is made as
+  lowering makes a signal of that kind, and starts with what the array's first
+  value had there. `w[3].valid` (`Field` of the `Index`) names the field's
+  signal, `w[3]` all of the element's.
+- A connection of a struct to a struct is one assignment of a group of signals
+  to a group. `ports::copy` takes it as the pairs it is, and shares it where
+  every pair can be. Its codes are a companion: from the start where they do not start
   clean, otherwise when `settle_procedural_companions` finds a writer.
 - The array's layout becomes `LayoutKind::Array`, so a waveform names the
   elements `w[0]`, `w[1]` as it did; only their identifiers change.
@@ -172,8 +178,6 @@ constant index; 26 are assigned or copied whole, 20 are indexed at run time,
 
 What is left:
 
-- **Arrays of structs** (`w[2].valid`): 18 connections in the corpus. An
-  element is then a signal per field, as `stored_leaves` lists them.
 - **A whole array in a port connection** that meets an array port element by
   element counts as a use of the whole today.
 - **A design built as an object** is not split: `sx_set` and `sx_read` name a

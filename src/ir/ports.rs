@@ -116,12 +116,13 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
     // vector with a companion of codes is shared with one that has one too.
     // One without takes the other's: the copy would have brought it the codes,
     // and its own companion is only decided after this.
-    let mut connections: HashMap<usize, (u32, u32)> = HashMap::new();
+    let mut connections: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();
     for (index, process) in design.process_ir.processes.iter().enumerate() {
         let coded = |signal: u32| design.meta_of.contains_key(&signal);
-        let copy = copy(process, &design.process_ir).filter(|&(to, from)| {
+        let shared = |&(to, from): &(u32, u32)| {
             writes[to as usize] == 1 && alike(design, to, from) && (coded(from) || !coded(to))
-        });
+        };
+        let copy = copy(process, &design.process_ir).filter(|copy| copy.iter().all(shared));
         if let Some(copy) = copy {
             connections.insert(index, copy);
         }
@@ -137,11 +138,19 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
     // An `inout` port shares its net from the start; its own signal is unused.
     let mut nets = std::mem::take(&mut design.connected);
     nets.retain(|&port, net| alike(design, port, *net));
-    let mut copies: HashMap<u32, u32> = connections.values().copied().collect();
-    copies.extend(bound.iter().copied());
-    connections.retain(|_, (to, _)| source(&copies, *to).is_some());
+    // A connection that comes back to itself stays a process, and with it
+    // whatever it would have been the source of.
+    let copies = loop {
+        let mut copies: HashMap<u32, u32> = connections.values().flatten().copied().collect();
+        copies.extend(bound.iter().copied());
+        let before = connections.len();
+        connections.retain(|_, copy| copy.iter().all(|(to, _)| source(&copies, *to).is_some()));
+        if connections.len() == before {
+            break copies;
+        }
+    };
     let mut connected = HashMap::new();
-    for &(to, _) in connections.values().chain(&bound) {
+    for &(to, _) in connections.values().flatten().chain(&bound) {
         let from = source(&copies, to).expect("a connection that comes back is not shared");
         connected.insert(to, from);
         if let (Some(&to), Some(&from)) = (design.meta_of.get(&to), design.meta_of.get(&from)) {
@@ -222,9 +231,9 @@ pub(super) fn count_written(ir: &ProcessIr, target: ProcessValueId, writes: &mut
     }
 }
 
-/// What `process` copies, `(to, from)`, if it is a connection of a whole
-/// signal to a whole signal.
-fn copy(process: &ProcessCfg, ir: &ProcessIr) -> Option<(u32, u32)> {
+/// What `process` copies, each `(to, from)`, if it is a connection of a whole
+/// signal to a whole signal, or of a struct's signals to those of another.
+fn copy(process: &ProcessCfg, ir: &ProcessIr) -> Option<Vec<(u32, u32)>> {
     let [block] = process.blocks.as_slice() else {
         return None;
     };
@@ -232,15 +241,24 @@ fn copy(process: &ProcessCfg, ir: &ProcessIr) -> Option<(u32, u32)> {
         return None;
     };
     let whole = |value: ProcessValueId| match &ir.values[value.0 as usize].kind {
-        ProcessValueKind::Signal { signals, .. } => match signals.as_slice() {
-            [signal] => Some(signal.0),
-            _ => None,
-        },
+        ProcessValueKind::Signal {
+            signals,
+            state: ProcessSignalState::Current,
+        } => Some(signals.as_slice()),
         _ => None,
     };
-    (process.region == ProcessRegion::Wiring)
-        .then(|| Some((whole(*target)?, whole(*value)?)))
-        .flatten()
+    if process.region != ProcessRegion::Wiring {
+        return None;
+    }
+    let (to, from) = (whole(*target)?, whole(*value)?);
+    // Each signal of the target once: one written twice has two sources.
+    let apart = (to.iter().enumerate()).all(|(index, signal)| !to[..index].contains(signal));
+    (!to.is_empty() && to.len() == from.len() && apart).then(|| {
+        to.iter()
+            .zip(from)
+            .map(|(to, from)| (to.0, from.0))
+            .collect()
+    })
 }
 
 /// Whether the value of `from` is one of `to` as it is stored, with nothing

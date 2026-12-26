@@ -46,9 +46,9 @@ assertions, and VCD export — predates this changelog. See
 - **An array of wires is a signal for each wire.** `let w: [unsigned<8>; 65]` between
   generated instances was one signal, as a memory is: a change of one element woke every
   reader of any element, and each writer put the whole array back. In a test, an array
-  of vectors that the design only names by a constant index (`w[3]`, `w[i]` of a
-  generate loop, the stages of a shift register) is now a signal for each element, and a
-  port on an element is that element. A chain of 64 stages simulates 30 times faster (33
+  of vectors or structs that the design only names by a constant index (`w[3]`, `w[i]`
+  of a generate loop, `w[i].valid`, the stages of a shift register) is now a signal for
+  each element, or each field of one, and a port on an element is that element. A chain of 64 stages simulates 30 times faster (33
   to 1.1 us per step). An array indexed at run time stays one signal. A waveform shows
   the same names and values; a debugger lists the elements of such an array one by one.
 - **A clocked process wakes for its clock alone.** What a process reads only under an

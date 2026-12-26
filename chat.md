@@ -2115,7 +2115,11 @@ name; a failure at compile time in a `#[track_caller]` function names the librar
   those values become the element's `Signal`. `ProceduralItem::writes`, `registers`
   and `parts` and the sensitivity of the readers name the elements afterwards.
 - The array's own signal stays, renamed `w$packed`, in `metavalue_temps`; its layout is
-  `LayoutKind::Array`. Not split: arrays of structs, arrays in a design built as an
-  object, anything named whole or by a run-time index.
+  `LayoutKind::Array`. Not split: arrays in a design built as an object, anything
+  named whole or by a run-time index.
+- Arrays of structs too: a signal per stored leaf (`w[3].i.n`), made as
+  `add_layout_signal` makes one of that kind; `Field` chains on the `Index` name the
+  leaves below. `ports::copy` now gives the pairs of a struct-to-struct connection
+  (`Signal` group to `Signal` group), shared where every pair can be.
 - Nothing in lowering, `llvm/` or the runtime changed.
 
