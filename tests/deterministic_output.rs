@@ -79,7 +79,10 @@ fn a_design_compiles_to_identical_output_every_time() {
     assert!(first.contains("mvx"), "{first}");
     assert!(first.contains("inner.o.lo"), "{first}");
     assert!(first.contains("never read"), "{first}");
-    assert!(first.contains("[T::<hardware:T.d.bus.req>]"), "{first}");
+    // The link of `s.bus.req` to `d.bus.req` is no process: the input is the
+    // output, which has the input's codes from it.
+    assert!(first.contains("signal T.s.bus.req$meta"), "{first}");
+    assert!(!first.contains("signal T.d.bus.req$meta"), "{first}");
     assert!(first.contains("[T::<hardware:T.tb_pick.o.lo>]"), "{first}");
     assert!(first.contains("Number(Integer([3]))"), "{first}");
     for run in 1..20 {
