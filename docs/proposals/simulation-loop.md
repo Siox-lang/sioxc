@@ -139,21 +139,51 @@ After steps 1, 2 and this much of 4, by instruction and by time:
 
 The last is held by the wrong guesses: 31 of its 33 calls a step.
 
-5. **One body for a process of an entity.** The largest step, and one that
-   needs a design of its own. The processes of the instances of one entity
-   are the same code over different signals. Compiled once, with the
-   instance's signals reached through a base it is called with, the
-   scheduler's call has as many targets as the design has kinds of process,
-   not instances: the 1,000 counters have two. The guesses then hold, the
-   compiled design is a fraction of its size, and it compiles in a fraction
-   of the time. It is also what machine code for a compiled library needs
-   (step 7 of `compiled-libraries.md`): code for an entity that does not know
-   where it will be instantiated.
+5. **One entry for a process of an entity.** The processes of the instances
+   of one entity already share a body (`sx.process.body.N`), which is given
+   the signals that differ. Each still had an entry of its own that called it
+   with its signals, and LLVM put the body back into every entry: 2,000
+   functions for 1,000 counters, and as many targets for the scheduler's
+   call.
+
+   Written: the processes share the entry too (`sx.process.run.N`). The
+   scheduler hands it the list of the signals of the process it runs
+   (`sx_process_contexts`), and the entry calls the body with them. An
+   instance adds a list for each of its processes and no code. The call has
+   as many targets as the design has kinds of process, the 1,000 counters
+   two, and is guessed right: 5.9 million wrong guesses of 6.0 million calls
+   are 538.
+
+| Design | Before | Steps 1, 2, 4 | And 5 |
+| --- | --: | --: | --: |
+| 1,000 counters, a counter and clock cycle | 49.8 ns | 42.1 ns | 16.5 ns |
+| Chain of 256, a step | 6,386 ns | | 3,507 ns |
+| Chain of 64, a step | 1,364 ns | | 1,127 ns |
+| Chain of 16 with a copy in each stage, a step | 740 ns | 730 ns | 597 ns |
+| Chain of 16, a step | 292 ns | 223 ns | 348 ns |
+| Chain of 16 linked through variables, a step | 288 ns | 241 ns | 330 ns |
+
+   The last two are slower, by 8 ns a delta cycle. Sixteen processes that
+   run one after another, each woken by the one before, are a pattern short
+   enough for the processor to learn, and with an entry each it ran the next
+   process before the scheduler had worked out which it was. Shared code
+   cannot be run ahead that way: which signals it works on comes out of the
+   ready set, through the wake-up of the commit before. Twice as many
+   processes in the same order (the fourth row) are already past what the
+   processor learns, and a design where several processes are ready at once
+   does not wait at all, since the ready set is known before they run.
+
+   What shortens that wait is what shortens the commit and the wake-up
+   (steps 3 and 4), and one load less in the body: the list can hold where a
+   signal lies beside its id, in place of the lookup in `sx.signal.offset`
+   for every read and write. Not written.
+
+   A shared entry is also what machine code for a compiled library needs
+   (step 7 of `compiled-libraries.md`): code for an entity that does not
+   know where it will be instantiated.
 
 With the first four, a counter's clock cycle is about 150 instructions
 instead of 590, and a delta cycle of the chain about 130 instead of 514.
-With the fifth, the calls of the 1,000 counters are guessed right, which is
-worth as much again.
 
 ## What each step must keep
 

@@ -114,16 +114,14 @@ fn chain(count: usize) -> String {
         )
 }
 
-/// One body serves every instance, and an instance adds the entries of its
-/// register and of its two connections alone.
+/// One body serves every instance, and an instance adds no code: its
+/// processes are entered where those of the others are.
 #[test]
 fn equal_instances_have_one_body() {
     let (few, many) = (ir(&chain(4)), ir(&chain(40)));
     assert!(bodies(&few) > 0, "{few}");
     assert_eq!(bodies(&few), bodies(&many));
-    let each = (process_lines(&many) - process_lines(&few)) as f64 / 36.0;
-    // An entry of five lines for the register and each of its connections.
-    assert!(each <= 15.0, "{each} lines for each instance");
+    assert_eq!(process_lines(&many), process_lines(&few));
     assert!(same("chain", &chain(40)).contains("q 45"));
 }
 

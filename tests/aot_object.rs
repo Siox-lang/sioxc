@@ -346,8 +346,9 @@ extern uint32_t sx_process_change_count;
 extern uint32_t sx_process_changes[];
 extern const uint32_t sx_process_abi_version;
 extern const uint32_t sx_process_count;
-typedef uint8_t (*sx_process_entry)(uint32_t resume_block);
+typedef uint8_t (*sx_process_entry)(uint32_t resume_block, const uint32_t *signals);
 extern sx_process_entry const sx_process_entries[];
+extern const uint32_t *const sx_process_contexts[];
 extern const uint32_t sx_process_initial_blocks[];
 
 enum { CLK = 0, RST = 1, N = 2, V = 3 };
@@ -364,13 +365,13 @@ static int changed(uint32_t source) {
 }
 
 int main(void) {
-    if (sx_process_abi_version != 25 || sx_process_count == 0) return 5;
+    if (sx_process_abi_version != 26 || sx_process_count == 0) return 5;
     if (!sx_process_entries[0]) return 6;
     sx_reset();
     sx_set(V, 7);
     /* Every process from its start: which is the driver of N is not the ABI's. */
     for (uint32_t p = 0; p < sx_process_count; p++)
-        if (sx_process_entries[p](sx_process_initial_blocks[p]) != 0) return 7;
+        if (sx_process_entries[p](sx_process_initial_blocks[p], sx_process_contexts[p]) != 0) return 7;
     if (sx_read(N) != 0) return 8; /* staged writes are not immediately visible */
     if (sx_process_commit() != 1 || !changed(N)) return 9;
     if (sx_read(N) != 7) return 10;
@@ -482,8 +483,9 @@ extern uint64_t sx_read(uint32_t id);
 extern uint32_t sx_index_error(void);
 extern int64_t sx_index_value(void);
 extern uint8_t sx_process_commit(void);
-typedef uint8_t (*sx_process_entry)(uint32_t resume_block);
+typedef uint8_t (*sx_process_entry)(uint32_t resume_block, const uint32_t *signals);
 extern sx_process_entry const sx_process_entries[];
+extern const uint32_t *const sx_process_contexts[];
 extern const uint32_t sx_process_initial_blocks[];
 
 enum { INDEX = 0, WORD = 1, VALUE = 2 };
@@ -491,13 +493,13 @@ enum { INDEX = 0, WORD = 1, VALUE = 2 };
 int main(void) {
     sx_reset();
     /* The failed index stops the process (#903). */
-    if (sx_process_entries[0](sx_process_initial_blocks[0]) != 2) return 1;
+    if (sx_process_entries[0](sx_process_initial_blocks[0], sx_process_contexts[0]) != 2) return 1;
     if (sx_index_error() == 0 || sx_index_value() != 0) return 2;
 
     sx_reset();
     sx_set(INDEX, 8);
     sx_set(WORD, 1);
-    if (sx_process_entries[0](sx_process_initial_blocks[0]) != 0) return 3;
+    if (sx_process_entries[0](sx_process_initial_blocks[0], sx_process_contexts[0]) != 0) return 3;
     if (sx_index_error() != 0) return 4;
     if (sx_process_commit() != 1 || sx_read(VALUE) != 1) return 5;
     return 0;

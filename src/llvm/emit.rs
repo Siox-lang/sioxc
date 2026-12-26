@@ -2873,11 +2873,19 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .unwrap()
                     .into_pointer_value();
                 let block = self.word_at(table("sx_process_initial_blocks"), process);
+                let list = self
+                    .builder
+                    .build_load(
+                        pointer,
+                        self.element(pointer.into(), table("sx_process_contexts"), process),
+                        "list",
+                    )
+                    .unwrap();
                 self.builder
                     .build_indirect_call(
-                        byte.fn_type(&[word.into()], false),
+                        byte.fn_type(&[word.into(), pointer.into()], false),
                         entry,
-                        &[block.into()],
+                        &[block.into(), list.into()],
                         "",
                     )
                     .unwrap();

@@ -253,6 +253,21 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **The instances of an entity run one copy of its code.** The processes of the
+  instances shared a body, but each had an entry of its own that LLVM filled with
+  that body again: 2,000 functions for 1,000 counters. They share the entry now
+  (`sx.process.run.N`), which the scheduler hands the signals of the process it
+  runs (`sx_process_contexts`). A processor guesses a call with two targets right
+  and one with 2,000 wrong: 1,000 counters take 16.5 ns a counter and clock cycle,
+  from 49.8. A process entry of the runtime ABI takes that list as a second
+  argument.
+- **The scheduler runs a plain process plainly.** What a test knows of a process
+  is one record (`sx_process_state`), all zero for hardware of the running test
+  that may run: the loop over the ready set calls it and looks at its status, and
+  a wake-up sets its bit. Every other process takes the tests it took. Whether
+  hardware is ready and whether an event is due are asked when they can matter,
+  not in every delta cycle. No delta cycle moved: the corpus prints the same and
+  its waveforms hold the same values.
 - **A call evaluates every argument once, in source order, before its body**,
   however it is compiled, and a `let` runs where it is written, used or not, as in
   Rust: `pick(z, 7 / z)` with `z` 0 always stops. `and`, `or`, `nand` and `nor` of

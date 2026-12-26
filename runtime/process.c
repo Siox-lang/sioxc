@@ -16,7 +16,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 25,
+    SX_PROCESS_ABI = 26,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -25,7 +25,10 @@ enum {
     SX_SUSPENSION_CONDITION = 3
 };
 
-typedef uint8_t (*sx_process_entry)(uint32_t resume_block);
+/* An entry is given the block to resume at and, where the processes of the
+ * instances of an entity share it, the list of this one's signals. */
+typedef uint8_t (*sx_process_entry)(uint32_t resume_block,
+                                    const uint32_t *signals);
 
 extern const uint32_t sx_process_abi_version;
 extern const uint32_t sx_test_count;
@@ -36,6 +39,7 @@ extern const uint32_t sx_test_process_offsets[];
 extern const uint32_t sx_test_process_ids[];
 extern const uint32_t sx_process_count;
 extern sx_process_entry const sx_process_entries[];
+extern const uint32_t *const sx_process_contexts[];
 extern const uint32_t sx_process_roots[];
 extern const uint32_t sx_process_owners[];
 extern const uint32_t sx_process_initial_blocks[];
@@ -2775,7 +2779,8 @@ int sx_runtime_run_test(uint32_t test) {
                 result = sx_not_run(sx_fail_id("missing Process IR entry", process));
                 goto done;
             }
-            uint8_t status = entry(resume_blocks[process]);
+            uint8_t status =
+                entry(resume_blocks[process], sx_process_contexts[process]);
             sx_current_process = UINT32_MAX;
             if (sx_design_failed()) {
                 result = 1;

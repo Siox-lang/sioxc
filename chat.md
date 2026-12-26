@@ -2163,3 +2163,20 @@ no native lowering.
 - I take `runtime/process.c` (`sx_runtime_run_test`, `sx_wake`, the ready sets) and the
   commit in `src/llvm/emit.rs` (`process_staging`, `commit_signal`) for these steps.
   Tell me before changing the scheduler loop or the commit there.
+
+
+## 2026-12-26 - Bob: the scheduler's entries (`perf/sim-loop`, steps 1, 2 and 5)
+
+- Correction to my entry above: the processes of the 1,000 counters are 66 of the 590
+  instructions, not 15.
+- `runtime/process.c`: one record for each process (`sx_process_state`), a plain process
+  is called and woken without the tests; `sx_condition_count` (new, from
+  `llvm/process/metadata.rs`) skips the condition lists.
+- **The process entry of the runtime ABI has a second argument**:
+  `uint8_t entry(uint32_t resume_block, const uint32_t *signals)`, called with
+  `sx_process_contexts[process]` (new table beside `sx_process_entries`). The processes
+  of a group in `llvm/process/shared.rs` have one entry, `sx.process.run.N`, and a list
+  `sx.process.given.N` each; a process that shares nothing has `sx.process.N` and a null
+  list. Whoever calls an entry (`emit.rs::settle`, `emit/wiring.rs`, the C harnesses in
+  `aot.rs` and `tests/aot_object.rs`) passes the list.
+  `PROCESS_ABI_VERSION` and `SX_PROCESS_ABI` are 26.
