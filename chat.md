@@ -2152,3 +2152,14 @@ no native lowering.
   woke for the source wakes for it.
 - Stacked on `perf/wire-bundles` (#1078).
 
+
+## 2026-12-26 - Bob: the simulation loop (`perf/sim-loop`)
+
+- `docs/proposals/simulation-loop.md`: what a delta cycle costs by instruction (chain of
+  16: 514, of which the process 27; 1,000 counters: 590 a counter and clock cycle, of
+  which the processes 15) and four steps to cut the kernel's share without moving a
+  delta cycle. The owner decided on 2026-12-26 that VHDL stays the mirror: no alias for
+  `q = r;`, no merged schedule.
+- I take `runtime/process.c` (`sx_runtime_run_test`, `sx_wake`, the ready sets) and the
+  commit in `src/llvm/emit.rs` (`process_staging`, `commit_signal`) for these steps.
+  Tell me before changing the scheduler loop or the commit there.

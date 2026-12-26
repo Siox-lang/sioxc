@@ -1,0 +1,117 @@
+# The simulation loop
+
+Status: **proposed** (2026-12-26). Nothing is implemented yet.
+
+A compiled process is short. The kernel around it is not: it decides which
+process runs, publishes what was written and wakes who waits for it. Today
+that kernel is 30 to 40 times the work of the processes it serves. This
+proposal makes it cheaper without changing what a simulation does: every
+delta cycle stays where VHDL puts it (owner, 2026-12-26: VHDL is the mirror
+and its logic is not deviated from).
+
+## What a delta cycle costs today
+
+Counted by instruction with callgrind, on main `43843167`.
+
+**A chain of 16 adders** (`gchain16`: one process runs in each delta cycle),
+per delta cycle:
+
+| Part | Instructions |
+| --- | --: |
+| The process itself (`y = a + 1`) | 27 |
+| `sx_runtime_run_test`: pick the process, call it, read its status | 213 |
+| `sx_process_commit`: publish `y` and its codes | 122 |
+| `sx_wake`: make the next stage ready | 82 |
+| `sx_set_clear`, `sx_apply_due_events`, `sx_design_fault` | 70 |
+| Total | 514 |
+
+**1,000 counters on one clock** (`busy1000`: 1,000 processes in a delta
+cycle), per counter and clock cycle. A counter is a clocked process, which
+runs at both edges, and `q = r;`, which runs once:
+
+| Part | Instructions | Of which |
+| --- | --: | --- |
+| The three process runs | 15 | |
+| `sx_runtime_run_test` | 249 | 82 for each run |
+| `sx_process_commit` | 140 | 18 for each of 4 staged signals, 34 for each of 2 that changed |
+| `sx_wake` | 128 | 28 for each of 3 waiters, 21 for each of 2 changes |
+| `sx_design_fault` | 6 | a call after every run |
+| Total | 590 | |
+
+The 82 instructions around a run are: find the next member of the ready set,
+test that it is not stopped, not suspended and not settling, test whether a
+timed process must wait for hardware, note the current process, fetch and
+test the entry, call it, ask the design whether it failed (a call), test
+the suspension kind, branch on the status through a table, and mark a
+process that completed as stopped unless it is reactive. All of it is right
+for a `process` of a test that awaits. A reactive process of hardware needs
+almost none of it: it is never suspended, never settles, and returns
+"completed".
+
+A plain `q = r;` is one such run, one staged signal, one change and its
+waiters: about 180 instructions for one that copies a word. 353 of the 1,476
+reactive processes of the corpus are such copies. They stay processes with
+their delta cycle, as `q <= r;` in VHDL; they get cheaper as the kernel does.
+
+## Steps
+
+Each step is a pull request of its own, with these two counts before and
+after, the times of the benchmarks, and the full run.
+
+1. **Run a plain process plainly.** One byte for each process says whether
+   it is plain: reactive, of the running test, not stopped. The loop over the
+   ready set calls a plain process and looks at one thing afterwards: whether
+   the status is "completed" and nothing failed. Anything else, and every
+   process that is not plain, takes the path of today. The design's failure
+   is a word the loop reads (`range`, `index` and `arithmetic` errors or'ed
+   where they are set, or three loads), not a call. Aim: 82 to under 20 for a
+   run.
+
+2. **Wake by the same byte.** A waiter that is plain is made ready by setting
+   its bit; the four tests of today are for the others. The lists of awaited
+   conditions are only walked for a signal that has one. Aim: 28 to under 10
+   for a waiter, 21 to under 10 for a change.
+
+3. **Commit what is needed.** `old` and the event flag of a signal are kept
+   for every signal that changes, and reset in the next commit. Only a signal
+   whose `::old`, `::event` or edge something reads needs them; the compiler
+   knows which. A signal of one word, which most are, is published by a load,
+   a compare and a store, without the walk over the shapes. Aim: 18 to under
+   10 for a staged signal, 34 to under 15 for one that changed.
+
+4. **What every delta cycle pays.** Outside the runs, a delta cycle of the
+   chain costs about 250 instructions: two passes over the ready set (the
+   first only asks whether any hardware is ready, which matters when a timed
+   process of the test is), the call for due events when none is due, the
+   storages and wiring of a commit when nothing they read changed, clearing
+   a set by walking it, and the delta limit. Each is a test of a counter or a
+   flag first. Aim: under 80.
+
+With all four, a counter's clock cycle is about 150 instructions instead of
+590, and a delta cycle of the chain about 130 instead of 514.
+
+## What each step must keep
+
+- The delta cycles: what runs in which, and what it sees. No process is
+  merged into another, no signal is published sooner or later.
+- The order of the processes within a delta cycle, by their number: what a
+  test prints and which of two failures is reported depend on it.
+- Every check and its message: a range, an index, arithmetic, the delta
+  limit, a process that returns a status it may not.
+- Waveforms, `sx_set` and `sx_read` of a design built as an object, and the
+  debugger's view of the current process.
+- A test that suspends, settles, stops or finishes behaves through the path
+  of today, unchanged.
+
+Tests per step: the corpus with outputs and waveforms compared against the
+compiler before the step; the two counts above in the pull request; where a
+step adds a table or a flag, a test in `tests/` that a process which is not
+plain (a test's `process` with `await`, one that stops, one that fails a
+check) still takes the full path and reports what it did.
+
+## Not in this proposal
+
+- **Fewer delta cycles.** A levelized or merged schedule, as Verilator has,
+  changes what VHDL defines.
+- **Several threads.** `docs/proposals/multiprocess.md`.
+- **Removing `q = r;`.** Decided against; see `signal-aliases.md`.
