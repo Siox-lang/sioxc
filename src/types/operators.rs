@@ -491,7 +491,7 @@ impl<'a> Checker<'a> {
         {
             return self.operator_accepts(symbol, left, left, false);
         }
-        let contextual_rhs = Self::is_contextual_literal(rhs) && self.assignable(left, rhs, sym);
+        let contextual_rhs = self.is_literal_of(left, rhs, sym);
         let numeric_kernel_coercion = matches!(
             (left, right),
             (
@@ -501,7 +501,7 @@ impl<'a> Checker<'a> {
                 },
                 Ty::Integer
             )
-        );
+        ) && self.newtype_of(left).is_none();
         self.operator_accepts(
             symbol,
             left,
@@ -582,6 +582,12 @@ impl<'a> Checker<'a> {
                      (`unsigned<N>`, `signed<N>`)"
                         .to_string(),
                 );
+                return true;
+            }
+            // Its elements are compared by their own `==`.
+            let bare = self.first_without_equality(&self.type_of(lhs, sym));
+            if bare.is_some_and(|element| self.report_missing_operator("==", "==", &element, span))
+            {
                 return true;
             }
         }
@@ -1270,6 +1276,115 @@ impl<'a> Checker<'a> {
 }
 
 impl Checker<'_> {
+    /// Report `left op right` where a newtype operand has no such operator:
+    /// it is of another type than its base, and has only those it defines or
+    /// derives.
+    pub(super) fn report_newtype_operator(
+        &mut self,
+        op: &BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        sym: &HashMap<String, Ty>,
+    ) -> bool {
+        let symbol = crate::syntax::pretty::bin_op(op);
+        let key = match crate::syntax::ast::is_comparison_operator(symbol) {
+            true => comparison_symbol(op),
+            false => symbol,
+        };
+        let (left, right) = (self.type_of(lhs, sym), self.type_of(rhs, sym));
+        if matches!(left, Ty::Error) {
+            return false;
+        }
+        if self.newtype_of(&left).is_some() {
+            // One for another right operand is reported as that.
+            return self.operator_contracts(key, &left).is_empty()
+                && self.report_missing_operator(symbol, key, &left, span);
+        }
+        // `1 + s` is `S`'s own, the literal being one; `k + s` is `integer`'s.
+        if self.newtype_of(&right).is_none() || !self.is_packed_array_newtype(&right) {
+            return false;
+        }
+        let accepted = match self.is_literal_of(&right, lhs, sym) {
+            true => self.operator_accepts(key, &right, &right, false),
+            false => self.operator_accepts(key, &left, &right, false),
+        };
+        if accepted {
+            return false;
+        }
+        if self.operator_contracts(key, &right).is_empty()
+            && self.report_missing_operator(symbol, key, &right, span)
+        {
+            return true;
+        }
+        self.error(
+            codes::TYPE_MISMATCH,
+            span,
+            format!(
+                "no `{symbol}` operator for `{}` with a right operand of type `{}`",
+                self.ty_display(&left),
+                self.ty_display(&right)
+            ),
+        );
+        true
+    }
+
+    /// Report that the newtype `ty` has no `symbol`, filed under `key`.
+    pub(super) fn report_missing_operator(
+        &mut self,
+        symbol: &str,
+        key: &str,
+        ty: &Ty,
+        span: Span,
+    ) -> bool {
+        let Some(structure) =
+            (self.newtype_of(ty)).and_then(|owner| self.declarations.structure(owner))
+        else {
+            return false;
+        };
+        // The library's types are not the program's to add operators to.
+        let library = self
+            .file_modules
+            .get(&structure.span.file)
+            .is_some_and(|module| crate::resolve::is_library_module(module));
+        if library {
+            return false;
+        }
+        let name = &structure.name.text;
+        let base = super::keys::newtype_base(structure)
+            .map(crate::syntax::pretty::type_str)
+            .unwrap_or_default();
+        let parameters = crate::syntax::pretty::params(&structure.params);
+        let alias = format!("`type {name}{parameters} = {base};` if it is to behave as `{base}`");
+        let mut error = Diagnostic::error(format!("no `{symbol}` for `{name}`"))
+            .with_code(codes::TYPE_MISMATCH)
+            .at(span)
+            .label(
+                structure.name.span,
+                "a type of its own, without the operators of its base",
+            );
+        error = match super::keys::operator_derive(key) {
+            Some(derive) => {
+                let (at, text) = match structure.derives.last() {
+                    Some(last) => (last.span.end, format!(", {derive}")),
+                    None => (structure.span.start, format!("#[derive({derive})]\n")),
+                };
+                error
+                    .help(format!(
+                        "derive it with `#[derive({derive})]` on `{name}`, or write {alias}"
+                    ))
+                    .suggest(
+                        Span::new(structure.span.file, at..at),
+                        text,
+                        crate::diag::Applicability::MaybeIncorrect,
+                    )
+            }
+            None => error.help(format!("implement it for `{name}`, or write {alias}")),
+        };
+        self.sink.emit(error);
+        true
+    }
+
     /// `l == r` on tuples: the same size, and each position comparable — the
     /// right one assignable to the left one (a literal reads through it, as
     /// `p == (4, '1')`), and the left one a type with equality.
@@ -1351,7 +1466,8 @@ impl Checker<'_> {
             Ty::Integer | Ty::Natural | Ty::Real | Ty::Char | Ty::Error => None,
             Ty::Array {
                 family: Some(_), ..
-            } => None,
+            } => (self.newtype_of(ty).is_some() && !self.implements_role(ty, "eq"))
+                .then(|| ty.clone()),
             // A plain array compares element by element (#772).
             Ty::Array {
                 elem, family: None, ..

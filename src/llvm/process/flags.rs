@@ -516,6 +516,11 @@ pub(super) fn emit_state_helpers<'ctx>(
                 staged = adapt_binding_value(context, &builder, design, source, target, staged)
                     .expect("validated writable logic conversion");
             }
+            let tags = written_tags(&builder, design, storage, &binding.projection, value)
+                .expect("validated payload tags");
+            let signal = binding.signal;
+            staged = variant_written(context, module, &builder, design, signal, staged, tags)
+                .expect("validated payload value");
             // The commit checks a ranged signal against the value its write
             // latched; one staged here without it was checked as zero.
             if let Some(signal) = design
@@ -1018,6 +1023,24 @@ fn overlay_guards(
         }
     }
     guards
+}
+
+/// The tags of [`overlay_guards`] as `value`, all of `storage`, has them, each
+/// with the discriminant it has where the leaf is active.
+pub(super) fn written_tags<'ctx>(
+    builder: &Builder<'ctx>,
+    design: &Design,
+    storage: &crate::ir::ProcessStorage,
+    projection: &str,
+    value: IntValue<'ctx>,
+) -> Option<Vec<(IntValue<'ctx>, u64)>> {
+    (overlay_guards(design, storage, projection).into_iter())
+        .map(|(tag, code)| {
+            let binding = (storage.bindings.iter()).find(|binding| binding.signal == tag)?;
+            let (offset, width) = storage_binding_slice(design, storage.id, &binding.projection)?;
+            Some((extract_region(builder, value, offset, width)?, code))
+        })
+        .collect()
 }
 
 fn overlay_active_predicate<'ctx>(
