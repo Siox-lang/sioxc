@@ -1,0 +1,65 @@
+// A port of an instance in a test connected to one element of a vector, in and out.
+module m;
+use std::logic::{Bit, Logic};
+
+entity Buf { a: Bit in, y: Bit out }
+impl Buf { y = a; }
+
+entity LBuf { a: Logic in, y: Logic out }
+impl LBuf { y = a; }
+
+// An element of a vector as the actual: the port is that element.
+#[test] entity ElemIn {}
+impl ElemIn {
+    let v: [Bit; 4] = "0000"; let y: Bit = '0';
+    let u: Buf = { .a = v[2], .y = y };
+    process {
+        await 1ns; v[1] = '1';
+        await 0fs; await 0fs; print!("another element: y {}", y);
+        v[2] = '1'; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+    }
+}
+
+// An element of a vector as the actual of an output: the instance drives that element only.
+#[test] entity ElemOut {}
+impl ElemOut {
+    let a: Bit = '0'; let w: [Bit; 4] = "0000";
+    let u: Buf = { .a = a, .y = w[1] };
+    process {
+        await 1ns; a = '1'; print!("written {} {} {} {}", w[0], w[1], w[2], w[3]);
+        await 0fs; print!("w1 {} {} {} {}", w[0], w[1], w[2], w[3]);
+        await 0fs; print!("w2 {} {} {} {}", w[0], w[1], w[2], w[3]);
+        a = '0';
+        await 1ns; print!("back {} {} {} {}", w[0], w[1], w[2], w[3]);
+    }
+}
+
+// The same with the nine values: an element in, another element of the same vector out.
+#[test] entity LogicElem {}
+impl LogicElem {
+    let v: [Logic; 4] = "0000";
+    let u: LBuf = { .a = v[3], .y = v[0] };
+    process {
+        await 1ns; print!("start {} {} {} {}", v[0], v[1], v[2], v[3]);
+        v[3] = 'Z';
+        await 0fs; print!("w1 {} {} {} {}", v[0], v[1], v[2], v[3]);
+        await 0fs; print!("w2 {} {} {} {}", v[0], v[1], v[2], v[3]);
+        await 0fs; print!("w3 {} {} {} {}", v[0], v[1], v[2], v[3]);
+    }
+}
+
+// An element of a number: its bit is the port.
+#[test] entity NumberElem {}
+impl NumberElem {
+    let n: unsigned<4> = 0; let y: Logic;
+    let u: LBuf = { .a = n[3], .y = y };
+    process {
+        await 1ns; n = 7;
+        await 1ns; print!("7: y {}", y);
+        n = 8; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+    }
+}
