@@ -47,6 +47,8 @@ extern const uint32_t sx_process_waiters[];
 /* Under each of those sources, one place further, the conditions that read it:
  * the process waiting and the block that tests it. First come the conditions
  * to test after any change. */
+/* How many awaited conditions the design has, in all the lists. */
+extern const uint32_t sx_condition_count;
 extern const uint32_t sx_condition_offsets[];
 extern const uint32_t sx_condition_processes[];
 extern const uint32_t sx_condition_blocks[];
@@ -2302,22 +2304,32 @@ static void sx_wake_conditions(const sx_schedule *schedule, uint64_t *ready,
  * once before any stimulus. */
 static void sx_wake(const sx_schedule *schedule, uint64_t *ready,
                     int bootstrap) {
+    const sx_process_state *state = schedule->state;
+    uint64_t *filled = ready + sx_set_words();
+    /* The lists of awaited conditions are walked where the design has one. */
+    int conditions = sx_condition_count != 0;
     for (uint32_t change = 0; change < sx_process_change_count; ++change) {
         uint32_t id = sx_process_changes[change];
         uint32_t end = sx_process_waiter_offsets[id + 1];
         for (uint32_t item = sx_process_waiter_offsets[id]; item < end; ++item) {
             uint32_t process = sx_process_waiters[item];
-            int included = !schedule->state[process].unselected ||
-                           (bootstrap && sx_process_owners[process] !=
-                                             sx_process_roots[process]);
-            if (included && !schedule->state[process].stopped &&
-                !schedule->state[process].suspended &&
-                !sx_set_has(schedule->settling, process))
-                sx_set_add(ready, process);
+            /* A plain process is of the test and neither stopped, suspended
+             * nor settling: it is ready. The tests are for the others. */
+            if (!sx_plain(&state[process])) {
+                int included = !state[process].unselected ||
+                               (bootstrap && sx_process_owners[process] !=
+                                                 sx_process_roots[process]);
+                if (!included || state[process].stopped ||
+                    state[process].suspended || state[process].settling)
+                    continue;
+            }
+            size_t word = process / 64;
+            ready[word] |= UINT64_C(1) << (process % 64);
+            filled[word / 64] |= UINT64_C(1) << (word % 64);
         }
-        sx_wake_conditions(schedule, ready, id + 1);
+        if (conditions) sx_wake_conditions(schedule, ready, id + 1);
     }
-    sx_wake_conditions(schedule, ready, 0);
+    if (conditions) sx_wake_conditions(schedule, ready, 0);
 }
 
 /* Append `text` to the current error, on a line of its own. */
@@ -2389,6 +2401,18 @@ static int sx_release_settling(const sx_schedule *schedule, uint64_t *ready) {
         released = 1;
     }
     return released;
+}
+
+/* Whether a member of `ready` is hardware that may run. */
+static int sx_hardware_ready(const sx_schedule *schedule, const uint64_t *ready) {
+    const sx_process_state *state = schedule->state;
+    for (uint32_t process = sx_set_next(ready, 0); process < sx_process_count;
+         process = sx_set_next(ready, process + 1)) {
+        if (!state[process].stopped && !state[process].suspended &&
+            !state[process].settling && !state[process].foreground)
+            return 1;
+    }
+    return 0;
 }
 
 /* Apply every transaction due in the current simulation time. Delays of zero
@@ -2698,17 +2722,13 @@ int sx_runtime_run_test(uint32_t test) {
     for (;;) {
         int ran = 0;
         int finish = 0;
-        int reactive_ready = 0;
+        /* Whether hardware was ready when this delta cycle began: asked
+         * only when a timed process of the test is met. It is hardware in
+         * the ready set that may run now, as one that ran plainly still may,
+         * or one that ran and is no longer what it was (`hardware_ran`). */
+        int reactive_ready = -1;
+        int hardware_ran = 0;
         uint64_t *ready = schedule.ready;
-        for (uint32_t process = sx_set_next(ready, 0);
-             process < sx_process_count;
-             process = sx_set_next(ready, process + 1)) {
-            if (!state[process].stopped && !state[process].suspended &&
-                !state[process].settling && !state[process].foreground) {
-                reactive_ready = 1;
-                break;
-            }
-        }
         /* The ready set does not change while its members run: what they wake
          * is ready in the next delta cycle. So a word of it is read once. */
         for (uint32_t first = sx_set_next(ready, 0); first < sx_process_count;
@@ -2731,7 +2751,13 @@ int sx_runtime_run_test(uint32_t test) {
              * otherwise process-id order changes the result. Put foreground
              * into the existing settling state: merely carrying its ready bit
              * can starve it forever behind a free-running reactive clock. */
-            if (reactive_ready && state[process].timed_ready &&
+            if (state[process].timed_ready &&
+                sx_process_activations[process] == 0) {
+                if (reactive_ready < 0)
+                    reactive_ready = hardware_ran ||
+                        sx_hardware_ready(&schedule, ready);
+            }
+            if (reactive_ready > 0 && state[process].timed_ready &&
                 sx_process_activations[process] == 0) {
                 sx_set_add(schedule.settling, process);
                 state[process].settling = 1;
@@ -2739,6 +2765,7 @@ int sx_runtime_run_test(uint32_t test) {
                 continue;
             }
             state[process].timed_ready = 0;
+            hardware_ran |= !state[process].foreground;
             }
             ran = 1;
             sx_current_process = process;
@@ -2758,6 +2785,7 @@ int sx_runtime_run_test(uint32_t test) {
             if (plain & (status == SX_PROCESS_COMPLETED) &
                 (sx_suspension_kind == SX_SUSPENSION_NONE))
                 continue;
+            hardware_ran |= !state[process].foreground;
             if (status != SX_PROCESS_SUSPENDED && status != SX_PROCESS_SETTLING &&
                 sx_suspension_kind != SX_SUSPENSION_NONE) {
                 result = sx_not_run(sx_fail_id(
@@ -2813,7 +2841,9 @@ int sx_runtime_run_test(uint32_t test) {
           } while (members);
         }
         if (ran) {
-            if (sx_apply_due_events(&schedule, schedule.next)) {
+            /* Most delta cycles have no transaction due. */
+            if (sx_events && sx_events->due == sx_now &&
+                sx_apply_due_events(&schedule, schedule.next)) {
                 result = 1;
                 goto done;
             }

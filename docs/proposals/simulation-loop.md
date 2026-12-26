@@ -5,7 +5,7 @@ measured; it is not merged.
 
 A compiled process is short. The kernel around it is not: it decides which
 process runs, publishes what was written and wakes who waits for it. Today
-that kernel is 30 to 40 times the work of the processes it serves. This
+that kernel is 8 to 18 times the work of the processes it serves. This
 proposal makes it cheaper without changing what a simulation does: every
 delta cycle stays where VHDL puts it (owner, 2026-12-26: VHDL is the mirror
 and its logic is not deviated from).
@@ -32,7 +32,7 @@ runs at both edges, and `q = r;`, which runs once:
 
 | Part | Instructions | Of which |
 | --- | --: | --- |
-| The three process runs | 15 | |
+| The three process runs | 66 | 22 for each |
 | `sx_runtime_run_test` | 249 | 82 for each run |
 | `sx_process_commit` | 140 | 18 for each of 4 staged signals, 34 for each of 2 that changed |
 | `sx_wake` | 128 | 28 for each of 3 waiters, 21 for each of 2 changes |
@@ -105,6 +105,9 @@ after, the times of the benchmarks, and the full run.
    conditions are only walked for a signal that has one. Aim: 28 to under 10
    for a waiter, 21 to under 10 for a change.
 
+   Written: 28 to 18 for a waiter, 21 to 14 for a change. The lists of
+   conditions are skipped in a design that awaits none (`sx_condition_count`).
+
 3. **Commit what is needed.** `old` and the event flag of a signal are kept
    for every signal that changes, and reset in the next commit. Only a signal
    whose `::old`, `::event` or edge something reads needs them; the compiler
@@ -119,6 +122,22 @@ after, the times of the benchmarks, and the full run.
    storages and wiring of a commit when nothing they read changed, clearing
    a set by walking it, and the delta limit. Each is a test of a counter or a
    flag first. Aim: under 80.
+
+   Written so far: whether hardware is ready is asked when a timed process
+   of the test is met, not in every delta cycle, and the due events are
+   called for when one is due.
+
+After steps 1, 2 and this much of 4, by instruction and by time:
+
+| Design | Before | After |
+| --- | --: | --: |
+| 1,000 counters, a counter and clock cycle | 590, 49.5 ns | 401, 42.2 ns |
+| Chain of 16, a delta cycle | 514 | 436 |
+| Chain of 16, a step | 300 ns | 223 ns |
+| Chain of 16 linked through variables, a step | 283 ns | 239 ns |
+| Chain of 16 with a copy in each stage, a step | 734 ns | 728 ns |
+
+The last is held by the wrong guesses: 31 of its 33 calls a step.
 
 5. **One body for a process of an entity.** The largest step, and one that
    needs a design of its own. The processes of the instances of one entity

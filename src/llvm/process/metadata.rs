@@ -954,6 +954,12 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         &waiter_offsets,
     );
     u32_table(context, module, "sx_process_waiters", &waiters);
+    u32_global(
+        context,
+        module,
+        "sx_condition_count",
+        condition_processes.len() as u32,
+    );
     u32_table(context, module, "sx_condition_offsets", &condition_offsets);
     u32_table(
         context,
