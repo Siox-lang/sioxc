@@ -2335,3 +2335,12 @@ not checked.
   order is open in VHDL); no free-running clock (`clk = not clk after 5ns;` never ends
   in NVC); NVC loads a `process (clk)` register with `clk'event and clk = '1'` at time
   zero when the clock starts high, so use `rising_edge` or start the clock low.
+- The owner on the differences (2026-12-26): "What's improvement is what we keep", "Anything
+  that breaks the logic compared from vhdl process wise needs to be changed", and on ranges
+  "Since we dont have a keyword, it follows the direction of a and b". House rule 10 lists
+  what is kept; the 20 pairs for those are in `tests/mirror/decided/` (not run yet). To be
+  changed to VHDL: a driver holds its last value; `process { clk = not clk after 5ns; }`
+  toggles once (the concurrent statement runs free); a test is a driver (resolved, or an
+  error on an unresolved signal); two clocked drivers resolve; an `inout` wire starts from
+  its drivers; an `unsigned`/`signed` nothing initialises starts at 'U'; `integer(r)` rounds;
+  a slice against the vector's direction and an unconnected input are errors.
