@@ -135,6 +135,73 @@ struct CalledBodies {
     known: std::collections::HashMap<String, Option<u32>>,
     /// Those being built, the innermost last: a call of one calls itself.
     building: Vec<bodies::Building>,
+    /// The variables of the tests that one process alone names: its own,
+    /// written and read at once. Any other variable of a test may be a
+    /// signal ([`own_variables`]).
+    own: std::collections::HashSet<ProcessStorageId>,
+}
+
+/// The variables of the test at `root` that are one process's own: named by
+/// that process and by nothing else of the test, bound to no port, and with
+/// no event or old value read. Every other may be a signal, which the design
+/// or a second process sees and whose value stays while it is written (the
+/// back end decides which are, once all processes are lowered:
+/// `signal_storages`). This errs to the side of the signal.
+fn own_variables(
+    items: &[&ImplItem],
+    root: crate::elab::InstanceId,
+    ir: &ProcessIr,
+) -> Vec<ProcessStorageId> {
+    // A method of the test may name any of them.
+    if items.iter().any(|item| matches!(item, ImplItem::Fn(_))) {
+        return Vec::new();
+    }
+    let text = |statement: Stmt| crate::syntax::pretty::print_stmts(&[statement]);
+    let mut processes = Vec::new();
+    let mut others = Vec::new();
+    for item in items {
+        match item {
+            ImplItem::Process(process) => processes.push(text(Stmt::Process(process.clone()))),
+            ImplItem::Let(declaration) => {
+                let own = declaration.name.text.as_str();
+                others.push((Some(own), text(Stmt::Let(declaration.clone()))));
+            }
+            ImplItem::Stmt(statement) => others.push((None, text(statement.clone()))),
+            _ => {}
+        }
+    }
+    let names = |text: &str, name: &str| super::block_locals::mentions_name(text, name);
+    (ir.storages.iter())
+        .filter(|storage| storage.owner == root && storage.bindings.is_empty())
+        .filter(|storage| {
+            let name = storage.name.as_str();
+            let mut users = processes.iter().filter(|text| names(text, name));
+            let user = users.next();
+            let alone = users.next().is_none()
+                && !(others.iter()).any(|(own, text)| *own != Some(name) && names(text, name));
+            let waited =
+                user.is_some_and(|text| text.contains("::event") || text.contains("::old"));
+            alone && !waited
+        })
+        .map(|storage| storage.id)
+        .collect()
+}
+
+/// Whether the place `value` is a variable that one process alone uses, or
+/// a part of one: a `static let`, or one of [`own_variables`].
+fn is_own_variable(value: ProcessValueId, context: &LoweringContext<'_>) -> bool {
+    let ir = &*context.process_ir;
+    match &ir.values[value.0 as usize].kind {
+        ProcessValueKind::Storage(storage) => {
+            (ir.storages.get(storage.0 as usize))
+                .is_some_and(|storage| storage.name.starts_with('<'))
+                || context.called_bodies.borrow().own.contains(storage)
+        }
+        ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => is_own_variable(*base, context),
+        _ => false,
+    }
 }
 
 struct LoweringContext<'a> {
@@ -1802,6 +1869,9 @@ impl<'a> Procedures<'a> {
                 design,
                 &mut process_ir,
             );
+
+            let own = own_variables(&items, test.root, &process_ir);
+            self.called_bodies.borrow_mut().own.extend(own);
 
             // Legacy bare testbench statements and declarations form one
             // source-ordered implicit process. Keep a
@@ -6020,12 +6090,14 @@ fn function_writes_name(function: &ast::FnDecl, name: &str) -> bool {
     (function.body.as_ref()).is_some_and(|body| writes(&body.stmts, name))
 }
 
-/// Whether `function` may change what `name`, a parameter of it or `self`,
-/// stands for: it assigns it, or gives it to a call that may. A function of
-/// the module called by its name is read in its turn, `depth` calls deep;
-/// any other call (a method, a receiver) may. The compiler's own operations
-/// change nothing.
-fn function_may_write(
+/// Whether `function` needs the caller's place for `name`, a parameter of it
+/// or `self`, where a copy of its value would not do: it assigns it, waits
+/// on it (`await p == 1;`, `p::event`, `p::old`: the signal, not a value),
+/// or gives it to a call that needs the place. A function of the module
+/// called by its name is read in its turn, `depth` calls deep; any other
+/// call (a method, a receiver) may need it. The compiler's own operations
+/// but `await` take values.
+fn function_needs_place(
     function: &ast::FnDecl,
     name: &str,
     depth: u32,
@@ -6034,8 +6106,7 @@ fn function_may_write(
     if function_writes_name(function, name) {
         return true;
     }
-    const READING: [&str; 9] = [
-        "await",
+    const READING: [&str; 8] = [
         "stop",
         "finish",
         "assert",
@@ -6045,12 +6116,33 @@ fn function_may_write(
         "assert_eq",
         "assert_ne",
     ];
+    let names = |expression: &ast::Expr| {
+        let mut named = false;
+        crate::syntax::visit::read::expr(expression, &mut |_| {}, &mut |part| {
+            named |= matches!(part, ast::Expr::Path(path)
+                if matches!(path.segments.as_slice(), [only] if only.text == name));
+        });
+        named
+    };
     let mut given = false;
     crate::syntax::visit::read::function(function, &mut |_| {}, &mut |expression| {
-        let ast::Expr::Call { callee, args, .. } = expression else {
+        if given {
             return;
+        }
+        let (callee, args) = match expression {
+            ast::Expr::SysAttr { base, attr, .. } => {
+                given = matches!(attr.text.as_str(), "event" | "old")
+                    && place_root_name(base) == Some(name);
+                return;
+            }
+            ast::Expr::Call { callee, args, .. } => (callee, args),
+            _ => return,
         };
-        if given || (READING.iter()).any(|it| builtin_callee_is(callee, it, context)) {
+        if builtin_callee_is(callee, "await", context) {
+            given = args.iter().any(names);
+            return;
+        }
+        if (READING.iter()).any(|it| builtin_callee_is(callee, it, context)) {
             return;
         }
         let called = match callee.as_ref() {
@@ -6076,7 +6168,7 @@ fn function_may_write(
                 formals.get(position).and_then(|it| it.name.as_ref()),
             ) {
                 (Some(called), Some(formal)) => {
-                    function_may_write(called, &formal.text, depth - 1, context)
+                    function_needs_place(called, &formal.text, depth - 1, context)
                 }
                 _ => true,
             };
@@ -6085,8 +6177,8 @@ fn function_may_write(
     given
 }
 
-/// How many calls deep [`function_may_write`] reads what a function calls.
-const WRITE_DEPTH: u32 = 6;
+/// How many calls deep [`function_needs_place`] reads what a function calls.
+const PLACE_DEPTH: u32 = 6;
 
 /// The variables that the place `value` is, or is a part of.
 fn place_root_locals(value: ProcessValueId, ir: &ProcessIr, roots: &mut Vec<ProcessLocalId>) {
@@ -6112,14 +6204,46 @@ fn place_root_locals(value: ProcessValueId, ir: &ProcessIr, roots: &mut Vec<Proc
     }
 }
 
+/// Whether `value` reads a signal, of the design or one a test's variable
+/// may be: not a variable that one process alone uses.
+fn reads_signal(value: ProcessValueId, context: &LoweringContext<'_>) -> bool {
+    let ir = &*context.process_ir;
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        if !seen.insert(value) {
+            continue;
+        }
+        match &ir.values[value.0 as usize].kind {
+            ProcessValueKind::Storage(_) if is_own_variable(value, context) => {}
+            ProcessValueKind::Storage(_)
+            | ProcessValueKind::Signal {
+                state: ProcessSignalState::Current,
+                ..
+            } => return true,
+            kind => crate::ir::process::for_each_process_value_dependency(kind, |operand| {
+                pending.push(operand)
+            }),
+        }
+    }
+    false
+}
+
 /// Which of `arguments`, given to `parameters` of `function` in this order,
 /// the call takes a copy of: a parameter that the function only reads holds
 /// the value its argument has at the call (VHDL's parameter of class
 /// constant). An argument is the caller's place and stays one, which costs
-/// nothing, unless the call can change that place while it runs: the same
-/// variable is given to a parameter, or is the receiver, that the function
-/// may write (`add(a, a)` with `fn add(n: integer, v: integer) { n = n + v;
-/// n = n + v; }` adds 10 twice to an `a` of 10).
+/// nothing, unless that place can change while the call runs:
+///
+/// - the same variable is given to a parameter, or is the receiver, whose
+///   place the function needs (`add(a, a)` with `fn add(n: integer, v:
+///   integer) { n = n + v; n = n + v; }` adds 10 twice to an `a` of 10);
+/// - the argument reads a signal and the function may wait: the signal
+///   changes while it does (`fn later(v: integer) { await 2ns; print!("{}",
+///   v); }` prints what `v` was at the call).
+///
+/// A parameter whose place the function needs ([`function_needs_place`]) is
+/// never copied.
 fn arguments_to_hold(
     function: &ast::FnDecl,
     parameters: &[&ast::FnParam],
@@ -6134,8 +6258,6 @@ fn arguments_to_hold(
         place_root_locals(*argument, ir, &mut roots);
         places.push(roots);
     }
-    // Nothing is given twice: the usual call, decided without reading the
-    // function.
     let mut own = Vec::new();
     if let Some(receiver) = receiver {
         place_root_locals(receiver, ir, &mut own);
@@ -6147,28 +6269,36 @@ fn arguments_to_hold(
                     .any(|(other, roots)| other != index && roots.contains(root))
         })
     };
-    if !(0..places.len()).any(shared) {
+    // Nothing is given twice and no signal is read across a wait: the
+    // usual call, decided without reading the function.
+    let twice = (0..places.len()).any(shared);
+    let signals: Vec<bool> = (arguments.iter())
+        .map(|argument| reads_signal(*argument, context))
+        .collect();
+    let waits = signals.contains(&true) && context.functions.waits_named(&function.name.text);
+    if !twice && !waits {
         return vec![false; arguments.len()];
     }
     let name = |parameter: &ast::FnParam| parameter.name.as_ref().map(|name| name.text.clone());
-    let may_write: Vec<bool> = (parameters.iter())
+    let needs_place: Vec<bool> = (parameters.iter())
         .map(|parameter| {
             name(parameter)
-                .is_none_or(|name| function_may_write(function, &name, WRITE_DEPTH, context))
+                .is_none_or(|name| function_needs_place(function, &name, PLACE_DEPTH, context))
         })
         .collect();
+    let needed = |index: usize| needs_place.get(index).copied().unwrap_or(true);
     let mut written = Vec::new();
-    if function_may_write(function, "self", WRITE_DEPTH, context) {
+    if twice && function_needs_place(function, "self", PLACE_DEPTH, context) {
         written.extend(own.iter().copied());
     }
     for (index, roots) in places.iter().enumerate() {
-        if may_write.get(index).copied().unwrap_or(true) {
+        if needed(index) {
             written.extend(roots.iter().copied());
         }
     }
     (arguments.iter().enumerate())
         .map(|(index, argument)| {
-            if may_write.get(index).copied().unwrap_or(true) {
+            if needed(index) {
                 return false;
             }
             // A runtime array is held by its handle: no copy of that is one
@@ -6176,8 +6306,9 @@ fn arguments_to_hold(
             let copies = process_value_source_layout(*argument, ir)
                 .is_some_and(|layout| !bodies::holds_an_array(layout));
             copies
-                && (bodies::places_read(*argument, ir).iter())
-                    .any(|(local, id)| *local && written.contains(&ProcessLocalId(*id)))
+                && (waits && signals[index]
+                    || (bodies::places_read(*argument, ir).iter())
+                        .any(|(local, id)| *local && written.contains(&ProcessLocalId(*id))))
         })
         .collect()
 }

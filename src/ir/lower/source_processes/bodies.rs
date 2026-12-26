@@ -265,7 +265,8 @@ fn written_name(parameter: usize) -> String {
 /// writes a copy at the end does not stand for: a signal, a test's as a
 /// design's, whose value stays while it is written (the parameter reads the
 /// signal, not what the call has assigned to it), elements of an array, and
-/// one with a range, checked at each write.
+/// one with a range, checked at each write. A variable of a test that one
+/// process alone uses is no signal.
 fn place_to_write(
     argument: ProcessValueId,
     process: &ProcessCfg,
@@ -280,6 +281,9 @@ fn place_to_write(
             && unpacked_slice_argument(argument, context).is_none())
         .then_some(false),
         Some(ProcessAssignment::ImmediateLocal) => (!ranged).then_some(true),
+        Some(ProcessAssignment::ImmediateStorage) => {
+            (!ranged && is_own_variable(argument, context)).then_some(true)
+        }
         Some(_) => None,
     }
 }

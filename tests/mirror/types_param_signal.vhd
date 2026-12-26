@@ -1,4 +1,4 @@
--- The twin of open/types_param_signal.siox: see there what differs.
+-- A parameter of class constant holds the value of the actual at the call, also after a wait.
 entity copysignal is end;
 architecture t of copysignal is
   procedure show_later (v : in integer) is begin
