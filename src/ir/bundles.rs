@@ -11,16 +11,18 @@
 //! element gets a signal, or one for each field of a struct, as the leaves of
 //! an array of views have from the start, and every `w[k]` and `w[k].f` names
 //! them. A connection of a port to an element is
-//! then one of a whole signal to a whole signal, which `ports` shares.
+//! then one of a whole signal to a whole signal, which `ports` shares. An
+//! array handed whole to a port that is such an array too (`.a = w`) is
+//! taken apart with it, and the connection is one of each element to its like.
 //! `docs/proposals/signal-aliases.md` has the measurements.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::ports::count_written;
+use super::ports::{copy, count_written};
 use super::process::{
     for_each_process_value_dependency, process_instruction_values, process_terminator_values,
-    ProcessActivation, ProcessInstruction, ProcessNumber, ProcessSensitivity, ProcessSignalState,
-    ProcessValueId, ProcessValueKind,
+    ProcessActivation, ProcessCfg, ProcessInstruction, ProcessIr, ProcessNumber,
+    ProcessSensitivity, ProcessSignalState, ProcessValueId, ProcessValueKind,
 };
 use super::storage::{codes_held, companion_width, stored_leaves, StoredLeaf};
 use super::{Design, LayoutKind, LayoutRange, ScalarDomain, Signal, SignalId, SourceLayout};
@@ -38,7 +40,29 @@ struct Bundle {
     named: Vec<(ProcessValueId, i64, String)>,
 }
 
+/// A connection of one whole array to another like it, `.a = w` of an
+/// instance: the two values of its copy and the arrays they are.
+struct Link {
+    target: ProcessValueId,
+    to: u32,
+    value: ProcessValueId,
+    from: u32,
+}
+
 impl Bundle {
+    /// Whether an element of `other` at a position is stored as one of this
+    /// at that position, leaf for leaf.
+    fn like(&self, other: &Bundle) -> bool {
+        self.field == other.field
+            && self.range.len() == other.range.len()
+            && self.leaves.len() == other.leaves.len()
+            && (self.leaves.iter().zip(&other.leaves)).all(|(one, other)| {
+                (one.path.as_str(), one.offset, one.value, one.codes)
+                    == (other.path.as_str(), other.offset, other.value, other.codes)
+                    && one.layout.kind == other.layout.kind
+            })
+    }
+
     /// Which of the leaves are at `path` from the element or below it.
     fn below(&self, path: &str) -> impl Iterator<Item = usize> + '_ {
         let path = path.to_owned();
@@ -57,7 +81,7 @@ pub(crate) fn split_wire_bundles(design: &mut Design) {
     if bundles.is_empty() {
         return;
     }
-    keep_named_by_element(design, &mut bundles);
+    let links = keep_named_by_element(design, &mut bundles);
     if bundles.is_empty() {
         return;
     }
@@ -80,6 +104,19 @@ pub(crate) fn split_wire_bundles(design: &mut Design) {
             let of_element = &elements[&(array, position)];
             design.process_ir.values[value.0 as usize].kind = ProcessValueKind::Signal {
                 signals: bundle.below(path).map(|leaf| of_element[leaf]).collect(),
+                state: ProcessSignalState::Current,
+            };
+        }
+    }
+    // A connection of the whole is one of every leaf to its like, in one
+    // order on both sides.
+    for link in &links {
+        for (value, array) in [(link.target, link.to), (link.value, link.from)] {
+            let length = u32::try_from(bundles[&array].range.len().unwrap_or(0)).unwrap_or(0);
+            design.process_ir.values[value.0 as usize].kind = ProcessValueKind::Signal {
+                signals: (0..length)
+                    .flat_map(|position| elements[&(array, position)].iter().copied())
+                    .collect(),
                 state: ProcessSignalState::Current,
             };
         }
@@ -160,9 +197,30 @@ fn candidates(design: &Design) -> HashMap<u32, Bundle> {
     bundles
 }
 
-/// Drop each array that anything names but by a constant index, and note
-/// for the others which value names which element.
-fn keep_named_by_element(design: &Design, bundles: &mut HashMap<u32, Bundle>) {
+/// The connection `process` is, where it copies one whole array to another
+/// that is stored like it.
+fn link(process: &ProcessCfg, ir: &ProcessIr, bundles: &HashMap<u32, Bundle>) -> Option<Link> {
+    let pairs = copy(process, ir)?;
+    let [(to, from)] = pairs.as_slice() else {
+        return None;
+    };
+    let [ProcessInstruction::Assign { target, value, .. }] =
+        process.blocks.first()?.instructions.as_slice()
+    else {
+        return None;
+    };
+    (bundles.get(to)?.like(bundles.get(from)?)).then_some(Link {
+        target: *target,
+        to: *to,
+        value: *value,
+        from: *from,
+    })
+}
+
+/// Drop each array that anything names but by a constant index or in a
+/// connection to another like it, and note for the others which value names
+/// which element. The connections of the arrays that are left come back.
+fn keep_named_by_element(design: &Design, bundles: &mut HashMap<u32, Bundle>) -> Vec<Link> {
     let ir = &design.process_ir;
     let mut whole: HashSet<u32> = HashSet::new();
     // What stands outside the processes: another signal's store or codes, a
@@ -187,15 +245,24 @@ fn keep_named_by_element(design: &Design, bundles: &mut HashMap<u32, Bundle>) {
                 .chain(item.neutral.iter().map(|neutral| neutral.signal.0))
         }));
     whole.extend(outside);
+    // A connection of the whole to another array like it names every element
+    // and stands in the way of neither.
+    let connections: Vec<Option<Link>> = (ir.processes.iter())
+        .map(|process| link(process, ir, bundles))
+        .collect();
+    let connected: HashSet<(crate::diag::Span, u32)> = (ir.processes.iter().zip(&connections))
+        .filter_map(|(process, link)| Some((process.span, link.as_ref()?.to)))
+        .collect();
     // An item that drives it says which bits. One that clocks it does not:
-    // its process says which elements.
+    // its process says which elements, as does the one that connects it.
     for item in design
         .procedural_items
         .iter()
         .chain(&design.test_connections)
     {
         for signal in &item.writes {
-            if !item.parts.iter().any(|(part, _)| part == signal) {
+            let parts = item.parts.iter().any(|(part, _)| part == signal);
+            if !parts && !connected.contains(&(item.span, signal.0)) {
                 whole.insert(signal.0);
             }
         }
@@ -231,9 +298,10 @@ fn keep_named_by_element(design: &Design, bundles: &mut HashMap<u32, Bundle>) {
             let Some((signals, _)) = array_of(child) else {
                 return;
             };
+            // The label is a signed word: `w[-2]` is a constant index too.
             let label = (element.as_ref())
                 .filter(|(base, words)| *base == child && words.len() == 1)
-                .and_then(|(_, words)| i64::try_from(words[0]).ok());
+                .map(|(_, words)| i64::from_ne_bytes(words[0].to_ne_bytes()));
             match (label, signals) {
                 (Some(label), [signal]) => drop(named.insert(id, (signal.0, label, String::new()))),
                 _ => whole.extend(signals.iter().map(|signal| signal.0)),
@@ -267,7 +335,10 @@ fn keep_named_by_element(design: &Design, bundles: &mut HashMap<u32, Bundle>) {
         }
     }
     named.extend(fields);
-    for process in &ir.processes {
+    for (process, link) in ir.processes.iter().zip(&connections) {
+        if link.is_some() {
+            continue;
+        }
         for block in &process.blocks {
             let used = (block.instructions.iter())
                 .flat_map(process_instruction_values)
@@ -290,7 +361,22 @@ fn keep_named_by_element(design: &Design, bundles: &mut HashMap<u32, Bundle>) {
             None => drop(whole.insert(array)),
         }
     }
+    // Two arrays so connected are taken apart together or not at all.
+    let mut links: Vec<Link> = connections.into_iter().flatten().collect();
+    loop {
+        let before = whole.len();
+        for link in &links {
+            if whole.contains(&link.to) || whole.contains(&link.from) {
+                whole.extend([link.to, link.from]);
+            }
+        }
+        if whole.len() == before {
+            break;
+        }
+    }
     bundles.retain(|array, _| !whole.contains(array));
+    links.retain(|link| bundles.contains_key(&link.to));
+    links
 }
 
 /// The `width` bits of `words` from `offset`.

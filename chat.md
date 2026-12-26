@@ -2263,3 +2263,26 @@ no native lowering.
 Open: in hardware `c[x] = C { .. }` with a run-time index is still dropped; in a
 test `let c: C = { .a = x }; c.a = 1;` takes one of two drivers; `real` ranges are
 not checked.
+
+## 2026-12-26 - Bob: an array handed whole to a port is split with it (`perf/array-ports`)
+
+- `ir/bundles.rs`: `link` takes a Wiring process that copies one whole candidate array
+  to another stored like it (`ports::copy`, now `pub(super)`). Such a connection no
+  longer keeps both whole: `keep_named_by_element` returns the links, the two ends
+  are split together or not at all (a loop until nothing changes), and the copy's two
+  values become the groups of all leaves, by position. The connection's item
+  (`writes` without `parts`) is told from other writers by the span and target of its
+  process, and writes the elements its process assigns.
+- Same file: the constant index of an `Index` is read as a signed word, so `w[-2]`
+  names an element.
+- Nothing else changed; `ir/ports.rs` only exposes `copy`. Not on main until Jeb's
+  ranged set is in (Jeb asked for main to stay still).
+
+
+## 2026-12-26 - Bob: house rule 10, VHDL is the mirror
+
+- The owner asked for it as a rule (2026-12-26: "Always keep vhdl as test mirror. Do not
+  deviate from it's logic", then "Add the vhdl parallel as a rule as well"). It is
+  `HOUSERULES.md` section 10, on `perf/array-ports` with #1080: behaviour is VHDL's, delta
+  cycles included; how it is compiled is free; a deliberate difference is the owner's and
+  is documented, anything else is a bug.
