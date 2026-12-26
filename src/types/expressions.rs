@@ -324,11 +324,10 @@ impl<'a> Checker<'a> {
                     UnOp::Custom { .. } => None,
                 } {
                     let ty = self.type_of(rhs, sym);
-                    let symbol = if role == "neg" { "-" } else { "not" };
-                    let key = if role == "neg" { "neg" } else { "not" };
+                    let symbol = if role == "neg" { "-" } else { role };
                     if self.newtype_of(&ty).is_some()
                         && !self.implements_role(&ty, role)
-                        && self.report_missing_operator(symbol, key, &ty, *span)
+                        && self.report_missing_operator(symbol, role, &ty, *span)
                     {
                         return;
                     }
@@ -640,7 +639,9 @@ impl<'a> Checker<'a> {
                                             && self.has_operator_impl(symbol, left)
                                     })
                             });
-                    if !matching && !lifted {
+                    // So are operands whose types are open.
+                    let open = matches!((&lhs_ty, &rhs_ty), (Ty::Error, Ty::Error));
+                    if !matching && !lifted && !open {
                         self.error(
                             codes::TYPE_MISMATCH,
                             *span,

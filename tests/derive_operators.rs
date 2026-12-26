@@ -114,7 +114,7 @@ fn every_kind_of_base_derives() {
              #[derive(Mul, Div, Eq, Ord)] struct GX<W: integer, F: integer>(sfixed<W, F>);\n\
              #[derive(And, Xor, Not)] struct Mask([Bit; 4]);\n\
              impl Mask {{ pub fn at(i: integer) -> Bit {{ return self.0[i]; }} }}\n\
-             #[derive(And, Xor, Not, Eq)] struct L(Logic); #[derive(Xor)] struct Four<T>([T; 4]);\n\
+             #[derive(And, Xor, Not, Eq)] struct L(Logic); #[derive(Xor)] struct Four<T>([T; 4]); #[derive(And, Xor, Eq)] struct Bits<N: integer>([Bit; N]);\n\
              const C: S = S(-6) / S(2);\n\
              fn twice<T: Add<T, T>>(a: T) -> T {{ return a + a; }}"
         ),
@@ -122,7 +122,7 @@ fn every_kind_of_base_derives() {
          let g: G<8> = G<8>(-7); let f: GX<8, 4> = GX<8, 4>(1.5);\n\
          let m: Mask = Mask(['0', '1', '0', '1']); let n: Mask = Mask(['0', '0', '1', '1']);\n\
          let x: Mask = m xor n; let y: Mask = not m; let one: Logic = '1'; let l: L = L(one);\n\
-         let four: Four<Bit> = Four<Bit>(['0', '1', '0', '1']); let none: Four<Bit> = four xor four; let c: S = S(100); c += S(5); c /= S(4);",
+         let four: Four<Bit> = Four<Bit>(['0', '1', '0', '1']); let none: Four<Bit> = four xor four; let bits: Bits<2> = Bits<2>(['1', '0']); let ones: Bits<2> = Bits<2>(['1', '1']); let c: S = S(100); c += S(5); c /= S(4);",
         &[
             ("integer(i / I(2))", "-3"),
             ("integer(i % I(4))", "-3"),
@@ -149,6 +149,8 @@ fn every_kind_of_base_derives() {
             ("x.at(3)", "'0'"),
             ("y.at(0)", "'1'"),
             ("(l xor l) == L(one)", "false"),
+            ("(bits xor ones) == Bits<2>(['0', '1'])", "true"),
+            ("(bits and ones) == bits", "true"),
             ("signed<8>(C)", "-3"),
             ("signed<8>(twice(S(4)))", "8"),
             ("signed<8>(c)", "26"),
