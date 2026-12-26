@@ -1,0 +1,21 @@
+// A test is a design of its own: one whose design never settles does not reach the other
+// tests of its file.
+module m;
+
+entity Ring { y: integer out }
+impl Ring { let k: integer = 0; process { k = k + 1; } y = k; }
+
+// A testbench with no design at all.
+#[test] entity Plain {}
+impl Plain {
+    let v: integer = 1;
+    process { await 1ns; print!("plain {}", v); }
+}
+
+// A process that wakes itself for ever: the delta cycles of time zero never end.
+#[test] entity Spins {}
+impl Spins {
+    let y: integer;
+    let u: Ring = { .y = y };
+    process { print!("spins starts"); await 1ns; print!("spins got to 1ns"); }
+}

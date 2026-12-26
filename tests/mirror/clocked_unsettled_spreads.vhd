@@ -1,6 +1,4 @@
--- OPEN: a design that never settles in one test fails the other tests of the
--- file as well in Siox; in VHDL each testbench runs by itself. See the .siox
--- file for both outputs.
+-- A clocked design that never settles fails its own testbench only.
 entity reg is port (clk : in bit; d : in integer; q : out integer := 0); end;
 architecture a of reg is
   signal r : integer := 0;

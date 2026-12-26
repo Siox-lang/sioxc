@@ -1,21 +1,5 @@
-// OPEN: a design that never settles in one test fails the other tests of the
-// file as well.
-//
-// Siox:  Sound:     (no lines) -> failed
-//        Unsettled: at start z 0 -> failed
-//   Run alone, Sound fails with the message of the other test's design:
-//   "the design did not settle: 10000 delta cycles at 0 fs /
-//    `Unsettled.u.c` still changes".
-// NVC:   Sound:     after edge 1 q 5 / after edge 2 q 6 -> ok
-//        Unsettled: at start z 0 -> failed  (delta cycle limit reached)
-//
-// Reading: in VHDL each testbench is elaborated and run by itself, so the
-// process of `looping` that wakes itself for ever is in the simulation of
-// `unsettled` only. In Siox the hardware of every test of the file seems to
-// run in each test: a test that is sound reports nothing and fails. Without
-// the test Unsettled in the file, Sound prints its two lines and is ok.
-// (Unsettled itself agrees: a process that reads what it writes outside the
-// edge test wakes itself, as `process (clk, c)` does.)
+// A clocked design that never settles fails its own test only; the other test of the
+// file runs its own design.
 module m;
 use std::logic::Bit;
 

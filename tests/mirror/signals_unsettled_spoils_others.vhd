@@ -1,5 +1,4 @@
--- OPEN: a design that never settles in one testbench. In NVC only that testbench fails; in
--- Siox every test of the file fails. See the .siox file.
+-- A testbench is a design of its own: one that never settles does not reach the others.
 
 entity ring is port (y : out integer := 0); end;
 architecture x of ring is

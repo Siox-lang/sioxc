@@ -274,6 +274,7 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A test runs only its own design.** Each test of a file also ran the declarations of every other test and settled their hardware at time zero, so one design that never settles failed all tests of its file, also one run alone by name. Now only the selected test's declarations, hardware and connections run, as a VHDL testbench is elaborated by itself; in a waveform the design of another test stays as its signals are declared. The table `sx_process_owners` is gone.
 - **A ranged signal of a design is checked at the assignment**, as a test's own is and as VHDL does: `r = n; r = 3;` with `n` outside the range of `r` stops the test at `r = n`, where the later write in the same delta cycle hid it. The commit no longer checks ranges: `sx.process.check.range` at the write replaces the staged candidate of each ranged signal.
 - **`x::old` is the value of `x` before its last change, as VHDL's
   `'last_value`.** It stays until `x` changes again. It was the value before
