@@ -1,0 +1,58 @@
+== DeclaredValues
+start y 0 b '0' stop false
+delta 1 y 7 b '1' stop true
+delta 2 y 7 b '1' stop true
+settled y 7 b '1' stop true
+-> ok
+== OverruledInDesign
+start t 0 y 0 events 0
+delta 1 t 5 y 50 events 0
+delta 2 t 2 y 20 events 1
+delta 3 t 2 y 20 events 2
+delta 4 t 2 y 20 events 2
+settled t 2 y 20 events 2
+-> ok
+== OverruledInTest
+start s 10 t 20
+delta 1 s 4 t 11
+delta 2 s 4 t 5
+delta 3 s 4 t 5
+-> ok
+== EventAtZero
+start same 0 other 0 events 0 0
+delta 1 same 0 other 1 events 0 0
+delta 2 same 0 other 1 events 0 1
+settled same 0 other 1 events 0 1
+-> ok
+== HighAtZero
+start n 0 events 0
+delta 1 n 0 events 0
+settled n 0 events 0
+after an edge n 1 events 2
+-> ok
+== RisesAtZero
+start clk '0' n 0 events 0
+delta 1 clk '1' n 0 events 0
+delta 2 clk '1' n 1 events 1
+delta 3 clk '1' n 1 events 1
+settled clk '1' n 1 events 1
+-> ok
+== RegisterStart
+start q 0
+delta 1 q 6
+no edge yet q 6
+edge delta 1 q 6
+edge delta 2 q 6
+edge delta 3 q 2
+-> ok
+== ProcessAtZero
+start y 0
+delta 1 y 5
+written, delta 1 y 5
+written, delta 2 y 13
+-> ok
+== OpenInput
+start y 0 z '0'
+delta 1 y 4 z '1'
+settled y 9 z '1'
+-> ok

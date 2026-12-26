@@ -1,0 +1,16 @@
+== Kept
+at first old 1
+at the change old 1
+a time later old 1
+at the next change old 2
+a time later old 2
+-> ok
+== Design
+in the design old 0 '0'
+after the next change old 4 '1'
+-> ok
+== Vector
+in the test old '0''0''0''1'
+with a metavalue old '0''0''0''1'
+without it again old '0''0''X''1'
+-> ok

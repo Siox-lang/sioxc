@@ -1,0 +1,78 @@
+== ChainSteps
+written a 0 b 0 c 0 d 0
+delta 1 a 5 b 0 c 0 d 0
+delta 2 a 5 b 5 c 0 d 0
+delta 3 a 5 b 5 c 5 d 0
+delta 4 a 5 b 5 c 5 d 5
+-> ok
+== ChainAtZero
+start b 0 c 0 d 0
+delta 1 b 3 c 0 d 0
+delta 2 b 3 c 3 d 0
+delta 3 b 3 c 3 d 3
+delta 4 b 3 c 3 d 3
+-> ok
+== ChainTrain
+delta 1 a 1 b 0 c 0 d 0
+delta 2 a 2 b 1 c 0 d 0
+delta 3 a 2 b 2 c 1 d 0
+delta 4 a 2 b 2 c 2 d 1
+delta 5 a 2 b 2 c 2 d 2
+-> ok
+== FanOut
+start p 0 q 0 r 0
+delta 1 p 1 q 0 r 0
+delta 1 p 1 q 0 r 0
+delta 2 p 5 q 8 r -4
+delta 3 p 5 q 8 r -4
+-> ok
+== Glitch
+before n '1' y '0' events 0 edges 0
+delta 1 n '1' y '0' events 0 edges 0
+delta 2 n '0' y '1' events 0 edges 0
+delta 3 n '0' y '0' events 1 edges 1
+delta 4 n '0' y '0' events 2 edges 1
+settled n '0' y '0' events 2 edges 1
+falling n '1' y '0' events 2 edges 1
+-> ok
+== Spike
+delta 1 b 0 diff 0 events 0
+delta 2 b 5 diff 5 events 0
+delta 3 b 5 diff 0 events 1
+delta 4 b 5 diff 0 events 2
+settled b 5 diff 0 events 2
+-> ok
+== Balanced
+delta 1 y 0 events 0
+delta 2 y 0 events 0
+delta 3 y 21 events 0
+delta 4 y 21 events 1
+settled y 21 events 1
+-> ok
+== LoopSettles
+written y 0
+delta 1 y 0
+delta 2 y 0
+delta 3 y 1
+delta 4 y 1
+delta 5 y 2
+delta 6 y 2
+delta 7 y 3
+delta 8 y 3 events 3
+settled y 3 events 3
+-> ok
+== LatchLoop
+start q '0' nq '0'
+delta 1 q '0' nq '1'
+delta 2 q '0' nq '1'
+reset q '0' nq '1'
+delta 1 q '0' nq '1'
+delta 2 q '0' nq '0'
+delta 3 q '1' nq '0'
+held q '1' nq '0'
+-> ok
+== NoChange
+a 4: y 2 events 1
+a 5: y 2 events 1
+a 6: y 3 events 2
+-> ok

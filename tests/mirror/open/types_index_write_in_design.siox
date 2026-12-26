@@ -1,0 +1,57 @@
+// OPEN: a process of the design that writes an array element with an index
+// out of range goes on in Siox and writes nothing; in VHDL the simulation
+// stops at that assignment.
+// Siox reports:
+//   StoreOutside: stored 0 0 0 5 / at the edge / a delta later 0 0 0 5 / later 0 0 0 5 / -> ok
+//   PlaceOutside: placed 0 0 0 5 / the index is 4 / a delta later 0 0 0 0 / -> ok
+// NVC reports:
+//   StoreOutside: stored 0 0 0 5 / at the edge / -> failed
+//   PlaceOutside: placed 0 0 0 5 / the index is 4 / -> failed
+//   (index 4 outside of INT4 range 0 to 3)
+// A READ with such an index in the design stops in both (types_index.siox,
+// IndexDesignOutside, and at a clock edge as well), and so does a write in a
+// test, to a variable and to a signal (IndexReadOutside, IndexWriteOutside).
+// language.md 3.23 says the same of both: "A runtime index outside them is a
+// simulation failure for both reads and writes."
+// VHDL rule: an index value that does not belong to the index range of the
+// array is an error when the name is evaluated (LRM 8.4).
+module m;
+use std::logic::Bit;
+
+// A register file: the element chosen by `k` takes `d` at the rising edge.
+entity Store { clk: Bit in, k: integer in, d: integer in, q: [integer; 4] out }
+impl Store {
+    let r: [integer; 4] = [0, 0, 0, 0];
+    process { if clk.rising() { r[k] = d; } }
+    q = r;
+}
+
+// Combinational: all zero but the element chosen by `k`.
+entity Place { k: integer in, d: integer in, q: [integer; 4] out }
+impl Place { process { q = [0, 0, 0, 0]; q[k] = d; } }
+
+// A clocked write with an index out of range stops at the edge.
+#[test] entity StoreOutside {}
+impl StoreOutside {
+    let clk: Bit = '0'; let k: integer = 3; let d: integer = 5; let q: [integer; 4] = [0, 0, 0, 0];
+    let u: Store = { .clk = clk, .k = k, .d = d, .q = q };
+    process {
+        clk = '1'; await 1ns; print!("stored {} {} {} {}", q[0], q[1], q[2], q[3]);
+        clk = '0'; k = 4; d = 6; await 1ns;
+        clk = '1'; await 0fs; print!("at the edge");
+        await 0fs; print!("a delta later {} {} {} {}", q[0], q[1], q[2], q[3]);
+        await 1ns; print!("later {} {} {} {}", q[0], q[1], q[2], q[3]);
+    }
+}
+
+// A combinational write with an index out of range stops when the index arrives.
+#[test] entity PlaceOutside {}
+impl PlaceOutside {
+    let k: integer = 3; let d: integer = 5; let q: [integer; 4] = [0, 0, 0, 0];
+    let u: Place = { .k = k, .d = d, .q = q };
+    process {
+        await 1ns; print!("placed {} {} {} {}", q[0], q[1], q[2], q[3]);
+        k = 4; await 0fs; print!("the index is {}", k);
+        await 0fs; print!("a delta later {} {} {} {}", q[0], q[1], q[2], q[3]);
+    }
+}

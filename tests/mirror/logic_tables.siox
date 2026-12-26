@@ -1,0 +1,148 @@
+// The std_logic_1164 truth tables of `Logic`: and, or, xor, nand, nor, xnor and not over all
+// nine values, a line a row; in a process and through a gate of hardware; for `ULogic` as well.
+module m;
+use std::logic::Logic;
+use std::logic::ULogic;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+const UVALS: [ULogic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+entity Gates { a: Logic in, b: Logic in, x: Logic out, n: Logic out, i: Logic out }
+impl Gates { x = a xor b; n = a nand b; i = not a; }
+
+// `and`: a '0' or 'L' forces '0', then 'U' wins, then anything not '1'/'H' gives 'X'.
+#[test] entity TableAnd {}
+impl TableAnd {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} and: {} {} {} {} {} {} {} {} {}", a,
+                a and VALS[0], a and VALS[1], a and VALS[2], a and VALS[3], a and VALS[4], a and VALS[5], a and VALS[6], a and VALS[7], a and VALS[8]);
+        }
+    }
+}
+
+// `or`: a '1' or 'H' forces '1', then 'U' wins, then anything not '0'/'L' gives 'X'.
+#[test] entity TableOr {}
+impl TableOr {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} or: {} {} {} {} {} {} {} {} {}", a,
+                a or VALS[0], a or VALS[1], a or VALS[2], a or VALS[3], a or VALS[4], a or VALS[5], a or VALS[6], a or VALS[7], a or VALS[8]);
+        }
+    }
+}
+
+// `xor`: 'U' wins, 'L'/'H' read as '0'/'1', every other metavalue gives 'X'.
+#[test] entity TableXor {}
+impl TableXor {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} xor: {} {} {} {} {} {} {} {} {}", a,
+                a xor VALS[0], a xor VALS[1], a xor VALS[2], a xor VALS[3], a xor VALS[4], a xor VALS[5], a xor VALS[6], a xor VALS[7], a xor VALS[8]);
+        }
+    }
+}
+
+// `nand`: the 'and' table through 'not'.
+#[test] entity TableNand {}
+impl TableNand {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} nand: {} {} {} {} {} {} {} {} {}", a,
+                a nand VALS[0], a nand VALS[1], a nand VALS[2], a nand VALS[3], a nand VALS[4], a nand VALS[5], a nand VALS[6], a nand VALS[7], a nand VALS[8]);
+        }
+    }
+}
+
+// `nor`: the 'or' table through 'not'.
+#[test] entity TableNor {}
+impl TableNor {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} nor: {} {} {} {} {} {} {} {} {}", a,
+                a nor VALS[0], a nor VALS[1], a nor VALS[2], a nor VALS[3], a nor VALS[4], a nor VALS[5], a nor VALS[6], a nor VALS[7], a nor VALS[8]);
+        }
+    }
+}
+
+// `xnor`: the 'xor' table through 'not'.
+#[test] entity TableXnor {}
+impl TableXnor {
+    process {
+        for k in 0..8 {
+            let a: Logic = VALS[k];
+            print!("{} xnor: {} {} {} {} {} {} {} {} {}", a,
+                a xnor VALS[0], a xnor VALS[1], a xnor VALS[2], a xnor VALS[3], a xnor VALS[4], a xnor VALS[5], a xnor VALS[6], a xnor VALS[7], a xnor VALS[8]);
+        }
+    }
+}
+
+// `not`: '0'/'L' give '1', '1'/'H' give '0', 'U' stays 'U', the rest give 'X'; a double `not`
+// is `to_x01` but for 'U'.
+#[test] entity TableNot {}
+impl TableNot {
+    process {
+        print!("not: {} {} {} {} {} {} {} {} {}",
+            not VALS[0], not VALS[1], not VALS[2], not VALS[3], not VALS[4], not VALS[5], not VALS[6], not VALS[7], not VALS[8]);
+        print!("not not: {} {} {} {} {} {} {} {} {}",
+            not (not VALS[0]), not (not VALS[1]), not (not VALS[2]), not (not VALS[3]), not (not VALS[4]), not (not VALS[5]), not (not VALS[6]), not (not VALS[7]), not (not VALS[8]));
+    }
+}
+
+// The unresolved `std_ulogic` has the same tables: rows 'U', '1', 'Z' and 'L' of four operators.
+#[test] entity TableUnresolved {}
+impl TableUnresolved {
+    process {
+        for k in 0..3 {
+            let a: ULogic = 'U';
+            if k == 1 { a = '1'; }
+            if k == 2 { a = 'Z'; }
+            if k == 3 { a = 'L'; }
+            print!("{} and: {} {} {} {} {} {} {} {} {}", a,
+                a and UVALS[0], a and UVALS[1], a and UVALS[2], a and UVALS[3], a and UVALS[4], a and UVALS[5], a and UVALS[6], a and UVALS[7], a and UVALS[8]);
+            print!("{} nor: {} {} {} {} {} {} {} {} {}", a,
+                a nor UVALS[0], a nor UVALS[1], a nor UVALS[2], a nor UVALS[3], a nor UVALS[4], a nor UVALS[5], a nor UVALS[6], a nor UVALS[7], a nor UVALS[8]);
+            print!("{} xnor: {} {} {} {} {} {} {} {} {} not {}", a,
+                a xnor UVALS[0], a xnor UVALS[1], a xnor UVALS[2], a xnor UVALS[3], a xnor UVALS[4], a xnor UVALS[5], a xnor UVALS[6], a xnor UVALS[7], a xnor UVALS[8], not a);
+        }
+    }
+}
+
+// The same `xor` table out of a concurrent assignment in an entity: the gate follows its
+// inputs a delta cycle after they change.
+#[test] entity HardXor {}
+impl HardXor {
+    let a: Logic = '0'; let b: Logic = '0'; let x: Logic = '0'; let n: Logic = '0'; let i: Logic = '0';
+    let u: Gates = { .a = a, .b = b, .x = x, .n = n, .i = i };
+    process {
+        for k in 0..8 {
+            let r: [Logic; 9] = ['0', '0', '0', '0', '0', '0', '0', '0', '0'];
+            a = VALS[k];
+            for j in 0..8 { b = VALS[j]; await 1ns; r[j] = x; }
+            print!("{} xor: {} {} {} {} {} {} {} {} {} not {}", a,
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], i);
+        }
+    }
+}
+
+// The same `nand` table out of a concurrent assignment in an entity: the gate follows its
+// inputs a delta cycle after they change.
+#[test] entity HardNand {}
+impl HardNand {
+    let a: Logic = '0'; let b: Logic = '0'; let x: Logic = '0'; let n: Logic = '0'; let i: Logic = '0';
+    let u: Gates = { .a = a, .b = b, .x = x, .n = n, .i = i };
+    process {
+        for k in 0..8 {
+            let r: [Logic; 9] = ['0', '0', '0', '0', '0', '0', '0', '0', '0'];
+            a = VALS[k];
+            for j in 0..8 { b = VALS[j]; await 1ns; r[j] = n; }
+            print!("{} nand: {} {} {} {} {} {} {} {} {} not {}", a,
+                r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], i);
+        }
+    }
+}

@@ -1,0 +1,242 @@
+// Clocks that are not a plain input: a gated clock (`clk and en`), an
+// inverted one, a selected one; and `Logic` clocks, where `rising()` is
+// `rising_edge` of std_logic_1164: weak levels count, unknown ones do not.
+module m;
+use std::logic::{Bit, Logic};
+
+entity Gated { clk: Bit in, en: Bit in, d: integer in, q: integer out, g: Bit out }
+impl Gated {
+    let gclk: Bit = '0'; let r: integer = 0;
+    gclk = clk and en;
+    process { if gclk.rising() { r = d; } }
+    q = r; g = gclk;
+}
+
+// The enable is a register on the clock it gates; `stop` turns it off.
+entity GatedByRegister { clk: Bit in, stop: Bit in, d: integer in, q: integer out }
+impl GatedByRegister {
+    let en: Bit = '1'; let gclk: Bit = '0'; let r: integer = 0;
+    process { if clk.rising() { if stop == '1' { en = '0'; } } }
+    gclk = clk and en;
+    process { if gclk.rising() { r = d; } }
+    q = r;
+}
+
+// One register on the falling edge, one on the rising edge of the inverted
+// clock, fed by the first.
+entity Inverted { clk: Bit in, d: integer in, q1: integer out, q2: integer out }
+impl Inverted {
+    let nclk: Bit = '0'; let r1: integer = 0; let r2: integer = 0;
+    nclk = not clk;
+    process { if clk.falling() { r1 = d; } }
+    process { if nclk.rising() { r2 = r1 + 100; } }
+    q1 = r1; q2 = r2;
+}
+
+// Counts the rising edges of the inverted clock, which is declared low.
+entity StartEdge { clk: Bit in, n: integer out }
+impl StartEdge {
+    let nclk: Bit = '0'; let r: integer = 0;
+    nclk = not clk;
+    process { if nclk.rising() { r = r + 1; } }
+    n = r;
+}
+
+entity Selected { a: Bit in, b: Bit in, sel: Bit in, n: integer out }
+impl Selected {
+    let mclk: Bit = '0'; let r: integer = 0;
+    mclk = if sel == '1' { b } else { a };
+    process { if mclk.rising() { r = r + 1; } }
+    n = r;
+}
+
+// Counts the rising and the falling edges of a Logic clock.
+entity Edges { clk: Logic in, up: integer out, down: integer out }
+impl Edges {
+    let u: integer = 0; let d: integer = 0;
+    process { if clk.rising() { u = u + 1; } }
+    process { if clk.falling() { d = d + 1; } }
+    up = u; down = d;
+}
+
+// Counts with the edge function and with a test of the level after a change.
+entity Levels { clk: Logic in, edge: integer out, level: integer out }
+impl Levels {
+    let e: integer = 0; let l: integer = 0;
+    process { if clk.rising() { e = e + 1; } }
+    process { if clk::event and clk == '1' { l = l + 1; } }
+    edge = e; level = l;
+}
+
+entity GatedLogic { clk: Logic in, en: Logic in, g: Logic out, n: integer out }
+impl GatedLogic {
+    let gclk: Logic = '0'; let r: integer = 0;
+    gclk = clk and en;
+    process { if gclk.rising() { r = r + 1; } }
+    g = gclk; n = r;
+}
+
+// A gated clock is a delta cycle behind its clock, and so is its register.
+#[test] entity GatedBehind {}
+impl GatedBehind {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: integer = 5; let q: integer = 0; let g: Bit = '0';
+    let u: Gated = { .clk = clk, .en = en, .d = d, .q = q, .g = g };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("at the edge g {} q {}", g, q);
+        await 0fs; print!("one delta later g {} q {}", g, q);
+        await 0fs; print!("two deltas later g {} q {}", g, q);
+        await 0fs; print!("three deltas later g {} q {}", g, q);
+        await 0fs; print!("four deltas later g {} q {}", g, q);
+    }
+}
+
+// The enable changed together with the clock: dropped, there is no edge;
+// raised, there is one. An enable that rises while the clock is high makes
+// an edge of its own.
+#[test] entity GateMoves {}
+impl GateMoves {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: integer = 5; let q: integer = 0; let g: Bit = '0';
+    let u: Gated = { .clk = clk, .en = en, .d = d, .q = q, .g = g };
+    process {
+        await 1ns; en = '0'; clk = '1'; await 1ns; print!("dropped with the edge g {} q {}", g, q);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("closed g {} q {}", g, q);
+        en = '1'; await 1ns; print!("opened, clock high g {} q {}", g, q);
+        d = 6; en = '0'; await 1ns; en = '1'; await 1ns; print!("opened again g {} q {}", g, q);
+        d = 7; clk = '0'; await 1ns; print!("clock low g {} q {}", g, q);
+        en = '0'; await 1ns; en = '1'; clk = '1'; await 1ns; print!("raised with the edge g {} q {}", g, q);
+    }
+}
+
+// An enable registered on the clock it gates falls a delta cycle after the
+// edge: the gated clock is high for one delta cycle and the register loads.
+#[test] entity GateGlitch {}
+impl GateGlitch {
+    let clk: Bit = '0'; let stop: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: GatedByRegister = { .clk = clk, .stop = stop, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("edge 1, open q {}", q);
+        clk = '0'; d = 6; stop = '1'; await 1ns; clk = '1'; await 1ns; print!("edge 2, closing q {}", q);
+        clk = '0'; d = 7; await 1ns; clk = '1'; await 1ns; print!("edge 3, closed q {}", q);
+    }
+}
+
+// The inverted clock rises a delta cycle after the clock falls: its register
+// takes what the falling edge register took at that same edge. (The clock
+// starts high: see open/clocked_edge_at_start.)
+#[test] entity InvertedClock {}
+impl InvertedClock {
+    let clk: Bit = '1'; let d: integer = 5; let q1: integer = 0; let q2: integer = 0;
+    let u: Inverted = { .clk = clk, .d = d, .q1 = q1, .q2 = q2 };
+    process {
+        await 1ns; print!("clock high q1 {} q2 {}", q1, q2);
+        clk = '0';
+        await 0fs; await 0fs; print!("one delta after the fall q1 {} q2 {}", q1, q2);
+        await 0fs; print!("two deltas q1 {} q2 {}", q1, q2);
+        await 0fs; print!("three deltas q1 {} q2 {}", q1, q2);
+        await 1ns; d = 6; clk = '1'; await 1ns; print!("clock high q1 {} q2 {}", q1, q2);
+        clk = '0'; await 1ns; print!("clock low q1 {} q2 {}", q1, q2);
+    }
+}
+
+// A derived clock declared low that its source makes high rises in the first
+// delta cycle of time zero: that is an edge.
+#[test] entity EdgeAtStart {}
+impl EdgeAtStart {
+    let clk: Bit = '0'; let n: integer = 0;
+    let u: StartEdge = { .clk = clk, .n = n };
+    process {
+        print!("at start n {}", n);
+        await 0fs; print!("one delta in n {}", n);
+        await 0fs; print!("two deltas in n {}", n);
+        await 0fs; print!("three deltas in n {}", n);
+        await 1ns; clk = '1'; await 1ns; print!("clock high n {}", n);
+        clk = '0'; await 1ns; print!("clock low n {}", n);
+    }
+}
+
+// A clock chosen by a select: changing the select can make an edge.
+#[test] entity SelectedClock {}
+impl SelectedClock {
+    let a: Bit = '0'; let b: Bit = '1'; let sel: Bit = '0'; let n: integer = 0;
+    let u: Selected = { .a = a, .b = b, .sel = sel, .n = n };
+    process {
+        await 1ns; print!("on a, low n {}", n);
+        sel = '1'; await 1ns; print!("to b, high n {}", n);
+        sel = '0'; await 1ns; print!("back to a n {}", n);
+        a = '1'; await 1ns; print!("a rises n {}", n);
+        sel = '1'; await 1ns; print!("to b, both high n {}", n);
+        a = '0'; b = '0'; sel = '0'; await 1ns; a = '1'; sel = '1'; b = '1'; await 1ns; print!("all at once n {}", n);
+    }
+}
+
+// rising_edge and falling_edge need a known level on both sides: from or to
+// 'U' or 'X' there is no edge.
+#[test] entity UnknownLevels {}
+impl UnknownLevels {
+    let clk: Logic = 'U'; let up: integer = 0; let down: integer = 0;
+    let u: Edges = { .clk = clk, .up = up, .down = down };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("U to 1: up {} down {}", up, down);
+        clk = '0'; await 1ns; print!("1 to 0: up {} down {}", up, down);
+        clk = '1'; await 1ns; print!("0 to 1: up {} down {}", up, down);
+        clk = 'X'; await 1ns; print!("1 to X: up {} down {}", up, down);
+        clk = '0'; await 1ns; print!("X to 0: up {} down {}", up, down);
+        clk = 'X'; await 1ns; print!("0 to X: up {} down {}", up, down);
+        clk = '1'; await 1ns; print!("X to 1: up {} down {}", up, down);
+        clk = 'Z'; await 1ns; clk = '0'; await 1ns; print!("1 to Z to 0: up {} down {}", up, down);
+        clk = '-'; await 1ns; clk = '1'; await 1ns; print!("0 to - to 1: up {} down {}", up, down);
+        clk = 'W'; await 1ns; clk = '0'; await 1ns; print!("1 to W to 0: up {} down {}", up, down);
+    }
+}
+
+// The weak levels 'L' and 'H' count as low and high; a change between two
+// high levels or two low levels is no edge.
+#[test] entity WeakLevels {}
+impl WeakLevels {
+    let clk: Logic = '0'; let up: integer = 0; let down: integer = 0;
+    let u: Edges = { .clk = clk, .up = up, .down = down };
+    process {
+        await 1ns; clk = 'H'; await 1ns; print!("0 to H: up {} down {}", up, down);
+        clk = 'L'; await 1ns; print!("H to L: up {} down {}", up, down);
+        clk = '1'; await 1ns; print!("L to 1: up {} down {}", up, down);
+        clk = 'H'; await 1ns; print!("1 to H: up {} down {}", up, down);
+        clk = '0'; await 1ns; print!("H to 0: up {} down {}", up, down);
+        clk = 'L'; await 1ns; print!("0 to L: up {} down {}", up, down);
+        clk = 'H'; await 1ns; print!("L to H: up {} down {}", up, down);
+        clk = '1'; await 1ns; print!("H to 1: up {} down {}", up, down);
+        clk = 'L'; await 1ns; print!("1 to L: up {} down {}", up, down);
+    }
+}
+
+// A change to '1' tested by its level counts from any other value, and a
+// change to 'H' never: not what the edge function counts.
+#[test] entity LevelTest {}
+impl LevelTest {
+    let clk: Logic = 'U'; let edge: integer = 0; let level: integer = 0;
+    let u: Levels = { .clk = clk, .edge = edge, .level = level };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("U to 1: edge {} level {}", edge, level);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("0 to 1: edge {} level {}", edge, level);
+        clk = 'X'; await 1ns; clk = '1'; await 1ns; print!("X to 1: edge {} level {}", edge, level);
+        clk = 'H'; await 1ns; clk = '1'; await 1ns; print!("H to 1: edge {} level {}", edge, level);
+        clk = '0'; await 1ns; clk = 'H'; await 1ns; print!("0 to H: edge {} level {}", edge, level);
+        clk = 'L'; await 1ns; clk = '1'; await 1ns; print!("L to 1: edge {} level {}", edge, level);
+    }
+}
+
+// A gate with an unknown enable gives an unknown clock: no edge when the
+// clock rises, none when the enable becomes known while the clock is high.
+#[test] entity GateUnknown {}
+impl GateUnknown {
+    let clk: Logic = '0'; let en: Logic = 'U'; let g: Logic = '0'; let n: integer = 0;
+    let u: GatedLogic = { .clk = clk, .en = en, .g = g, .n = n };
+    process {
+        await 1ns; print!("clock low g {} n {}", g, n);
+        clk = '1'; await 1ns; print!("clock high g {} n {}", g, n);
+        en = '1'; await 1ns; print!("enable known g {} n {}", g, n);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("next edge g {} n {}", g, n);
+        clk = '0'; en = 'H'; await 1ns; clk = '1'; await 1ns; print!("weak enable g {} n {}", g, n);
+        clk = '0'; en = 'Z'; await 1ns; clk = '1'; await 1ns; print!("floating enable g {} n {}", g, n);
+    }
+}

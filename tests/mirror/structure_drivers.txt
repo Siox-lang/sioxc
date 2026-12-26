@@ -1,0 +1,52 @@
+== TwoAssigns
+start 'U'
+d1 '0'
+1 and 0, a delta '0'
+1 and 0: 'X'
+1 and Z: '1'
+Z and Z: 'Z'
+Z and H: 'H'
+L and H: 'W'
+-> ok
+== Tristate
+start 'U'
+nobody 'Z'
+first '1'
+a delta after the swap '1'
+second '0'
+both 'X'
+both the same '1'
+-> ok
+== InstanceAndAssign
+nobody 'Z'
+the assignment '0'
+both 'X'
+the instance '1'
+-> ok
+== Vector
+alike '0' '0' '1' '1'
+apart '0' 'X' 'X' '1'
+one let go '0' '1' '0' '1'
+-> ok
+== ByElement
+settled 1 2 20
+w1 5 2 20
+w2 5 6 20
+w3 5 6 60
+-> ok
+== ByField
+start 0 0
+d1 2 1
+d2 2 3
+w2 8 3
+w3 8 9
+-> ok
+== NoDriver
+start 0 0 'U'
+later 4 0 'U'
+-> ok
+== DriverStart
+start 0
+later 0
+clocked 5
+-> ok

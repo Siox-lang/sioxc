@@ -1,0 +1,81 @@
+== Wrap
+add -56
+sub 56
+in an expression -56 56
+to zero 0
+as integer -100 -100
+all ones -1
+plus one 0
+-> ok
+== Negate
+negated 100
+most negative negated -128
+abs of most negative -128
+abs 100
+most negative minus 1 127
+zero minus most negative -128
+-> ok
+== Order
+negative below positive true false
+against literals true true true
+two negatives true false true
+two widths true true false
+same number, two widths true true
+minimum -100 maximum 100
+-> ok
+== Extend
+negative widened -75
+positive widened 75
+as wide -75
+from 4 bits -3
+sum, widened first -150
+-> ok
+== Shift
+negative right 1 -38
+negative right 2 -19
+negative left 2 -44
+negative right 7 -1
+positive right 7 0
+negative right 8 -1
+negative right 20 -1
+positive right 20 0
+left 20 0
+positive left 1 -106
+-> ok
+== Divide
+div -3 -3 3 3
+rem 1 -1 -1 1
+mod -1 1 -1 1
+most negative by -1 -128
+-> ok
+== Convert
+unsigned 200 as signed -56
+signed -56 as unsigned 200
+integer to signed -56
+too large -56
+too negative 56
+largest 127
+least -128
+-> ok
+== CrossWidth
+unsigned 200 as signed of 9 bits 200
+as signed of 16 bits 200
+signed -56 as unsigned of 12 bits 200
+signed -56 as signed of 12 bits -56
+-> ok
+== WithInt
+plus a literal -128
+plus a negative integer -1
+a negative integer plus -1
+minus a negative integer -55
+compare with an integer false true false
+-> ok
+== Rollover
+written -3
+a delta later -4
+written -4
+a delta later 3
+written 3
+a delta later 2
+the other process saw 0
+-> ok

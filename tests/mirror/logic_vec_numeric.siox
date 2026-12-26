@@ -1,0 +1,169 @@
+// Numbers that hold metavalues, as numeric_std treats them: a comparison with a metavalue is
+// false (`/=` true), arithmetic with one gives all 'X', weak 'L'/'H' count as '0'/'1'; in a
+// process, through an adder, in a counter that starts unknown, and as a condition.
+module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+use std::bits::signed;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+entity Adder { a: unsigned<4> in, b: unsigned<4> in, sum: unsigned<4> out, same: Bool out }
+impl Adder {
+    sum = a + b;
+    same = a == b;
+}
+
+entity Counter { clk: Logic in, rst: Logic in, n: unsigned<4> out }
+impl Counter {
+    let r: unsigned<4> = "XXXX";
+    process {
+        if clk.rising() {
+            if rst == '1' { r = "0000"; } else { r = r + 1; }
+        }
+    }
+    n = r;
+}
+
+entity Chooser { sel: unsigned<2> in, a: Logic in, b: Logic in, y: Logic out }
+impl Chooser { y = if sel == "01" { a } else { b }; }
+
+// numeric_std `=`, `<`, `<=`, `>`, `>=` are false when an operand holds a metavalue, and `/=`
+// is true; 'L' and 'H' are read as '0' and '1'. "01m1" against "0101" for every m.
+#[test] entity ComparedVectors {}
+impl ComparedVectors {
+    process {
+        let c: unsigned<4> = "0101";
+        for k in 0..8 {
+            let a: unsigned<4> = "0101";
+            a[1] = VALS[k];
+            print!("{}: eq {} ne {} lt {} le {} gt {} ge {} itself {}", VALS[k],
+                a == c, a != c, a < c, a <= c, a > c, a >= c, a == a);
+        }
+    }
+}
+
+// The same against an integer.
+#[test] entity ComparedWithInteger {}
+impl ComparedWithInteger {
+    process {
+        for k in 0..8 {
+            let a: unsigned<4> = "0101";
+            a[1] = VALS[k];
+            print!("{}: eq 5 {} ne 5 {} lt 6 {} gt 4 {}", VALS[k], a == 5, a != 5, a < 6, a > 4);
+        }
+    }
+}
+
+// `+` and `-` with a metavalue anywhere in an operand give all 'X'; with 'L'/'H' they give
+// the clean sum.
+#[test] entity SumWithMetavalue {}
+impl SumWithMetavalue {
+    process {
+        let c: unsigned<4> = "0011";
+        for k in 0..8 {
+            let a: unsigned<4> = "0101";
+            a[3] = VALS[k];
+            let s: unsigned<4> = a + c;
+            let d: unsigned<4> = c - a;
+            let i: unsigned<4> = a + 1;
+            print!("{}: sum {} {} {} {} difference {} {} {} {} next {} {} {} {}", VALS[k],
+                s[3], s[2], s[1], s[0], d[3], d[2], d[1], d[0], i[3], i[2], i[1], i[0]);
+        }
+    }
+}
+
+// `*`, `/` and `rem` with a metavalue give all 'X' too. The product is kept at the width of
+// the operands (in VHDL: resized to it).
+#[test] entity ProductWithMetavalue {}
+impl ProductWithMetavalue {
+    process {
+        let c: unsigned<4> = "0011";
+        for k in 0..8 {
+            let a: unsigned<4> = "0101";
+            a[3] = VALS[k];
+            let p: unsigned<4> = a * c;
+            let q: unsigned<4> = a / c;
+            let r: unsigned<4> = a % c;
+            print!("{}: product {} {} {} {} quotient {} {} {} {} rest {} {} {} {}", VALS[k],
+                p[3], p[2], p[1], p[0], q[3], q[2], q[1], q[0], r[3], r[2], r[1], r[0]);
+        }
+    }
+}
+
+// A signed number: the negation and the sum are all 'X' with a metavalue, and it is neither
+// below nor at or above zero.
+#[test] entity SignedWithMetavalue {}
+impl SignedWithMetavalue {
+    process {
+        for k in 0..8 {
+            let g: signed<4> = "1101";
+            g[0] = VALS[k];
+            let n: signed<4> = -g;
+            let s: signed<4> = g + g;
+            print!("{}: negated {} {} {} {} doubled {} {} {} {} negative {} not negative {}", VALS[k],
+                n[3], n[2], n[1], n[0], s[3], s[2], s[1], s[0], g < 0, g >= 0);
+        }
+    }
+}
+
+// Weak values are numbers: `to_integer` reads 'L' as 0 and 'H' as 1.
+#[test] entity WeakNumbers {}
+impl WeakNumbers {
+    process {
+        let a: unsigned<4> = "0H0L";
+        let b: unsigned<4> = "LLHH";
+        let g: signed<4> = "HH0L";
+        print!("values {} {} {}", integer(a), integer(b), integer(g));
+        let s: unsigned<4> = a + b;
+        print!("sum {} {} {} {} is {}", s[3], s[2], s[1], s[0], integer(s));
+        print!("equal to 4 {} to itself {} to \"0100\" {}", a == 4, a == a, a == "0100");
+    }
+}
+
+// An adder in hardware: one 'X' on an input makes the whole sum 'X' a delta cycle later, and
+// a clean input makes it clean again.
+#[test] entity AdderWithUnknown {}
+impl AdderWithUnknown {
+    let a: unsigned<4> = "0001"; let b: unsigned<4> = "0010"; let sum: unsigned<4> = "0000"; let same: Bool = false;
+    let u: Adder = { .a = a, .b = b, .sum = sum, .same = same };
+    process {
+        await 1ns; print!("clean: {} {} {} {} same {}", sum[3], sum[2], sum[1], sum[0], same);
+        a[0] = 'X'; await 0fs; print!("'X' written, a delta later: {} {} {} {}", sum[3], sum[2], sum[1], sum[0]);
+        await 0fs; print!("two later: {} {} {} {} same {}", sum[3], sum[2], sum[1], sum[0], same);
+        b = "000X"; await 1ns; print!("both \"000X\": {} {} {} {} same {}", sum[3], sum[2], sum[1], sum[0], same);
+        a = "0010"; b = "00H0"; await 1ns; print!("weak: {} {} {} {} same {}", sum[3], sum[2], sum[1], sum[0], same);
+        b = "Z010"; await 1ns; print!("a 'Z': {} {} {} {} same {}", sum[3], sum[2], sum[1], sum[0], same);
+    }
+}
+
+// A counter whose register starts unknown stays all 'X' however often it is clocked, until
+// a reset gives it a value.
+#[test] entity CounterFromUnknown {}
+impl CounterFromUnknown {
+    let clk: Logic = '0'; let rst: Logic = '0'; let n: unsigned<4> = "0000";
+    let u: Counter = { .clk = clk, .rst = rst, .n = n };
+    process {
+        await 1ns; print!("before a clock: {} {} {} {}", n[3], n[2], n[1], n[0]);
+        clk = '1'; await 1ns; clk = '0'; await 1ns; print!("clocked: {} {} {} {}", n[3], n[2], n[1], n[0]);
+        clk = '1'; await 1ns; clk = '0'; await 1ns; print!("clocked: {} {} {} {}", n[3], n[2], n[1], n[0]);
+        rst = '1'; clk = '1'; await 1ns; clk = '0'; await 1ns; print!("reset: {} {} {} {}", n[3], n[2], n[1], n[0]);
+        rst = '0'; clk = '1'; await 1ns; clk = '0'; await 1ns; print!("counts: {} {} {} {}", n[3], n[2], n[1], n[0]);
+        rst = 'X'; clk = '1'; await 1ns; clk = '0'; await 1ns; print!("reset 'X', counts on: {} {} {} {}", n[3], n[2], n[1], n[0]);
+    }
+}
+
+// A comparison that holds a metavalue is false: the multiplexer takes its else branch.
+#[test] entity ChosenByUnknown {}
+impl ChosenByUnknown {
+    let sel: unsigned<2> = "01"; let a: Logic = '1'; let b: Logic = '0'; let y: Logic = 'Z';
+    let u: Chooser = { .sel = sel, .a = a, .b = b, .y = y };
+    process {
+        await 1ns; print!("select \"01\": {}", y);
+        sel = "0X"; await 1ns; print!("select \"0X\": {}", y);
+        sel = "0H"; await 1ns; print!("select \"0H\": {}", y);
+        sel = "Z1"; await 1ns; print!("select \"Z1\": {}", y);
+        sel = "L1"; await 1ns; print!("select \"L1\": {}", y);
+        sel = "-1"; await 1ns; print!("select \"-1\": {}", y);
+    }
+}

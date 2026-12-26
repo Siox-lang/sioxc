@@ -1,0 +1,26 @@
+// OPEN: a recursive function whose argument is known only at run time cannot be
+// called from the design in Siox; in VHDL any function may be called there.
+// Siox does not build:
+//   error[E-P015]: `fact` recursed deeper than the inline limit, so it has no
+//   finite hardware form
+// NVC reports:
+//   y 24
+//   y 120
+// In a test the same function runs (types_subprogram.siox, FnRecursive), and in
+// the design it folds when the argument is a constant (types_constant.siox).
+// VHDL rule: a function call is an expression wherever one may stand; a
+// subprogram may call itself (LRM 9.3.4, 4.3).
+module m;
+
+fn fact(n: integer) -> integer { if n <= 1 { return 1; } return n * fact(n - 1); }
+
+entity Factorial { n: integer in, y: integer out }
+impl Factorial { y = fact(n); }
+
+// A concurrent assignment calls a recursive function of a port.
+#[test] entity DesignRecursion {}
+impl DesignRecursion {
+    let n: integer = 4; let y: integer = 0;
+    let u: Factorial = { .n = n, .y = y };
+    process { await 1ns; print!("y {}", y); n = 5; await 1ns; print!("y {}", y); }
+}

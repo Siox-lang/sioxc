@@ -1,0 +1,48 @@
+== InARow
+settled 13 12
+w3 13 12
+w4 13 12
+w5 13 22
+w6 23 22
+-> ok
+== Handmade
+start 0
+d1 1
+d2 2
+d3 13
+w3 13
+w4 23
+-> ok
+== Carry
+15 + 0: '0' '1' '1' '1' '1'
+w1 '0' '1' '1' '1' '1'
+w2 '0' '1' '1' '1' '0'
+w3 '0' '1' '1' '0' '0'
+w4 '0' '1' '0' '0' '0'
+w5 '0' '0' '0' '0' '0'
+w6 '1' '0' '0' '0' '0'
+w7 '1' '0' '0' '0' '0'
+-> ok
+== Sizes
+start '0' '0' '0' and '0' '0' '0' '0'
+d1 '0' '1' '0' and '0' '0' '1' '1'
+settled '1' '0' '0' and '1' '0' '1' '1'
+-> ok
+== Shifted
+edge 1 '1' '0' '0'
+edge 2, two deltas '1' '0' '0'
+edge 2, three deltas '0' '1' '0'
+edge 3 '0' '0' '1'
+edge 4 '0' '0' '0'
+-> ok
+== FannedOut
+settled 3 4 5
+w2 3 4 5
+w3 3 13 23
+-> ok
+== Unwired
+start 0 0
+d1 1 0
+d2 12 1
+settled 12 1
+-> ok

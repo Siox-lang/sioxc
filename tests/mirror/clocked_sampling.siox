@@ -1,0 +1,169 @@
+// A clock made in the test, and what the test reads when it samples a
+// register at the edge, a delta cycle, a femtosecond and half a period later,
+// after a wait for the edge itself, and with two clocks; a clock pulse one
+// delta cycle wide, and data and clock written with and without a delay.
+// (Each clock is a process that makes a set number of edges: a clock that
+// runs for ever does not end in VHDL, see open/waits_free_clock_end.)
+module m;
+use std::logic::Bit;
+use std::sim::now;
+
+entity Count { clk: Bit in, n: integer out }
+impl Count { let r: integer = 0; process { if clk.rising() { r = r + 1; } } n = r; }
+
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { let r: integer = 0; process { if clk.rising() { r = d; } } q = r; }
+
+// A wait for the time of an edge sees the clock changed and the register
+// not; a femtosecond later the register has counted.
+#[test] entity AtTheEdge {}
+impl AtTheEdge {
+    let clk: Bit = '0'; let n: integer = 0;
+    let u: Count = { .clk = clk, .n = n };
+    process { for i in 1..4 { clk = not clk after 5ns; await 5ns; } }
+    process {
+        print!("at start clk {} n {}", clk, n);
+        await 5ns; print!("at 5ns clk {} n {}", clk, n);
+        await 0fs; print!("one delta later n {}", n);
+        await 0fs; print!("two deltas later n {}", n);
+        await 5ns; print!("at 10ns clk {} n {}", clk, n);
+        await 5ns; await 1fs; print!("at {} clk {} n {}", now(), clk, n);
+        await 5ns; print!("at {} clk {} n {}", now(), clk, n);
+    }
+}
+
+// Sampled half a period after each rising edge the count is settled.
+#[test] entity HalfPeriod {}
+impl HalfPeriod {
+    let clk: Bit = '0'; let n: integer = 0;
+    let u: Count = { .clk = clk, .n = n };
+    process { for i in 1..8 { clk = not clk after 5ns; await 5ns; } }
+    process {
+        await 10ns;
+        for i in 1..4 { print!("at {} clk {} n {}", now(), clk, n); await 10ns; }
+    }
+}
+
+// After a wait for the rising edge the register still holds its old value.
+#[test] entity AwaitRising {}
+impl AwaitRising {
+    let clk: Bit = '0'; let n: integer = 0;
+    let u: Count = { .clk = clk, .n = n };
+    process { for i in 1..5 { clk = not clk after 5ns; await 5ns; } }
+    process {
+        await clk.rising(); print!("edge at {} clk {} n {}", now(), clk, n);
+        await 0fs; print!("one delta later n {}", n);
+        await 0fs; print!("two deltas later n {}", n);
+        await clk.rising(); print!("edge at {} n {}", now(), n);
+        await clk.rising(); print!("edge at {} n {}", now(), n);
+    }
+}
+
+// After a wait for the falling edge the count of the rising edge is there.
+#[test] entity AwaitFalling {}
+impl AwaitFalling {
+    let clk: Bit = '0'; let n: integer = 0;
+    let u: Count = { .clk = clk, .n = n };
+    process { for i in 1..6 { clk = not clk after 5ns; await 5ns; } }
+    process {
+        await clk.falling(); print!("fall at {} clk {} n {}", now(), clk, n);
+        await clk.falling(); print!("fall at {} n {}", now(), n);
+        await clk::event; print!("change at {} clk {} n {}", now(), clk, n);
+        await clk::event; print!("change at {} clk {} n {}", now(), clk, n);
+    }
+}
+
+// What the test writes after a wait for the edge is taken at the next edge.
+#[test] entity WrittenAfterEdge {}
+impl WrittenAfterEdge {
+    let clk: Bit = '0'; let d: integer = 1; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process { for i in 1..6 { clk = not clk after 5ns; await 5ns; } }
+    process {
+        await clk.rising(); d = 2; print!("edge 1 at {} d {} q {}", now(), d, q);
+        await clk.falling(); print!("fall 1 d {} q {}", d, q);
+        await clk.rising(); d = 3; print!("edge 2 at {} d {} q {}", now(), d, q);
+        await clk.falling(); print!("fall 2 d {} q {}", d, q);
+        await clk.rising(); await clk.falling(); print!("fall 3 d {} q {}", d, q);
+    }
+}
+
+// A clock written by a process in a loop: its first edge is at time zero,
+// one delta cycle in.
+#[test] entity LoopClock {}
+impl LoopClock {
+    let clk: Bit = '0'; let n: integer = 0;
+    let u: Count = { .clk = clk, .n = n };
+    process { for i in 1..3 { clk = '1'; await 2ns; clk = '0'; await 3ns; } }
+    process {
+        print!("at start clk {} n {}", clk, n);
+        await 0fs; print!("one delta in clk {} n {}", clk, n);
+        await 0fs; print!("two deltas in clk {} n {}", clk, n);
+        await 0fs; print!("three deltas in clk {} n {}", clk, n);
+        await 2ns; print!("at 2ns clk {} n {}", clk, n);
+        await 3ns; print!("at 5ns clk {} n {}", clk, n);
+        await 1fs; print!("a femtosecond later clk {} n {}", clk, n);
+        await 20ns; print!("at the end clk {} n {}", clk, n);
+    }
+}
+
+// A wait for a value of the register ends in the delta cycle it appears.
+#[test] entity AwaitCount {}
+impl AwaitCount {
+    let clk: Bit = '0'; let n: integer = 0;
+    let u: Count = { .clk = clk, .n = n };
+    process { for i in 1..5 { clk = not clk after 5ns; await 5ns; } }
+    process {
+        await n == 2; print!("two at {} clk {} n {}", now(), clk, n);
+        await n == 3 for 4ns; print!("timed out at {} n {}", now(), n);
+        await n == 3 for 20ns; print!("three at {} n {}", now(), n);
+    }
+}
+
+// Two clocks whose edges fall together at 3ns and 9ns: a register on the fast
+// one takes the slow counter's value from before the shared edge.
+#[test] entity TwoClocks {}
+impl TwoClocks {
+    let fast: Bit = '0'; let slow: Bit = '0'; let cnt: integer = 0; let q: integer = 0;
+    let c: Count = { .clk = slow, .n = cnt };
+    let r: Reg = { .clk = fast, .d = cnt, .q = q };
+    process { for i in 1..12 { fast = not fast after 1ns; await 1ns; } }
+    process { for i in 1..4 { slow = not slow after 3ns; await 3ns; } }
+    process {
+        await 2ns; print!("at 2ns slow count {} taken {}", cnt, q);
+        await 2ns; print!("at 4ns slow count {} taken {}", cnt, q);
+        await 2ns; print!("at 6ns slow count {} taken {}", cnt, q);
+        await 3ns; print!("at 9ns fast {} slow {} slow count {} taken {}", fast, slow, cnt, q);
+        await 1ns; print!("at 10ns slow count {} taken {}", cnt, q);
+        await 2ns; print!("at 12ns slow count {} taken {}", cnt, q);
+    }
+}
+
+// A clock pulse one delta cycle wide is an edge: the register loads.
+#[test] entity DeltaPulse {}
+impl DeltaPulse {
+    let clk: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 0fs; clk = '0'; print!("pulse up clk {} q {}", clk, q);
+        await 0fs; print!("pulse down clk {} q {}", clk, q);
+        await 0fs; print!("a delta later clk {} q {}", clk, q);
+        d = 6; clk = '1'; await 0fs; clk = '0'; await 0fs; clk = '1'; d = 7; await 0fs; clk = '0';
+        await 1ns; print!("two pulses q {}", q);
+    }
+}
+
+// Data and clock written for the same time, one with a delay and one after
+// a wait: the delayed write comes first, by a delta cycle.
+#[test] entity DelayedData {}
+impl DelayedData {
+    let clk: Bit = '0'; let d: integer = 1; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        d = 9 after 1ns; await 1ns; clk = '1'; await 1ns; print!("data delayed, clock after the wait: q {}", q);
+        clk = '0'; await 1ns;
+        clk = '1' after 1ns; await 1ns; d = 4; await 1ns; print!("clock delayed, data after the wait: q {}", q);
+        clk = '0'; await 1ns;
+        clk = '1' after 1ns; d = 3 after 1ns; await 2ns; print!("both delayed: q {}", q);
+    }
+}

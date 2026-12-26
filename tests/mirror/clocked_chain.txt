@@ -1,0 +1,59 @@
+== ShiftForward
+two deltas after edge 1: 1 0 0
+after edge 2: 2 1 0
+after edge 3: 3 2 1
+after edge 4: 4 3 2
+-> ok
+== ShiftReversed
+after edge 1: 1 0 0
+after edge 2: 2 1 0
+after edge 3: 3 2 1
+-> ok
+== ArrayLoop
+at start first 0 last 0 sum 0
+after 1ns first 1 last 4 sum 10
+after edge 1 first 10 last 3 sum 16
+after edge 2 first 10 last 2 sum 23
+after edge 3 first 10 last 1 sum 31
+-> ok
+== SwapOne
+before a 1 b 2
+one delta after the edge a 1 b 2
+two deltas after the edge a 2 b 1
+after edge 2 a 1 b 2
+-> ok
+== SwapApart
+before a 1 b 2
+after edge 1 a 2 b 1
+after edge 2 a 1 b 2
+-> ok
+== LogicBetween
+at edge 1 mid 0 q 0
+one delta later mid 0 q 0
+two deltas later mid 0 q 1
+three deltas later mid 10 q 1
+four deltas later mid 10 q 1
+after edge 2 mid 14 q 11
+after edge 3 mid 14 q 15
+-> ok
+== LateClock
+at the edge q1 0 q2 0
+one delta later q1 0 q2 0
+two deltas later q1 5 q2 0
+three deltas later q1 5 q2 5
+after edge 2 q1 6 q2 6
+-> ok
+== LateSource
+after edge 1 q1 5 q2 0
+after edge 2 q1 6 q2 5
+-> ok
+== LateBoth
+after edge 1 q1 5 q2 0
+after edge 2 q1 6 q2 5
+-> ok
+== Pipeline
+after edge 1 q 1
+after edge 2 q 2
+after edge 3 q 13
+after edge 4 q 23
+-> ok

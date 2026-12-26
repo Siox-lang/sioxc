@@ -1,0 +1,86 @@
+// numeric: the places a range holds besides a plain variable or signal: a register and the ports
+// of a design, an element of an array, a field of a record. VHDL checks each at the assignment.
+module m;
+use std::logic::Bit;
+
+entity Keep { clk: Bit in, n: integer in, q: integer out }
+impl Keep {
+    let r: integer<0..9> = 0;
+    process { if clk.rising() { r = n; } }
+    q = r;
+}
+
+// A register of a subtype in a design: the clock edge that would load 10 stops the run.
+#[test] entity Clocked {}
+impl Clocked {
+    let clk: Bit = '0'; let n: integer = 5; let q: integer = 0;
+    let u: Keep = { .clk = clk, .n = n, .q = q };
+    process {
+        await 1ns; print!("q {}", q);
+        clk = '1';
+        await 1ns; print!("q {}", q);
+        n = 10; clk = '0';
+        await 1ns; print!("n {} q {}", n, q);
+        clk = '1'; print!("edge written");
+        await 1ns; print!("q {}", q);
+    }
+}
+
+entity Narrow { n: integer in, q: integer<0..9> out }
+impl Narrow { q = n + 0; }
+
+// An output port of a subtype: the concurrent assignment that drives 10 stops the run.
+#[test] entity Driven {}
+impl Driven {
+    let n: integer = 5; let q: integer<0..9> = 0;
+    let u: Narrow = { .n = n, .q = q };
+    process {
+        await 1ns; print!("q {}", q);
+        n = 9;
+        await 1ns; print!("q {}", q);
+        n = 10; print!("written n {}", n);
+        await 1ns; print!("q {}", q);
+    }
+}
+
+// An element of an array of a subtype is checked like a variable of it.
+#[test] entity Element {}
+impl Element {
+    process {
+        let xs: [integer<0..9>; 3] = [1, 2, 3]; let n: integer = 9;
+        xs[1] = n; print!("xs {} {} {}", xs[0], xs[1], xs[2]);
+        n = 10; xs[0] = 4;
+        print!("before");
+        xs[2] = n; print!("xs {} {} {}", xs[0], xs[1], xs[2]);
+    }
+}
+
+struct Pixel { pub x: integer<0..9>, pub y: integer<-4..3> }
+
+// A field of a record of a subtype is checked like a variable of it.
+#[test] entity FieldOfVariable {}
+impl FieldOfVariable {
+    process {
+        let p: Pixel = Pixel { .x = 9, .y = -4 }; let n: integer = 3;
+        p.y = n; print!("p {} {}", p.x, p.y);
+        n = 4; p.x = 0;
+        print!("before");
+        p.y = n; print!("p {} {}", p.x, p.y);
+    }
+}
+
+// A field of a record that is a signal is checked at the assignment, like a signal of the subtype.
+#[test] entity FieldOfSignal {}
+impl FieldOfSignal {
+    let p: Pixel = Pixel { .x = 1, .y = 0 };
+    let seen: integer = 0;
+    process { await 1ns; seen = p.x; }
+    process {
+        let n: integer = 9;
+        p.x = n; print!("written {}", p.x);
+        await 0fs; print!("a delta later {}", p.x);
+        n = 10;
+        p.x = n; print!("written {}", p.x);
+        await 0fs; print!("a delta later {}", p.x);
+    }
+}

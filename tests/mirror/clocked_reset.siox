@@ -1,0 +1,203 @@
+// Registers with an enable, a synchronous reset and an asynchronous reset:
+// when each acts, a reset released or asserted at the clock edge and a delta
+// cycle after it, a reset held from time zero, and set and reset priority.
+module m;
+use std::logic::Bit;
+
+entity RegEn { clk: Bit in, en: Bit in, d: integer in, q: integer out }
+impl RegEn { let r: integer = 0; process { if clk.rising() { if en == '1' { r = d; } } } q = r; }
+
+entity RegSync { clk: Bit in, rst: Bit in, d: integer in, q: integer out }
+impl RegSync {
+    let r: integer = 0;
+    process { if clk.rising() { if rst == '1' { r = 0; } else { r = d; } } }
+    q = r;
+}
+
+// The reset is read outside the edge test: the process wakes on it too.
+entity RegAsync { clk: Bit in, rst: Bit in, d: integer in, q: integer out }
+impl RegAsync {
+    let r: integer = 7;
+    process { if rst == '1' { r = 0; } else if clk.rising() { r = d; } }
+    q = r;
+}
+
+entity RegSetReset { clk: Bit in, rst: Bit in, set: Bit in, d: integer in, q: integer out }
+impl RegSetReset {
+    let r: integer = 7;
+    process {
+        if rst == '1' { r = 0; } else if set == '1' { r = 99; } else if clk.rising() { r = d; }
+    }
+    q = r;
+}
+
+// Synchronous: the later assignment of a process wins.
+entity RegLastWins { clk: Bit in, rst: Bit in, set: Bit in, en: Bit in, d: integer in, q: integer out }
+impl RegLastWins {
+    let r: integer = 7;
+    process {
+        if clk.rising() {
+            if en == '1' { r = d; }
+            if set == '1' { r = 99; }
+            if rst == '1' { r = 0; }
+        }
+    }
+    q = r;
+}
+
+// The enable is read at the edge: raised with the clock it counts, dropped a
+// delta cycle after the edge it still counted.
+#[test] entity Enable {}
+impl Enable {
+    let clk: Bit = '0'; let en: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: RegEn = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("not enabled q {}", q);
+        clk = '0'; await 1ns; en = '1'; clk = '1'; await 1ns; print!("enabled with the clock q {}", q);
+        clk = '0'; d = 6; await 1ns; clk = '1';
+        await 0fs; en = '0'; await 1ns; print!("dropped a delta later q {}", q);
+        clk = '0'; d = 8; await 1ns; clk = '1'; await 1ns; print!("not enabled q {}", q);
+    }
+}
+
+// A synchronous reset does nothing until the edge, asserted or released.
+#[test] entity SyncReset {}
+impl SyncReset {
+    let clk: Bit = '0'; let rst: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: RegSync = { .clk = clk, .rst = rst, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("loaded q {}", q);
+        rst = '1'; await 1ns; print!("reset asserted, no edge q {}", q);
+        clk = '0'; await 1ns; print!("falling edge q {}", q);
+        clk = '1'; await 0fs; await 0fs; print!("one delta after the edge q {}", q);
+        await 0fs; print!("two deltas after the edge q {}", q);
+        await 1ns; rst = '0'; clk = '0'; await 1ns; print!("released, no edge q {}", q);
+        clk = '1'; await 1ns; print!("next edge q {}", q);
+    }
+}
+
+// An asynchronous reset acts without a clock, and holds against an edge.
+#[test] entity AsyncReset {}
+impl AsyncReset {
+    let clk: Bit = '0'; let rst: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: RegAsync = { .clk = clk, .rst = rst, .d = d, .q = q };
+    process {
+        print!("at start q {}", q);
+        await 1ns; print!("after 1ns q {}", q);
+        clk = '1'; await 1ns; print!("loaded q {}", q);
+        rst = '1';
+        await 0fs; print!("reset seen rst {} q {}", rst, q);
+        await 0fs; print!("one delta later q {}", q);
+        await 0fs; print!("two deltas later q {}", q);
+        await 1ns; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge under reset q {}", q);
+    }
+}
+
+// Releasing an asynchronous reset is no clock edge, whatever the clock holds.
+#[test] entity ReleaseNoEdge {}
+impl ReleaseNoEdge {
+    let clk: Bit = '0'; let rst: Bit = '1'; let d: integer = 5; let q: integer = 0;
+    let u: RegAsync = { .clk = clk, .rst = rst, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("under reset, clock high q {}", q);
+        rst = '0'; await 1ns; print!("released, clock high q {}", q);
+        clk = '0'; await 1ns; print!("clock fell q {}", q);
+        rst = '1'; await 1ns; rst = '0'; await 1ns; print!("pulsed, clock low q {}", q);
+        clk = '1'; await 1ns; print!("rising edge q {}", q);
+    }
+}
+
+// A reset released in the delta cycle of the edge: both kinds load the data.
+#[test] entity ReleasedAtEdge {}
+impl ReleasedAtEdge {
+    let clk: Bit = '0'; let rst: Bit = '1'; let d: integer = 5;
+    let qs: integer = 0; let qa: integer = 0;
+    let s: RegSync = { .clk = clk, .rst = rst, .d = d, .q = qs };
+    let a: RegAsync = { .clk = clk, .rst = rst, .d = d, .q = qa };
+    process {
+        await 1ns; print!("under reset sync {} async {}", qs, qa);
+        rst = '0'; clk = '1';
+        await 0fs; print!("at the edge rst {} sync {} async {}", rst, qs, qa);
+        await 0fs; await 0fs; print!("two deltas later sync {} async {}", qs, qa);
+    }
+}
+
+// A reset asserted in the delta cycle of the edge: both kinds reset.
+#[test] entity AssertedAtEdge {}
+impl AssertedAtEdge {
+    let clk: Bit = '0'; let rst: Bit = '0'; let d: integer = 5;
+    let qs: integer = 0; let qa: integer = 0;
+    let s: RegSync = { .clk = clk, .rst = rst, .d = d, .q = qs };
+    let a: RegAsync = { .clk = clk, .rst = rst, .d = d, .q = qa };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("loaded sync {} async {}", qs, qa);
+        clk = '0'; d = 6; await 1ns;
+        rst = '1'; clk = '1';
+        await 0fs; await 0fs; await 0fs; print!("two deltas later sync {} async {}", qs, qa);
+    }
+}
+
+// A reset asserted one delta cycle after the edge: the synchronous register
+// has loaded; the asynchronous one loads and is reset a delta cycle later.
+#[test] entity AssertedAfterEdge {}
+impl AssertedAfterEdge {
+    let clk: Bit = '0'; let rst: Bit = '0'; let d: integer = 5;
+    let qs: integer = 0; let qa: integer = 0;
+    let s: RegSync = { .clk = clk, .rst = rst, .d = d, .q = qs };
+    let a: RegAsync = { .clk = clk, .rst = rst, .d = d, .q = qa };
+    process {
+        await 1ns; print!("before sync {} async {}", qs, qa);
+        clk = '1';
+        await 0fs; rst = '1'; print!("at the edge sync {} async {}", qs, qa);
+        await 0fs; print!("one delta later sync {} async {}", qs, qa);
+        await 0fs; print!("two deltas later sync {} async {}", qs, qa);
+        await 0fs; print!("three deltas later sync {} async {}", qs, qa);
+        await 1ns; print!("settled sync {} async {}", qs, qa);
+    }
+}
+
+// A reset that is on from time zero acts in the first delta cycle.
+#[test] entity HeldAtStart {}
+impl HeldAtStart {
+    let clk: Bit = '0'; let rst: Bit = '1'; let d: integer = 5; let q: integer = 7;
+    let u: RegAsync = { .clk = clk, .rst = rst, .d = d, .q = q };
+    process {
+        print!("at start q {}", q);
+        await 0fs; print!("one delta later q {}", q);
+        await 0fs; print!("two deltas later q {}", q);
+        await 1ns; print!("after 1ns q {}", q);
+    }
+}
+
+// Asynchronous set and reset: the first test of the process has priority.
+#[test] entity SetOrReset {}
+impl SetOrReset {
+    let clk: Bit = '0'; let rst: Bit = '1'; let set: Bit = '1'; let d: integer = 5; let q: integer = 7;
+    let u: RegSetReset = { .clk = clk, .rst = rst, .set = set, .d = d, .q = q };
+    process {
+        await 1ns; print!("both on q {}", q);
+        rst = '0'; await 0fs; await 0fs; print!("reset off, one delta q {}", q);
+        await 0fs; print!("two deltas q {}", q);
+        await 1ns; clk = '1'; await 1ns; print!("edge under set q {}", q);
+        set = '0'; await 1ns; print!("set off q {}", q);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge q {}", q);
+        set = '1'; rst = '1'; await 1ns; print!("both on again q {}", q);
+    }
+}
+
+// Synchronous enable, set and reset written one after the other: the last
+// one that holds wins.
+#[test] entity LastWins {}
+impl LastWins {
+    let clk: Bit = '0'; let rst: Bit = '0'; let set: Bit = '0'; let en: Bit = '0';
+    let d: integer = 5; let q: integer = 7;
+    let u: RegLastWins = { .clk = clk, .rst = rst, .set = set, .en = en, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("nothing on q {}", q);
+        clk = '0'; en = '1'; await 1ns; clk = '1'; await 1ns; print!("enable q {}", q);
+        clk = '0'; set = '1'; await 1ns; clk = '1'; await 1ns; print!("enable and set q {}", q);
+        clk = '0'; rst = '1'; await 1ns; clk = '1'; await 1ns; print!("all three q {}", q);
+        clk = '0'; rst = '0'; set = '0'; await 1ns; print!("all off, no edge q {}", q);
+        clk = '1'; await 1ns; print!("enable only q {}", q);
+    }
+}

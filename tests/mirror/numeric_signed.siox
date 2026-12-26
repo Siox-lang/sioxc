@@ -1,0 +1,153 @@
+// numeric: `signed<N>` against `numeric_std.signed`: two's complement wrap, negation and `abs` of
+// the most negative value, comparison with negative numbers, sign extension, the arithmetic shift
+// right, division with signs, and conversion between `signed`, `unsigned` and `integer`.
+module m;
+use std::bits::{unsigned, signed};
+use std::math::{mod, abs, min, max};
+
+// "+" and "-" of signed wrap in two's complement; to_integer gives the signed number.
+#[test] entity Wrap {}
+impl Wrap {
+    process {
+        let a: signed<8> = 100; let b: signed<8> = 100; let c: signed<8> = -100;
+        let s: signed<8> = a + b; print!("add {}", s);
+        s = c - a; print!("sub {}", s);
+        print!("in an expression {} {}", a + b, c - a);
+        s = a + c; print!("to zero {}", s);
+        print!("as integer {} {}", integer(c), integer(a) - 200);
+        let w: signed<8> = 0xFF; print!("all ones {}", w);
+        w = w + 1; print!("plus one {}", w);
+    }
+}
+
+// "-" and "abs" of the most negative value give that value again: there is no +128 in 8 bits.
+#[test] entity Negate {}
+impl Negate {
+    process {
+        let c: signed<8> = -100; let m: signed<8> = -128;
+        let s: signed<8> = -c; print!("negated {}", s);
+        s = -m; print!("most negative negated {}", s);
+        s = abs(m); print!("abs of most negative {}", s);
+        s = abs(c); print!("abs {}", s);
+        s = m - 1; print!("most negative minus 1 {}", s);
+        s = 0 - m; print!("zero minus most negative {}", s);
+    }
+}
+
+// Comparison of signed is by number: a negative is below zero and below every positive.
+#[test] entity Order {}
+impl Order {
+    process {
+        let a: signed<8> = 100; let c: signed<8> = -100; let m: signed<8> = -128; let n: signed<4> = -1;
+        print!("negative below positive {} {}", c < a, a < c);
+        print!("against literals {} {} {}", c < 0, a > -1, c == -100);
+        print!("two negatives {} {} {}", m < c, c <= m, m != c);
+        print!("two widths {} {} {}", n > c, n < a, n == c);
+        let o: signed<8> = -1; print!("same number, two widths {} {}", n == o, n >= o);
+        print!("minimum {} maximum {}", min(a, c), max(a, c));
+    }
+}
+
+// resize of a signed to a wider one copies the sign bit into the new places.
+#[test] entity Extend {}
+impl Extend {
+    process {
+        let a: signed<8> = -75; let p: signed<8> = 75;
+        let up: signed<12> = resize(a, 12); print!("negative widened {}", up);
+        up = resize(p, 12); print!("positive widened {}", up);
+        let same: signed<8> = resize(a, 8); print!("as wide {}", same);
+        let t: signed<4> = -3; up = resize(t, 12); print!("from 4 bits {}", up);
+        let s: signed<9> = resize(a, 9) + resize(a, 9); print!("sum, widened first {}", s);
+    }
+}
+
+// shift_right of a signed copies the sign bit in; shift_left fills with '0' and can change the sign.
+#[test] entity Shift {}
+impl Shift {
+    process {
+        let a: signed<8> = -75; let p: signed<8> = 75; let n: integer = 2;
+        let s: signed<8> = a >> 1; print!("negative right 1 {}", s);
+        s = a >> n; print!("negative right 2 {}", s);
+        s = a << n; print!("negative left 2 {}", s);
+        n = 7; s = a >> n; print!("negative right 7 {}", s);
+        s = p >> n; print!("positive right 7 {}", s);
+        n = 8; s = a >> n; print!("negative right 8 {}", s);
+        n = 20; s = a >> n; print!("negative right 20 {}", s);
+        s = p >> n; print!("positive right 20 {}", s);
+        s = a << n; print!("left 20 {}", s);
+        s = p << 1; print!("positive left 1 {}", s);
+    }
+}
+
+// "/" of signed truncates toward zero, "rem" has the dividend's sign, "mod" the divisor's.
+#[test] entity Divide {}
+impl Divide {
+    process {
+        let a: signed<8> = 7; let b: signed<8> = -2; let c: signed<8> = -7; let d: signed<8> = 2;
+        print!("div {} {} {} {}", a / b, c / d, c / b, a / d);
+        print!("rem {} {} {} {}", a % b, c % d, c % b, a % d);
+        print!("mod {} {} {} {}", mod(a, b), mod(c, d), mod(c, b), mod(a, d));
+        let m: signed<8> = -128; let o: signed<8> = -1;
+        print!("most negative by -1 {}", m / o);
+    }
+}
+
+// A type conversion between signed and unsigned keeps the bits; to_signed of a number too large
+// keeps the low bits (NVC warns).
+#[test] entity Convert {}
+impl Convert {
+    process {
+        let u: unsigned<8> = 200; let s: signed<8> = -56;
+        let a: signed<8> = signed<8>(u); print!("unsigned 200 as signed {}", a);
+        let b: unsigned<8> = unsigned<8>(s); print!("signed -56 as unsigned {}", b);
+        let n: integer = -56;
+        let t: signed<8> = signed<8>(n); print!("integer to signed {}", t);
+        n = 200; t = signed<8>(n); print!("too large {}", t);
+        n = -200; t = signed<8>(n); print!("too negative {}", t);
+        n = 127; t = signed<8>(n); print!("largest {}", t);
+        n = -128; t = signed<8>(n); print!("least {}", t);
+    }
+}
+
+// VHDL converts between signed and unsigned of another width in two steps. Siox's one step is
+// `signed(resize(u, 9))` from unsigned, and `resize(unsigned(s), 12)` from signed: zeros on the
+// left, where `unsigned(resize(s, 12))` would give 4040.
+#[test] entity CrossWidth {}
+impl CrossWidth {
+    process {
+        let u: unsigned<8> = 200; let s: signed<8> = -56;
+        let w: signed<9> = signed<9>(u); print!("unsigned 200 as signed of 9 bits {}", w);
+        let v: signed<16> = signed<16>(u); print!("as signed of 16 bits {}", v);
+        let x: unsigned<12> = unsigned<12>(s); print!("signed -56 as unsigned of 12 bits {}", x);
+        let y: signed<12> = signed<12>(s); print!("signed -56 as signed of 12 bits {}", y);
+    }
+}
+
+// An integer beside a signed takes its width; a negative integer is allowed there.
+#[test] entity WithInt {}
+impl WithInt {
+    process {
+        let a: signed<8> = 100; let n: integer = -101;
+        print!("plus a literal {}", a + 28);
+        let s: signed<8> = a + n; print!("plus a negative integer {}", s);
+        s = n + a; print!("a negative integer plus {}", s);
+        s = a - n; print!("minus a negative integer {}", s);
+        n = -100;
+        print!("compare with an integer {} {} {}", a == n, a > n, a < n);
+    }
+}
+
+// A signed signal counts down through zero and wraps at the most negative value.
+#[test] entity Rollover {}
+impl Rollover {
+    let c: signed<3> = -3;
+    let seen: signed<3> = 0;
+    process { await 1ns; seen = c; }
+    process {
+        for i in 0..2 {
+            c = c - 1; print!("written {}", c);
+            await 0fs; print!("a delta later {}", c);
+        }
+        await 1ns; print!("the other process saw {}", seen);
+    }
+}

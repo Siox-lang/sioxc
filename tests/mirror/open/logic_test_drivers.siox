@@ -1,0 +1,69 @@
+// OPEN: a `Logic` signal that a test declares is not resolved between the test's own drivers.
+// VHDL: every process that assigns a signal has a driver of it, a concurrent assignment is a
+// process, and an output port connected to it is a source too; a std_logic signal of a
+// testbench is resolved over all of them like any other. NVC reports
+//   TwoTestProcesses: at start 'Z' / one drives: '1' / both drive: 'X' / two drives: '0' / weakly: 'L'
+//   TestPullUp:       at start 'U' / a delta later 'H' / released: 'H' / driven low: '0' / driven high: '1'
+//   ProcessAndOutput: released 'Z' / output '1' against the process's '0': 'X' /
+//                     the process's '0' alone: '0' / released 'Z'
+// Siox reports
+//   TwoTestProcesses: at start 'Z' / one drives: '1' / both drive: '0' / two drives: 'Z' / weakly: 'L'
+//   TestPullUp:       at start 'U' / a delta later 'Z' / released: 'Z' / driven low: '0' / driven high: '1'
+//   ProcessAndOutput: released 'Z' / output '1' against the process's '0': '1' /
+//                     the process's '0' alone: 'Z' / released 'Z'
+// so in a test the last write wins, and a concurrent `w = 'H';` beside an instance output is
+// lost. language.md 3.14 says "A test does not resolve several drivers of a name it declares:
+// two such assignments are E-P014", but none of the three is rejected. Inside an entity all
+// three resolve (logic_resolve), and two instance outputs on a test's wire do too.
+module m;
+use std::logic::Logic;
+
+entity Buf { a: Logic in, y: Logic out }
+impl Buf { y = a; }
+
+entity Tri { d: Logic in, en: Logic in, y: Logic out }
+impl Tri { y = if en == '1' { d } else { 'Z' }; }
+
+// Two processes of a testbench drive one std_logic: '1' against '0' is 'X'.
+#[test] entity TwoTestProcesses {}
+impl TwoTestProcesses {
+    let w: Logic = 'Z';
+    one: process { w = 'Z'; await 1ns; w = '1'; await 2ns; w = 'Z'; }
+    two: process { w = 'Z'; await 2ns; w = '0'; await 2ns; w = 'L'; }
+    watch: process {
+        print!("at start {}", w);
+        await 1500ps; print!("one drives: {}", w);
+        await 1ns; print!("both drive: {}", w);
+        await 1ns; print!("two drives: {}", w);
+        await 1ns; print!("weakly: {}", w);
+    }
+}
+
+// A concurrent assignment of 'H' in the testbench is a pull-up on a wire an instance drives.
+#[test] entity TestPullUp {}
+impl TestPullUp {
+    let d: Logic = '0'; let en: Logic = '0'; let w: Logic = 'Z';
+    let u: Tri = { .d = d, .en = en, .y = w };
+    w = 'H';
+    process {
+        print!("at start {}", w);
+        await 0fs; print!("a delta later {}", w);
+        await 1ns; print!("released: {}", w);
+        en = '1'; await 1ns; print!("driven low: {}", w);
+        d = '1'; await 1ns; print!("driven high: {}", w);
+    }
+}
+
+// A process of the testbench and an instance output on one wire are two drivers.
+#[test] entity ProcessAndOutput {}
+impl ProcessAndOutput {
+    let a: Logic = 'Z'; let w: Logic = 'Z';
+    let u: Buf = { .a = a, .y = w };
+    drive: process { w = 'Z'; await 2ns; w = '0'; await 2ns; w = 'Z'; }
+    watch: process {
+        await 1ns; print!("released {}", w);
+        a = '1'; await 2ns; print!("output '1' against the process's '0': {}", w);
+        a = 'Z'; await 1ns; print!("the process's '0' alone: {}", w);
+        await 1ns; print!("released {}", w);
+    }
+}

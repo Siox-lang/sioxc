@@ -1,0 +1,41 @@
+== HoldsAlready
+woken at 4000000 m 5
+woken again at 8000000 m 5
+-> ok
+== OneDeltaTrue
+woken at 2000000 x 1
+a delta later x 0
+no event on x until 5000000
+-> ok
+== NoPulse
+waiter at 3000000 x 0
+waiter at 4000000 x 2
+-> ok
+== TwoSignals
+both at 2000000 a 1 b 1
+equal at 5000000 a 2 b 2
+neither is 0 at 9000000 a 2 b 2
+-> ok
+== StillTrue
+sum at 2000000 a 6 b 4
+-> ok
+== SameValue
+woken at 2000000 x 5
+-> ok
+== SignalAndVariable
+first at 2000000 x 2
+second at 4000000 x 4
+-> ok
+== AtTimeZero
+x at 0 is 2
+go was seen at 0
+-> ok
+== ThroughCall
+at 2000000 x 2
+at 3000000 x 3
+-> ok
+== FieldAndElement
+field b at 2000000 a 5
+element 1 at 3000000 sum then 10
+field a at 4000000 a 6
+-> ok

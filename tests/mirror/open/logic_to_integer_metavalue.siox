@@ -1,0 +1,45 @@
+// OPEN: the integer value of a vector that holds a metavalue.
+// VHDL: numeric_std `to_integer` of an `unsigned` or `signed` with a metavalue in it warns
+// ("metavalue detected, returning 0") and gives 0; an array indexed with it reads element 0.
+// NVC reports
+//   'U': unsigned 0 signed 0 / 'X': unsigned 0 signed 0 / '0': unsigned 5 signed -3 /
+//   '1': unsigned 7 signed -1 / 'Z': unsigned 0 signed 0 / 'W': unsigned 0 signed 0 /
+//   'L': unsigned 5 signed -3 / 'H': unsigned 7 signed -1 / '-': unsigned 0 signed 0
+//   address "1X" reads 10 / address "H1" reads 13
+// Siox reports
+//   'U', 'X', 'Z', 'W', '-': unsigned 5 signed -3 (the rest as NVC)
+//   address "1X" reads 12 / address "H1" reads 13
+// so `integer(v)` reads a metavalue as '0' and keeps the other elements. Arithmetic and
+// comparisons on such a vector do follow numeric_std (logic_vec_numeric).
+module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+use std::bits::signed;
+
+const VALS: [Logic; 9] = ['U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-'];
+
+// "01m1" and "11m1" as integers, for every m.
+#[test] entity ToInteger {}
+impl ToInteger {
+    process {
+        for k in 0..8 {
+            let a: unsigned<4> = "0101";
+            a[1] = VALS[k];
+            let g: signed<4> = "1101";
+            g[1] = VALS[k];
+            print!("{}: unsigned {} signed {}", VALS[k], integer(a), integer(g));
+        }
+    }
+}
+
+// A memory read at an address that holds an 'X' reads word 0.
+#[test] entity UnknownAddress {}
+impl UnknownAddress {
+    process {
+        let mem: [integer; 4] = [10, 11, 12, 13];
+        let addr: unsigned<2> = "1X";
+        print!("address \"1X\" reads {}", mem[integer(addr)]);
+        addr = "H1";
+        print!("address \"H1\" reads {}", mem[integer(addr)]);
+    }
+}

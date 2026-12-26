@@ -1,0 +1,257 @@
+// Counters and clock dividers: a counter that wraps, one that counts to a
+// number, up and down, loadable; a register that toggles and clocks another
+// register, a ripple counter, data crossing to a divided clock, a sum kept
+// in a process variable, and an instance's output as the clock of others.
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+entity Count3 { clk: Bit in, n: unsigned<3> out }
+impl Count3 { let r: unsigned<3> = 5; process { if clk.rising() { r = r + 1; } } n = r; }
+
+// Counts 0 to 4; `last` is on while it holds 4.
+entity CountTo { clk: Bit in, n: integer out, last: Bit out }
+impl CountTo {
+    let r: integer = 0;
+    process { if clk.rising() { if r == 4 { r = 0; } else { r = r + 1; } } }
+    n = r; last = if r == 4 { '1' } else { '0' };
+}
+
+entity UpDown { clk: Bit in, up: Bit in, n: unsigned<4> out }
+impl UpDown {
+    let r: unsigned<4> = 1;
+    process { if clk.rising() { if up == '1' { r = r + 1; } else { r = r - 1; } } }
+    n = r;
+}
+
+entity Loadable { clk: Bit in, load: Bit in, en: Bit in, d: unsigned<4> in, n: unsigned<4> out }
+impl Loadable {
+    let r: unsigned<4> = 0;
+    process { if clk.rising() { if load == '1' { r = d; } else if en == '1' { r = r + 1; } } }
+    n = r;
+}
+
+// A register toggles at each edge and is the clock of a counter.
+entity Divider { clk: Bit in, half: Bit out, n: integer out }
+impl Divider {
+    let h: Bit = '0'; let c: integer = 0;
+    process { if clk.rising() { h = not h; } }
+    process { if h.rising() { c = c + 1; } }
+    half = h; n = c;
+}
+
+// Each bit toggles when the bit before it falls. (The bits start high: see
+// open/clocked_edge_at_start.)
+entity Ripple { clk: Bit in, n: integer out }
+impl Ripple {
+    let b0: Bit = '1'; let b1: Bit = '1'; let b2: Bit = '1';
+    process { if clk.rising() { b0 = not b0; } }
+    process { if b0.falling() { b1 = not b1; } }
+    process { if b1.falling() { b2 = not b2; } }
+    n = (if b2 == '1' { 4 } else { 0 }) + (if b1 == '1' { 2 } else { 0 }) + (if b0 == '1' { 1 } else { 0 });
+}
+
+// A register on the clock feeds one on the divided clock.
+entity Crossing { clk: Bit in, d: integer in, q1: integer out, q2: integer out }
+impl Crossing {
+    let h: Bit = '0'; let r1: integer = 0; let r2: integer = 0;
+    process { if clk.rising() { h = not h; } }
+    process { if clk.rising() { r1 = d; } }
+    process { if h.rising() { r2 = r1; } }
+    q1 = r1; q2 = r2;
+}
+
+// The same with an enable in place of the divided clock.
+entity Enabled { clk: Bit in, d: integer in, q1: integer out, q2: integer out }
+impl Enabled {
+    let h: Bit = '0'; let r1: integer = 0; let r2: integer = 0;
+    process { if clk.rising() { h = not h; } }
+    process { if clk.rising() { r1 = d; } }
+    process { if clk.rising() { if h == '0' { r2 = r1; } } }
+    q1 = r1; q2 = r2;
+}
+
+// A 3-bit counter goes from 7 to 0.
+#[test] entity Wraps {}
+impl Wraps {
+    let clk: Bit = '0'; let n: unsigned<3> = 0;
+    let u: Count3 = { .clk = clk, .n = n };
+    process {
+        print!("at start n {}", integer(n));
+        await 1ns; print!("after 1ns n {}", integer(n));
+        for i in 1..4 {
+            clk = '1'; await 1ns; clk = '0'; await 1ns;
+            print!("after edge {} n {}", i, integer(n));
+        }
+    }
+}
+
+// A counter to 4: the flag is on in the cycle the counter holds 4, and
+// follows the counter by a delta cycle.
+#[test] entity CountsTo {}
+impl CountsTo {
+    let clk: Bit = '0'; let n: integer = 0; let last: Bit = '0';
+    let u: CountTo = { .clk = clk, .n = n, .last = last };
+    process {
+        for i in 1..3 { await 1ns; clk = '1'; await 1ns; clk = '0'; }
+        print!("after edge 3 n {} last {}", n, last);
+        await 1ns; clk = '1';
+        await 0fs; print!("at edge 4 n {} last {}", n, last);
+        await 0fs; print!("one delta later n {} last {}", n, last);
+        await 0fs; print!("two deltas later n {} last {}", n, last);
+        await 1ns; clk = '0'; await 1ns; clk = '1';
+        await 0fs; await 0fs; await 0fs; print!("two deltas after edge 5 n {} last {}", n, last);
+        await 1ns; print!("after edge 5 n {} last {}", n, last);
+    }
+}
+
+// Counting down below 0 gives 15, counting up from 15 gives 0.
+#[test] entity UpAndDown {}
+impl UpAndDown {
+    let clk: Bit = '0'; let up: Bit = '0'; let n: unsigned<4> = 0;
+    let u: UpDown = { .clk = clk, .up = up, .n = n };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("down n {}", integer(n));
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("down n {}", integer(n));
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("down n {}", integer(n));
+        clk = '0'; up = '1'; await 1ns; clk = '1'; await 1ns; print!("up n {}", integer(n));
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("up n {}", integer(n));
+    }
+}
+
+// Load goes before count; neither holds the value.
+#[test] entity Loads {}
+impl Loads {
+    let clk: Bit = '0'; let load: Bit = '1'; let en: Bit = '0';
+    let d: unsigned<4> = 9; let n: unsigned<4> = 0;
+    let u: Loadable = { .clk = clk, .load = load, .en = en, .d = d, .n = n };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("load n {}", integer(n));
+        clk = '0'; load = '0'; en = '1'; await 1ns; clk = '1'; await 1ns; print!("count n {}", integer(n));
+        clk = '0'; load = '1'; d = 14; await 1ns; clk = '1'; await 1ns; print!("load and count n {}", integer(n));
+        clk = '0'; load = '0'; await 1ns; clk = '1'; await 1ns; print!("count n {}", integer(n));
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("count n {}", integer(n));
+        clk = '0'; en = '0'; await 1ns; clk = '1'; await 1ns; print!("neither n {}", integer(n));
+    }
+}
+
+// A divided clock: the toggling register changes a delta cycle after the
+// edge, the counter it clocks a delta cycle after that.
+#[test] entity Divides {}
+impl Divides {
+    let clk: Bit = '0'; let half: Bit = '0'; let n: integer = 0;
+    let u: Divider = { .clk = clk, .half = half, .n = n };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("at edge 1 half {} n {}", half, n);
+        await 0fs; print!("one delta later half {} n {}", half, n);
+        await 0fs; print!("two deltas later half {} n {}", half, n);
+        await 0fs; print!("three deltas later half {} n {}", half, n);
+        await 1ns; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 half {} n {}", half, n);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3 half {} n {}", half, n);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 4 half {} n {}", half, n);
+    }
+}
+
+// A ripple counter: each bit follows the one before it by a delta cycle.
+#[test] entity Ripples {}
+impl Ripples {
+    let clk: Bit = '0'; let n: integer = 0;
+    let u: Ripple = { .clk = clk, .n = n };
+    process {
+        print!("at start n {}", n);
+        await 1ns; print!("after 1ns n {}", n);
+        clk = '1';
+        await 0fs; print!("at edge 1 n {}", n);
+        await 0fs; print!("one delta later n {}", n);
+        await 0fs; print!("two deltas later n {}", n);
+        await 0fs; print!("three deltas later n {}", n);
+        await 0fs; print!("four deltas later n {}", n);
+        await 0fs; print!("five deltas later n {}", n);
+        await 1ns; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 n {}", n);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3 n {}", n);
+    }
+}
+
+// The divided clock rises a delta cycle after the clock: the register on it
+// takes what the register on the clock took at that same edge.
+#[test] entity Crosses {}
+impl Crosses {
+    let clk: Bit = '0'; let d: integer = 5; let q1: integer = 0; let q2: integer = 0;
+    let u: Crossing = { .clk = clk, .d = d, .q1 = q1, .q2 = q2 };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("after edge 1 q1 {} q2 {}", q1, q2);
+        d = 6; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 q1 {} q2 {}", q1, q2);
+        d = 7; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3 q1 {} q2 {}", q1, q2);
+    }
+}
+
+// With an enable on the one clock the second register takes the old value.
+#[test] entity EnabledInstead {}
+impl EnabledInstead {
+    let clk: Bit = '0'; let d: integer = 5; let q1: integer = 0; let q2: integer = 0;
+    let u: Enabled = { .clk = clk, .d = d, .q1 = q1, .q2 = q2 };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("after edge 1 q1 {} q2 {}", q1, q2);
+        d = 6; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 2 q1 {} q2 {}", q1, q2);
+        d = 7; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("after edge 3 q1 {} q2 {}", q1, q2);
+    }
+}
+
+// Adds its data to a variable of the clocked process.
+entity Sum { clk: Bit in, d: integer in, q: integer out, twice: integer out }
+impl Sum {
+    process {
+        static let v: integer = 0;
+        if clk.rising() { v = v + d; q = v; v = v + d; twice = v; v = v - d; }
+    }
+}
+
+// A variable of a clocked process is written and read at once within one
+// edge and kept to the next; each instance has its own.
+#[test] entity Accumulates {}
+impl Accumulates {
+    let clk: Bit = '0'; let d: integer = 5; let q: integer = 0; let t: integer = 0;
+    let q2: integer = 0; let t2: integer = 0;
+    let u: Sum = { .clk = clk, .d = d, .q = q, .twice = t };
+    let w: Sum = { .clk = clk, .d = 1, .q = q2, .twice = t2 };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("edge 1 sum {} twice {} other {} {}", q, t, q2, t2);
+        clk = '0'; d = 6; await 1ns; clk = '1'; await 1ns; print!("edge 2 sum {} twice {} other {} {}", q, t, q2, t2);
+    }
+}
+
+entity Toggle { clk: Bit in, h: Bit out }
+impl Toggle { process { if clk.rising() { h = not h; } } }
+
+entity Tick { clk: Bit in, n: integer out }
+impl Tick { let r: integer = 0; process { if clk.rising() { r = r + 1; } } n = r; }
+
+entity Take { clk: Bit in, d: integer in, q: integer out }
+impl Take { let r: integer = 0; process { if clk.rising() { r = d; } } q = r; }
+
+entity Halved { clk: Bit in, n: integer out, m: integer out }
+impl Halved {
+    let h: Bit = '0';
+    let a: Toggle = { .clk = clk, .h = h };
+    let b: Tick = { .clk = h, .n = n };
+    let c: Take = { .clk = h, .d = n, .q = m };
+}
+
+// The output of one instance is the clock of two others: a port adds no
+// delta cycle, so the register takes the counter's old value.
+#[test] entity OutputAsClock {}
+impl OutputAsClock {
+    let clk: Bit = '0'; let n: integer = 0; let m: integer = 0;
+    let u: Halved = { .clk = clk, .n = n, .m = m };
+    process {
+        await 1ns; clk = '1';
+        await 0fs; print!("at edge 1 n {} m {}", n, m);
+        await 0fs; print!("one delta later n {} m {}", n, m);
+        await 0fs; print!("two deltas later n {} m {}", n, m);
+        await 0fs; print!("three deltas later n {} m {}", n, m);
+        await 0fs; print!("four deltas later n {} m {}", n, m);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; clk = '0'; await 1ns; clk = '1'; await 1ns;
+        print!("after edge 3 n {} m {}", n, m);
+    }
+}

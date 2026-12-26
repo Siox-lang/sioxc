@@ -1,0 +1,74 @@
+== FnPlain
+clamp 5 8 7
+poly 25 42
+poly again 25
+nested 47
+-> ok
+== FnRecursive
+fact 1 1 720
+fib 1 13 144
+gcd 6 1 9
+each calls the other: even true false odd true
+-> ok
+== FnComposite
+ones 3 flipped 13 ones 3
+mirror 5 1 of 1 5
+span 4 4
+total 63 305
+firsts 4 5 6 total 63
+-> ok
+== FnConcurrent
+at start y 0 z 0
+a delta later y 9
+two later y 9 z 1
+three later y 9 z 10
+hi raised y 20 z 21
+lo raised, v lowered: y 25 z 21
+settled y 25 z 26
+-> ok
+== FnAsserts
+small twice 9
+-> failed
+== ProcVariable
+bumped 5
+by itself 10
+twice more 16
+exchanged 5 16
+divided 1 2
+early return -1 2
+one field 22 2
+elements 1 12 15
+in a loop 1 13 17 sum 32
+-> ok
+== ProcSignal
+bumped, still 1
+a delta later 5
+twice in one delta 7
+both set, still 7 5
+a delta later 12 13
+exchanged, still 12 13
+a delta later 13 12
+reader 13 12
+-> ok
+== ProcWaits
+s rose to '1' n 1
+returned with s '1' n 1
+s fell to '0' n 2
+a time later s '0' n 2 v 1
+the parameter is 1
+v is 2
+the parameter is 20
+v is 3
+-> ok
+== FnLoopReturn
+found 1 0 -1
+design 1
+design 2
+design 0
+design -1
+-> ok
+== ProcDesign
+edge 1 a 2 b 10
+edge 2 a 4 b 20
+edge 3 a 6 b 30
+-> ok

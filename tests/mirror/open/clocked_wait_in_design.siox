@@ -1,0 +1,32 @@
+// OPEN: a register written as a process that waits for the clock edge.
+//
+// Siox:  does not build:
+//   error[E-P008]: `await` is only available in a testbench
+//     impl RegWait { let r: integer = 0; process { await clk.rising(); r = d; } q = r; }
+//                                                  ^
+//     = help: an entity body describes hardware that is always active - put
+//       stimulus and checks in a `#[test]` entity, which drives this one
+// NVC:   WaitStyle: edge 1 q 5 / edge 2 q 6 -> ok
+//
+// Reading: VHDL accepts `process begin wait until clk'event and clk = '1';
+// r <= d; end process;` in any architecture; it is the same register as the
+// process with a sensitivity list (IEEE 1076-2008, 11.3: a sensitivity list
+// stands for a `wait on` at the end of the process). Siox has the
+// sensitivity form only (`process { if clk.rising() { r = d; } }`) for a
+// design and keeps `await` for tests.
+module m;
+use std::logic::Bit;
+
+entity RegWait { clk: Bit in, d: integer in, q: integer out }
+impl RegWait { let r: integer = 0; process { await clk.rising(); r = d; } q = r; }
+
+// A register whose process waits for the edge.
+#[test] entity WaitStyle {}
+impl WaitStyle {
+    let clk: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: RegWait = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("edge 1 q {}", q);
+        clk = '0'; d = 6; await 1ns; clk = '1'; await 1ns; print!("edge 2 q {}", q);
+    }
+}

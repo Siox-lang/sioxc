@@ -1,0 +1,71 @@
+== Enable
+not enabled q 0
+enabled with the clock q 5
+dropped a delta later q 6
+not enabled q 6
+-> ok
+== SyncReset
+loaded q 5
+reset asserted, no edge q 5
+falling edge q 5
+one delta after the edge q 5
+two deltas after the edge q 0
+released, no edge q 0
+next edge q 5
+-> ok
+== AsyncReset
+at start q 0
+after 1ns q 7
+loaded q 5
+reset seen rst '1' q 5
+one delta later q 5
+two deltas later q 0
+edge under reset q 0
+-> ok
+== ReleaseNoEdge
+under reset, clock high q 0
+released, clock high q 0
+clock fell q 0
+pulsed, clock low q 0
+rising edge q 5
+-> ok
+== ReleasedAtEdge
+under reset sync 0 async 0
+at the edge rst '0' sync 0 async 0
+two deltas later sync 5 async 5
+-> ok
+== AssertedAtEdge
+loaded sync 5 async 5
+two deltas later sync 0 async 0
+-> ok
+== AssertedAfterEdge
+before sync 0 async 7
+at the edge sync 0 async 7
+one delta later sync 0 async 7
+two deltas later sync 5 async 5
+three deltas later sync 5 async 0
+settled sync 5 async 0
+-> ok
+== HeldAtStart
+at start q 0
+one delta later q 7
+two deltas later q 0
+after 1ns q 0
+-> ok
+== SetOrReset
+both on q 0
+reset off, one delta q 0
+two deltas q 99
+edge under set q 99
+set off q 99
+edge q 5
+both on again q 0
+-> ok
+== LastWins
+nothing on q 7
+enable q 5
+enable and set q 99
+all three q 0
+all off, no edge q 0
+enable only q 5
+-> ok

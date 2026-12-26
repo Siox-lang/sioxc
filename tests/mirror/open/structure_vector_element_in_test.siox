@@ -1,0 +1,27 @@
+// OPEN: does not build. A port of an instance in a TEST connected to one element
+// of a vector ([Bit; N], [Logic; N] or unsigned<N>), in or out.
+// Siox: "sioxc: no native lowering for this process code yet (process 0 block 0)",
+//       pointing at the `let` of the vector.
+// NVC:  another element: y '0' / written y '0' / w1 y '0' / w2 y '1' / -> ok
+// The same connection inside a hardware entity builds and agrees
+// (structure_port_parts: ElemIn, ElemOut); so do a slice of a vector, an
+// element of an array of integers and a field of a record in a test.
+module m;
+use std::logic::Bit;
+
+entity Buf { a: Bit in, y: Bit out }
+impl Buf { y = a; }
+
+// An element of a vector as the actual: the port is that element.
+#[test] entity ElemIn {}
+impl ElemIn {
+    let v: [Bit; 4] = "0000"; let y: Bit = '0';
+    let u: Buf = { .a = v[2], .y = y };
+    process {
+        await 1ns; v[1] = '1';
+        await 0fs; await 0fs; print!("another element: y {}", y);
+        v[2] = '1'; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+    }
+}

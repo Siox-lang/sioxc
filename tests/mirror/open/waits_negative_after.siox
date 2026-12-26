@@ -1,0 +1,20 @@
+// OPEN: a delayed write with a negative delay.
+// VHDL: an error where the assignment is made (NVC: "illegal negative delay
+// -2 ns"; reports "before", then the test has failed).
+// Siox: goes on: reports "before", "after", "at 7000000 x 0", test ok; the
+// write never shows. (A negative `await` and a negative `await ... for` do
+// fail in Siox, as in VHDL: see waits_now.)
+module m;
+use std::sim::now;
+use std::sim::time;
+
+#[test] entity NegativeDelay {}
+impl NegativeDelay {
+    let x: integer = 0;
+    writer: process {
+        let a: time = 3ns; let b: time = 1ns;
+        await 1ns; print!("before");
+        x = 1 after b - a; print!("after");
+    }
+    reader: process { await x::event for 7ns; print!("at {} x {}", now(), x); }
+}

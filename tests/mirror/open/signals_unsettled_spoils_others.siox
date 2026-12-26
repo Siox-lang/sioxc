@@ -1,0 +1,36 @@
+// OPEN: a design that never settles in one test of a file fails every other test of the
+// file as well.
+//
+// Siox:  Plain reports nothing and fails; Spins reports its first line and fails.
+//          == Plain   -> failed   (no line; the message names the other test's design:
+//                                  "the design did not settle: 10000 delta cycles at 0 fs
+//                                   `Spins.u.k` still changes")
+//          == Spins   spins starts / -> failed
+// NVC 1.23.1: each testbench is elaborated alone; only the one that spins fails.
+//          == Plain   plain 1 / -> ok
+//          == Spins   spins starts / -> failed   (delta cycle limit)
+//
+// Reading: in VHDL a testbench is a design of its own; what another testbench in the same
+// file does cannot reach it. In Siox the designs of the tests that were filtered out still
+// run when one test is asked for, so a loop in one stops all. Found when a wrong test of
+// mine made every test of its file fail. This is about how tests are kept apart, not
+// about a signal rule; Spins itself agrees with VHDL.
+module m;
+
+entity Ring { y: integer out }
+impl Ring { let k: integer = 0; process { k = k + 1; } y = k; }
+
+// A testbench with no design at all.
+#[test] entity Plain {}
+impl Plain {
+    let v: integer = 1;
+    process { await 1ns; print!("plain {}", v); }
+}
+
+// A process that wakes itself for ever: the delta cycles of time zero never end.
+#[test] entity Spins {}
+impl Spins {
+    let y: integer;
+    let u: Ring = { .y = y };
+    process { print!("spins starts"); await 1ns; print!("spins got to 1ns"); }
+}

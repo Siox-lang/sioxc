@@ -1,0 +1,187 @@
+// Arrays of instances and arrays of wires between them: a row of stages, a
+// ripple-carry adder of N one-bit cells, a shift chain of N registers, an
+// instance wired by hand, an instance nothing wires.
+module m;
+use std::logic::Bit;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Plus<K: integer> { a: integer in, y: integer out }
+impl<K: integer> Plus<K> { y = a + K; }
+
+entity Full { a: Bit in, b: Bit in, ci: Bit in, s: Bit out, co: Bit out }
+impl Full { s = a xor b xor ci; co = (a and b) or (ci and (a xor b)); }
+
+entity Dff { clk: Bit in, d: Bit in, q: Bit out }
+impl Dff { process { if clk.rising() { q = d; } } }
+
+// Three stages in an array, wired in a loop; the middle one is tapped.
+entity Stages { a: integer in, y: integer out, tap: integer out }
+impl Stages {
+    let w: [integer; 4];
+    w[0] = a;
+    let stage: [Inc; 3];
+    for i in 0..2 {
+        stage[i] = Inc { .a = w[i], .y = w[i + 1] };
+    }
+    y = w[3];
+    tap = stage[1].y;
+}
+
+// The same, wired by hand, one element after the other, with and without the name.
+entity ByHand { a: integer in, y: integer out }
+impl ByHand {
+    let w: [integer; 2];
+    let stage: [Inc; 3];
+    stage[0] = Inc { .a = a, .y = w[0] };
+    stage[1] = { .a = w[0], .y = w[1] };
+    stage[2] = { .a = w[1], .y = y };
+}
+
+// A ripple-carry adder: N one-bit cells, the carry from each to the next.
+entity Ripple<N: integer> { a: [Bit; N] in, b: [Bit; N] in, s: [Bit; N] out, cout: Bit out }
+impl<N: integer> Ripple<N> {
+    let c: [Bit; N + 1];
+    c[0] = '0';
+    let cell: [Full; N];
+    for i in 0..(N - 1) {
+        cell[i] = Full { .a = a[i], .b = b[i], .ci = c[i], .s = s[i], .co = c[i + 1] };
+    }
+    cout = c[N];
+}
+
+// A shift chain: N registers on one clock, each taking what the one before held.
+entity Shift<N: integer> { clk: Bit in, d: Bit in, q: [Bit; N] out }
+impl<N: integer> Shift<N> {
+    let w: [Bit; N + 1];
+    w[0] = d;
+    let cell: [Dff; N];
+    for i in 0..(N - 1) {
+        cell[i] = Dff { .clk = clk, .d = w[i], .q = w[i + 1] };
+        q[i] = w[i + 1];
+    }
+}
+
+// An array of instances with a parameter, all fed by one signal.
+entity Fan { a: integer in, ys: [integer; 3] out }
+impl Fan {
+    let m: [Plus<K = 3>; 3];
+    for i in 0..2 {
+        m[i] = { .a = a * i, .y = ys[i] };
+    }
+}
+
+// The third instance of the array is not wired: it runs on its default input.
+entity Spare { a: integer in, y: integer out, idle: integer out }
+impl Spare {
+    let stage: [Inc; 3];
+    let m: integer = 0;
+    stage[0] = { .a = a, .y = m };
+    stage[1] = { .a = m, .y = y };
+    idle = stage[2].y;
+}
+
+// A row of instances: one delta cycle for each stage, the tap one more than its wire.
+#[test] entity InARow {}
+impl InARow {
+    let a: integer = 10; let y: integer = 0; let tap: integer = 0;
+    let u: Stages = { .a = a, .y = y, .tap = tap };
+    process {
+        await 1ns; print!("settled {} {}", y, tap);
+        a = 20;
+        await 0fs; await 0fs; await 0fs; print!("w3 {} {}", y, tap);
+        await 0fs; print!("w4 {} {}", y, tap);
+        await 0fs; print!("w5 {} {}", y, tap);
+        await 0fs; print!("w6 {} {}", y, tap);
+    }
+}
+
+// Wired by hand, the ports of the last stage are the ports of the entity.
+#[test] entity Handmade {}
+impl Handmade {
+    let a: integer = 10; let y: integer = 0;
+    let u: ByHand = { .a = a, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        await 0fs; print!("d2 {}", y);
+        await 0fs; print!("d3 {}", y);
+        a = 20;
+        await 0fs; await 0fs; await 0fs; print!("w3 {}", y);
+        await 0fs; print!("w4 {}", y);
+    }
+}
+
+// 15 + 1 in four bits: the carry moves one cell each delta cycle.
+#[test] entity Carry {}
+impl Carry {
+    let a: [Bit; 4] = "1111"; let b: [Bit; 4] = "0000"; let s: [Bit; 4] = "0000"; let co: Bit = '0';
+    let u: Ripple<N = 4> = { .a = a, .b = b, .s = s, .cout = co };
+    process {
+        await 1ns; print!("15 + 0: {} {} {} {} {}", co, s[3], s[2], s[1], s[0]);
+        b[0] = '1';
+        await 0fs; print!("w1 {} {} {} {} {}", co, s[3], s[2], s[1], s[0]);
+        await 0fs; print!("w2 {} {} {} {} {}", co, s[3], s[2], s[1], s[0]);
+        await 0fs; print!("w3 {} {} {} {} {}", co, s[3], s[2], s[1], s[0]);
+        await 0fs; print!("w4 {} {} {} {} {}", co, s[3], s[2], s[1], s[0]);
+        await 0fs; print!("w5 {} {} {} {} {}", co, s[3], s[2], s[1], s[0]);
+        await 0fs; print!("w6 {} {} {} {} {}", co, s[3], s[2], s[1], s[0]);
+        await 0fs; print!("w7 {} {} {} {} {}", co, s[3], s[2], s[1], s[0]);
+    }
+}
+
+// The same cells in another number: 3 + 1 in two bits, 5 + 6 in three.
+#[test] entity Sizes {}
+impl Sizes {
+    let a2: [Bit; 2] = "11"; let b2: [Bit; 2] = "10"; let s2: [Bit; 2] = "00"; let c2: Bit = '0';
+    let a3: [Bit; 3] = "101"; let b3: [Bit; 3] = "011"; let s3: [Bit; 3] = "000"; let c3: Bit = '0';
+    let u2: Ripple<N = 2> = { .a = a2, .b = b2, .s = s2, .cout = c2 };
+    let u3: Ripple<N = 3> = { .a = a3, .b = b3, .s = s3, .cout = c3 };
+    process {
+        print!("start {} {} {} and {} {} {} {}", c2, s2[1], s2[0], c3, s3[2], s3[1], s3[0]);
+        await 0fs; print!("d1 {} {} {} and {} {} {} {}", c2, s2[1], s2[0], c3, s3[2], s3[1], s3[0]);
+        await 1ns; print!("settled {} {} {} and {} {} {} {}", c2, s2[1], s2[0], c3, s3[2], s3[1], s3[0]);
+    }
+}
+
+// A shift chain: one place for each edge, all cells on the same clock.
+#[test] entity Shifted {}
+impl Shifted {
+    let clk: Bit = '0'; let d: Bit = '1'; let q: [Bit; 3] = "000";
+    let u: Shift<N = 3> = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("edge 1 {} {} {}", q[0], q[1], q[2]);
+        d = '0'; clk = '0'; await 1ns; clk = '1';
+        await 0fs; await 0fs; print!("edge 2, two deltas {} {} {}", q[0], q[1], q[2]);
+        await 0fs; print!("edge 2, three deltas {} {} {}", q[0], q[1], q[2]);
+        await 1ns; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge 3 {} {} {}", q[0], q[1], q[2]);
+        clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge 4 {} {} {}", q[0], q[1], q[2]);
+    }
+}
+
+// One signal to every instance of an array, each through its own expression.
+#[test] entity FannedOut {}
+impl FannedOut {
+    let a: integer = 1; let ys: [integer; 3] = [0, 0, 0];
+    let u: Fan = { .a = a, .ys = ys };
+    process {
+        await 1ns; print!("settled {} {} {}", ys[0], ys[1], ys[2]);
+        a = 10;
+        await 0fs; await 0fs; print!("w2 {} {} {}", ys[0], ys[1], ys[2]);
+        await 0fs; print!("w3 {} {} {}", ys[0], ys[1], ys[2]);
+    }
+}
+
+// An instance nothing wires is there all the same, on its default input.
+#[test] entity Unwired {}
+impl Unwired {
+    let a: integer = 10; let y: integer = 0; let idle: integer = 0;
+    let u: Spare = { .a = a, .y = y, .idle = idle };
+    process {
+        print!("start {} {}", y, idle);
+        await 0fs; print!("d1 {} {}", y, idle);
+        await 0fs; print!("d2 {} {}", y, idle);
+        await 1ns; print!("settled {} {}", y, idle);
+    }
+}

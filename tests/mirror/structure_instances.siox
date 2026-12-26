@@ -1,0 +1,211 @@
+// Hierarchy: an entity inside an entity inside a test, the same entity several
+// times, one instance feeding the next, an output read back by the entity that
+// drives it, inputs and outputs left unconnected. A port whose actual is a
+// signal name is that signal: only the assignments inside cost a delta cycle.
+module m;
+use std::logic::Bit;
+use std::logic::Logic;
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Two { a: integer in, y: integer out }
+impl Two {
+    let mid: integer = 0;
+    let s1: Inc = { .a = a, .y = mid };
+    let s2: Inc = { .a = mid, .y = y };
+}
+
+entity Three { a: integer in, y: integer out }
+impl Three {
+    let mid: integer = 0;
+    let s1: Two = { .a = a, .y = mid };
+    let s2: Inc = { .a = mid, .y = y };
+}
+
+entity Count { clk: Bit in, n: integer out }
+impl Count { let r: integer = 0; process { if clk.rising() { r = r + 1; } } n = r; }
+
+entity Acc { clk: Bit in, n: integer out, twice: integer out }
+impl Acc {
+    process { if clk.rising() { n = n + 1; } }
+    twice = n * 2;
+}
+
+entity Opt { a: integer in, b: Bit in, c: Logic in, y: integer out, yb: Bit out, yc: Logic out, spare: integer out }
+impl Opt { y = a + 1; yb = not b; yc = c; spare = a + 100; }
+
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { process { if clk.rising() { q = d; } } }
+
+entity Pipe { clk: Bit in, d: integer in, q: integer out }
+impl Pipe {
+    let m: integer = 0;
+    let r1: Reg = { .clk = clk, .d = d, .q = m };
+    let r2: Reg = { .clk = clk, .d = m, .q = q };
+}
+
+// Two levels: the ports add no delta cycle, the two assignments one each.
+#[test] entity TwoDeep {}
+impl TwoDeep {
+    let a: integer = 3; let y: integer = 0;
+    let u: Two = { .a = a, .y = y };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("d1 y {}", y);
+        await 0fs; print!("d2 y {}", y);
+        await 0fs; print!("d3 y {}", y);
+        a = 10;
+        await 0fs; print!("w0 y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+        await 0fs; print!("w3 y {}", y);
+    }
+}
+
+// Three levels: three assignments in a row, three delta cycles, however deep.
+#[test] entity ThreeDeep {}
+impl ThreeDeep {
+    let a: integer = 3; let y: integer = 0;
+    let u: Three = { .a = a, .y = y };
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("d1 y {}", y);
+        await 0fs; print!("d2 y {}", y);
+        await 0fs; print!("d3 y {}", y);
+        await 0fs; print!("d4 y {}", y);
+        a = 10;
+        await 0fs; print!("w0 y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+        await 0fs; print!("w3 y {}", y);
+        await 0fs; print!("w4 y {}", y);
+    }
+}
+
+// Each instance of an entity has its own state.
+#[test] entity Twins {}
+impl Twins {
+    let c1: Bit = '0'; let c2: Bit = '0'; let n1: integer = 0; let n2: integer = 0;
+    let u1: Count = { .clk = c1, .n = n1 };
+    let u2: Count = { .clk = c2, .n = n2 };
+    process {
+        c1 = '1'; await 1ns; print!("one edge on c1: {} {}", n1, n2);
+        c1 = '0'; c2 = '1'; await 1ns; print!("one edge on c2: {} {}", n1, n2);
+        c1 = '1'; c2 = '0'; await 1ns; print!("second on c1: {} {}", n1, n2);
+        c1 = '0'; c2 = '1'; await 0fs; await 0fs; print!("two deltas after c2: {} {}", n1, n2);
+        await 0fs; print!("three deltas after c2: {} {}", n1, n2);
+    }
+}
+
+// The output of one instance is the input of the next: one delta cycle each.
+#[test] entity Feed {}
+impl Feed {
+    let a: integer = 0; let b: integer = 0; let c: integer = 0; let d: integer = 0;
+    let u1: Inc = { .a = a, .y = b };
+    let u2: Inc = { .a = b, .y = c };
+    let u3: Inc = { .a = c, .y = d };
+    process {
+        print!("start {} {} {}", b, c, d);
+        await 0fs; print!("d1 {} {} {}", b, c, d);
+        await 0fs; print!("d2 {} {} {}", b, c, d);
+        await 0fs; print!("d3 {} {} {}", b, c, d);
+        a = 20;
+        await 0fs; print!("w0 {} {} {}", b, c, d);
+        await 0fs; print!("w1 {} {} {}", b, c, d);
+        await 0fs; print!("w2 {} {} {}", b, c, d);
+        await 0fs; print!("w3 {} {} {}", b, c, d);
+    }
+}
+
+// An entity reads the output it drives (VHDL-2008): it sees its own driver.
+#[test] entity ReadBack {}
+impl ReadBack {
+    let clk: Bit = '0'; let n: integer = 0; let t: integer = 0;
+    let u: Acc = { .clk = clk, .n = n, .twice = t };
+    process {
+        print!("start n {} t {}", n, t);
+        await 1ns; clk = '1';
+        await 0fs; print!("d1 n {} t {}", n, t);
+        await 0fs; print!("d2 n {} t {}", n, t);
+        await 0fs; print!("d3 n {} t {}", n, t);
+        await 1ns; clk = '0'; await 1ns; clk = '1';
+        await 1ns; print!("end n {} t {}", n, t);
+    }
+}
+
+// An input nothing connects holds its default for good; the outputs follow it once.
+#[test] entity OpenIn {}
+impl OpenIn {
+    let y: integer = 0; let yb: Bit = '0'; let yc: Logic = 'U';
+    let u: Opt = { .y = y, .yb = yb, .yc = yc };
+    process {
+        print!("start y {} yb {} yc {}", y, yb, yc);
+        await 0fs; print!("d1 y {} yb {} yc {}", y, yb, yc);
+        await 0fs; print!("d2 y {} yb {} yc {}", y, yb, yc);
+        await 1ns; print!("later y {} yb {} yc {}", y, yb, yc);
+    }
+}
+
+// An output nothing connects (open) is driven all the same; the others do not care.
+#[test] entity OpenOut {}
+impl OpenOut {
+    let a: integer = 4; let b: Bit = '1'; let c: Logic = '1';
+    let y: integer = 0; let s: integer = 0;
+    let u1: Opt = { .a = a, .b = b, .c = c, .y = y };
+    let u2: Opt = { .a = a, .b = b, .c = c, .spare = s };
+    process {
+        print!("start y {} s {}", y, s);
+        await 0fs; print!("d1 y {} s {}", y, s);
+        a = 9;
+        await 0fs; print!("w0 y {} s {}", y, s);
+        await 0fs; print!("w1 y {} s {}", y, s);
+    }
+}
+
+// Ports wired after the instance is declared are connections as well.
+#[test] entity Later {}
+impl Later {
+    let a: integer = 3; let y: integer = 0;
+    let u: Opt = {};
+    u.a = a;
+    y = u.y;
+    process {
+        print!("start y {}", y);
+        await 0fs; print!("d1 y {}", y);
+        await 0fs; print!("d2 y {}", y);
+        a = 7;
+        await 0fs; print!("w0 y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+    }
+}
+
+// A clock handed down two levels is still the same signal: no race between
+// the two registers, the value moves one register for each edge.
+#[test] entity Clocked {}
+impl Clocked {
+    let clk: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: Pipe = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("edge 1 q {}", q);
+        d = 6; clk = '0'; await 1ns; clk = '1';
+        await 0fs; print!("edge 2, at the edge q {}", q);
+        await 0fs; print!("edge 2, a delta later q {}", q);
+        await 1ns; clk = '0'; await 1ns; clk = '1'; await 1ns; print!("edge 3 q {}", q);
+    }
+}
+
+// Ports connected by position are the same connections as by name.
+#[test] entity Positional {}
+impl Positional {
+    let a: integer = 3; let y: integer = 0;
+    let u: Inc = { a, y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        a = 30;
+        await 0fs; print!("w1 {}", y);
+        await 0fs; print!("w2 {}", y);
+    }
+}

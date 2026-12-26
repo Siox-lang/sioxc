@@ -1,0 +1,49 @@
+// OPEN: a plain write to a signal that has a delayed write pending.
+// VHDL: `x <= 7;` is `x <= 7 after 0 fs;`: it deletes every pending
+// transaction of that driver, so the write for 5 ns never shows; and a later
+// delayed write of another value deletes a pending plain one (inertial).
+// NVC: PlainLater    "0 at 1000000 x 7", "1 at 7000000 x 7", "2 at 13000000 x 7"
+//      PlainSameStep "0 at 0 x 7", "1 at 6000000 x 7", "2 at 12000000 x 7"
+//      PlainThenDelayed "0 at 6000000 x 1", "1 at 12000000 x 1", "2 at 18000000 x 1"
+// Siox: the plain write and the delayed one both show.
+//      PlainLater    "0 at 1000000 x 7", "1 at 5000000 x 1", "2 at 11000000 x 1"
+//      PlainSameStep "0 at 0 x 7", "1 at 5000000 x 1", "2 at 11000000 x 1"
+//      PlainThenDelayed "0 at 1000000 x 7", "1 at 6000000 x 1", "2 at 12000000 x 1"
+// With the delay written out (`x = 7 after 0fs;`, ZeroDelayLater) Siox does
+// as VHDL does.
+module m;
+use std::sim::now;
+
+// A plain write a time step after the delayed one.
+#[test] entity PlainLater {}
+impl PlainLater {
+    let x: integer = 0;
+    writer: process { x = 1 after 5ns; await 1ns; x = 7; }
+    reader: process { for i in 0..2 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// A plain write in the same step as the delayed one.
+#[test] entity PlainSameStep {}
+impl PlainSameStep {
+    let x: integer = 0;
+    writer: process { x = 1 after 5ns; x = 7; }
+    reader: process { for i in 0..2 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// A delayed write of another value right after a plain one: the plain one
+// is rejected.
+#[test] entity PlainThenDelayed {}
+impl PlainThenDelayed {
+    let x: integer = 0;
+    writer: process { await 1ns; x = 7; x = 1 after 5ns; }
+    reader: process { for i in 0..2 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// The same as PlainLater with the delay of no time written out: here the
+// two agree.
+#[test] entity ZeroDelayLater {}
+impl ZeroDelayLater {
+    let x: integer = 0;
+    writer: process { x = 1 after 5ns; await 1ns; x = 7 after 0fs; }
+    reader: process { for i in 0..2 { await x::event for 6ns; print!("{} at {} x {}", i, now(), x); } }
+}

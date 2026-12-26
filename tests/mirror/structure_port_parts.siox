@@ -1,0 +1,179 @@
+// A port connected to a part of a signal: an element or a slice of a vector, an
+// element of an array, a field of a record, in both directions; and a whole
+// array or record. In VHDL the port is that part of the signal itself: no delta
+// cycle on the way in, none on the way out, and the other parts stay free.
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+struct Pair { pub lo: integer, pub hi: integer }
+
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+
+entity Buf { a: Bit in, y: Bit out }
+impl Buf { y = a; }
+
+entity PickBit { v: [Bit; 4] in, y: Bit out }
+impl PickBit { let u: Buf = { .a = v[2], .y = y }; }
+
+entity PutBit { a: Bit in, v: [Bit; 4] out }
+impl PutBit { let u: Buf = { .a = a, .y = v[2] }; v[0] = not a; }
+
+entity Nib { a: unsigned<4> in, y: unsigned<4> out }
+impl Nib { y = a + 1; }
+
+entity Swap { p: Pair in, q: Pair out }
+impl Swap { q.lo = p.hi; q.hi = p.lo; }
+
+entity Sum3 { xs: [integer<0..1000>; 3] in, y: integer out }
+impl Sum3 { y = xs[0] + xs[1] + xs[2]; }
+
+entity Add3 { xs: [integer; 3] in, y: integer out }
+impl Add3 { y = xs[0] + xs[1] + xs[2]; }
+
+// An element of a vector port on the way in: only that element moves the port.
+#[test] entity ElemIn {}
+impl ElemIn {
+    let v: [Bit; 4] = "0000"; let y: Bit = '0';
+    let u: PickBit = { .v = v, .y = y };
+    process {
+        await 1ns; v[1] = '1';
+        await 0fs; await 0fs; print!("another element: y {}", y);
+        v[2] = '1'; print!("written y {}", y);
+        await 0fs; print!("w1 y {}", y);
+        await 0fs; print!("w2 y {}", y);
+    }
+}
+
+// An element of a vector port on the way out: other elements have other drivers.
+#[test] entity ElemOut {}
+impl ElemOut {
+    let a: Bit = '0'; let v: [Bit; 4] = "0000";
+    let u: PutBit = { .a = a, .v = v };
+    process {
+        print!("start {} {} {} {}", v[0], v[1], v[2], v[3]);
+        await 0fs; print!("d1 {} {} {} {}", v[0], v[1], v[2], v[3]);
+        await 1ns; a = '1';
+        await 0fs; print!("w1 {} {} {} {}", v[0], v[1], v[2], v[3]);
+        await 0fs; print!("w2 {} {} {} {}", v[0], v[1], v[2], v[3]);
+    }
+}
+
+// A slice in and another slice of the same vector out.
+#[test] entity Slices {}
+impl Slices {
+    let w: unsigned<8> = 0x03;
+    let u: Nib = { .a = w[3..0], .y = w[7..4] };
+    process {
+        await 1ns; print!("settled {}", integer(w));
+        w[3..0] = 9; print!("written {}", integer(w));
+        await 0fs; print!("w1 {}", integer(w));
+        await 0fs; print!("w2 {}", integer(w));
+        await 0fs; print!("w3 {}", integer(w));
+    }
+}
+
+// An element of an array in, the next element of the same array out.
+#[test] entity ArrayElems {}
+impl ArrayElems {
+    let xs: [integer; 3] = [5, 0, 0];
+    let u1: Inc = { .a = xs[0], .y = xs[1] };
+    let u2: Inc = { .a = xs[1], .y = xs[2] };
+    process {
+        print!("start {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("d1 {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("d2 {} {} {}", xs[0], xs[1], xs[2]);
+        xs[0] = 50;
+        await 0fs; print!("w1 {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("w2 {} {} {}", xs[0], xs[1], xs[2]);
+        await 0fs; print!("w3 {} {} {}", xs[0], xs[1], xs[2]);
+    }
+}
+
+// A field of a record in, the other field of the same record out.
+#[test] entity Fields {}
+impl Fields {
+    let s: Pair = { .lo = 5, .hi = 0 };
+    let u: Inc = { .a = s.lo, .y = s.hi };
+    process {
+        print!("start {} {}", s.lo, s.hi);
+        await 0fs; print!("d1 {} {}", s.lo, s.hi);
+        s.lo = 50; print!("written {} {}", s.lo, s.hi);
+        await 0fs; print!("w1 {} {}", s.lo, s.hi);
+        await 0fs; print!("w2 {} {}", s.lo, s.hi);
+    }
+}
+
+// A whole record in and a whole record out: a write to one field moves one field.
+#[test] entity WholeRecord {}
+impl WholeRecord {
+    let p: Pair = { .lo = 1, .hi = 2 }; let q: Pair = { .lo = 0, .hi = 0 };
+    let u: Swap = { .p = p, .q = q };
+    process {
+        print!("start {} {}", q.lo, q.hi);
+        await 0fs; print!("d1 {} {}", q.lo, q.hi);
+        p.lo = 9; print!("written {} {}", q.lo, q.hi);
+        await 0fs; print!("w1 {} {}", q.lo, q.hi);
+        await 0fs; print!("w2 {} {}", q.lo, q.hi);
+    }
+}
+
+// A whole array in: a write to one element reaches the port with that element.
+#[test] entity WholeArray {}
+impl WholeArray {
+    let xs: [integer<0..1000>; 3] = [1, 2, 3]; let y: integer = 0;
+    let u: Sum3 = { .xs = xs, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        xs[1] = 20; print!("written {}", y);
+        await 0fs; print!("w1 {}", y);
+        await 0fs; print!("w2 {}", y);
+        xs[0] = 10; xs[2] = 30;
+        await 0fs; await 0fs; print!("two more written {}", y);
+    }
+}
+
+// An array literal of signals and expressions as the actual is an expression
+// (elements of a range that starts at 0: the signal behind it starts there).
+#[test] entity Gathered {}
+impl Gathered {
+    let a: integer<0..1000> = 1; let b: integer<0..1000> = 2; let y: integer = 0;
+    let u: Sum3 = { .xs = [a, b, a + b], .y = y };
+    process {
+        await 1ns; print!("settled {}", y);
+        a = 10; print!("written {}", y);
+        await 0fs; print!("w1 {}", y);
+        await 0fs; print!("w2 {}", y);
+        await 0fs; print!("w3 {}", y);
+    }
+}
+
+// A slice of an array as the actual: the elements outside it do not reach the port.
+#[test] entity SliceOfArray {}
+impl SliceOfArray {
+    let big: [integer; 5] = [1, 2, 3, 4, 5]; let y: integer = 0;
+    let u: Add3 = { .xs = big[1..3], .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        big[0] = 100; big[2] = 30;
+        await 0fs; print!("w1 {}", y);
+        await 0fs; print!("w2 {}", y);
+    }
+}
+
+// A field of an element of an array of records as the actual.
+#[test] entity FieldOfElement {}
+impl FieldOfElement {
+    let ps: [Pair; 2] = [{ .lo = 1, .hi = 2 }, { .lo = 3, .hi = 4 }]; let y: integer = 0;
+    let u: Inc = { .a = ps[1].lo, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        ps[1].lo = 30; ps[0].lo = 10;
+        await 0fs; print!("w1 {}", y);
+        await 0fs; print!("w2 {}", y);
+    }
+}

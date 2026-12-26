@@ -1,0 +1,51 @@
+== EachChange
+0 at 1000000 x 3 old 0
+1 at 3000000 x -1 old 3
+2 at 6000000 x 0 old -1
+-> ok
+== EventAtZero
+x changed at 0 to 5
+y changed at 2000000 to 6
+-> ok
+== SameValueNoEvent
+first at 3000000 x 3
+second at 5000000 x 2
+-> ok
+== OnTwo
+0 at 1000000 a 1 b 0
+1 at 2000000 a 1 b 1
+2 at 3000000 a 2 b 2
+3 at 4000000 a 3 b 2
+-> ok
+== TwoEventsOneTime
+first at 2000000 x '1'
+second at 2000000 x '0'
+settled at 3000000 x '0'
+-> ok
+== EventFlag
+at start event false
+woken at 2000000 event true
+a delta later event false
+at 4000000 x 1 event false
+at 5000000 x 2 event true
+-> ok
+== OwnEvent
+own event at 1000000 x 8
+other saw 8
+no event until 3000000 x 8
+-> ok
+== OnWithMore
+x with y 2 at 4000000 x 2 y 2
+timed out at 6000000 x 2
+event at 8000000 x 3
+-> ok
+== BothEdges
+5 edges, the last at 15000000 clk '1'
+-> ok
+== WaitInBranch
+0 event at 2000000 x 1
+1 time at 3000000 x 1
+2 time at 4000000 x 1
+3 time at 5000000 x 2
+4 delta at 5000000 x 2
+-> ok

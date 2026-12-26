@@ -1,0 +1,29 @@
+// OPEN: a value parameter of a `fn` is not a copy of its argument when the same
+// variable is also given for a parameter the function writes.
+// Siox reports:
+//   given twice 40
+//   given as an expression 30
+//   cleared 0 returned 0
+// NVC reports:
+//   given twice 30
+//   given as an expression 30
+//   cleared 0 returned 7
+// In Siox `v` reads the caller's variable, which the write to `n` has changed;
+// an argument that is an expression (`a + 0`) is a copy in both.
+// VHDL rule: a parameter of a scalar type is passed by copy; the value of an
+// `in` parameter is that of the actual at the call (LRM 4.2.2.2, 4.2.2.3).
+module m;
+
+fn twice_more(n: integer, v: integer) { n = n + v; n = n + v; }
+fn clear_then(n: integer, v: integer) -> integer { n = 0; return v; }
+
+// A scalar passed in is the value the variable had at the call.
+#[test] entity CopyVariable {}
+impl CopyVariable {
+    process {
+        let a: integer = 10; let r: integer = 0;
+        twice_more(a, a); print!("given twice {}", a);
+        a = 10; twice_more(a, a + 0); print!("given as an expression {}", a);
+        a = 7; r = clear_then(a, a); print!("cleared {} returned {}", a, r);
+    }
+}

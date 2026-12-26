@@ -1,0 +1,25 @@
+// OPEN: a struct has no `==` and `!=` of its own in Siox; a VHDL record has.
+// Siox does not build:
+//   error[E-P003]: no `==` operator for `Pt` with a right operand of type `Pt`
+//   error[E-P003]: no `!=` operator for `Pt` with a right operand of type `Pt`
+// NVC reports:
+//   equal false unequal true
+//   equal true unequal false
+// With `#[derive(Eq)]` before the struct Siox builds and reports the same as
+// NVC (types_record.siox, RecordVariable, does so).
+// VHDL rule: `=` and `/=` are predefined for every type that is not a file or
+// protected type; two records are equal when every element is (LRM 9.2.3).
+module m;
+
+struct Pt { pub x: integer, pub y: integer }
+
+// Two records are equal when all their fields are.
+#[test] entity RecordEqual {}
+impl RecordEqual {
+    process {
+        let p: Pt = Pt { .x = 1, .y = 2 };
+        let q: Pt = Pt { .x = 1, .y = 3 };
+        print!("equal {} unequal {}", p == q, p != q);
+        q.y = 2; print!("equal {} unequal {}", p == q, p != q);
+    }
+}

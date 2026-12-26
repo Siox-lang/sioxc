@@ -1,0 +1,117 @@
+// Conversions between the scalar types and text values against VHDL:
+// widening and narrowing a vector (`resize`), a signed vector read as unsigned
+// and back, integer to vector and back (`to_unsigned`, `to_signed`,
+// `to_integer`), integer to real and back, characters and their codes, and
+// fixed text (`[Char; 1..N]` as `string(1 to N)`): printed, indexed, compared,
+// written as a variable and as a signal.
+// Where the two differ: open/types_integer_stored, open/types_enum_val, and in
+// the numeric area open/numeric_signed_resize_narrow, open/numeric_real_to_integer,
+// open/numeric_unsigned_negative_integer.
+module m;
+use std::bits::{unsigned, signed};
+
+// A wider vector keeps the number: zeros for unsigned, the sign for signed;
+// a narrower one keeps the low bits (for signed: where VHDL agrees).
+#[test] entity ConvertWidth {}
+impl ConvertWidth {
+    process {
+        let u: unsigned<8> = 200; let s: signed<8> = -56;
+        print!("wider {} {}", integer(unsigned<16>(u)), integer(signed<16>(s)));
+        let w: unsigned<16> = unsigned<16>(u) + 100; let x: signed<16> = signed<16>(s) - 100;
+        print!("and room for more {} {}", integer(w), integer(x));
+        print!("narrower {} {}", integer(unsigned<4>(u)), integer(unsigned<8>(w)));
+        s = -3; print!("signed narrower {} {}", integer(signed<4>(s)), integer(signed<8>(signed<16>(s))));
+        s = 5; print!("signed narrower {}", integer(signed<4>(s)));
+        print!("lengths {} {}", unsigned<12>(u)::length, signed<4>(s)::length);
+    }
+}
+
+// The same bits read as signed and as unsigned.
+#[test] entity ConvertSign {}
+impl ConvertSign {
+    process {
+        let u: unsigned<8> = 200; let s: signed<8> = -3;
+        print!("as signed {} as unsigned {}", integer(signed<8>(u)), integer(unsigned<8>(s)));
+        u = 100; s = 100;
+        print!("below the sign bit {} {}", integer(signed<8>(u)), integer(unsigned<8>(s)));
+        u = unsigned<8>(signed<8>(u) - 101); print!("through signed and back {}", integer(u));
+        print!("top bit {} negative {}", u[7], signed<8>(u) < 0);
+    }
+}
+
+// An integer into a vector and back; one that is too large keeps its low bits.
+#[test] entity ConvertInteger {}
+impl ConvertInteger {
+    process {
+        let n: integer = 77;
+        print!("fits {} {}", integer(unsigned<8>(n)), integer(signed<8>(0 - n)));
+        n = 255; print!("largest {}", integer(unsigned<8>(n)));
+        n = -128; print!("lowest {}", integer(signed<8>(n)));
+        n = 300; print!("300 in 8 bits {}", integer(unsigned<8>(n)));
+        n = 200; print!("200 in 8 bits signed {}", integer(signed<8>(n)));
+        let u: unsigned<8> = 250;
+        n = integer(u) + 10; print!("as an integer it does not wrap {}", n);
+        n = integer(u + 10); print!("as a vector it does {}", n);
+    }
+}
+
+// An integer as a real and a real with a whole value as an integer.
+#[test] entity ConvertReal {}
+impl ConvertReal {
+    process {
+        let n: integer = 7; let r: real = 0.0;
+        r = real(n) / 2.0; print!("7 / 2 as integers {} as reals times 4 {}", n / 2, integer(r * 4.0));
+        print!("compared {} {} {}", r > 3.0, r < 3.5, r == 3.5);
+        r = -6.0; n = integer(r); print!("a whole negative {}", n);
+        r = real(n * n) + 0.0; print!("and back {}", integer(r));
+        n = integer(1000000.0) + integer(-2.0); print!("literals {}", n);
+    }
+}
+
+// A character prints as itself, has a code, and is ordered by it.
+#[test] entity TextChar {}
+impl TextChar {
+    process {
+        let c: Char = 'x'; let d: Char = 'a';
+        print!("c {} d {} codes {} {}", c, d, integer(c), integer(d));
+        print!("equal {} unequal {} below {} above {}", c == 'x', c != d, d < c, d > c);
+        d = c; print!("assigned {} equal {}", d, c == d);
+        let n: integer = 0;
+        let cs: [Char; 5] = ['a', 'Z', '0', ' ', '~'];
+        for ch in cs { n = n + integer(ch); if ch < 'a' { print!("below a: [{}] {}", ch, integer(ch)); } }
+        print!("sum of codes {}", n);
+    }
+}
+
+// Fixed text is an array of characters: printed, indexed from 1, compared, written.
+#[test] entity TextString {}
+impl TextString {
+    process {
+        let s: [Char; 1..5] = "hello";
+        print!("s {} first {} last {} length {}", s, s[1], s[5], s::length);
+        print!("equal {} {} unequal {}", s == "hello", s == "hellp", s != "hello");
+        s[1] = 'j'; print!("one character written: {}", s);
+        let n: integer = 0;
+        for ch in s { if ch == 'l' { n = n + 1; } }
+        print!("{} times l", n);
+        let t: [Char; 1..5] = s; t[5] = 'y'; print!("a copy {} of {}", t, s);
+        print!("a slice [{}] [{}]", s[2..4], t[4..5]);
+        s[1..2] = "he"; print!("a slice written: {}", s);
+        s = "world"; print!("all written: {} equal {}", s, s == t);
+    }
+}
+
+// Text as a signal: a written character is there a delta later.
+#[test] entity TextSignal {}
+impl TextSignal {
+    let msg: [Char; 1..5] = "hello";
+    reader: process { await msg::event; await 1ns; print!("reader {}", msg); }
+    process {
+        msg[5] = '!'; msg[1] = 'H'; print!("written, still {}", msg);
+        await 0fs; print!("a delta later {}", msg);
+        msg = "world"; msg[3] = 'u'; print!("still {} is hello {}", msg, msg == "Hell!");
+        await 0fs; print!("a delta later {} slice {}", msg, msg[2..4]);
+        msg[1] = msg[5]; msg[5] = msg[1];
+        await 0fs; print!("exchanged {}", msg);
+    }
+}

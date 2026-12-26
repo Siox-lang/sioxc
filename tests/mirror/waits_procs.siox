@@ -1,0 +1,148 @@
+// Several processes of one test: a process that reads the signal it wrote,
+// a process that ends, loops with and without a wait, events handed from
+// process to process, the statements of a test outside any process, a wait
+// inside a function.
+module m;
+use std::sim::now;
+
+// A process reads the signal it wrote as it was, until it waits.
+#[test] entity OwnSignal {}
+impl OwnSignal {
+    let x: integer = 1; let copy: integer = 0;
+    writer: process {
+        x = 5; print!("written 5, reads {}", x);
+        x = x + 1; print!("written x + 1, reads {}", x);
+        await 0fs; print!("after a delta reads {}", x);
+        x = x + 1; x = x + 1; print!("two more writes, reads {}", x);
+        await 1ns; print!("after 1ns reads {} copy {}", x, copy);
+    }
+    reader: process { await x::event; copy = x; }
+}
+
+// A process that has ended leaves its last write standing; the others go on.
+#[test] entity EndsEarly {}
+impl EndsEarly {
+    let x: integer = 0; let y: integer = 0;
+    short: process { await 1ns; x = 1; await 1ns; x = x + 10; }
+    long: process {
+        for i in 0..3 { await 1ns; y = y + 1; print!("at {} x {} y {}", now(), x, y); }
+    }
+}
+
+// A loop that never waits is one step: of its writes to a signal the last
+// shows, and each pass reads the signal as it was before the loop.
+#[test] entity LoopNoWait {}
+impl LoopNoWait {
+    let x: integer = 0; let sum: integer = 0;
+    looper: process {
+        await 1ns;
+        for i in 1..10 { x = x + i; }
+        print!("after the loop at {} x {}", now(), x);
+        await 0fs; print!("a delta later x {} sum {}", x, sum);
+        await 0fs; print!("two later sum {}", sum);
+    }
+    adder: process { for _ in 0..0 { await x::event; sum = sum + x; } }
+}
+
+// The same loop with a wait of no time in it: every write shows.
+#[test] entity LoopWithWait {}
+impl LoopWithWait {
+    let x: integer = 0; let events: integer = 0;
+    looper: process {
+        await 1ns;
+        for i in 1..10 { x = x + i; await 0fs; }
+        print!("after the loop at {} x {}", now(), x);
+        await 0fs; print!("a delta later events {}", events);
+    }
+    counter: process { for _ in 1..10 { await x::event; events = events + 1; } }
+}
+
+// A let one process alone uses is its variable; the same statements on a
+// let a second process reads are signal writes.
+#[test] entity VariableOrSignal {}
+impl VariableOrSignal {
+    let v: integer = 0; let s: integer = 0; let got: integer = 0;
+    alone: process {
+        await 1ns;
+        v = v + 1; v = v + 1; print!("variable reads {}", v);
+        s = s + 1; s = s + 1; print!("signal reads {}", s);
+        await 1ns; print!("later variable {} signal {} got {}", v, s, got);
+    }
+    second: process { await 1500ps; got = s; }
+}
+
+// An event handed from process to process takes a delta cycle a step.
+#[test] entity Relay {}
+impl Relay {
+    let a: integer = 0; let b: integer = 0; let c: integer = 0;
+    first: process { await 1ns; a = 1; }
+    second: process { await a::event; b = a + 1; }
+    third: process { await b::event; c = b + 1; }
+    watch: process {
+        await 1ns;
+        for i in 0..4 { print!("delta {} a {} b {} c {}", i, a, b, c); await 0fs; }
+        print!("still at {}", now());
+    }
+}
+
+// Two processes answer each other: each wakes on the other's write.
+#[test] entity PingPong {}
+impl PingPong {
+    let ping: integer = 0; let pong: integer = 0;
+    left: process {
+        for i in 1..3 { await 1ns; ping = i; await pong == i; print!("pong {} at {}", pong, now()); }
+    }
+    right: process {
+        for _ in 1..3 { await ping::event; await 250ps; pong = ping; }
+    }
+}
+
+// The statements of a test outside any process are a process as well, once
+// a wait stands among them.
+#[test] entity Outside {}
+impl Outside {
+    let x: integer = 0; let y: integer = 0;
+    x = 3;
+    print!("outside reads x {} y {}", x, y);
+    await 1ns;
+    print!("outside at {} x {} y {}", now(), x, y);
+    x = 4;
+    await 1ns;
+    print!("outside at {} x {} y {}", now(), x, y);
+    inside: process { await x::event; y = x * 2; await x::event; y = x * 2; }
+}
+
+// A concurrent assignment of the test follows what a process writes, a
+// delta cycle behind it.
+#[test] entity Concurrent {}
+impl Concurrent {
+    let x: integer = 1; let y: integer = 0; let z: integer = 0;
+    y = x + 1;
+    z = y * 2;
+    process {
+        print!("start x {} y {} z {}", x, y, z);
+        await 0fs; print!("one delta y {} z {}", y, z);
+        await 0fs; print!("two deltas y {} z {}", y, z);
+        await 1ns; x = 10; print!("written x, y {} z {}", y, z);
+        await 0fs; print!("one delta x {} y {} z {}", x, y, z);
+        await 0fs; print!("two deltas y {} z {}", y, z);
+        await 0fs; print!("three deltas y {} z {}", y, z);
+    }
+}
+
+// A function that waits holds up the process that calls it, and that one
+// alone (in VHDL: a procedure with a wait statement).
+fn pause(n: integer) { for _ in 1..n { await 1ns; } }
+
+#[test] entity WaitInFunction {}
+impl WaitInFunction {
+    let x: integer = 0;
+    one: process { pause(3); x = 1; pause(2); x = 2; }
+    two: process {
+        pause(1); print!("at {} x {}", now(), x);
+        pause(2); print!("at {} x {}", now(), x);
+        await 0fs; print!("a delta later x {}", x);
+        pause(2); print!("at {} x {}", now(), x);
+        pause(1); print!("at {} x {}", now(), x);
+    }
+}

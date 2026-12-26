@@ -1,0 +1,130 @@
+// numeric: ranged integers (`integer<0..9>`, `natural`, `Positive`) against VHDL subtypes
+// (`integer range 0 to 9`, `natural`, `positive`): where a value outside the range stops the run:
+// at the assignment of a variable, at the assignment of a signal, at a call, in a design.
+module m;
+use std::numeric::Positive;
+
+// A variable of a subtype is checked at the assignment: the statement after it does not run.
+#[test] entity OfVariable {}
+impl OfVariable {
+    process {
+        let v: integer<0..9> = 9; let n: integer = 9;
+        print!("v {}", v);
+        print!("v + 1 in an expression {}", v + 1);
+        n = n + 1;
+        print!("n {}", n);
+        v = n;
+        print!("after {}", v);
+    }
+}
+
+// A signal of a subtype is checked at the assignment too, not when the value arrives a delta later.
+#[test] entity OfSignal {}
+impl OfSignal {
+    let s: integer<0..9> = 9;
+    let seen: integer = 0;
+    process { await 1ns; seen = s; }
+    process {
+        let n: integer = 10;
+        print!("s {}", s);
+        s = n;
+        print!("written {}", s);
+        await 0fs;
+        print!("a delta later {}", s);
+    }
+}
+
+// A second assignment in the same delta cycle that is in range does not undo the error of the first.
+#[test] entity BackInRange {}
+impl BackInRange {
+    let s: integer<0..9> = 9;
+    let seen: integer = 0;
+    process { await 1ns; seen = s; }
+    process {
+        let n: integer = 10;
+        print!("s {}", s);
+        s = n;
+        s = 3;
+        print!("written twice {}", s);
+        await 0fs;
+        print!("a delta later {}", s);
+    }
+}
+
+// A counter that runs past its range stops at the increment that leaves it.
+#[test] entity Counter {}
+impl Counter {
+    process {
+        let c: integer<0..3> = 0;
+        for i in 0..5 {
+            print!("c {}", c);
+            c = c + 1;
+        }
+        print!("done");
+    }
+}
+
+// The same counter as a signal: the write of 4 stops the run, the value 3 was still seen.
+#[test] entity Ticking {}
+impl Ticking {
+    let c: integer<0..3> = 1;
+    let seen: integer = 0;
+    process { await 1ns; seen = c; }
+    process {
+        for i in 0..5 {
+            c = c + 1; print!("written {}", c);
+            await 0fs; print!("a delta later {}", c);
+        }
+        print!("done");
+    }
+}
+
+// `natural` has no negative value: the subtraction that would give -1 stops the run.
+#[test] entity NoNegative {}
+impl NoNegative {
+    process {
+        let n: natural = 2;
+        print!("n {}", n);
+        n = n - 1; print!("n {}", n);
+        n = n - 1; print!("n {}", n);
+        n = n - 1; print!("n {}", n);
+    }
+}
+
+// `positive` starts at 1: zero is outside it.
+#[test] entity Positives {}
+impl Positives {
+    process {
+        let p: Positive = 2; let d: integer = 1;
+        print!("p {}", p);
+        p = p - d; print!("p {}", p);
+        p = p - d; print!("p {}", p);
+    }
+}
+
+// A range that includes negative numbers is checked at both ends.
+#[test] entity BothEnds {}
+impl BothEnds {
+    process {
+        let v: integer<-4..3> = -4; let d: integer = 7;
+        print!("v {}", v);
+        v = v + d; print!("v {}", v);
+        v = v - d; print!("v {}", v);
+        v = v - 1; print!("v {}", v);
+    }
+}
+
+fn digit(x: integer<0..9>) -> integer { return x * 2; }
+
+// A parameter of a subtype is checked at the call.
+#[test] entity Argument {}
+impl Argument {
+    process {
+        let n: integer = 9;
+        print!("digit {}", digit(n));
+        n = 10;
+        print!("before");
+        print!("digit {}", digit(n));
+        print!("after");
+    }
+}

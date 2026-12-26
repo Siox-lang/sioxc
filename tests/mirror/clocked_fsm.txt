@@ -1,0 +1,58 @@
+== MooreWalk
+no go: state 0 busy '0' done '0'
+go, no edge: state 0 busy '0' done '0'
+at the edge: state 0 busy '0' done '0'
+one delta later: state 0 busy '0' done '0'
+two deltas later: state 1 busy '1' done '0'
+next: state 2 busy '0' done '1'
+next: state 0 busy '0' done '0'
+go still on: state 1 busy '1' done '0'
+-> ok
+== MealyFollows
+go seen: ack '0'
+one delta later: ack '1'
+go off, no edge: state 0 ack '0'
+at the edge: state 0 ack '1'
+one delta later: state 0 ack '1'
+two deltas later: state 1 ack '0'
+settled: state 1 ack '0'
+-> ok
+== InputAtEdge
+before: state 0 ack '1'
+dropped with the edge: state 0 ack '0'
+raised a delta later: state 0 ack '1'
+settled: state 0 ack '1'
+next edge: state 1 ack '0'
+-> ok
+== TwoProcesses
+idle: state 0 next 0 ack '0'
+one delta after go: state 0 next 0 ack '1'
+two deltas after go: state 0 next 1 ack '1'
+two deltas after the edge: state 1 next 1 ack '0'
+three deltas: state 1 next 2 ack '0'
+four deltas: state 1 next 2 ack '0'
+next edge: state 2 next 0 ack '0'
+-> ok
+== PulseAtStart
+before: state 0 start '0'
+one delta after the edge: state 0 start '0'
+two deltas after the edge: state 1 start '1'
+clock low: state 1 start '1'
+next edge: state 2 start '0'
+-> ok
+== DefaultArm
+at start: state 0 idle '0'
+one delta later: state 2 idle '0'
+edge 1: state 0 idle '1'
+edge 2: state 1 idle '0'
+edge 3: state 0 idle '1'
+-> ok
+== ResetState
+declared: state 1
+edge 1: state 2
+one delta after reset: state 2
+two deltas after reset: state 0
+edge under reset: state 0
+released: state 0
+edge 3: state 1
+-> ok

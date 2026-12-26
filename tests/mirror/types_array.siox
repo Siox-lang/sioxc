@@ -1,0 +1,203 @@
+// Arrays against VHDL arrays, `[T; N]` as `array (0 to N-1) of T`: element
+// writes to a signal array (one element, two in one delta, one element twice),
+// whole-array assignment and aggregates, an array variable, equality, arrays
+// through ports, loops over an array, an array of vectors, an array in a
+// register, events on an array signal and on one element, and an index out of
+// range in a clocked process of the design.
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+// Reverses an array port, element by element.
+entity Rev { a: [integer; 3] in, y: [integer; 3] out }
+impl Rev { for i in 0..2 { y[i] = a[2 - i]; } }
+
+// A shift register over an array: every element moves at the rising edge.
+entity Shift { clk: Bit in, d: integer in, q: [integer; 3] out }
+impl Shift {
+    let r: [integer; 3] = [0, 0, 0];
+    process { if clk.rising() { for i in 1..2 { r[i] = r[i - 1]; } r[0] = d; } }
+    q = r;
+}
+
+// Counts the events of an array port, and of two of its elements.
+entity Events { a: [integer; 3] in, whole: integer out, first: integer out, last: integer out }
+impl Events {
+    let w: integer = 0; let f: integer = 0; let l: integer = 0;
+    process { if a::event { w = w + 1; } }
+    process { if a[0]::event { f = f + 1; } }
+    process { if a[2]::event { l = l + 1; } }
+    whole = w; first = f; last = l;
+}
+
+fn total(xs: [integer; 3]) -> integer {
+    let s: integer = 0;
+    for x in xs { s = s + x; }
+    return s;
+}
+
+// A write to one element of an array signal leaves the other elements alone.
+#[test] entity ElementWrite {}
+impl ElementWrite {
+    let a: [integer; 4] = [10, 20, 30, 40];
+    reader: process { await a::event; await 1ns; print!("reader {} {} {} {}", a[0], a[1], a[2], a[3]); }
+    process {
+        a[1] = 21; print!("written: {} {} {} {}", a[0], a[1], a[2], a[3]);
+        await 0fs; print!("a delta later: {} {} {} {}", a[0], a[1], a[2], a[3]);
+        a[0] = 11; a[3] = 41; print!("two written: {} {} {} {}", a[0], a[1], a[2], a[3]);
+        await 0fs; print!("two in one delta: {} {} {} {}", a[0], a[1], a[2], a[3]);
+        a[2] = 1; a[2] = 2; await 0fs; print!("one twice: {} {} {} {}", a[0], a[1], a[2], a[3]);
+        a[0] = a[3]; a[3] = a[0]; await 0fs; print!("exchanged: {} {} {} {}", a[0], a[1], a[2], a[3]);
+        a[1] = a[1] + 1; a[1] = a[1] + 1; await 0fs; print!("counted once: {} {} {} {}", a[0], a[1], a[2], a[3]);
+    }
+}
+
+// A whole array is assigned at once; an element written after it in the same
+// delta overrides that element only.
+#[test] entity ArrayWhole {}
+impl ArrayWhole {
+    let a: [integer; 3] = [1, 2, 3];
+    let b: [integer; 3] = [0, 0, 0];
+    reader: process { await b::event; await 1ns; print!("reader {} {} {} {} {} {}", a[0], a[1], a[2], b[0], b[1], b[2]); }
+    process {
+        b = a; print!("copied, still {} {} {}", b[0], b[1], b[2]);
+        await 0fs; print!("a delta later {} {} {}", b[0], b[1], b[2]);
+        b = [7, 8, 9]; b[1] = 0;
+        await 0fs; print!("aggregate then element {} {} {}", b[0], b[1], b[2]);
+        b[2] = 5; b = [4, 4, 4];
+        await 0fs; print!("element then aggregate {} {} {}", b[0], b[1], b[2]);
+        b = [a[2], a[1], a[0]]; a = b;
+        await 0fs; print!("a {} {} {} b {} {} {}", a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+}
+
+// An array variable is written at once; a copy is a copy; arrays are equal
+// when every element is.
+#[test] entity ArrayVariable {}
+impl ArrayVariable {
+    process {
+        let a: [integer; 3] = [1, 2, 3];
+        let b: [integer; 3] = [0, 0, 0];
+        b = a; print!("copied at once {} {} {}", b[0], b[1], b[2]);
+        print!("equal {} unequal {}", a == b, a != b);
+        b[1] = 9; print!("the copy {} {} {} the first {} {} {}", b[0], b[1], b[2], a[0], a[1], a[2]);
+        print!("equal {} unequal {}", a == b, a != b);
+        a[0] = a[1]; a[1] = a[0]; print!("in order {} {} {}", a[0], a[1], a[2]);
+        a = [b[2], b[1], b[0]]; print!("aggregate {} {} {}", a[0], a[1], a[2]);
+        print!("against an aggregate {}", a == [3, 9, 1]);
+    }
+}
+
+// An array through ports, one concurrent assignment for each element.
+#[test] entity ArrayPort {}
+impl ArrayPort {
+    let a: [integer; 3] = [1, 2, 3];
+    let y: [integer; 3] = [0, 0, 0];
+    let u: Rev = { .a = a, .y = y };
+    process {
+        print!("at start y {} {} {}", y[0], y[1], y[2]);
+        await 0fs; print!("a delta later y {} {} {}", y[0], y[1], y[2]);
+        a[0] = 7;
+        await 0fs; print!("a {} {} {} y {} {} {}", a[0], a[1], a[2], y[0], y[1], y[2]);
+        await 0fs; print!("a {} {} {} y {} {} {}", a[0], a[1], a[2], y[0], y[1], y[2]);
+        a = [4, 5, 6];
+        await 1ns; print!("a {} {} {} y {} {} {}", a[0], a[1], a[2], y[0], y[1], y[2]);
+    }
+}
+
+// Loops over an array, by element and by index; a function with such a loop
+// in a concurrent assignment follows every element.
+#[test] entity ArrayLoop {}
+impl ArrayLoop {
+    let a: [integer; 3] = [1, 2, 3];
+    let sum: integer = 0;
+    sum = total(a);
+    process {
+        print!("at start {}", sum);
+        await 0fs; print!("a delta later {}", sum);
+        for i in 0..2 { a[i] = a[i] * 10 + i; }
+        await 0fs; print!("a {} {} {} sum {}", a[0], a[1], a[2], sum);
+        await 0fs; print!("a delta later {}", sum);
+        let n: integer = 0;
+        for x in a { n = n * 100 + x; }
+        print!("by element {}", n);
+        for i in 0..1 { a[i + 1] = a[i]; }
+        await 1ns; print!("a {} {} {} sum {}", a[0], a[1], a[2], sum);
+    }
+}
+
+// An array of vectors: an element, one bit of an element, and wrap-around.
+#[test] entity ArrayOfVectors {}
+impl ArrayOfVectors {
+    let m: [unsigned<8>; 3] = [1, 2, 3];
+    reader: process { await m::event; await 1ns; print!("reader {} {} {}", integer(m[0]), integer(m[1]), integer(m[2])); }
+    process {
+        m[1] = 200; print!("written: {} {} {}", integer(m[0]), integer(m[1]), integer(m[2]));
+        await 0fs; print!("a delta later: {} {} {}", integer(m[0]), integer(m[1]), integer(m[2]));
+        m[1] = m[1] + 100; m[0][7] = '1';
+        await 0fs; print!("wrapped, bit set: {} {} {}", integer(m[0]), integer(m[1]), integer(m[2]));
+        m[2][3..0] = m[0][7..4]; m[0][0] = '0';
+        await 0fs; print!("a slice of one: {} {} {}", integer(m[0]), integer(m[1]), integer(m[2]));
+        print!("bits {} {} {}", m[0][7], m[2][3], m[2][0]);
+    }
+}
+
+// A shift register: every element takes its neighbour's value before the edge.
+#[test] entity ArrayRegister {}
+impl ArrayRegister {
+    let clk: Bit = '0'; let d: integer = 5;
+    let q: [integer; 3] = [0, 0, 0];
+    let u: Shift = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 0fs; await 0fs; print!("a delta after the edge {} {} {}", q[0], q[1], q[2]);
+        await 0fs; print!("two after {} {} {}", q[0], q[1], q[2]);
+        d = 6; await 1ns; clk = '0'; await 1ns; print!("falling {} {} {}", q[0], q[1], q[2]);
+        clk = '1'; await 1ns; print!("second {} {} {}", q[0], q[1], q[2]);
+        clk = '0'; d = 7; await 1ns; clk = '1'; await 1ns; print!("third {} {} {}", q[0], q[1], q[2]);
+        clk = '0'; d = 8; await 1ns; clk = '1'; await 1ns; print!("fourth {} {} {}", q[0], q[1], q[2]);
+    }
+}
+
+// An event on an array signal is an event on any element; an element has its own.
+#[test] entity ArrayEvent {}
+impl ArrayEvent {
+    let a: [integer; 3] = [1, 2, 3];
+    let whole: integer = 0; let first: integer = 0; let last: integer = 0;
+    let u: Events = { .a = a, .whole = whole, .first = first, .last = last };
+    process {
+        await 1ns; print!("at first: whole {} first {} last {}", whole, first, last);
+        a[1] = 5;
+        await 1ns; print!("middle written: whole {} first {} last {}", whole, first, last);
+        a[0] = 1;
+        await 1ns; print!("first the same: whole {} first {} last {}", whole, first, last);
+        a[0] = 6; a[2] = 7;
+        await 1ns; print!("two in one delta: whole {} first {} last {}", whole, first, last);
+        a = [6, 5, 8];
+        await 1ns; print!("aggregate, last new: whole {} first {} last {}", whole, first, last);
+        a = [6, 5, 8];
+        await 1ns; print!("aggregate, the same: whole {} first {} last {}", whole, first, last);
+    }
+}
+
+// Takes the element chosen by `k` at the rising edge.
+entity Load { clk: Bit in, k: integer in, a: [integer; 4] in, q: integer out }
+impl Load {
+    let r: integer = 0;
+    process { if clk.rising() { r = a[k]; } }
+    q = r;
+}
+
+// An index out of range is no error until the statement that uses it runs:
+// here at the clock edge.
+#[test] entity EdgeReadOutside {}
+impl EdgeReadOutside {
+    let clk: Bit = '0'; let k: integer = 3; let a: [integer; 4] = [1, 2, 3, 4]; let q: integer = 0;
+    let u: Load = { .clk = clk, .k = k, .a = a, .q = q };
+    process {
+        clk = '1'; await 1ns; print!("loaded {}", q);
+        clk = '0'; k = 4; await 1ns; print!("index 4, no edge yet: {}", q);
+        clk = '1'; await 0fs; print!("at the edge");
+        await 0fs; print!("not reached");
+        await 1ns; print!("nor this");
+    }
+}

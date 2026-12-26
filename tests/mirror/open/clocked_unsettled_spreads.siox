@@ -1,0 +1,53 @@
+// OPEN: a design that never settles in one test fails the other tests of the
+// file as well.
+//
+// Siox:  Sound:     (no lines) -> failed
+//        Unsettled: at start z 0 -> failed
+//   Run alone, Sound fails with the message of the other test's design:
+//   "the design did not settle: 10000 delta cycles at 0 fs /
+//    `Unsettled.u.c` still changes".
+// NVC:   Sound:     after edge 1 q 5 / after edge 2 q 6 -> ok
+//        Unsettled: at start z 0 -> failed  (delta cycle limit reached)
+//
+// Reading: in VHDL each testbench is elaborated and run by itself, so the
+// process of `looping` that wakes itself for ever is in the simulation of
+// `unsettled` only. In Siox the hardware of every test of the file seems to
+// run in each test: a test that is sound reports nothing and fails. Without
+// the test Unsettled in the file, Sound prints its two lines and is ok.
+// (Unsettled itself agrees: a process that reads what it writes outside the
+// edge test wakes itself, as `process (clk, c)` does.)
+module m;
+use std::logic::Bit;
+
+entity Reg { clk: Bit in, d: integer in, q: integer out }
+impl Reg { let r: integer = 0; process { if clk.rising() { r = d; } } q = r; }
+
+// The else branch reads `c`, so the process wakes on its own write.
+entity Looping { clk: Bit in, z: integer out }
+impl Looping {
+    let c: integer = 0;
+    process { if clk.rising() { c = 0; } else { c = c + 1; } }
+    z = c;
+}
+
+// A plain register: nothing here can fail to settle.
+#[test] entity Sound {}
+impl Sound {
+    let clk: Bit = '0'; let d: integer = 5; let q: integer = 0;
+    let u: Reg = { .clk = clk, .d = d, .q = q };
+    process {
+        await 1ns; clk = '1'; await 1ns; print!("after edge 1 q {}", q);
+        clk = '0'; d = 6; await 1ns; clk = '1'; await 1ns; print!("after edge 2 q {}", q);
+    }
+}
+
+// A design that changes in every delta cycle: time cannot advance.
+#[test] entity Unsettled {}
+impl Unsettled {
+    let clk: Bit = '0'; let z: integer = 0;
+    let u: Looping = { .clk = clk, .z = z };
+    process {
+        print!("at start z {}", z);
+        await 1ns; print!("after 1ns z {}", z);
+    }
+}

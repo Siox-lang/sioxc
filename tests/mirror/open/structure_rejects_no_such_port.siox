@@ -1,0 +1,14 @@
+// REJECTED BY BOTH (no run to compare). A connection to a port the entity does not have.
+// Siox: error[E-P001]: `Inc` has no port `b`
+// NVC:  Error: WORK.INC has no port named B   (at analysis)
+// (the runner prints "SAME (0 tests, 0 lines)": neither side builds).
+module m;
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+// A port that the entity does not have; and a port connected twice.
+#[test] entity NoSuchPort {}
+impl NoSuchPort {
+    let a: integer = 1; let y: integer = 0;
+    let u: Inc = { .a = a, .b = a, .y = y };
+    process { await 1ns; print!("y {}", y); }
+}

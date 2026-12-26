@@ -1,0 +1,20 @@
+// open (numeric): a real division by zero.
+// Siox reports: `before`, `quotient inf`, `larger than any true true`, `negative -inf`, ok.
+// NVC reports: `before`, failed: `value inf outside of REAL range -1.7976931348623157e+308 to
+//   1.7976931348623157e+308 for variable Q`. In VHDL `real` is a range; infinity is outside it and
+//   cannot be stored or passed on. (NVC does print `real'image(a / z)` as `inf` when nothing holds it.)
+module m;
+
+// A real division by zero is not an error: the quotient is infinity, and it compares as such.
+#[test] entity Infinity {}
+impl Infinity {
+    process {
+        let z: real = 0.0; let a: real = 1.0;
+        print!("before");
+        let q: real = a / z;
+        print!("quotient {}", q);
+        print!("larger than any {} {}", q > 1000000.0, -q < -1000000.0);
+        print!("negative {}", -a / z);
+    }
+}
+
