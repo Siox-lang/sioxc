@@ -965,6 +965,21 @@ pub struct MatchArm {
     pub span: Span,
 }
 
+impl Pattern {
+    /// The one value a constant pattern matches: `(LIMIT)`, or `LIMIT` where a
+    /// constant of the name is in scope.
+    pub fn constant(&self) -> Option<&Expr> {
+        match self {
+            Pattern::Bounds {
+                lo: Some(lo),
+                hi: Some(hi),
+                ..
+            } if expr_span(lo) == expr_span(hi) => Some(lo),
+            _ => None,
+        }
+    }
+}
+
 impl MatchArm {
     /// The arm's value in a match *expression*: its body is a single expression
     /// (`A => a + b`) or a bare `return`. `None` for a statement arm.

@@ -334,12 +334,19 @@ impl<'a> Checker<'a> {
                         }
                     )
                     || self.implements_role(ty, "ord");
-                if !ordered {
+                // One value of an enum is compared as its variant is.
+                let same = pattern.constant().is_some()
+                    && (*ty == Ty::Char || self.enum_operand_name(ty).is_some());
+                if !ordered && !same {
                     self.error(
                         codes::TYPE_MISMATCH,
                         *span,
                         format!(
-                            "a range pattern needs an ordered value; {} has no `Ord`",
+                            "a {} pattern needs an ordered value; {} has no `Ord`",
+                            match pattern.constant() {
+                                Some(_) => "constant",
+                                None => "range",
+                            },
                             self.ty_display(ty)
                         ),
                     );

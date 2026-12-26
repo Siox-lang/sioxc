@@ -34,11 +34,14 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
 use crate::syntax::ast::*;
+use crate::syntax::item_names::ItemNames;
+use crate::syntax::walk;
 
 /// What kind of declaration a name is, as far as imports care.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Enum,
+    Const,
     Alias,
     Other,
 }
@@ -181,6 +184,8 @@ struct Env<'p> {
     /// Item names visible at module level, and what they name:
     /// `Color` -> `shapes::colors::Color`.
     items: Names<'p, String>,
+    /// Constants of an implementation and value parameters.
+    values: Names<'p, ()>,
 }
 
 impl Env<'_> {
@@ -193,6 +198,7 @@ impl Env<'_> {
             ambiguous: self.ambiguous.inner(),
             shadow: self.shadow.inner(),
             items: self.items.inner(),
+            values: self.values.inner(),
         }
     }
 }
@@ -213,6 +219,7 @@ pub fn desugar(modules: &mut [Module], sink: &mut DiagnosticSink) {
             module: here,
             hidden: RefCell::default(),
             expanding: &expanding,
+            patterns: None,
         };
         rewriter.items(&mut module.items, &env, sink);
         let mut hidden: Vec<_> = rewriter.hidden.into_inner().into_iter().collect();
@@ -227,6 +234,107 @@ pub fn desugar(modules: &mut [Module], sink: &mut DiagnosticSink) {
                 true,
                 span,
             ));
+        }
+    }
+}
+
+/// Have each pattern that names an imported variant or a constant in scope say
+/// so, before a pass reads a bare name as one that it binds: `Some(Idle)` after
+/// `use self::State::Idle` is `Some(m::State::Idle)`, and `Some(LIMIT)` is
+/// `Some((LIMIT))`. [`desugar`] comes later, as it needs the declarations that
+/// the passes in between write.
+pub(crate) fn name_patterns(modules: &mut [Module], sink: &mut DiagnosticSink) {
+    let mut names = Vec::new();
+    for module in modules.iter_mut() {
+        let mut found = PatternNames::default();
+        if !sink.is_silenced(module.span.file) {
+            for item in &mut module.items {
+                walk::visit_item(item, &mut found);
+            }
+        }
+        names.push(found.0);
+    }
+    // Most patterns name what nothing declares: they need no imports read.
+    let mut declared = HashSet::new();
+    if names.iter().any(|names| !names.is_empty()) {
+        for module in modules.iter() {
+            declared_values(module, &mut declared);
+        }
+    }
+    let has_names: Vec<bool> = (names.iter())
+        .map(|names| names.iter().any(|name| declared.contains(name.as_str())))
+        .collect();
+    if !has_names.contains(&true) {
+        return;
+    }
+    let mut index = index(modules);
+    let constants = ItemNames::new(modules, |item| match item {
+        Item::Const(constant) => Some(&constant.name),
+        _ => None,
+    });
+    // The imports alone, as the plan rewrites them. What is wrong with one is
+    // for `desugar` to say.
+    let mut unsaid = DiagnosticSink::new();
+    let mut plans = Vec::new();
+    for (at, module) in modules.iter().enumerate() {
+        let imports: Vec<Item> = (module.items.iter())
+            .filter(|item| {
+                matches!(item, Item::Using(Using { is_pub, kind: UsingKind::Import { .. }, .. })
+                    if *is_pub || has_names[at])
+            })
+            .cloned()
+            .collect();
+        if imports.is_empty() && !has_names[at] {
+            continue;
+        }
+        let mut plan = Module {
+            path: module.path.clone(),
+            items: imports,
+            lints: Vec::new(),
+            span: module.span,
+            macro_args: MacroArgTable::new(),
+            derived_files: Vec::new(),
+            block_uses: Vec::new(),
+        };
+        if has_names[at] {
+            plans.push((at, plan_module(&mut plan, &mut index, &mut unsaid)));
+        } else {
+            plan_aliases(&mut plan, &mut index, &mut unsaid);
+        }
+    }
+    for (at, env) in plans {
+        let module = &mut modules[at];
+        let ports = (module.items.iter())
+            .filter_map(|item| match item {
+                Item::Entity(entity) => Some((
+                    entity.name.text.clone(),
+                    entity
+                        .ports
+                        .iter()
+                        .map(|port| port.name.text.clone())
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let rewriter = Rewriter {
+            generated: false,
+            index: &index,
+            module: path_segments(&module.path),
+            hidden: RefCell::default(),
+            expanding: &RefCell::default(),
+            patterns: Some(Patterns {
+                file: module.span.file,
+                constants: &constants,
+                ports: &ports,
+            }),
+        };
+        let mut said = DiagnosticSink::new();
+        rewriter.items(&mut module.items, &env, &mut said);
+        for diagnostic in said.diagnostics() {
+            if diagnostic.code == Some(codes::DUPLICATE_ITEM) {
+                sink.emit(diagnostic.clone());
+            }
         }
     }
 }
@@ -280,7 +388,7 @@ fn index(modules: &[Module]) -> Index {
                 Item::Entity(e) => add(&e.name, Kind::Other, e.is_pub, Vec::new(), &mut index),
                 Item::Trait(t) => add(&t.name, Kind::Other, t.is_pub, Vec::new(), &mut index),
                 Item::Fn(f) => add(&f.name, Kind::Other, f.is_pub, Vec::new(), &mut index),
-                Item::Const(c) => add(&c.name, Kind::Other, c.is_pub, Vec::new(), &mut index),
+                Item::Const(c) => add(&c.name, Kind::Const, c.is_pub, Vec::new(), &mut index),
                 Item::AttrDecl(a) => add(&a.name, Kind::Other, a.is_pub, Vec::new(), &mut index),
                 Item::ExternBlock { fns, .. } => {
                     for f in fns {
@@ -393,20 +501,12 @@ fn expand_aliases(segments: Vec<Ident>, env: &Env, index: &Index) -> Vec<Ident> 
     segments
 }
 
-/// Classify one module's top-level imports, rewrite their bases to absolute
-/// paths, expand its globs, and return the rewrites its bodies need.
-fn plan_module(module: &mut Module, index: &mut Index, sink: &mut DiagnosticSink) -> Env<'static> {
+/// Make the bases of a module's imports absolute and collect the modules it
+/// imports, recording the ones it exports.
+fn plan_aliases(module: &mut Module, index: &mut Index, sink: &mut DiagnosticSink) -> Env<'static> {
     let here = path_segments(&module.path);
     let here_str = here.join("::");
     let mut env = Env::default();
-    let locals: HashSet<String> = index
-        .decls
-        .keys()
-        .filter(|(m, _)| *m == here_str)
-        .map(|(_, n)| n.clone())
-        .collect();
-
-    // Pass 1: absolute bases, and the module aliases (which later bases may use).
     for item in module.items.iter_mut() {
         let Item::Using(u) = item else { continue };
         let UsingKind::Import { base, names } = &mut u.kind else {
@@ -453,6 +553,21 @@ fn plan_module(module: &mut Module, index: &mut Index, sink: &mut DiagnosticSink
             }
         }
     }
+    env
+}
+
+/// Classify one module's top-level imports, rewrite their bases to absolute
+/// paths, expand its globs, and return the rewrites its bodies need.
+fn plan_module(module: &mut Module, index: &mut Index, sink: &mut DiagnosticSink) -> Env<'static> {
+    // Pass 1: absolute bases, and the module aliases (which later bases may use).
+    let mut env = plan_aliases(module, index, sink);
+    let here_str = path_segments(&module.path).join("::");
+    let locals: HashSet<String> = index
+        .decls
+        .keys()
+        .filter(|(m, _)| *m == here_str)
+        .map(|(_, n)| n.clone())
+        .collect();
 
     // Pass 2: everything else, with aliases applied to the remaining bases.
     let mut globs: Vec<(Vec<String>, bool, Span)> = Vec::new();
@@ -740,6 +855,101 @@ fn full_path(base: &Path, n: &ImportName) -> Vec<String> {
         .collect()
 }
 
+/// The names that patterns end in.
+#[derive(Default)]
+struct PatternNames(Vec<String>);
+
+impl walk::Visit for PatternNames {
+    fn expr(&mut self, _: &mut Expr) -> bool {
+        true
+    }
+
+    fn pattern(&mut self, pattern: &mut Pattern) {
+        if let Pattern::Path(path) = pattern {
+            if let Some(name) = path.segments.last() {
+                self.0.push(name.text.clone());
+            }
+        }
+    }
+}
+
+/// The names in a module that a pattern may name: constants, variants, value
+/// parameters and what an import renames.
+fn declared_values<'m>(module: &'m Module, out: &mut HashSet<&'m str>) {
+    fn params<'m>(params: &'m Params, out: &mut HashSet<&'m str>) {
+        let values = params.params.iter().filter(|param| param.is_value());
+        out.extend(values.map(|param| param.name.text.as_str()));
+    }
+    fn members<'m>(items: &'m [ImplItem], out: &mut HashSet<&'m str>) {
+        for member in items {
+            match member {
+                ImplItem::Const(constant) => {
+                    out.insert(&constant.name.text);
+                }
+                ImplItem::Fn(function) => params(&function.generics, out),
+                ImplItem::Block(block) => members(&block.items, out),
+                _ => {}
+            }
+        }
+    }
+    let imports = module
+        .block_uses
+        .iter()
+        .chain(module.items.iter().filter_map(|item| match item {
+            Item::Using(using) => Some(using),
+            _ => None,
+        }));
+    for using in imports {
+        if let UsingKind::Import { names, .. } = &using.kind {
+            let renamed = names.iter().filter_map(|name| name.local.as_ref());
+            out.extend(renamed.map(|local| local.text.as_str()));
+        }
+    }
+    for item in &module.items {
+        match item {
+            Item::Const(constant) => {
+                out.insert(&constant.name.text);
+            }
+            Item::Enum(declaration) => {
+                let variants = declaration.variants.iter();
+                out.extend(variants.map(|variant| variant.name.text.as_str()));
+            }
+            Item::Fn(function) => params(&function.generics, out),
+            Item::Trait(declaration) => {
+                params(&declaration.params, out);
+                for function in &declaration.items {
+                    params(&function.generics, out);
+                }
+            }
+            Item::Impl(implementation) => {
+                params(&implementation.params, out);
+                members(&implementation.items, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Record the constants that bodies in a scope name bare, and the names there
+/// that hide a module's.
+fn declare_members(members: &[ImplItem], env: &mut Env) {
+    for member in members {
+        match member {
+            ImplItem::Let(l) => env.shadow.insert(l.name.text.clone(), ()),
+            ImplItem::Fn(f) => env.shadow.insert(f.name.text.clone(), ()),
+            ImplItem::Const(c) => env.values.insert(c.name.text.clone(), ()),
+            _ => {}
+        }
+    }
+}
+
+/// Record the value parameters among `params`.
+fn values(params: &Params, env: &mut Env) {
+    for param in params.params.iter().filter(|param| param.is_value()) {
+        env.values.insert(param.name.text.clone(), ());
+    }
+}
+
 /// Rewrites the paths of one module.
 struct Rewriter<'a> {
     index: &'a Index,
@@ -752,11 +962,29 @@ struct Rewriter<'a> {
     hidden: RefCell<HashMap<String, String>>,
     /// Alias identities, not arguments: transformed recursion also has no finite type.
     expanding: &'a RefCell<HashSet<(String, String)>>,
+    /// Only what patterns name is looked up; see [`name_patterns`].
+    patterns: Option<Patterns<'a>>,
+}
+
+/// What [`name_patterns`] knows beside the imports.
+#[derive(Clone, Copy)]
+struct Patterns<'a> {
+    file: crate::diag::FileId,
+    constants: &'a ItemNames,
+    /// The ports of the module's entities, which its implementations read.
+    ports: &'a HashMap<String, Vec<String>>,
 }
 
 impl Rewriter<'_> {
     fn items(&self, items: &mut [Item], env: &Env, sink: &mut DiagnosticSink) {
         for item in items.iter_mut() {
+            let bodies = matches!(
+                item,
+                Item::Fn(_) | Item::Impl(_) | Item::Trait(_) | Item::Const(_)
+            );
+            if self.patterns.is_some() && !bodies {
+                continue;
+            }
             match item {
                 Item::Using(u) => {
                     if let UsingKind::Alias { ty, params, .. } = &mut u.kind {
@@ -818,17 +1046,18 @@ impl Rewriter<'_> {
                 }
                 Item::Impl(im) => {
                     let mut env = env.inner();
-                    for member in &im.items {
-                        match member {
-                            ImplItem::Let(l) => {
-                                env.shadow.insert(l.name.text.clone(), ());
-                            }
-                            ImplItem::Fn(f) => {
-                                env.shadow.insert(f.name.text.clone(), ());
-                            }
-                            _ => {}
+                    if let (Some(patterns), Type::Path(target)) = (self.patterns, &im.target) {
+                        let entity = target.segments.last().map(|name| &name.text);
+                        for port in entity
+                            .and_then(|name| patterns.ports.get(name))
+                            .into_iter()
+                            .flatten()
+                        {
+                            env.shadow.insert(port.clone(), ());
                         }
                     }
+                    values(&im.params, &mut env);
+                    declare_members(&im.items, &mut env);
                     self.params(&mut im.params, &env, sink);
                     if let Some(trait_) = &mut im.trait_ {
                         self.path(trait_, &env, sink);
@@ -837,39 +1066,7 @@ impl Rewriter<'_> {
                         self.generic_arg(arg, &env, sink);
                     }
                     self.ty(&mut im.target, &env, sink);
-                    for member in &mut im.items {
-                        match member {
-                            ImplItem::Type { .. } => {}
-                            ImplItem::Const(c) => {
-                                self.ty(&mut c.ty, &env, sink);
-                                self.expr(&mut c.value, &env, sink);
-                            }
-                            ImplItem::Let(l) => {
-                                if let Some(ty) = &mut l.ty {
-                                    self.ty(ty, &env, sink);
-                                }
-                                if let Some(value) = &mut l.value {
-                                    self.expr(value, &env, sink);
-                                }
-                            }
-                            ImplItem::Fn(f) => self.function(f, &env, sink),
-                            ImplItem::Process(p) => self.block(&mut p.body, &env, sink),
-                            ImplItem::Stmt(s) => {
-                                let mut scope = env.inner();
-                                self.stmt(s, &mut scope, sink);
-                            }
-                            ImplItem::AttrBinding(b) => self.expr(&mut b.value, &env, sink),
-                            ImplItem::Attr(a) => {
-                                self.ty(&mut a.ty, &env, sink);
-                                if let Some(value) = &mut a.default {
-                                    let mut scope = env.inner();
-                                    scope.shadow.insert("self".to_string(), ());
-                                    self.expr(value, &scope, sink);
-                                }
-                            }
-                            ImplItem::ModeField { .. } | ImplItem::Block(_) => {}
-                        }
-                    }
+                    self.members(&mut im.items, &env, sink);
                 }
                 Item::Trait(t) => {
                     self.params(&mut t.params, env, sink);
@@ -889,8 +1086,50 @@ impl Rewriter<'_> {
         }
     }
 
+    fn members(&self, members: &mut [ImplItem], env: &Env, sink: &mut DiagnosticSink) {
+        for member in members {
+            match member {
+                ImplItem::Type { .. } => {}
+                ImplItem::Const(c) => {
+                    self.ty(&mut c.ty, env, sink);
+                    self.expr(&mut c.value, env, sink);
+                }
+                ImplItem::Let(l) => {
+                    if let Some(ty) = &mut l.ty {
+                        self.ty(ty, env, sink);
+                    }
+                    if let Some(value) = &mut l.value {
+                        self.expr(value, env, sink);
+                    }
+                }
+                ImplItem::Fn(f) => self.function(f, env, sink),
+                ImplItem::Process(p) => self.block(&mut p.body, env, sink),
+                ImplItem::Stmt(s) => {
+                    let mut scope = env.inner();
+                    self.stmt(s, &mut scope, sink);
+                }
+                ImplItem::AttrBinding(b) => self.expr(&mut b.value, env, sink),
+                ImplItem::Attr(a) => {
+                    self.ty(&mut a.ty, env, sink);
+                    if let Some(value) = &mut a.default {
+                        let mut scope = env.inner();
+                        scope.shadow.insert("self".to_string(), ());
+                        self.expr(value, &scope, sink);
+                    }
+                }
+                ImplItem::Block(b) => {
+                    let mut scope = env.inner();
+                    declare_members(&b.items, &mut scope);
+                    self.members(&mut b.items, &scope, sink);
+                }
+                ImplItem::ModeField { .. } => {}
+            }
+        }
+    }
+
     fn function(&self, f: &mut FnDecl, env: &Env, sink: &mut DiagnosticSink) {
         let mut env = env.inner();
+        values(&f.generics, &mut env);
         self.params(&mut f.generics, &env, sink);
         for p in &mut f.params {
             if p.is_self {
@@ -930,6 +1169,8 @@ impl Rewriter<'_> {
     /// statements after it, which is why `env` is mutable here.
     fn stmt(&self, statement: &mut Stmt, env: &mut Env, sink: &mut DiagnosticSink) {
         match statement {
+            // Left for the pass that rewrites the names it binds.
+            Stmt::Use(u) if self.patterns.is_some() => self.block_use(&mut u.clone(), env, sink),
             Stmt::Use(u) => self.block_use(u, env, sink),
             Stmt::Process(p) => self.block(&mut p.body, env, sink),
             Stmt::Let(l) => {
@@ -1135,7 +1376,14 @@ impl Rewriter<'_> {
                     self.pattern(pattern, env, sink);
                 }
             }
-            Pattern::Path(p) => self.path(p, env, sink),
+            Pattern::Path(p) => match self.patterns {
+                Some(patterns) => {
+                    if let Some(named) = self.named(p, env, patterns, sink) {
+                        *pattern = named;
+                    }
+                }
+                None => self.path(p, env, sink),
+            },
             Pattern::Or { alts, .. } => {
                 for alt in alts {
                     self.pattern(alt, env, sink);
@@ -1298,9 +1546,134 @@ impl Rewriter<'_> {
         }
     }
 
+    /// The variant or the constant a pattern's path names, as the pattern
+    /// later passes read: the variant's whole path, or the one value of a
+    /// constant (`(LIMIT)`). A local of the name hides either, as in Rust.
+    fn named(
+        &self,
+        path: &Path,
+        env: &Env,
+        patterns: Patterns,
+        sink: &mut DiagnosticSink,
+    ) -> Option<Pattern> {
+        let value = |path: &Path| {
+            let value = Box::new(Expr::Path(path.clone()));
+            Pattern::Bounds {
+                lo: Some(value.clone()),
+                hi: Some(value),
+                span: path.span,
+            }
+        };
+        let constant = || value(path);
+        // The same name, at its span, under the item's whole path.
+        let whole = |target: &[String]| {
+            let span = path.segments[0].span;
+            let head = Span {
+                end: span.start,
+                ..span
+            };
+            let mut segments: Vec<Ident> = target.iter().map(|name| ident(name, head)).collect();
+            if let Some(name) = segments.last_mut() {
+                name.span = span;
+            }
+            Path {
+                segments,
+                span: path.span,
+            }
+        };
+        let target = match path.segments.as_slice() {
+            // Another module's macro has named its own items by their paths.
+            [_] if path.span.file != patterns.file => return None,
+            [name] => {
+                let name = &name.text;
+                if env.shadow.contains(name) || crate::syntax::sum::is_bare_variant(name) {
+                    return None;
+                }
+                if env.values.contains(name) {
+                    return Some(constant());
+                }
+                if let Some(target) = env.names.get(name) {
+                    // An imported variant's enum may be spelled as the
+                    // module sees it.
+                    match (target.as_slice(), env.items.get(&target[0])) {
+                        ([_, variant], Some(owner)) => owner
+                            .split("::")
+                            .chain([variant.as_str()])
+                            .map(str::to_string)
+                            .collect(),
+                        _ => target.clone(),
+                    }
+                } else if let Some(sources) = env.ambiguous.get(name) {
+                    let names: Vec<String> = (sources[0].split("::"))
+                        .chain([name.as_str()])
+                        .map(str::to_string)
+                        .collect();
+                    let is_constant = self.is_constant(&names, patterns);
+                    if is_constant || self.is_variant(&names) {
+                        self.ambiguous(&path.segments[0], sources, sink);
+                    }
+                    if is_constant {
+                        // As the first, so that it is reported once.
+                        return Some(value(&whole(&names)));
+                    }
+                    names
+                } else {
+                    let item = env.items.get(name)?;
+                    item.split("::").map(str::to_string).collect()
+                }
+            }
+            [owner, name] if owner.text == "Self" => {
+                return env.values.contains(&name.text).then(constant);
+            }
+            _ => {
+                let path = absolute_head(&path.segments, &self.module, sink)?;
+                let path = expand_aliases(path, env, self.index);
+                let names: Vec<String> = path.into_iter().map(|name| name.text).collect();
+                return self.is_constant(&names, patterns).then(constant);
+            }
+        };
+        if self.is_constant(&target, patterns) {
+            return Some(constant());
+        }
+        self.is_variant(&target)
+            .then(|| Pattern::Path(whole(&target)))
+    }
+
+    fn is_constant(&self, path: &[String], patterns: Patterns) -> bool {
+        path.split_last()
+            .is_some_and(|(name, module)| patterns.constants.visible(&module.join("::"), name))
+    }
+
+    fn is_variant(&self, path: &[String]) -> bool {
+        let [module @ .., owner, name] = path else {
+            return false;
+        };
+        let owner = (module.join("::"), owner.clone());
+        (self.index.decls.get(&owner)).is_some_and(|declared| declared.variants.contains(name))
+    }
+
+    /// Report a name that two globs bring.
+    fn ambiguous(&self, name: &Ident, sources: &[String], sink: &mut DiagnosticSink) {
+        sink.emit(
+            Diagnostic::error(format!(
+                "`{}` is ambiguous: both `{}::*` and `{}::*` import it",
+                name.text, sources[0], sources[1]
+            ))
+            .with_code(codes::DUPLICATE_ITEM)
+            .at(name.span)
+            .help(format!(
+                "import it explicitly: `use {}::{};`",
+                sources[0], name.text
+            )),
+        );
+    }
+
     /// Rewrite one path: absolute `self::`/`super::`, module aliases, and
     /// single names bound by variant, glob or block imports.
     fn path(&self, path: &mut Path, env: &Env, sink: &mut DiagnosticSink) {
+        if self.patterns.is_some() {
+            return;
+        }
         let Some(abs) = absolute_head(&path.segments, &self.module, sink) else {
             return;
         };
@@ -1320,18 +1693,7 @@ impl Rewriter<'_> {
                         last.span = span;
                     }
                 } else if let Some(sources) = env.ambiguous.get(&only.text) {
-                    sink.emit(
-                        Diagnostic::error(format!(
-                            "`{}` is ambiguous: both `{}::*` and `{}::*` import it",
-                            only.text, sources[0], sources[1]
-                        ))
-                        .with_code(codes::DUPLICATE_ITEM)
-                        .at(only.span)
-                        .help(format!(
-                            "import it explicitly: `use {}::{};`",
-                            sources[0], only.text
-                        )),
-                    );
+                    self.ambiguous(only, sources, sink);
                     // Read it as the first, so the error does not cascade.
                     let span = only.span;
                     segments = sources[0]
@@ -1358,6 +1720,9 @@ impl Rewriter<'_> {
 
     /// Rewrite type paths and format-struct applications.
     fn ty(&self, ty: &mut Type, env: &Env, sink: &mut DiagnosticSink) {
+        if self.patterns.is_some() {
+            return;
+        }
         match ty {
             Type::Path(p) => self.path(p, env, sink),
             Type::Generic { base, args, span } => {
@@ -1465,6 +1830,7 @@ impl Rewriter<'_> {
             module: alias_module,
             hidden: RefCell::default(),
             expanding: self.expanding,
+            patterns: None,
         };
         qualify_home(&mut body, &key.0, &alias.params, self.index);
         substitute_type(&mut body, bindings);
@@ -1499,6 +1865,10 @@ impl Rewriter<'_> {
 
     /// The format struct `path` names, if any.
     fn format_alias(&self, path: &Path, env: &Env) -> Option<((String, String), &FormatAlias)> {
+        // Formats are for the pass that rewrites everything.
+        if self.patterns.is_some() {
+            return None;
+        }
         let key = match &path.segments[..] {
             [only] if !env.shadow.contains(&only.text) => match env.formats.get(&only.text) {
                 Some(key) => key.clone(),

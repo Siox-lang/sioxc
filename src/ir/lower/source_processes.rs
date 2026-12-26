@@ -10070,6 +10070,26 @@ fn pattern_condition(
             }
             any
         }
+        // One value of an enum: equality with it, as with a variant.
+        ast::Pattern::Bounds { .. }
+            if pattern.constant().is_some()
+                && match scrutinee_type {
+                    Some(crate::types::Ty::Char) => true,
+                    Some(crate::types::Ty::Named(owner, _)) => {
+                        context.resolved.kind_of(*owner) == Some(crate::resolve::DefKind::Enum)
+                    }
+                    _ => false,
+                } =>
+        {
+            let value = value_ref_with_type(pattern.constant()?, process, context, scrutinee_type);
+            Some(bool_binary(
+                ProcessBinaryOp::Eq,
+                scrutinee,
+                value,
+                span,
+                context,
+            ))
+        }
         ast::Pattern::Bounds { lo, hi, .. } => {
             let mut low = lo
                 .as_deref()

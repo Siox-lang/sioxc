@@ -11,6 +11,8 @@ pub trait Visit {
     fn expr(&mut self, e: &mut Expr) -> bool;
     /// Observe or rewrite a type before visiting its contents.
     fn ty(&mut self, _ty: &mut Type) {}
+    /// Observe a pattern before its parts.
+    fn pattern(&mut self, _pattern: &mut Pattern) {}
     /// Observe a `use` that opens a block, before the block's statements.
     fn block_use(&mut self, _using: &Using) {}
 }
@@ -243,7 +245,20 @@ pub fn visit_stmt(statement: &mut Stmt, f: &mut impl Visit) {
 }
 
 fn visit_pattern(pattern: &mut Pattern, f: &mut impl Visit) {
+    f.pattern(pattern);
     match pattern {
+        Pattern::Variant { fields, .. } => match fields {
+            VariantPatterns::Tuple(elems) => {
+                for elem in elems {
+                    visit_pattern(elem, f);
+                }
+            }
+            VariantPatterns::Struct { fields, .. } => {
+                for (_, field) in fields {
+                    visit_pattern(field, f);
+                }
+            }
+        },
         Pattern::Bounds { lo, hi, .. } => {
             for bound in [lo, hi].into_iter().flatten() {
                 visit_expr(bound, f);

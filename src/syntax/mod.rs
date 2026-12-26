@@ -14,6 +14,7 @@ pub mod imports;
 pub mod item_names;
 pub mod lang_names;
 pub mod lexer;
+pub(crate) mod locals;
 pub mod macros;
 pub mod methods;
 pub mod parser;
@@ -21,7 +22,6 @@ pub mod pretty;
 pub mod sum;
 pub mod token;
 pub mod try_op;
-pub(crate) mod unused;
 pub(crate) mod visit;
 pub mod walk;
 
