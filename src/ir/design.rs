@@ -133,6 +133,9 @@ pub struct Design {
     /// read what a test declares: simulated as every other connection, but
     /// lowered with the tests.
     pub test_connections: Vec<ProceduralItem>,
+    /// The statements outside a test's processes that its connections are:
+    /// no process runs these.
+    pub test_connected: std::collections::HashSet<crate::diag::Span>,
     /// A generic root was lowered without values for its parameters (`check`
     /// analysing a library on its own), so parts of it may not fold.
     pub parametric: bool,

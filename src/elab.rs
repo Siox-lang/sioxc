@@ -1250,6 +1250,18 @@ impl<'a> Elaborator<'a> {
                         }
                     }
                 }
+                // `stage[0] = Sub { .. };` places one in its array.
+                Stmt::Assign {
+                    target,
+                    value: Expr::Construct { ty: Some(ty), .. },
+                    span,
+                    ..
+                } if type_head_name(ty).is_some_and(|head| !tparams.contains(head))
+                    && self.declarations.entity_type_id(ty).is_some() =>
+                {
+                    let name = crate::syntax::pretty::expr_string(target);
+                    self.misplaced.borrow_mut().push((name, *span));
+                }
                 Stmt::If(inner) => self.note_misplaced_if(inner, tparams),
                 Stmt::For { body, .. } => self.note_misplaced(body, tparams),
                 Stmt::Match(m) => {

@@ -164,34 +164,100 @@ impl AliasOrder {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn unresolved_array_constructor_connections_are_rejected_not_dropped() {
-    let (compiler, dir) = setup("dynamic");
-    let source = r#"module alias_dynamic;
-use entity_alias_provider::{Link, Group};
-fn take(value: integer) -> integer { return value * 2; }
-#[test] entity Dynamic {}
-impl Dynamic {
+/// A program of the statements `body` with `group`, two slots of an alias.
+fn slots(body: &str) -> String {
+    format!(
+        "module alias_dynamic;
+use entity_alias_provider::{{Link, Group}};
+fn take(value: integer) -> integer {{ return value * 2; }}
+#[test] entity Dynamic {{}}
+impl Dynamic {{
     let value: integer = 3;
     let group: Group;
-    for i in 0..1 { group[i] = Link { .input = take(value) }; }
+    {body}
+}}
+"
+    )
 }
-"#;
-    let compiled = compiler.compile(CompileRequest::new(
-        SourceInput::memory(dir.join("dynamic.siox"), source),
-        Emit::TestExecutable,
-    ));
-    assert!(!compiled.succeeded());
+
+#[test]
+fn array_constructor_connections_of_a_generate_follow_their_source() {
+    let (compiler, dir) = setup("generate");
+    let source = slots(
+        "for i in 0..1 { group[i] = Link { .input = take(value) }; }
+    process {
+        await 1ns;
+        print!(\"{} {}\", group[0].value, group[1].value);
+        value = 5;
+        await 1ns;
+        print!(\"{} {}\", group[0].value, group[1].value);
+    }",
+    );
+    let binary = dir.join("generate");
+    let compiled = compiler.compile(
+        CompileRequest::new(
+            SourceInput::memory(dir.join("generate.siox"), source),
+            Emit::TestExecutable,
+        )
+        .with_output(&binary),
+    );
     assert!(
-        compiled
-            .diagnostics
-            .diagnostics()
-            .iter()
-            .any(|d| d.code == Some(codes::UNSUPPORTED_EXPR)),
+        compiled.succeeded(),
         "{}{:?}",
         compiled.render_diagnostics(),
         compiled.failure
     );
+    let ran = Command::new(&binary).output().unwrap();
+    let printed = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "{printed}");
+    assert!(printed.contains("13 13\n17 17\n"), "{printed}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What elaboration cannot build is an error: a connection never vanishes.
+#[test]
+fn unresolved_array_constructor_connections_are_rejected_not_dropped() {
+    let (compiler, dir) = setup("dynamic");
+    let slot = "group[0] = Link { .input = take(value) };";
+    for (name, body, code) in [
+        ("index", slot.replace('0', "value"), codes::UNSUPPORTED_EXPR),
+        (
+            "range",
+            format!("for i in 0..value {{ {} }}", slot.replace('0', "i")),
+            codes::UNSUPPORTED_EXPR,
+        ),
+        (
+            "statements",
+            format!(
+                "for i in 0..1 {{ {} value = value + 1; await 1ns; }}",
+                slot.replace('0', "i")
+            ),
+            codes::UNSUPPORTED_EXPR,
+        ),
+        (
+            "condition",
+            format!("if value == 3 {{ {slot} }}"),
+            codes::INSTANCE_PLACEMENT,
+        ),
+        (
+            "process",
+            format!("process {{ {slot} }}"),
+            codes::INSTANCE_PLACEMENT,
+        ),
+    ] {
+        let compiled = compiler.compile(CompileRequest::new(
+            SourceInput::memory(dir.join(format!("{name}.siox")), slots(&body)),
+            Emit::TestExecutable,
+        ));
+        assert!(!compiled.succeeded(), "{name}");
+        let mut found = compiled.diagnostics.diagnostics().iter();
+        assert!(
+            found.any(|d| d.code == Some(code)),
+            "{name}: {}{:?}",
+            compiled.render_diagnostics(),
+            compiled.failure
+        );
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

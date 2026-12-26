@@ -1812,16 +1812,9 @@ impl<'a> Procedures<'a> {
             let connections = design.test_connections.iter();
             let connections: Vec<_> = connections.filter(|item| item.path == root_path).collect();
             let wired = !connections.is_empty();
-            // An assignment outside a process that is a connection.
-            let concurrent = |statement: &Stmt| {
-                let span = ast::stmt_span(statement);
-                let within = |item: &&crate::ir::ProceduralItem| {
-                    span.file == item.span.file
-                        && span.start <= item.span.start
-                        && item.span.end <= span.end
-                };
-                connections.iter().any(within)
-            };
+            // A statement outside a process that is a connection.
+            let concurrent =
+                |statement: &Stmt| design.test_connected.contains(&ast::stmt_span(statement));
             let mut saw_legacy_statement = false;
             let mut ordered_initializers = std::collections::HashSet::new();
             for item in &items {
@@ -3400,7 +3393,7 @@ pub(super) fn instance_array_statements(
         }
         Stmt::Assign {
             target,
-            value: ast::Expr::Construct { args, .. },
+            value: ast::Expr::Construct { ty: None, args, .. },
             span,
             ..
         } if expr_path_root(target).is_some_and(|root| arrays.contains(&root)) => args

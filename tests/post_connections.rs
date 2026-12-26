@@ -27,6 +27,17 @@ fn prints(name: &str, source: &str, lines: &str) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What compiling a test of `body` after `SCALE` says, which has to fail.
+#[track_caller]
+fn rejected(name: &str, body: &str) -> String {
+    let source = format!("{SCALE}#[test] entity Tb {{}}\nimpl Tb {{ {body} }}\n");
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
+        CompileRequest::new(SourceInput::memory("m.siox", source), Emit::TestExecutable),
+    );
+    assert!(!compilation.succeeded(), "{name} compiled");
+    compilation.render_diagnostics()
+}
+
 const SCALE: &str = "module m;
 struct Pair { pub v: integer, pub w: integer }
 entity Scale { a: integer in, p: Pair in, y: integer out } impl Scale { y = a * 10 + p.w; }
@@ -137,4 +148,89 @@ impl Tb {{
 "
     );
     prints("sequence", &source, "10 20 4\n");
+}
+
+/// One statement that is not an assignment makes all of them a sequence, in
+/// which a name may be written twice and `y` is not written again.
+#[test]
+fn one_await_makes_a_sequence() {
+    for (name, body, lines) in [
+        (
+            "await_between",
+            "x = 1; y = x + 1; await 1ns; x = 5; await 1ns; print!(\"{} {}\", x, y);",
+            "\n5 2\n",
+        ),
+        (
+            "await_alone",
+            "x = 1; x = 2; y = x; await 1ns; process { await 2ns; print!(\"{} {}\", x, y); }",
+            "\n2 2\n",
+        ),
+        (
+            "concurrent",
+            "y = x + 1; process { x = 1; await 1ns; x = 5; await 1ns; print!(\"{} {}\", x, y); }",
+            "\n5 6\n",
+        ),
+    ] {
+        let source = format!(
+            "module m; #[test] entity Tb {{}}
+impl Tb {{ let x: integer; let y: integer; {body} }}
+"
+        );
+        prints(name, &source, lines);
+    }
+}
+
+/// Without one, two assignments that share a bit are two drivers, as in an
+/// entity. A test resolves none, not even of a type that has `Resolve`.
+#[test]
+fn two_assignments_are_two_drivers() {
+    for (name, body) in [
+        ("scalar", "let x: integer; x = 1; x = 2;"),
+        (
+            "beside",
+            "let x: integer; x = 1; process { await 1ns; } x = 2;",
+        ),
+        (
+            "field",
+            "let p: Pair; p.v = 1; p = Pair { .v = 1, .w = 2 };",
+        ),
+        ("slice", "let u: unsigned<8>; u[7..4] = 3; u[4..0] = 4;"),
+        (
+            "generate",
+            "let v: [integer; 4]; for i in 0..3 { v[i] = i; } v[2] = 5;",
+        ),
+        ("port", "let s: Scale; s.a = 1; s.a = 2;"),
+        ("logic", "let l: std::logic::Logic; l = '0'; l = 'Z';"),
+    ] {
+        let said = rejected(name, body);
+        assert!(
+            said.contains("E-P014") && said.contains("is driven by 2 conflicting sources"),
+            "{name}: {said}"
+        );
+    }
+    let source = "module m; #[test] entity Tb {}
+impl Tb {
+    let u: unsigned<8>; let v: [integer; 4];
+    u[7..4] = 3; u[3..0] = 4;
+    for i in 0..3 { v[i] = i; }
+    process { await 1ns; print!(\"{} {}\", u, v[2]); }
+}
+";
+    prints("parts", source, "\n52 2\n");
+}
+
+/// A generate with an instance and other statements loses none of them.
+#[test]
+fn a_mixed_generate_keeps_its_statements() {
+    let source = format!(
+        "{SCALE}#[test] entity Tb {{}}
+impl Tb {{
+    let x: integer; let n: integer; let p: Pair; let s: [Scale; 2];
+    for i in 0..1 {{ s[i] = Scale {{ .a = x + i, .p = p }}; n = n + 1; await 1ns; }}
+    x = 1; await 1ns;
+    print!(\"{{}} {{}} {{}}\", n, s[0].y, s[1].y);
+}}
+"
+    );
+    prints("mixed", &source, "\n2 10 20\n");
 }

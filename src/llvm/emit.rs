@@ -73,6 +73,7 @@ mod bitpack_tests {
             process_labels: Default::default(),
             procedural_items: Vec::new(),
             test_connections: Vec::new(),
+            test_connected: Default::default(),
             parametric: false,
             enum_syms: Default::default(),
             enum_bases: Default::default(),
