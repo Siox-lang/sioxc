@@ -47,6 +47,20 @@ assertions, and VCD export — predates this changelog. See
   holds for the ports a testbench variable drives: a clock for 100 instances is staged
   and committed once, not 100 times (10% faster for 100 counters). What else is to
   become one signal is in `docs/proposals/signal-aliases.md`.
+- **A test's variable between two instances is the output it shows.** With `.y = w` on
+  one instance and `.a = w` on the next, the test's `w` drove the input itself and a
+  connection copied the output to it as well. Where no process writes `w`, the input is
+  now the output and `w` only observes: a chain of 16 adders linked this way simulates
+  45% faster (512 to 280 ns per step), as fast as inside an entity. A test that writes
+  `w` behaves as before.
+- **An array of wires is a signal for each wire.** `let w: [unsigned<8>; 65]` between
+  generated instances was one signal, as a memory is: a change of one element woke every
+  reader of any element, and each writer put the whole array back. In a test, an array
+  of vectors or structs that the design only names by a constant index (`w[3]`, `w[i]`
+  of a generate loop, `w[i].valid`, the stages of a shift register) is now a signal for
+  each element, or each field of one, and a port on an element is that element. A chain of 64 stages simulates 30 times faster (33
+  to 1.1 us per step). An array indexed at run time stays one signal. A waveform shows
+  the same names and values; a debugger lists the elements of such an array one by one.
 - **A clocked process wakes for its clock alone.** What a process reads only under an
   event (`d` and `q` of `if clk.rising() { q = q + d; }`) is sampled at that event and no
   longer wakes it, as VHDL's `process (clk)`; a reset tested outside the edge still does.
@@ -389,6 +403,8 @@ assertions, and VCD export — predates this changelog. See
   as 5), and a value outside the destination's range stops the test at the
   connection. A test's variable may be connected to a port of another range
   (`let step: integer` on `step: integer<0..5> in`); it was "no native lowering".
+- A test can connect elements of an array, and parts of an array of structs, to
+  ports of another range.
 - Whole arrays of numbers or structs with different ranges are converted and
   checked element by element; arrays of structs took wrong values silently.
 - A port connected after its instance's declaration (`e.step = step;`) follows its

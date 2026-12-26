@@ -714,7 +714,10 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                         let stored_width = signal_group_width(design, signals, layout);
                         stored_width == value.bit_width
                             || signals.len() == 1
-                                && matches!(value.ty, Some(siox::types::Ty::Integer))
+                                && matches!(
+                                    value.ty,
+                                    Some(siox::types::Ty::Integer | siox::types::Ty::Natural)
+                                )
                                 && stored_width.is_some()
                     }
             }
