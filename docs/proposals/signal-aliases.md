@@ -131,7 +131,7 @@ Not planned:
 
 - **Constants on ports.** They cost nothing once the simulation runs. Folding
   them into the readers is an optimization of its own.
-- **`q = r;`** between two signals. See the open question.
+- **`q = r;`** between two signals. Decided against, below.
 
 ## Bundles of wires
 
@@ -221,11 +221,17 @@ Tests per step: the corpus with waveforms compared against the compiler before
 the step, a test in `tests/` that counts the signals and wiring processes of a
 small design in the IR, and one that runs it.
 
-## Open question
+## Decided: `q = r;` is no alias
 
 `q = r;` in an entity copies a whole signal after one delta, as `q <= r;` does
-in VHDL. As an alias `q` would change together with `r`. A clock that is
+in VHDL. As an alias `q` would change together with `r`: a clock that is
 passed on this way would reach its registers one delta sooner, which can change
-what they sample. It can be an alias only where nothing can tell: no reader of
-`q` that also depends on something else changing in those deltas. That needs an
-analysis of every reader and is left out until the owner decides it is wanted.
+what they sample. The owner decided on 2026-12-26 that VHDL stays the mirror
+and its logic is not deviated from, so the assignment keeps its delta.
+
+What it costs, for the work on the simulation loop: in a chain of 16 adders a
+copy in each stage adds 13 to 27 ns to the stage's 19, and 353 of the 1,476
+reactive processes of the corpus are such copies (352 of them between two
+signals of one type). The processes themselves are a tenth of that chain's
+instructions; committing is 38%, the scheduler's loop 31% and waking 10%. The
+copy gets cheaper as the kernel does, not by being removed.
