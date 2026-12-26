@@ -1,4 +1,4 @@
--- The twin of open/types_proc_signal_read.siox: see there what differs.
+-- A procedure with a signal parameter reads the signal's current value, not what it assigned.
 -- (A VHDL function has no parameter it may write: seen is a procedure.)
 entity readback is end;
 architecture t of readback is

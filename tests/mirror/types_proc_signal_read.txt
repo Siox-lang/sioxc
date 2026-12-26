@@ -1,0 +1,7 @@
+== ReadBack
+still 7
+a delta later 17
+returned 17 a still 17
+a delta later 18
+reader 18
+-> ok

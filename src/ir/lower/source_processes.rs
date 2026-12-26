@@ -4723,39 +4723,6 @@ fn process_place_assignment(
     }
 }
 
-/// Whether a lowered place ultimately aliases a DUT input. This complements
-/// the source-level check for ordinary code and preserves settle semantics
-/// when a procedure receiver/parameter hides the caller's storage root.
-fn assignment_drives_design_value(target: ProcessValueId, process_ir: &ProcessIr) -> bool {
-    match &process_ir
-        .values
-        .get(target.0 as usize)
-        .map(|value| &value.kind)
-    {
-        Some(ProcessValueKind::Signal { .. }) => true,
-        Some(ProcessValueKind::Storage(storage)) => process_ir
-            .storages
-            .get(storage.0 as usize)
-            .is_some_and(|storage| {
-                storage.bindings.iter().any(|binding| {
-                    matches!(
-                        binding.direction,
-                        LayoutDirection::In | LayoutDirection::InOut
-                    )
-                })
-            }),
-        Some(ProcessValueKind::Field { base, .. })
-        | Some(ProcessValueKind::Index { base, .. })
-        | Some(ProcessValueKind::PackedSlice { base, .. }) => {
-            assignment_drives_design_value(*base, process_ir)
-        }
-        Some(ProcessValueKind::Concat(parts)) => parts
-            .iter()
-            .any(|part| assignment_drives_design_value(*part, process_ir)),
-        _ => false,
-    }
-}
-
 /// Classify the scheduler meaning before source syntax is discarded.
 fn await_is_time(argument: &ast::Expr, context: &LoweringContext<'_>) -> bool {
     crate::types::is_time_operand(
