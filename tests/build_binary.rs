@@ -224,11 +224,13 @@ fn direct_process_runtime_links_without_generated_design_c() {
                };
                clock_source: process { clock = not clock after 1ns; }
                run: process {
+                   await 100ps;
                    assert!(widened == 200 and signed_widened == 0 - 16,
-                           "reactive hardware settles before test stimulus starts");
+                           "reactive hardware has settled once the test has waited");
                    source = 201;
+                   await 100ps;
                    assert!(widened == 201,
-                           "a foreground drive settles before the next observation");
+                           "a foreground drive has settled after a wait");
                    value = 1;
                    value = 0 after 1ns;
                    await 2ns;
@@ -238,8 +240,10 @@ fn direct_process_runtime_links_without_generated_design_c() {
                    assert!(clock == '0', "falling-edge await does not reuse a prior event");
                    await clock == '1';
                    assert!(clock == '1', "condition await rechecks after design changes");
+                   // As VHDL's `wait until`: a condition that holds already
+                   // waits for the clock's next rise.
                    await clock == '1';
-                   assert!(clock == '1', "an already-true condition does not suspend");
+                   assert!(clock == '1', "a condition that holds waits for its next change");
                    value = 0;
                    packet.inner.byte = 9;
                    bytes[1] = 5;
@@ -522,8 +526,14 @@ fn direct_timed_resume_observes_reactive_quiescence() {
                        "positive-only constrained integers zero-extend");
                clk = not clk after 5ns;
                await 25ns;
+               // As VHDL's `wait for 25 ns` where a clock edge is due: the
+               // process runs in the first delta cycle of that time. The
+               // clock has risen; the register it clocks is still old.
+               assert!(clk == '1' and count == 2,
+                       "a timed resume sees the coincident edge before its register");
+               await 1ns;
                assert!(count == 3,
-                       "a timed resume observes the coincident reactive edge");
+                       "the register of the coincident edge is read after a wait");
            }"#,
     )
     .unwrap();
@@ -578,6 +588,8 @@ fn native_waveforms_handle_empty_selection_and_zero_elapsed_time() {
             impl ZeroTime {
                 let value: Bit;
                 let probe: Probe = { .value = value };
+                // One delta cycle, as VHDL's `wait for 0 ns`: no time passes.
+                await 0fs;
                 assert!(value == '1', "reactive settling at time zero");
             }"#,
         ),
@@ -713,7 +725,7 @@ fn native_waveforms_are_reproducible_across_builds() {
                let count: unsigned<4>;
                let counter: Counter = { .clk = clk, .count = count };
                clock_source: process { clk = not clk after 5ns; }
-               await 25ns;
+               await 27ns;
                assert!(count == 3, "counter observes three rising edges");
            }"#,
     )
@@ -1312,7 +1324,7 @@ fn process_local_keeps_its_declared_index_range() {
                let observed: Bit;
                let probe: Probe = { .clk = clk, .observed = observed };
                stimulus: process {
-                   await 1ns;
+                   await 1500ps;
                    assert!(observed == '1',
                            "a later-declared clock starts concurrently at time zero");
                }
@@ -2204,8 +2216,8 @@ fn native_vcd_preserves_logic_metavalues_and_enum_symbols() {
                  .real_value = real_value,
              };
              process {
-                 assert!(scalar == 'Z', \"scalar setup\");
                  await 1ns;
+                 assert!(scalar == 'Z', \"scalar setup\");
                  assert!(dut.selected == 'X', \"selected scalar X\");
                  index = 0; await 1ns;
                  assert!(dut.selected == 'Z', \"selected scalar Z\");
@@ -2458,6 +2470,7 @@ fn nominal_time_and_real_frequency_run_natively() {
              let t: time;
              let f: frequency;
              let dut: Units = { .t = t, .f = f, };
+             await 1ns;
              assert!(t == 2ns, \"integer-backed time\");
              assert!(f == 2.5MHz, \"real-backed frequency\");
          }",
@@ -2709,6 +2722,7 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                  assert!(symbol == 'β', \"local enum symbol assignment\");
                  print!(\"reals {{}} {{}}\", real_value, real_box.value);
                  print!(\"signed integer {{}}\", signed_value);
+                 await 1ns;
                  print!(\"signed values {{}} {{}}\", NEGATIVE, connected_signed);
                  assert!(NEGATIVE / 3 == -2, \"signed constant arithmetic\");
                  assert!(connected_signed < 0, \"connected signed comparison\");
@@ -2940,6 +2954,7 @@ fn numeric_match_ranges_preserve_signed_and_real_domains() {
              let wide_statement_hit: Bit = '1';
              match wide_value { 0 => { wide_statement_hit = '0'; }, _ => {} }
              let wide_expression_hit: Bit = match wide_value { 0 => '0', _ => '1' };
+             await 1fs;
              assert!(int_hit == '1', "hardware integer negative range");
              assert!(descending_hit == '1', "hardware descending range");
              assert!(signed_hit == '1', "hardware signed negative range");

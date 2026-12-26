@@ -2693,7 +2693,9 @@ impl T {
             "ordered aggregate results");
         assert!(e.quotient == 0 and not e.flag, "zero sibling divisor");
         assert!(e.mixed_sum == 211, "effectful sibling beside pure group leader");
-        value = 10; index = 1; divisor = 2; await 1ns;
+        // One input at a time: the debugger below counts a call of the
+        // hardware for each change, and inputs written together are one.
+        value = 10; await 1ns; index = 1; await 1ns; divisor = 2; await 1ns;
         assert!(e.first == 151 and e.second == 171 and e.middle == 288 and e.checked_sum == 23,
             "changing aggregate results: {} {} {} {}", e.first, e.second, e.middle, e.checked_sum);
         assert!(e.quotient == 15 and not e.flag, "nonzero division");
@@ -5308,6 +5310,8 @@ impl T {
         }
         assert!(local == 5, "shadow restored");
         states = "ZX10UWLH-";
+        // `states` drives `logic_probe`: a signal, read after a wait.
+        await 1ns;
         local_states = states;
         await 1ns;
         assert!(states[8] == 'Z' and states[7] == 'X', "logic updates");

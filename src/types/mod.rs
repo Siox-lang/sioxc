@@ -462,11 +462,6 @@ impl Typed {
         self.shared_calls.contains(&span)
     }
 
-    /// Whether the method call at `span` reads a signal's change.
-    pub(crate) fn reads_change(&self, span: Span) -> bool {
-        self.change_reads.contains(&span)
-    }
-
     /// Checked type of the expression covering this exact source span.
     pub fn expr_type(&self, span: Span) -> Option<&Ty> {
         self.expr_types.get(&span)

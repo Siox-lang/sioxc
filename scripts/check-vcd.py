@@ -94,7 +94,7 @@ def check_profile(
             "wide": [(0, "x")],
             "dynamic": [(0, "x"), (1_000_000, "z"), (2_000_000, "x"),
                         (3_000_000, "x"), (4_000_000, "x"), (5_000_000, "0"),
-                        (6_000_000, "1"), (7_000_000, "x"), (7_000_000, "z")],
+                        (6_000_000, "1"), (7_000_000, "z")],
             "value.data": [(0, "01xzxx01x"), (7_000_000, "01zxxx01x")],
             "value.wide": [(0, "01xzxx01x" * 9)],
         }
@@ -134,7 +134,8 @@ def check_profile(
             "a": [(0, "1"), (1_000_000, "x"), (2_000_000, "z")],
             "b": [(0, "0"), (1_000_000, "1")],
             "both": [(0, "0"), (1_000_000, "x")],
-            "either": [(0, "1"), (1_000_000, "x"), (1_000_000, "1")],
+            # `a` and `b` are written together, so there is no 'x' in between.
+            "either": [(0, "1")],
             "inverted": [(0, "0"), (1_000_000, "x")],
             "shared": [(0, "x"), (2_000_000, "1")],
         }.items():
@@ -246,12 +247,14 @@ def check_profile(
         ]
     elif profile == "stream_bus":
         root = "StreamBusExampleTest.dut."
-        assert changes[root + "received"] == [(0, "00000000"), (1_000_000, "10100101")]
-        assert changes[root + "seen"] == [(0, "0"), (1_000_000, "1"), (3_000_000, "0")]
-        assert changes[root + "ready"] == [(0, "0"), (1_000_000, "1"), (2_000_000, "0")]
+        # The first stimulus is written at time zero.
+        assert changes[root + "received"] == [(0, "10100101")]
+        assert changes[root + "seen"] == [(0, "1"), (2_000_000, "0")]
+        assert changes[root + "ready"] == [(0, "1"), (1_000_000, "0")]
     elif profile == "producer_consumer":
         root = "ProducerConsumerTest.dut."
-        times = [0, 4_000_000, 6_000_000, 8_000_000, 14_000_000, 16_000_000]
+        # `accept` changes half a period before a rising edge.
+        times = [0, 5_000_000, 7_000_000, 9_000_000, 17_000_000, 19_000_000]
         for signal, width, numbers in [
             ("count", 8, [0, 1, 2, 3, 4, 5]),
             ("sum", 16, [0, 10, 21, 33, 46, 60]),
@@ -262,7 +265,7 @@ def check_profile(
                 (time, f"{number:0{width}b}") for time, number in zip(times, numbers)
             ], signal
         assert changes[root + "stream.ready"] == [
-            (0, "0"), (4_000_000, "1"), (10_000_000, "0"), (14_000_000, "1")
+            (0, "0"), (4_000_000, "1"), (11_000_000, "0"), (16_000_000, "1")
         ]
     elif profile == "attribute_usage":
         root = "AttributeUsageTest.dut."
@@ -293,8 +296,8 @@ def check_profile(
     elif profile == "runtime_packed_read_test":
         expected = [
             (0, "0"), (1_000_000, "x"), (2_000_000, "1"),
-            (3_000_000, "z"), (4_000_000, "0"), (5_000_000, "z"),
-            (5_000_000, "1"), (6_000_000, "0"),
+            (3_000_000, "z"), (4_000_000, "0"), (5_000_000, "1"),
+            (6_000_000, "0"),
         ]
         for signal in ("ascending", "descending"):
             assert changes["RuntimePackedReadTest.dut." + signal] == expected
@@ -319,11 +322,10 @@ def check_profile(
     elif profile == "runtime_vector_index_test":
         root = "RuntimeVectorIndexTest."
         assert changes[root + "dut.q"] == [
-            (0, "0"), (0, "1"), (2_000_000, "0"), (2_000_000, "x")
+            (0, "1"), (2_000_000, "x")
         ]
         assert changes[root + "wide.q"] == [
-            (0, "0"), (4_000_000, "1"), (6_000_000, "0"),
-            (6_000_000, "x"), (8_000_000, "1")
+            (0, "0"), (4_000_000, "1"), (6_000_000, "x"), (8_000_000, "1")
         ]
     elif profile == "process_aggregate_metadata_test":
         root = "ProcessAggregateMetadataTest.dut."
@@ -402,26 +404,23 @@ def check_profile(
         assert values(changes, "StreamTest.dut.wire.valid") == ["1"]
         assert values(changes, "StreamTest.dut.wire.data") == ["00101010"]
     elif profile == "protocol_view_traits_test":
+        # The first stimulus is written at time zero. The I2C target releases
+        # the line and the controller pulls it low in one delta cycle, so it
+        # stays low.
         assert values(changes, "ProtocolViewTraitsTest.spi.controller_rx") == [
-            "00000000",
             "00111100",
             "11100111",
         ]
         assert values(changes, "ProtocolViewTraitsTest.spi.peripheral_rx") == [
-            "00000000",
             "10100101",
             "00010010",
         ]
-        assert values(changes, "ProtocolViewTraitsTest.spi.selected") == ["0", "1", "0"]
+        assert values(changes, "ProtocolViewTraitsTest.spi.selected") == ["1", "0"]
         assert values(changes, "ProtocolViewTraitsTest.i2c.controller_sample") == [
-            "1",
-            "0",
             "1",
             "0",
         ]
         assert values(changes, "ProtocolViewTraitsTest.i2c.target_sample") == [
-            "1",
-            "0",
             "1",
             "0",
         ]

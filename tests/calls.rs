@@ -148,7 +148,7 @@ impl T {
     process {
         await 1ns; print!("{} {}", guard(a, b), y);
         b = 3; await 1ns; print!("{} {}", guard(a, b), y);
-        b = 0; let last: integer = divided(a, b); print!("not reached {}", last);
+        b = 0; await 1ns; let last: integer = divided(a, b); print!("not reached {}", last);
     }
 }
 "#;

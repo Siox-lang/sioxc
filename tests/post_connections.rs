@@ -140,14 +140,21 @@ impl Tb {{
     let x: integer = 1; let before: integer; let p: Pair;
     let s: Scale = {{ .p = p }};
     s.a = x;
+    await 1ns;
     before = s.y;
     x = 4;
     s.a = 2;
+    await 1ns;
     print!(\"{{}} {{}} {{}}\", before, s.y, x);
 }}
 "
     );
     prints("sequence", &source, "10 20 4\n");
+    // Also with no `await` among them.
+    let source = "module m; #[test] entity Tb {}
+impl Tb { let x: integer; let y: integer; x = 1; y = x; x = 4; print!(\"{} {}\", x, y); }
+";
+    prints("no_await", source, "\n4 1\n");
 }
 
 /// One statement that is not an assignment makes all of them a sequence, in
@@ -162,7 +169,7 @@ fn one_await_makes_a_sequence() {
         ),
         (
             "await_alone",
-            "x = 1; x = 2; y = x; await 1ns; process { await 2ns; print!(\"{} {}\", x, y); }",
+            "x = 1; x = 2; await 1ns; y = x; process { await 2ns; print!(\"{} {}\", x, y); }",
             "\n2 2\n",
         ),
         (

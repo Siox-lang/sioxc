@@ -281,7 +281,7 @@ fn process_packed_meta_uncached<'ctx>(
                     context,
                     module,
                     builder,
-                    &storage_meta_name(*storage),
+                    &storage_meta_read_name(module, *storage),
                     meta_width,
                 )
             })?

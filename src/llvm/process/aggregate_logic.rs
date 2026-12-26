@@ -93,7 +93,7 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                         self.context,
                         self.module,
                         self.builder,
-                        &storage_meta_name(*storage),
+                        &storage_meta_read_name(self.module, *storage),
                         width,
                     )
                 })?

@@ -304,7 +304,7 @@ fn process_value_in_layout_built<'ctx>(
                 context,
                 module,
                 builder,
-                &storage_state_name(*storage),
+                &storage_read_name(module, *storage),
                 width,
             )?,
             Some(_)
@@ -1399,7 +1399,7 @@ fn process_value_built<'ctx>(
                 context,
                 module,
                 builder,
-                &storage_state_name(*storage),
+                &storage_read_name(module, *storage),
                 stored_width,
             )?;
             if process_value_is_signed(design, id) {
