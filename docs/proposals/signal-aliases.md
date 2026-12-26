@@ -1,7 +1,7 @@
 # Signal aliases
 
 Status: **in progress** (owner, 2026-12-25). Step 1 and the first half of step 2
-are implemented.
+are implemented (#1076). Step 3 is being implemented.
 
 Two names that always hold the same value at the same moment are one signal. The
 simulator keeps one copy, commits it once and wakes its readers once. Whatever
@@ -61,14 +61,14 @@ Measured on `perf/delta-cost` (adbd52f3), nanoseconds per step, best of 7.
 
 | Chain through a wire array `w[i]` to `w[i+1]` | Whole chain | Per stage |
 | --- | --: | --: |
-| 16 stages, signals of their own (above) | 343 | 21 |
-| 16 stages, wire array | about 4,200 | about 260 |
-| 64 stages, wire array | about 96,000 | about 1,500 |
+| 16 stages, signals of their own (above) | 283 | 18 |
+| 16 stages, wire array | 3,100 | 194 |
+| 64 stages, wire array | 33,000 | 516 |
+| A memory of 64 bytes, one write and one read per clock cycle | 223 | |
 
-The wire array numbers were taken while tests ran and are measured again before
-step 3 starts. The shape is not in doubt: every stage wakes for every element
-and writes its own element back into the whole, so the cost grows with the
-square of the length.
+Measured on e562bdcb with nothing else running. Every stage wakes for every
+element and writes its own element back into the whole, so the cost grows with
+the square of the length. The memory is the case that must not change.
 
 - **Adders in an entity** are slower than in the test: the entity's input has
   codes, the adders' ports do not have theirs yet, so 100 copies run per step.
@@ -144,6 +144,26 @@ to it. The decision is made over the whole design after calls are expanded.
 In the lowered design an element is `Index { base: Signal(w), index: Number }`
 for reads and writes alike. A pass beside `share_connected_signals`, before it,
 replaces each with the element's signal. No change to lowering itself.
+
+Of the 108 arrays the corpus keeps as one signal, 34 are only named by a
+constant index and would be split; 26 are assigned or copied whole, 20 are
+indexed at run time, 17 are part of a group of signals and 5 are bound to a
+variable of a test.
+
+What is there to build on:
+
+- An array whose leaves stay signals of their own exists already: an array of
+  views or of directed fields (`storage::kept_apart`, `LayoutKind::Array`,
+  signals named `down[2].valid`). Waveforms and the debugger show those from
+  the leaf signals. `SourceLayout::spread` turns a packed layout into that
+  form.
+- `storage::stored_leaves` and `composite_field` say where an element's value
+  and codes sit in its field, for cutting the array's first value apart.
+- A waveform already names the elements `w[0]`, `w[1]`: only their identifiers
+  change.
+- Signals of the implementation are hidden from waveforms and the debugger by
+  `Design::metavalue_temps`. The array's own signal, left without a reader,
+  goes the same way.
 
 To settle before code:
 
