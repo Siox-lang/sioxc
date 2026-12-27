@@ -15,10 +15,13 @@ src/ir/design.rs:ProceduralItem.parameters | state | the selected instance's eva
 src/ir/functions.rs:FunctionIndex.blanket_array_operators | symbol | array operator symbols retain arity and resolved element trait requirements
 src/ir/functions.rs:FunctionIndex.namesakes | output | tells apart serialized layout names; selects no declaration
 src/ir/functions.rs:FunctionIndex.shrinking | symbol | whether any function of a called name may shorten an array: adds a copy, selects no declaration
+src/ir/functions.rs:FunctionIndex.waiting | symbol | whether any function of a called name may wait: adds a copy of a signal argument, selects no declaration
 src/ir/lower.rs:Lowering.built_children | state | concrete instance paths and child names already allocated by elaboration
+src/ir/lower.rs:Lowering.connected_outputs | state | concrete instance paths with the connections of their output ports found so far
 src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current generated instance and loop
 src/ir/lower.rs:Lowering.cur_type_env | state | concrete argument bindings within the selected entity specialization
 src/ir/lower.rs:Lowering.instance_arrays | state | flattened runtime instance-array paths in the current hierarchy
+src/ir/lower.rs:Lowering.instance_ports | state | concrete instance paths with the ports and directions of the instances lowered so far
 src/ir/lower.rs:Lowering.local_array | state | current instance's flattened array value paths and concrete indices
 src/ir/lower.rs:Lowering.locals | state | concrete flattened signal paths mapped to allocated SignalIds
 src/ir/lower.rs:Lowering.port_aliases | state | concrete instance paths and their inout ports sharing a parent net, as SignalIds
