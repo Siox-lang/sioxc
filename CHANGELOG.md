@@ -275,6 +275,13 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **Clocked drivers of a resolved signal resolve.** Two clocked processes, or
+  a clocked process and a concurrent assignment, that write one `Logic` or
+  elements of one vector of it are drivers as any others, as in VHDL: each
+  holds between its edges and the signal is what they resolve to. This was
+  `E-P014` ("registers do not resolve across processes yet"). A type without
+  `Resolve` still has one writer. NVC reports the same for the twins in
+  `tests/mirror/logic_clocked_drivers`.
 - **A driver holds what its process last assigned, as in VHDL.** A process that
   assigns a signal only under a condition (`if en == '1' { bus = d; }`) keeps
   driving the value it assigned last while the condition is false, and the

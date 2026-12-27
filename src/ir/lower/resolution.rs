@@ -114,18 +114,19 @@ impl<'a> Lowering<'a> {
         out
     }
 
-    /// Spec 3.14 + Resolve: a signal driven from several contexts folds each
-    /// context's contribution (its override chain over a 'Z' base) through
-    /// the type's `Resolve` impl; a type without one is unresolved, and
-    /// parallel drivers are an elaboration error.
+    /// Spec 3.14 + Resolve: a signal driven from several contexts folds what
+    /// each of them drives through the type's `Resolve` impl; a type without
+    /// one is unresolved, and parallel drivers are an elaboration error.
     /// A register written from more than one process (or from a process and
     /// a concurrent statement) is several drivers, as a combinational net
     /// is. Only combinational drivers were ever compared, so two clocked
     /// writers silently became last-wins: `pa: v = a; pb: v = b;` on a `Bit`
     /// kept `b` with no E-P014, and two processes clocking disjoint slices of
     /// an `unsigned` clobbered each other's half.
-    // ponytail: a resolved type is rejected too, rather than resolved; that
-    // needs one register per process, combined like the combinational case.
+    ///
+    /// A resolved type is not reported here: a clocked process has a driver
+    /// as any other has, which holds between its edges, and
+    /// [`Self::resolve_writers`] folds them.
     pub(super) fn report_clocked_conflicts(&mut self) {
         use std::collections::{BTreeMap, BTreeSet};
         // Per signal: each context's first write, and the bits it writes.
@@ -163,11 +164,18 @@ impl<'a> Lowering<'a> {
             if contexts.len() < 2 {
                 continue;
             }
-            let resolved = self.resolves(target);
+            let composite = self.composite_resolves(target);
+            if self.resolves(target) && !composite {
+                continue;
+            }
             let parts = (contexts.iter())
                 .map(|(&ctx, (_, part))| (ctx, part.clone()))
                 .collect();
-            for (path, writers) in self.contested_elements(SignalId(target), &parts) {
+            let contested = match composite {
+                true => self.unresolved_elements(SignalId(target), &parts),
+                false => self.contested_elements(SignalId(target), &parts),
+            };
+            for (path, writers) in contested {
                 if writers.is_disjoint(&events) {
                     continue;
                 }
@@ -187,13 +195,10 @@ impl<'a> Lowering<'a> {
                     };
                 }
                 diagnostic = diagnostic.label(declared, "register declared here");
-                self.sink.emit(diagnostic.help(if resolved {
-                    "each process is a separate driver; registers do not resolve across \
-                     processes yet, so write this one from a single process"
-                } else {
+                self.sink.emit(diagnostic.help(
                     "each process is a separate driver, and only one source may drive a \
-                     register: write it from a single process"
-                }));
+                     register: write it from a single process",
+                ));
             }
         }
     }

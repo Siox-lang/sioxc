@@ -1,0 +1,29 @@
+== ClockedDrivers
+before a clock: 'U'
+first edge: '1'
+both drive: 'X'
+b alone: '0'
+-> ok
+== ProcessAndAssign
+start 'U'
+d1 'U'
+clocked 1, Z: '1'
+clocked 1, 0: 'X'
+clocked 1, 1: '1'
+-> ok
+== RegisteredTriState
+before a clock: 'Z'
+a delta after the edge: 'Z'
+two: 'Z'
+three: '1'
+enabled between the edges: '1'
+both drive: 'X'
+b alone: '0'
+none: 'Z'
+-> ok
+== ClockedElements
+before a clock: 'Z' 'Z' 'Z' 'Z'
+first edge: '1' '0' '1' '0'
+between the edges: '1' '0' '1' '0'
+second edge: '1' 'X' '1' '0'
+-> ok

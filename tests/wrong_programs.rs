@@ -8,7 +8,8 @@
 //!   with E-P017; the missing field now takes its default.
 //! - A register clocked from two processes was accepted, last-wins (E-P014
 //!   held only for combinational drivers): disjoint slices of an `unsigned`
-//!   clobbered each other's half.
+//!   clobbered each other's half. Of a type with a `Resolve` the two are
+//!   drivers that resolve, as in VHDL.
 
 use std::process::Command;
 
@@ -83,14 +84,11 @@ fn a_partial_struct_literal_defaults_the_rest() {
 #[test]
 fn a_register_clocked_from_two_processes_conflicts() {
     // Writers of separate halves do not conflict (tests/element_writers.rs).
-    for (ty, contested, help) in [
-        ("Bit", "`E.v`", "only one source may drive"),
-        ("unsigned<8>", "`E.v[4]`", "do not resolve across"),
-    ] {
+    for (ty, contested) in [("Bit", "`E.v`"), ("[Bit; 8]", "`E.v[4]`")] {
         let body = if ty == "Bit" {
             "pa: process { if clk.rising() { v = a; } }\npb: process { if clk.rising() { v = a; } }"
         } else {
-            "pa: process { if clk.rising() { v[4..0] = 1; } }\npb: process { if clk.rising() { v[7..4] = 2; } }"
+            "pa: process { if clk.rising() { v[4] = a; v[0] = a; } }\npb: process { if clk.rising() { v[7] = a; v[4] = a; } }"
         };
         let (ok, text, _) = compile(
             "clocked",
@@ -104,8 +102,33 @@ fn a_register_clocked_from_two_processes_conflicts() {
         assert!(
             !ok && text.contains("E-P014")
                 && text.contains(&format!("{contested} is written by 2 processes"))
-                && text.contains(help),
+                && text.contains("only one source may drive"),
             "{ty}: {text}"
         );
     }
+}
+
+/// Of a resolved type they are two drivers, as in VHDL: the element both
+/// write resolves, and each holds between the edges. It was E-P014.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_resolved_register_clocked_from_two_processes_resolves() {
+    let (ok, text, binary) = compile(
+        "clocked_resolved",
+        "module m;\nuse std::logic::Bit;\nuse std::bits::unsigned;\n\
+         entity E { clk: Bit in, low: unsigned<5> in, s: unsigned<8> out }\n\
+         impl E { let v: unsigned<8> = \"ZZZZZZZZ\";\n\
+         pa: process { if clk.rising() { v[4..0] = low; } }\n\
+         pb: process { if clk.rising() { v[7..4] = 2; } }\ns = v; }\n\
+         #[test] entity T {}\nimpl T { let clk: Bit = '0'; let low: unsigned<5> = 1; let s: unsigned<8>;\n\
+         let e: E = { .clk = clk, .low = low, .s = s };\n\
+         check: process { await 1ns; clk = '1'; await 1ns; print!(\"|{} {}\", s, s[4]);\n\
+         clk = '0'; low = 17; await 1ns; print!(\"|{}\", s[4]);\n\
+         clk = '1'; await 1ns; print!(\"|{} {}\", s[4], s[0]); } }\n",
+        true,
+    );
+    assert!(ok, "{text}");
+    let output = Command::new(&binary).output().unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(report.contains("|33 '0'\n|'0'\n|'X' '1'\n"), "{report}");
 }
