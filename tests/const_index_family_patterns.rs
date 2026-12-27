@@ -85,7 +85,7 @@ const S: Word<2> = W[2..1];
 const TS: Word<2> = T[1][2..1];
 const UE: Logic = U[1];
 const H: unsigned<2> = U[3..2];
-const HS: unsigned<3> = SG[3..1];
+const HS: unsigned<3> = unsigned<3>(SG[3..1]);
 const MS: unsigned<2> = M[3..2];
 const MZ: Word<2> = W[1..0];
 

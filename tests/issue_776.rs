@@ -32,6 +32,11 @@ fn mismatched_array_elements_and_field_widths_are_reported() {
 fn logic_vectors_and_families_still_interconnect() {
     let text = metadata("bits", BITS);
     assert!(!text.contains("error["), "{text}");
+    // `signed` and `unsigned` do not: that conversion is written.
+    let text = metadata("signs", &BITS.replace("unsigned<8>(s)", "s"));
+    let wanted = "the port is `unsigned<8>` but `s` is `signed<8>`";
+    assert_eq!(text.matches(wanted).count(), 1, "{text}");
+    assert_eq!(text.matches("error[").count(), 1, "{text}");
 }
 
 const ISSUE: &str = r#"module test_elab_719_followup;
@@ -111,7 +116,7 @@ impl Tb {
     let y1: unsigned<8>; let y2: unsigned<8>; let y3: unsigned<8>;
     let a: Sub = { .x = l, .y = y1 };
     let c: Sub = { .x = b, .y = y2 };
-    let d: Sub = { .x = s, .y = y3 };
+    let d: Sub = { .x = unsigned<8>(s), .y = y3 };
     process { await 1ns; }
 }
 "#;

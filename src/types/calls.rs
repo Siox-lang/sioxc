@@ -1125,19 +1125,17 @@ impl<'a> Checker<'a> {
             if got == Ty::Error {
                 continue;
             }
-            self.error_with_help(
-                codes::TYPE_MISMATCH,
-                expr_span(arg),
-                format!(
-                    "cannot pass {} to a {} parameter of `{name}` without an explicit conversion",
-                    self.ty_display(&got),
-                    self.ty_display(&want)
-                ),
-                format!(
-                    "wrap it in a conversion, e.g. `{}(...)`",
-                    self.ty_display(&want)
-                ),
+            let got = self.stored_type(&want, arg, sym);
+            let message = format!(
+                "cannot pass {} to a {} parameter of `{name}` without an explicit conversion",
+                self.ty_display(&got),
+                self.ty_display(&want)
             );
+            let help = format!(
+                "wrap it in a conversion, e.g. `{}(...)`",
+                self.ty_display(&want)
+            );
+            self.report_store_mismatch(message, &want, arg, Some(help), sym);
         }
     }
 

@@ -1266,7 +1266,10 @@ impl<'a> Checker<'a> {
                         },
                     })
                 }
-                _ => compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec")),
+                _ => {
+                    compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec"))
+                        && self.sign_conflicts(lhs, value, sym).is_empty()
+                }
             },
             // A string is a sequence of characters: assigned to a vector or an
             // array of a char enum, each is the element's variant (`'1'` of
@@ -1311,8 +1314,173 @@ impl<'a> Checker<'a> {
             {
                 false
             }
-            _ => compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec")),
+            // `x"F6"` is the bits it spells, of either sign.
+            Expr::BitStrLit { .. } => {
+                compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec"))
+            }
+            _ => {
+                let own = self.type_of(value, sym);
+                compatible(lhs, &own, self.resolved.lang("vec")) && !self.signs_differ(lhs, &own)
+            }
         }
+    }
+
+    /// Whether one of two types is `signed` where the other is `unsigned`,
+    /// also in an array or a tuple: they become one another only by a
+    /// conversion that is written (owner, 2026-12-26).
+    pub(super) fn signs_differ(&self, one: &Ty, other: &Ty) -> bool {
+        let sign = |family: &Option<DefId>| match numeric_rung(self.resolved, (*family)?) {
+            Some((1, signed)) => Some(signed),
+            _ => None,
+        };
+        match (one, other) {
+            (
+                Ty::Array {
+                    elem: one,
+                    family: None,
+                    ..
+                },
+                Ty::Array {
+                    elem: other,
+                    family: None,
+                    ..
+                },
+            ) => self.signs_differ(one, other),
+            (Ty::Array { family: one, .. }, Ty::Array { family: other, .. }) => {
+                (sign(one).zip(sign(other))).is_some_and(|(one, other)| one != other)
+            }
+            (Ty::Tuple(one), Ty::Tuple(other)) => {
+                (one.iter().zip(other)).any(|(one, other)| self.signs_differ(one, other))
+            }
+            _ => false,
+        }
+    }
+
+    /// The expressions `value` is made of whose sign is not that of the `lhs`
+    /// that takes them, each with the type it has to be converted to. A
+    /// concatenation has the sign of its parts.
+    pub(super) fn sign_conflicts<'e>(
+        &self,
+        lhs: &Ty,
+        value: &'e Expr,
+        sym: &HashMap<String, Ty>,
+    ) -> Vec<(&'e Expr, Ty)> {
+        let each = |parts: Vec<(&Ty, &'e Expr)>| {
+            (parts.into_iter())
+                .flat_map(|(ty, part)| self.sign_conflicts(ty, part, sym))
+                .collect()
+        };
+        match (value, lhs) {
+            (literal, _) if Self::is_literal(literal) => Vec::new(),
+            (Expr::IfExpr { then, els, .. }, _) => each(vec![(lhs, then), (lhs, els)]),
+            (Expr::Match { arms, .. }, _) => {
+                let values = arms.iter().filter_map(MatchArm::value_expr);
+                each(values.map(|value| (lhs, value)).collect())
+            }
+            (
+                Expr::Array { elems, .. },
+                Ty::Array {
+                    elem, family: None, ..
+                },
+            ) => each(elems.iter().map(|value| (&**elem, value)).collect()),
+            (Expr::Tuple { elems, .. }, Ty::Tuple(types)) => {
+                each(types.iter().zip(elems).collect())
+            }
+            (Expr::Concat { parts, .. }, Ty::Array { elem, family, .. }) => (parts.iter())
+                .flat_map(|part| {
+                    let len = match self.type_of(part, sym) {
+                        Ty::Array { len, .. } => len,
+                        _ => return Vec::new(),
+                    };
+                    let part_type = Ty::Array {
+                        elem: elem.clone(),
+                        len,
+                        family: *family,
+                        low: 0,
+                    };
+                    self.sign_conflicts(&part_type, part, sym)
+                })
+                .collect(),
+            _ if self.signs_differ(lhs, &self.type_of(value, sym)) => vec![(value, lhs.clone())],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The type `value` is reported to have where `lhs` does not take it: a
+    /// concatenation of the other sign is one, though it is typed as the bits.
+    pub(super) fn stored_type(&self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) -> Ty {
+        let mut own = self.type_of(value, sym);
+        if let (Expr::Concat { .. }, Ty::Array { family, .. }) = (value, &mut own) {
+            if let Some((part, _)) = self.sign_conflicts(lhs, value, sym).first() {
+                if let Ty::Array { family: sign, .. } = self.type_of(part, sym) {
+                    *family = sign;
+                }
+            }
+        }
+        own
+    }
+
+    /// Report that `value` does not go into a `target` as it is: with `help`,
+    /// or, between `signed` and `unsigned`, with the conversion to write.
+    pub(super) fn report_store_mismatch(
+        &mut self,
+        message: String,
+        target: &Ty,
+        value: &Expr,
+        help: Option<String>,
+        sym: &HashMap<String, Ty>,
+    ) {
+        let mut error = Diagnostic::error(message)
+            .with_code(codes::TYPE_MISMATCH)
+            .at(expr_span(value));
+        let conflicts = self.sign_conflicts(target, value, sym);
+        // Of another width too, a conversion would cut or fill it.
+        let width = |ty: &Ty| match ty {
+            Ty::Array {
+                len,
+                family: Some(_),
+                ..
+            } => Some(*len),
+            _ => None,
+        };
+        let of = |part: &Expr| width(&self.type_of(part, sym));
+        let alike = (conflicts.iter()).all(|(part, to)| match (of(part), width(to)) {
+            (Some(own), Some(to)) => own == to || own == 0 || to == 0,
+            _ => false,
+        });
+        match conflicts.first() {
+            Some((part, to)) if alike => {
+                error = error.help(format!(
+                    "`signed` and `unsigned` convert only where it is written: `{}({})`",
+                    self.ty_display(to),
+                    crate::syntax::pretty::expr_string(part)
+                ));
+                if (conflicts.iter()).all(|(part, to)| width(to) == of(part) && of(part) != Some(0))
+                {
+                    let edits = (conflicts.iter())
+                        .flat_map(|(part, to)| {
+                            let span = expr_span(part);
+                            let at = |start, end| Span { start, end, ..span };
+                            [
+                                (
+                                    at(span.start, span.start),
+                                    format!("{}(", self.ty_display(to)),
+                                ),
+                                (at(span.end, span.end), ")".to_string()),
+                            ]
+                        })
+                        .map(|(span, replacement)| crate::diag::SuggestionEdit {
+                            span,
+                            replacement,
+                        })
+                        .collect();
+                    let sure = crate::diag::Applicability::MachineApplicable;
+                    error = error.suggest_edits(edits, sure);
+                }
+            }
+            _ => error.help = help,
+        }
+        self.sink.emit(error);
     }
 }
 
