@@ -7830,6 +7830,45 @@ fn checked_process_index(
     checked_range(index, span, range, false, context)
 }
 
+/// The number a vector used as an index stands for, as `integer(v)` gives
+/// it and VHDL's `to_integer`: 0 where an element is a metavalue. Its value
+/// bits alone read `"X1"` as 1. Any other index is itself.
+fn vector_index_number(
+    index: ProcessValueId,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let Some(crate::types::Ty::Array {
+        len,
+        family: Some(family),
+        ..
+    }) = process_value_type(index, context)
+    else {
+        return index;
+    };
+    let Some((1, signed)) = crate::types::numeric_rung(context.resolved, family) else {
+        return index;
+    };
+    if len == 0 {
+        return index;
+    }
+    let kind = if signed || len >= 64 {
+        ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::WordToNumber { width: len, signed },
+            operand: index,
+        }
+    } else {
+        ProcessValueKind::RawResize { operand: index }
+    };
+    push_value(
+        span,
+        Some(crate::types::Ty::Integer),
+        Some(64),
+        kind,
+        context,
+    )
+}
+
 /// `index`, stopping the run where it lies outside `range`. `value`: it is a
 /// value of a ranged type, not an index.
 fn checked_range(
@@ -22319,7 +22358,8 @@ fn value_ref_with_type_inner(
                     );
                     return push_value(span, ty, None, ProcessValueKind::Invalid, context);
                 }
-                let index = value_ref(index, process, context);
+                let written = value_ref(index, process, context);
+                let index = vector_index_number(written, index_span, context);
                 let range = base_layout
                     .as_ref()
                     .and_then(crate::ir::SourceLayout::index_range);
@@ -22329,6 +22369,18 @@ fn value_ref_with_type_inner(
                     && (base_layout.as_ref())
                         .is_some_and(|layout| layout.composite_element().is_none());
                 let index = range.map_or(index, |range| {
+                    // The number of a vector is one of the values its bits
+                    // hold, so a vector too short to leave the range needs
+                    // no check as a number either.
+                    if index != written {
+                        let first = context.process_ir.values.len();
+                        if checked_process_index(written, index_span, range, bit, context)
+                            == written
+                        {
+                            return index;
+                        }
+                        truncate_process_values(context, first);
+                    }
                     checked_process_index(index, index_span, range, bit, context)
                 });
                 let kind = ProcessValueKind::Index { base, index };

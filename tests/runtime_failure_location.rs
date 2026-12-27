@@ -196,9 +196,21 @@ fn a_native_packed_read_is_not_an_implicit_zero() {
 
 #[test]
 fn a_hardware_packed_read_checks_wide_and_negative_indices_before_narrowing() {
-    for (name, ty, initial, offending) in [
-        ("packed_negative", "integer", "-1", "-1"),
-        ("packed_wide", "unsigned<128>", "18446744073709551624", "8"),
+    // A vector as the index is its number, as `integer(index)` gives it: one
+    // that no `integer` holds stops there, before any narrowing.
+    for (name, ty, initial, failure) in [
+        (
+            "packed_negative",
+            "integer",
+            "-1",
+            "index -1 is outside declared range 15..8",
+        ),
+        (
+            "packed_wide",
+            "unsigned<128>",
+            "18446744073709551624",
+            "an `integer` result does not fit in 64 bits",
+        ),
     ] {
         let src = format!(
             "module m;\nuse std::bits::unsigned;\nuse std::logic::Logic;\n\
@@ -210,10 +222,8 @@ fn a_hardware_packed_read_checks_wide_and_negative_indices_before_narrowing() {
         );
         let out = run(name, &src);
         assert!(
-            out.contains(&format!(
-                "index {offending} is outside declared range 15..8"
-            )) && out.contains(&format!("{name}.siox:5:55")),
-            "full-width predicate must fail at the read, got:\n{out}"
+            out.contains(failure) && out.contains(&format!("{name}.siox:5:55")),
+            "the whole index must fail at the read, got:\n{out}"
         );
     }
 }
