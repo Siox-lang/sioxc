@@ -275,8 +275,8 @@ fn direct_process_runtime_links_without_generated_design_c() {
                            "type construction uses recursive retained defaults");
                    assert!(unsigned<8>(wrapped) == 201,
                            "nominal newtype construction preserves its value");
-                   assert!(integer(real_source) == 3,
-                           "kernel real conversion truncates toward zero");
+                   assert!(integer(real_source) == 4,
+                           "kernel real conversion rounds to the nearest integer");
                    assert!(pattern[3] == '1' and pattern[2] == '0' and
                                pattern[1] == '1' and pattern[0] == '0',
                            "context turns a string token into a digital array literal");
@@ -890,7 +890,7 @@ fn direct_legacy_initializers_keep_source_order() {
                let source: real;
                source = 0.0 - 2.9;
                let converted: integer = integer(source);
-               assert!(converted == -2,
+               assert!(converted == -3,
                        "a later initializer observes the earlier statement");
            }"#,
     )

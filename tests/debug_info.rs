@@ -101,7 +101,7 @@ impl T {
         assert!(folded_nested == 3 and selected_literal == 3 and selected_empty == 17 and inactive_length == 19, "nested and selected folded string calls");
         assert!(reused_literal == 6 and reused_empty == 0, "reused string return lengths");
         assert!(first_only == 0 and second_only == 0 and neither == 0, "selected reused empty strings");
-        assert!(payload_result == 10, "expression aggregate result");
+        assert!(payload_result == 11, "expression aggregate result");
     }
 }"#;
     std::fs::write(&source, text).unwrap();
@@ -4261,8 +4261,8 @@ impl T {
     stimulus: process {
         await 1ns;
         assert!(dut.result == 107 and dut.selected == 7, "first hardware result");
-        assert!(typed.result == 1 and other.result == 112 and other.selected == 12, "typed and shared helper results");
-        assert!(bundled.result == 6, "hardware aggregate input and local result");
+        assert!(typed.result == 2 and other.result == 112 and other.selected == 12, "typed and shared helper results");
+        assert!(bundled.result == 7, "hardware aggregate input and local result");
         assert!(paired.total == 13, "whole aggregate return result");
         assert!(chosen.total == 16, "positive aggregate return branch");
         assert!(independent.total == 11 and aliased.total == 11, "independent and aliased positive fields");
