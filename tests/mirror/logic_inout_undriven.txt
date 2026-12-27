@@ -1,0 +1,10 @@
+== OnlyListening
+released: wire 'U' heard 'U'
+driven '0': wire 'U' heard 'U'
+-> ok
+== HandedOnAndGenerated
+released: 'Z'
+the wrapped one: '1'
+both: 'X'
+the built one: '0'
+-> ok

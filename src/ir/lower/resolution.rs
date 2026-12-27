@@ -612,11 +612,20 @@ impl<'a> Lowering<'a> {
         let id = SignalId(self.out.signals.len() as u32);
         let mut contribution = self.out.signals[signal.0 as usize].clone();
         contribution.path = format!("{}$driver{n}", contribution.path);
+        // What an item writes through an `inout` port is the port's driver:
+        // it starts with what the port does, not with what the net it is
+        // connected to is declared with (IEEE 1076, 14.7.3.2).
+        let aliases = &self.out.procedural_items[index].aliases;
+        let port = aliases.iter().find(|(_, net)| *net == signal);
+        let start = port.map_or(signal, |(port, _)| *port);
+        contribution.init = self.out.signals[start.0 as usize].init.clone();
         self.out.signals.push(contribution);
         self.type_like(id, signal);
-        if let Some(&companion) = self.out.meta_of.get(&signal.0) {
-            let init = self.out.signals[companion as usize].init.clone();
-            self.ensure_meta_companion(id, init);
+        if self.out.meta_of.contains_key(&signal.0) {
+            let companion = self.out.meta_of.get(&start.0);
+            let init =
+                companion.map(|&companion| self.out.signals[companion as usize].init.clone());
+            self.ensure_meta_companion(id, init.unwrap_or_else(|| vec![0]));
         }
         (self.out.procedural_items[index].contributions).push((signal, id));
         id

@@ -1,0 +1,60 @@
+// An `inout` port that its entity never assigns is still a source of the wire: it drives what
+// the port starts with, 'U', which wins every resolution.
+module m;
+use std::logic::Logic;
+
+entity Pad { drive: Logic in, en: Logic in, pin: Logic inout }
+impl Pad { pin = if en == '1' { drive } else { 'Z' }; }
+
+entity Listener { pin: Logic inout, heard: Logic out }
+impl Listener { heard = pin; }
+
+entity PadHeard { da: Logic in, ea: Logic in, heard: Logic out, level: Logic out }
+impl PadHeard {
+    let wire: Logic = 'Z';
+    let a: Pad = { .drive = da, .en = ea, .pin = wire };
+    let l: Listener = { .pin = wire, .heard = heard };
+    level = wire;
+}
+
+// An inout port nothing assigns still drives its start value 'U' onto the wire.
+#[test] entity OnlyListening {}
+impl OnlyListening {
+    let da: Logic = '0'; let ea: Logic = '0'; let heard: Logic = 'Z'; let wire: Logic = 'Z';
+    let u: PadHeard = { .da = da, .ea = ea, .heard = heard, .level = wire };
+    process {
+        await 1ns; print!("released: wire {} heard {}", wire, heard);
+        ea = '1'; await 1ns; print!("driven '0': wire {} heard {}", wire, heard);
+    }
+}
+
+// An entity that hands its `inout` port on to an instance that drives it, and one that assigns
+// it only where a generate builds the assignment: both drive it, and add no 'U'.
+entity Wrapped { drive: Logic in, en: Logic in, pin: Logic inout }
+impl Wrapped { let p: Pad = { .drive = drive, .en = en, .pin = pin }; }
+
+entity Built<ON: integer> { drive: Logic in, en: Logic in, pin: Logic inout }
+impl<ON: integer> Built<ON> {
+    if ON == 1 { pin = if en == '1' { drive } else { 'Z' }; }
+}
+
+entity TwoKinds { da: Logic in, ea: Logic in, db: Logic in, eb: Logic in, level: Logic out }
+impl TwoKinds {
+    let wire: Logic = 'Z';
+    let a: Wrapped = { .drive = da, .en = ea, .pin = wire };
+    let b: Built<ON = 1> = { .drive = db, .en = eb, .pin = wire };
+    level = wire;
+}
+
+// A port handed on, and one assigned in a generate, are driven.
+#[test] entity HandedOnAndGenerated {}
+impl HandedOnAndGenerated {
+    let da: Logic = '1'; let ea: Logic = '0'; let db: Logic = '0'; let eb: Logic = '0'; let wire: Logic = 'Z';
+    let u: TwoKinds = { .da = da, .ea = ea, .db = db, .eb = eb, .level = wire };
+    process {
+        await 1ns; print!("released: {}", wire);
+        ea = '1'; await 1ns; print!("the wrapped one: {}", wire);
+        eb = '1'; await 1ns; print!("both: {}", wire);
+        ea = '0'; await 1ns; print!("the built one: {}", wire);
+    }
+}

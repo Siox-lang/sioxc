@@ -24,9 +24,9 @@ use crate::syntax::walk::Visit;
 /// is connected.
 pub(super) type TestPort = (SignalId, Option<ast::Direction>, crate::diag::Span);
 
-/// What the source of a test says its processes write.
+/// What the source of a test, or of an entity, says its processes write.
 #[derive(Default)]
-struct Written {
+pub(super) struct Written {
     /// The processes that assign the whole of a name, in the order met.
     whole: BTreeMap<String, Vec<TestWriter>>,
     /// A name handed to a call, with the callee and the place among its
@@ -35,6 +35,8 @@ struct Written {
     /// Names written in a way that has no driver here, or that a process
     /// declares anew.
     apart: HashSet<String>,
+    /// Names connected to a port where an instance is built.
+    connected: HashSet<String>,
 }
 
 /// The name a place starts from.
@@ -64,6 +66,11 @@ impl Visit for Calls<'_> {
                 self.written.passed.extend(given);
             }
         }
+        if let ast::Expr::Construct { args, .. } = expression {
+            let values = args.iter().filter_map(|argument| argument.value.as_ref());
+            let names = values.filter_map(root).map(str::to_string);
+            self.written.connected.extend(names);
+        }
         true
     }
 
@@ -77,6 +84,50 @@ impl Visit for Calls<'_> {
 }
 
 impl Written {
+    /// What the statements, processes and declarations of `impls` write, as
+    /// far as the source says, and the names their methods use.
+    pub(super) fn of_entity(impls: &[&ast::ImplDecl]) -> (Self, String) {
+        let mut written = Written::default();
+        let mut methods = String::new();
+        for item in impls
+            .iter()
+            .flat_map(|implementation| &implementation.items)
+        {
+            match item {
+                ast::ImplItem::Process(process) => {
+                    for statement in &process.body.stmts {
+                        written.statement(statement, TestWriter::Process(process.span));
+                    }
+                }
+                ast::ImplItem::Stmt(statement) => {
+                    written.statement(statement, TestWriter::Statement(ast::stmt_span(statement)));
+                }
+                ast::ImplItem::Let(declaration) => {
+                    let statement = ast::Stmt::Let(declaration.clone());
+                    let mut calls = Calls {
+                        written: &mut written,
+                    };
+                    crate::syntax::walk::visit_stmt(&mut statement.clone(), &mut calls);
+                }
+                ast::ImplItem::Fn(function) => {
+                    let body = function.body.iter().flat_map(|body| &body.stmts);
+                    let body: Vec<ast::Stmt> = body.cloned().collect();
+                    methods.push_str(&crate::syntax::pretty::print_stmts(&body));
+                }
+                _ => {}
+            }
+        }
+        (written, methods)
+    }
+
+    /// Whether the source may write `name`, or connects it to a port.
+    pub(super) fn names(&self, name: &str) -> bool {
+        self.whole.contains_key(name)
+            || self.apart.contains(name)
+            || self.connected.contains(name)
+            || self.passed.iter().any(|(passed, ..)| passed == name)
+    }
+
     /// Note what `statement`, which `writer` runs, writes.
     fn statement(&mut self, statement: &ast::Stmt, writer: TestWriter) {
         let mut calls = Calls { written: self };
@@ -155,6 +206,7 @@ impl Written {
         self.apart.extend(inner.whole.into_keys());
         (self.apart).extend(inner.passed.into_iter().map(|(name, ..)| name));
         self.apart.extend(inner.apart);
+        self.apart.extend(inner.connected);
     }
 }
 
@@ -234,6 +286,7 @@ impl<'a> Lowering<'a> {
             mut whole,
             passed,
             apart,
+            ..
         } = written;
         whole.retain(|name, _| {
             let read = (passed.iter())
@@ -444,6 +497,31 @@ impl<'a> Lowering<'a> {
         self.composite_elements.remove(&signal.0);
         self.code_elements.remove(&signal.0);
         self.out.array_element_enums.remove(&signal.0);
+    }
+
+    /// Let each `inout` port of the instance at `path` that the source of its
+    /// entity never assigns nor connects drive the net it shares with what
+    /// the port starts with: a port of mode inout is a source of the signal
+    /// connected to it whether or not its entity assigns it (IEEE 1076,
+    /// 6.5.6.3), and its own signal, which nothing writes, holds that value.
+    pub(super) fn drive_unassigned_inouts(&mut self, path: &str, impls: &[&ast::ImplDecl]) {
+        let Some(shared) = self.port_aliases.get(path).cloned() else {
+            return;
+        };
+        let (written, methods) = Written::of_entity(impls);
+        let own = format!("{path}.");
+        for (port, net) in shared {
+            let signal = &self.out.signals[port.0 as usize];
+            let Some(name) = signal.path.strip_prefix(&own) else {
+                continue;
+            };
+            let name = name.split(['.', '[']).next().unwrap_or(name);
+            if written.names(name) || block_locals::mentions_name(&methods, name) {
+                continue;
+            }
+            self.next_ctx_at(signal.declaration_span);
+            self.connect_whole(net, port);
+        }
     }
 
     /// A signal `name` of `test`, laid out as a name of the test is declared

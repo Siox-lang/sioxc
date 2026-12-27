@@ -275,6 +275,15 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **An `inout` port is a source of its wire from the start, as in VHDL.** What
+  an entity drives through an `inout` port starts with what the port starts
+  with (`'U'` for a `Logic`), not with what the wire it is connected to is
+  declared with: a wire declared `'Z'` between two pads reads `'U'` until the
+  pads have run. An `inout` port that its entity never assigns nor hands on
+  to an instance is a source too and drives that start value for good, so a
+  listener on a `Logic` wire makes it `'U'`: a port that only reads is an
+  `in`. It added no driver. NVC reports the same for the twins in
+  `tests/mirror/logic_inout_start` and `logic_inout_undriven`.
 - **A test is a driver of what it declares, as a VHDL testbench is.** Each
   process of a test that assigns a name of the test, each assignment outside
   a process and each output of an instance connected to the name is a source
