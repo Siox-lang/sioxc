@@ -1,0 +1,34 @@
+// REJECTED BY BOTH (no run to compare). Two processes of a test write one integer `let`.
+// Siox: error[E-P014]: `TwoWriters.x` is driven by 2 conflicting sources (and so for each test)
+// NVC:  analyses; at elaboration "unresolved signal X has multiple sources", every test failed
+// (the runner prints DIFFERS: Siox has no build, NVC has "== TwoWriters / -> failed" and so on).
+// With a `Logic` both accept and resolve (waits_two_writers: Resolved).
+module m;
+use std::sim::now;
+
+// Two writers at different times.
+#[test] entity TwoWriters {}
+impl TwoWriters {
+    let x: integer = 0;
+    one: process { await 1ns; x = 1; await 2ns; x = 3; }
+    two: process { await 2ns; x = 2; }
+    reader: process { for i in 0..2 { await x::event; print!("{} at {} x {}", i, now(), x); } }
+}
+
+// Two writers in the same delta cycle, in one order of the text.
+#[test] entity FirstThenSecond {}
+impl FirstThenSecond {
+    let x: integer = 0;
+    first: process { await 1ns; x = 1; }
+    second: process { await 1ns; x = 2; }
+    reader: process { await 1ns; await 0fs; print!("x {}", x); }
+}
+
+// The same, the processes in the other order.
+#[test] entity SecondThenFirst {}
+impl SecondThenFirst {
+    let x: integer = 0;
+    second: process { await 1ns; x = 2; }
+    first: process { await 1ns; x = 1; }
+    reader: process { await 1ns; await 0fs; print!("x {}", x); }
+}

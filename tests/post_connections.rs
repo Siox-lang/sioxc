@@ -188,7 +188,8 @@ impl Tb {{ let x: integer; let y: integer; {body} }}
 }
 
 /// Without one, two assignments that share a bit are two drivers, as in an
-/// entity. A test resolves none, not even of a type that has `Resolve`.
+/// entity. Those of a whole name of a type that has `Resolve` resolve, as in
+/// VHDL; they were E-P014 too.
 #[test]
 fn two_assignments_are_two_drivers() {
     for (name, body) in [
@@ -207,7 +208,6 @@ fn two_assignments_are_two_drivers() {
             "let v: [integer; 4]; for i in 0..3 { v[i] = i; } v[2] = 5;",
         ),
         ("port", "let s: Scale; s.a = 1; s.a = 2;"),
-        ("logic", "let l: std::logic::Logic; l = '0'; l = 'Z';"),
     ] {
         let said = rejected(name, body);
         assert!(
@@ -224,6 +224,15 @@ impl Tb {
 }
 ";
     prints("parts", source, "\n52 2\n");
+    let source = "module m; use std::logic::Logic; #[test] entity Tb {}
+impl Tb {
+    let l: Logic; let m: Logic;
+    l = '0'; l = 'Z';
+    m = '0'; m = '1';
+    process { await 1ns; print!(\"{} {}\", l, m); }
+}
+";
+    prints("resolved", source, "\n'0' 'X'\n");
 }
 
 /// A generate with an instance and other statements loses none of them.

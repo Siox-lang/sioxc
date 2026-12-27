@@ -39,10 +39,12 @@ fn run(name: &str, src: &str) -> String {
     String::from_utf8_lossy(&ran.stdout).to_string() + &String::from_utf8_lossy(&ran.stderr)
 }
 
+// `Reg` only listens on its `inout` port, so it releases it: a port of that
+// mode that nothing assigns drives `'U'`, as in VHDL.
 const RACE: &str = "module m;
 use std::logic::{Bit, Logic};
 entity Reg { clk: Bit in, d: Logic inout, q: Logic out }
-impl Reg { process { if clk.rising() { q = d; } } }
+impl Reg { d = 'Z'; process { if clk.rising() { q = d; } } }
 entity Mid { clk: Bit in, d: Logic inout, q: Logic out }
 impl Mid { let r: Reg = { .clk = clk, .d = d, .q = q }; }
 entity Top { clk: Bit in, q0: Logic out, q2: Logic out }

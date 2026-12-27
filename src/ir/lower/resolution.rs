@@ -13,8 +13,8 @@ struct CompositePart {
     bits: u32,
     /// The elements of a vector stored with its codes.
     vector: Option<u32>,
-    /// The code of what nothing drives, where its type has a `Resolve`.
-    neutral: Option<u64>,
+    /// Whether its type has a `Resolve`.
+    resolves: bool,
 }
 
 impl<'a> Lowering<'a> {
@@ -114,18 +114,19 @@ impl<'a> Lowering<'a> {
         out
     }
 
-    /// Spec 3.14 + Resolve: a signal driven from several contexts folds each
-    /// context's contribution (its override chain over a 'Z' base) through
-    /// the type's `Resolve` impl; a type without one is unresolved, and
-    /// parallel drivers are an elaboration error.
+    /// Spec 3.14 + Resolve: a signal driven from several contexts folds what
+    /// each of them drives through the type's `Resolve` impl; a type without
+    /// one is unresolved, and parallel drivers are an elaboration error.
     /// A register written from more than one process (or from a process and
     /// a concurrent statement) is several drivers, as a combinational net
     /// is. Only combinational drivers were ever compared, so two clocked
     /// writers silently became last-wins: `pa: v = a; pb: v = b;` on a `Bit`
     /// kept `b` with no E-P014, and two processes clocking disjoint slices of
     /// an `unsigned` clobbered each other's half.
-    // ponytail: a resolved type is rejected too, rather than resolved; that
-    // needs one register per process, combined like the combinational case.
+    ///
+    /// A resolved type is not reported here: a clocked process has a driver
+    /// as any other has, which holds between its edges, and
+    /// [`Self::resolve_writers`] folds them.
     pub(super) fn report_clocked_conflicts(&mut self) {
         use std::collections::{BTreeMap, BTreeSet};
         // Per signal: each context's first write, and the bits it writes.
@@ -163,11 +164,18 @@ impl<'a> Lowering<'a> {
             if contexts.len() < 2 {
                 continue;
             }
-            let resolved = self.resolves(target);
+            let composite = self.composite_resolves(target);
+            if self.resolves(target) && !composite {
+                continue;
+            }
             let parts = (contexts.iter())
                 .map(|(&ctx, (_, part))| (ctx, part.clone()))
                 .collect();
-            for (path, writers) in self.contested_elements(SignalId(target), &parts) {
+            let contested = match composite {
+                true => self.unresolved_elements(SignalId(target), &parts),
+                false => self.contested_elements(SignalId(target), &parts),
+            };
+            for (path, writers) in contested {
                 if writers.is_disjoint(&events) {
                     continue;
                 }
@@ -187,13 +195,10 @@ impl<'a> Lowering<'a> {
                     };
                 }
                 diagnostic = diagnostic.label(declared, "register declared here");
-                self.sink.emit(diagnostic.help(if resolved {
-                    "each process is a separate driver; registers do not resolve across \
-                     processes yet, so write this one from a single process"
-                } else {
+                self.sink.emit(diagnostic.help(
                     "each process is a separate driver, and only one source may drive a \
-                     register: write it from a single process"
-                }));
+                     register: write it from a single process",
+                ));
             }
         }
     }
@@ -334,12 +339,12 @@ impl<'a> Lowering<'a> {
     /// instead, its contribution; a connection is read where it comes from,
     /// and those are the items returned, which need no process.
     ///
-    /// Every activation of an item that writes such bits continuously starts
-    /// its contribution to them from the neutral value: beside others, it
-    /// contributes nothing where it does not write. A bit only one item writes
-    /// holds what it wrote, as a VHDL driver does, whether or not an
-    /// activation writes it again and whoever writes the elements beside it.
-    /// So items that each write elements of their own write the signal itself.
+    /// A contribution is the item's driver, as VHDL has it (LRM 14.7.2): it
+    /// starts with what the signal is declared with and holds what the item
+    /// last wrote, whether or not an activation writes it again. To give way
+    /// an item writes the value that does, `'Z'` for a `Logic`. An element
+    /// nothing writes has no driver and keeps what it is declared with. So
+    /// items that each write elements of their own write the signal itself.
     pub(super) fn resolve_writers(&mut self, conflicts: &HashSet<u32>) -> HashSet<usize> {
         let mut writers: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
         for (index, item) in self.out.procedural_items.iter().enumerate() {
@@ -350,13 +355,11 @@ impl<'a> Lowering<'a> {
         let mut absorbed = HashSet::new();
         for (target, items) in writers {
             let signal = SignalId(target);
-            self.release_vectors(signal, &items);
             if conflicts.contains(&target)
                 || !self.resolves(target) && !self.composite_resolves(target)
             {
                 continue;
             }
-            self.release_unwritten(signal, &items);
             let overlaps: Vec<_> = (items.iter())
                 .map(|&index| self.bits_others_write(signal, index, &items))
                 .collect();
@@ -364,17 +367,13 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             let mut driven = Vec::new();
-            for ((n, &index), overlap) in items.iter().enumerate().zip(overlaps) {
+            for (n, &index) in items.iter().enumerate() {
                 if let ItemBody::Copy { from, .. } = self.out.procedural_items[index].body {
                     absorbed.insert(index);
                     driven.push(from);
                     continue;
                 }
-                let contribution = self.contribution_signal(signal, index, n);
-                driven.push(contribution);
-                if let Some(overlap) = overlap {
-                    self.release_contribution(signal, contribution, index, &overlap);
-                }
+                driven.push(self.contribution_signal(signal, index, n));
             }
             let runs = (self.runs(signal, &items).into_iter())
                 .map(|(bits, writers)| (bits, writers.iter().map(|&at| driven[at]).collect()))
@@ -477,69 +476,8 @@ impl<'a> Lowering<'a> {
             parameter_enums: Vec::new(),
             contributions: Vec::new(),
             aliases: Vec::new(),
-            neutral: Vec::new(),
         };
         self.out.procedural_items.push(item);
-    }
-
-    /// Start the elements that nothing writes of each vector in `signal`, an
-    /// array of vectors or structs that `items` write, all
-    /// high impedance, as those of a vector of its own are. A vector nothing
-    /// writes any of keeps its value.
-    fn release_vectors(&mut self, signal: SignalId, items: &[usize]) {
-        let Some(element) = self.signal_composite(signal) else {
-            return;
-        };
-        let (width, field) = (
-            self.out.signals[signal.0 as usize].width,
-            self.signal_field(signal),
-        );
-        let mut written = Vec::new();
-        for &index in items {
-            let bits = self.item_bits(signal, index);
-            bits.into_iter()
-                .for_each(|bits| add_bits(&mut written, bits));
-        }
-        let written = |bit: u32| (written.iter()).any(|&(high, low)| (low..=high).contains(&bit));
-        let mut released = Vec::new();
-        for leaf in self
-            .element_leaves(element)
-            .iter()
-            .filter(|leaf| leaf.codes)
-        {
-            let neutral = (self.element_owner(&leaf.layout))
-                .map(|element| self.free_fns.impl_owner_of(element))
-                .filter(|element| self.operator_impls("Resolve", *element).is_some())
-                .and_then(|element| self.logic_encoding(&self.type_key(element)))
-                .and_then(|encoding| {
-                    let code = encoding.high_impedance_value()?;
-                    Some(encoding.packed(&vec![code; leaf.value as usize]))
-                });
-            let Some((plane, codes)) = neutral else {
-                continue;
-            };
-            for from in (0..width / field).map(|position| position * field + leaf.offset) {
-                let free: Vec<u32> = (0..leaf.value).filter(|bit| !written(from + bit)).collect();
-                if free.len() == leaf.value as usize {
-                    continue;
-                }
-                for bit in free {
-                    released.push((plane.clone(), bit, from + bit));
-                    for part in crate::ir::storage::companion_parts(leaf.value, bit, 1) {
-                        let at = from + leaf.value + part.whole;
-                        released.push((codes.clone(), part.whole, at));
-                    }
-                }
-            }
-        }
-        if released.is_empty() {
-            return;
-        }
-        let init = &mut self.out.signals[signal.0 as usize].init;
-        init.resize(init.len().max(width.div_ceil(64) as usize), 0);
-        for (value, from, at) in released {
-            copy_bits(&value, from, init, at, 1);
-        }
     }
 
     /// The bits `(high, low)` of `signal` that the procedural item `index`,
@@ -573,129 +511,6 @@ impl<'a> Lowering<'a> {
                 Some(shared)
             }
         }
-    }
-
-    /// Start the elements of the vector `signal` that none of `items` writes
-    /// as high impedance: nothing drives them. Where a clock updates others of
-    /// them, they keep what they are declared with.
-    fn release_unwritten(&mut self, signal: SignalId, items: &[usize]) {
-        let clocked = |&index: &usize| {
-            let registers = &self.out.procedural_items[index].registers;
-            registers.contains(&signal)
-        };
-        if items.iter().any(clocked) {
-            return;
-        }
-        let element = self.element_resolve(signal.0);
-        let encoding = (element.and_then(|element| self.logic_encoding(&self.type_key(element))))
-            .filter(|encoding| encoding.binary_ops.contains_key("resolve"));
-        let Some((encoding, code)) =
-            encoding.and_then(|encoding| Some((encoding, encoding.high_impedance_value()?)))
-        else {
-            return;
-        };
-        let width = self.out.signals[signal.0 as usize].width;
-        let written: Vec<_> = (items.iter())
-            .flat_map(|&index| self.item_bits(signal, index))
-            .collect();
-        let mut runs = Vec::new();
-        written.iter().for_each(|&bits| add_bits(&mut runs, bits));
-        runs.sort_unstable();
-        let mut unwritten = Vec::new();
-        let mut from = 0;
-        for (high, low) in runs {
-            if from < low {
-                unwritten.push((from, low - from));
-            }
-            from = high + 1;
-        }
-        if from < width {
-            unwritten.push((from, width - from));
-        }
-        if unwritten.is_empty() {
-            return;
-        }
-        // Every element released, in the signal and in its companion.
-        let (value, companion) = encoding.packed(&vec![code; width as usize]);
-        let init = &mut self.out.signals[signal.0 as usize].init;
-        init.resize(init.len().max(width.div_ceil(64) as usize), 0);
-        for &(low, bits) in &unwritten {
-            copy_bits(&value, low, init, low, bits);
-        }
-        let stored = self.driven_companion(signal);
-        let stored = &mut self.out.signals[stored as usize];
-        let words = stored.width.div_ceil(64) as usize;
-        stored.init.resize(stored.init.len().max(words), 0);
-        for &(low, bits) in &unwritten {
-            for part in crate::ir::storage::companion_parts(width, low, bits) {
-                copy_bits(
-                    &companion,
-                    part.whole,
-                    &mut stored.init,
-                    part.whole,
-                    part.width,
-                );
-            }
-        }
-    }
-
-    /// Release what the item `index` writes of `signal` beside others, the
-    /// bits `overlap` or all of it, whenever it runs: its `contribution` to
-    /// them is then what it writes and no more. A part of an array of vectors
-    /// or structs that has no `Resolve` has one writer, and is left alone.
-    fn release_contribution(
-        &mut self,
-        signal: SignalId,
-        contribution: SignalId,
-        index: usize,
-        overlap: &[(u32, u32)],
-    ) {
-        let item = &self.out.procedural_items[index];
-        if !item.writes.contains(&signal) {
-            return;
-        }
-        if self.signal_composite(signal).is_none() {
-            let element = self.element_resolve(signal.0);
-            let ty = element
-                .or_else(|| self.code_resolve(signal.0))
-                .or_else(|| self.sig_type.get(&signal.0).copied());
-            let ty = ty.map(|ty| self.type_key(ty)).unwrap_or_default();
-            let start = NeutralStart {
-                signal: contribution,
-                code: self.neutral_code(&ty),
-                part: overlap.to_vec(),
-            };
-            self.out.procedural_items[index].neutral.push(start);
-            return;
-        }
-        let parts = self.composite_parts(signal);
-        let overlap = match overlap {
-            [] => vec![(self.out.signals[signal.0 as usize].width - 1, 0)],
-            part => part.to_vec(),
-        };
-        // The parts of each code together.
-        let mut released: Vec<NeutralStart> = Vec::new();
-        for part in &parts {
-            let Some(code) = part.neutral else {
-                continue;
-            };
-            let (low, high) = (part.offset, part.offset + part.bits - 1);
-            for &(h, l) in &overlap {
-                let bits = (h.min(high), l.max(low));
-                if bits.0 < bits.1 {
-                    continue;
-                }
-                match (released.iter_mut()).find(|start| start.code == code) {
-                    Some(start) => add_bits(&mut start.part, bits),
-                    None => released.push(NeutralStart {
-                        signal: contribution,
-                        code,
-                        part: vec![bits],
-                    }),
-                }
-            }
-        }
-        (self.out.procedural_items[index].neutral).extend(released);
     }
 
     /// The parts of every element of `signal`, an array of vectors or structs
@@ -739,9 +554,8 @@ impl<'a> Lowering<'a> {
                 LayoutKind::Scalar { owner, .. } => (*owner, leaf.value),
                 _ => (self.element_owner(&leaf.layout), leaf.bits()),
             };
-            let neutral = (owner.map(|owner| self.free_fns.impl_owner_of(owner)))
-                .filter(|owner| self.operator_impls("Resolve", *owner).is_some())
-                .map(|owner| self.neutral_code(&self.type_key(owner)));
+            let resolves = (owner.map(|owner| self.free_fns.impl_owner_of(owner)))
+                .is_some_and(|owner| self.operator_impls("Resolve", owner).is_some());
             let count = match leaf.codes {
                 true => 1,
                 false => leaf.value / bits,
@@ -750,7 +564,7 @@ impl<'a> Lowering<'a> {
                 offset: from + position * bits,
                 bits,
                 vector: leaf.codes.then_some(leaf.value),
-                neutral,
+                resolves,
             }));
         }
     }
@@ -763,7 +577,7 @@ impl<'a> Lowering<'a> {
         };
         let mut parts = Vec::new();
         self.push_parts(element, 0, &mut parts);
-        parts.iter().any(|part| part.neutral.is_some())
+        parts.iter().any(|part| part.resolves)
     }
 
     /// The elements of `signal`, an array of vectors or structs, that more
@@ -777,7 +591,7 @@ impl<'a> Lowering<'a> {
         let writers = (writers.iter())
             .filter_map(|(&ctx, written)| {
                 let mut bits = Vec::new();
-                for part in parts.iter().filter(|part| part.neutral.is_none()) {
+                for part in parts.iter().filter(|part| !part.resolves) {
                     for &(high, low) in written {
                         let (high, low) =
                             (high.min(part.offset + part.bits - 1), low.max(part.offset));
@@ -798,11 +612,20 @@ impl<'a> Lowering<'a> {
         let id = SignalId(self.out.signals.len() as u32);
         let mut contribution = self.out.signals[signal.0 as usize].clone();
         contribution.path = format!("{}$driver{n}", contribution.path);
+        // What an item writes through an `inout` port is the port's driver:
+        // it starts with what the port does, not with what the net it is
+        // connected to is declared with (IEEE 1076, 14.7.3.2).
+        let aliases = &self.out.procedural_items[index].aliases;
+        let port = aliases.iter().find(|(_, net)| *net == signal);
+        let start = port.map_or(signal, |(port, _)| *port);
+        contribution.init = self.out.signals[start.0 as usize].init.clone();
         self.out.signals.push(contribution);
         self.type_like(id, signal);
-        if let Some(&companion) = self.out.meta_of.get(&signal.0) {
-            let init = self.out.signals[companion as usize].init.clone();
-            self.ensure_meta_companion(id, init);
+        if self.out.meta_of.contains_key(&signal.0) {
+            let companion = self.out.meta_of.get(&start.0);
+            let init =
+                companion.map(|&companion| self.out.signals[companion as usize].init.clone());
+            self.ensure_meta_companion(id, init.unwrap_or_else(|| vec![0]));
         }
         (self.out.procedural_items[index].contributions).push((signal, id));
         id
@@ -848,27 +671,5 @@ impl<'a> Lowering<'a> {
             .at(span)
             .help("the Resolve implementation must have a finite hardware form"),
         );
-    }
-
-    /// The code a driver of `ty` has where it drives nothing.
-    fn neutral_code(&self, ty: &str) -> u64 {
-        self.logic_encoding(ty)
-            .and_then(LogicEncoding::high_impedance_value)
-            .or_else(|| self.out.new_defaults.get(ty).copied())
-            .unwrap_or(0)
-    }
-}
-
-/// Copy `width` bits of `from`, at bit `from_at` on, to bit `to_at` of `to`.
-fn copy_bits(from: &[u64], from_at: u32, to: &mut [u64], to_at: u32, width: u32) {
-    for bit in 0..width {
-        let (read, write) = ((from_at + bit) as usize, (to_at + bit) as usize);
-        let set = (from.get(read / 64)).is_some_and(|word| word >> (read % 64) & 1 == 1);
-        let mask = 1 << (write % 64);
-        if set {
-            to[write / 64] |= mask;
-        } else {
-            to[write / 64] &= !mask;
-        }
     }
 }

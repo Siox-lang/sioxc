@@ -1,0 +1,13 @@
+// Two processes of a test that write one `Logic`: two drivers, which resolve.
+module m;
+use std::logic::Logic;
+use std::sim::now;
+
+// Two drivers of a Logic: VHDL resolves them.
+#[test] entity Resolved {}
+impl Resolved {
+    let w: Logic = 'Z';
+    a: process { w = 'Z'; await 1ns; w = '1'; await 2ns; w = 'Z'; }
+    b: process { w = 'Z'; await 2ns; w = '0'; await 2ns; w = 'Z'; }
+    reader: process { for i in 0..4 { await 500ps; print!("at {} w {}", now(), w); await 500ps; } }
+}

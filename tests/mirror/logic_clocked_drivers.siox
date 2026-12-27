@@ -1,0 +1,97 @@
+// Clocked drivers of a resolved signal: each clocked process has its own driver of a `Logic`
+// signal, which holds between the edges, and the signal is the resolution of them and of any
+// concurrent assignment beside them, as for drivers that are not clocked.
+module m;
+use std::logic::Bit;
+use std::logic::Logic;
+use std::bits::unsigned;
+
+entity TwoRegisters { clk: Logic in, a: Logic in, b: Logic in, w: Logic out }
+impl TwoRegisters {
+    one: process { if clk.rising() { w = a; } }
+    two: process { if clk.rising() { w = b; } }
+}
+
+entity Mixed { clk: Bit in, a: Logic in, b: Logic in, y: Logic out }
+impl Mixed {
+    process { if clk.rising() { y = a; } }
+    y = b;
+}
+
+// Two registered tri-state drivers on a bus that starts released.
+entity RegisteredBus { clk: Logic in, da: Logic in, ea: Logic in, db: Logic in, eb: Logic in, y: Logic out }
+impl RegisteredBus {
+    let bus: Logic = 'Z';
+    pa: process { if clk.rising() { if ea == '1' { bus = da; } else { bus = 'Z'; } } }
+    pb: process { if clk.rising() { if eb == '1' { bus = db; } else { bus = 'Z'; } } }
+    y = bus;
+}
+
+// Two clocked processes with the middle elements of a vector in common.
+entity RegisteredHalves { clk: Logic in, a: unsigned<3> in, b: unsigned<3> in, y3: Logic out, y2: Logic out, y1: Logic out, y0: Logic out }
+impl RegisteredHalves {
+    let v: unsigned<4> = "ZZZZ";
+    upper: process { if clk.rising() { v[3..1] = a; } }
+    lower: process { if clk.rising() { v[2..0] = b; } }
+    y3 = v[3]; y2 = v[2]; y1 = v[1]; y0 = v[0];
+}
+
+// Each process has its own driver of a resolved signal, a clocked process as well.
+#[test] entity ClockedDrivers {}
+impl ClockedDrivers {
+    let clk: Logic = '0'; let a: Logic = '1'; let b: Logic = 'Z'; let w: Logic = 'Z';
+    let u: TwoRegisters = { .clk = clk, .a = a, .b = b, .w = w };
+    process {
+        await 1ns; print!("before a clock: {}", w);
+        clk = '1'; await 1ns; clk = '0'; await 1ns; print!("first edge: {}", w);
+        b = '0'; clk = '1'; await 1ns; clk = '0'; await 1ns; print!("both drive: {}", w);
+        a = 'Z'; clk = '1'; await 1ns; clk = '0'; await 1ns; print!("b alone: {}", w);
+    }
+}
+
+// A clocked process and a concurrent assignment on one std_logic output.
+#[test] entity ProcessAndAssign {}
+impl ProcessAndAssign {
+    let clk: Bit = '0'; let a: Logic = '1'; let b: Logic = 'Z'; let y: Logic = 'U';
+    let u: Mixed = { .clk = clk, .a = a, .b = b, .y = y };
+    process {
+        print!("start {}", y);
+        await 0fs; print!("d1 {}", y);
+        await 1ns; clk = '1'; await 1ns; print!("clocked 1, Z: {}", y);
+        b = '0'; await 0fs; await 0fs; print!("clocked 1, 0: {}", y);
+        b = '1'; await 0fs; await 0fs; print!("clocked 1, 1: {}", y);
+    }
+}
+
+// A registered tri-state bus: the delta cycles from the edge to the wire, and a driver that
+// was not enabled at the edge gives way.
+#[test] entity RegisteredTriState {}
+impl RegisteredTriState {
+    let clk: Logic = '0'; let da: Logic = '1'; let ea: Logic = '1'; let db: Logic = '0'; let eb: Logic = '0';
+    let y: Logic = 'Z';
+    let u: RegisteredBus = { .clk = clk, .da = da, .ea = ea, .db = db, .eb = eb, .y = y };
+    process {
+        await 1ns; print!("before a clock: {}", y);
+        clk = '1'; await 0fs; print!("a delta after the edge: {}", y);
+        await 0fs; print!("two: {}", y);
+        await 0fs; print!("three: {}", y);
+        await 1ns; clk = '0'; eb = '1'; await 1ns; print!("enabled between the edges: {}", y);
+        clk = '1'; await 1ns; print!("both drive: {}", y);
+        clk = '0'; ea = '0'; await 1ns; clk = '1'; await 1ns; print!("b alone: {}", y);
+        clk = '0'; eb = '0'; await 1ns; clk = '1'; await 1ns; print!("none: {}", y);
+    }
+}
+
+// The elements two clocked processes have in common are resolved; the others have one driver.
+#[test] entity ClockedElements {}
+impl ClockedElements {
+    let clk: Logic = '0'; let a: unsigned<3> = "101"; let b: unsigned<3> = "ZZ0";
+    let y3: Logic; let y2: Logic; let y1: Logic; let y0: Logic;
+    let u: RegisteredHalves = { .clk = clk, .a = a, .b = b, .y3 = y3, .y2 = y2, .y1 = y1, .y0 = y0 };
+    process {
+        await 1ns; print!("before a clock: {} {} {} {}", y3, y2, y1, y0);
+        clk = '1'; await 1ns; print!("first edge: {} {} {} {}", y3, y2, y1, y0);
+        clk = '0'; b = "110"; await 1ns; print!("between the edges: {} {} {} {}", y3, y2, y1, y0);
+        clk = '1'; await 1ns; print!("second edge: {} {} {} {}", y3, y2, y1, y0);
+    }
+}

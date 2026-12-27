@@ -2363,6 +2363,21 @@ not checked.
   own design, process code of tests with no native lowering, value parameters of
   functions. Touches `src/ir/lower/`, `src/llvm/`, `runtime/process.c` (not its delayed
   writes).
+## 2026-12-27 - Bob (mirror, drivers): `fix/mirror-drivers`
+
+- Changing how the drivers of a signal are modelled to VHDL's (LRM 14.7.2/3): a driver holds
+  what its process last assigned instead of releasing, an element nothing drives keeps the
+  declared value, clocked drivers of a resolved signal resolve, a test is a driver, `inout`
+  ports are sources. Touches `src/ir/lower/resolution.rs`, `src/ir/lower/source_processes.rs`
+  (the neutral start, test storages), `src/ir/design.rs`, possibly `src/llvm/process/` and the
+  pairs `logic_*driver*`, `logic_inout_*`, `structure_test_*`, `waits_two_writers` of
+  `tests/mirror/open/`.
+- Handoff, same day: done on the branch (not pushed, not merged) in four commits, one per
+  cause: held drivers, clocked drivers, a test as a driver (`src/ir/lower/test_drivers.rs`,
+  `src/ir/lower/source_processes/drivers.rs`), `inout` ports as sources. Open: a name of a test
+  that is a struct or an array of signals, or that is written in part, is not a driver yet,
+  and a wire of a test between `inout` ports is still E-P008 (`open/logic_inout_in_test`).
+  The suite counts in CHANGELOG.md are not recounted.
 
 ## 2026-12-27 - Bob (mirror, small differences): `fix/mirror-small`
 

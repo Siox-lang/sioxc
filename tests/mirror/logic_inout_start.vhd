@@ -1,4 +1,4 @@
--- OPEN: the twin of logic_inout_start.siox; see there for what the two report.
+-- The twin of logic_inout_start.siox.
 library ieee; use ieee.std_logic_1164.all;
 entity pad is port (drive, en : in std_logic; pin : inout std_logic; sensed : out std_logic); end;
 architecture x of pad is begin

@@ -275,6 +275,49 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **An `inout` port is a source of its wire from the start, as in VHDL.** What
+  an entity drives through an `inout` port starts with what the port starts
+  with (`'U'` for a `Logic`), not with what the wire it is connected to is
+  declared with: a wire declared `'Z'` between two pads reads `'U'` until the
+  pads have run. An `inout` port that its entity never assigns nor hands on
+  to an instance is a source too and drives that start value for good, so a
+  listener on a `Logic` wire makes it `'U'`: a port that only reads is an
+  `in`. It added no driver. NVC reports the same for the twins in
+  `tests/mirror/logic_inout_start` and `logic_inout_undriven`.
+- **A test is a driver of what it declares, as a VHDL testbench is.** Each
+  process of a test that assigns a name of the test, each assignment outside
+  a process and each output of an instance connected to the name is a source
+  of it. A `Logic` or a vector of it has what they resolve to: two processes
+  that write `'1'` and `'0'` give `'X'`, a concurrent `w = 'H';` is a pull-up
+  on a wire an instance drives, and a process beside an output is a second
+  driver. The write made last stood, and one beside an output was lost. A
+  name of a type without `Resolve` has one source: a second is `E-P014`,
+  where the result depended on the order of the processes in the text. This
+  holds for a name that is one signal and that every process writes whole; a
+  struct, an array of signals, a name written in part, given to a function
+  that may write it or named by a method of the test, and one whose first
+  value is no constant, are as they were. NVC reports the same for the twins
+  in `tests/mirror/logic_test_drivers`, `structure_test_is_a_driver` and
+  `waits_two_writers`.
+- **Clocked drivers of a resolved signal resolve.** Two clocked processes, or
+  a clocked process and a concurrent assignment, that write one `Logic` or
+  elements of one vector of it are drivers as any others, as in VHDL: each
+  holds between its edges and the signal is what they resolve to. This was
+  `E-P014` ("registers do not resolve across processes yet"). A type without
+  `Resolve` still has one writer. NVC reports the same for the twins in
+  `tests/mirror/logic_clocked_drivers`.
+- **A driver holds what its process last assigned, as in VHDL.** A process that
+  assigns a signal only under a condition (`if en == '1' { bus = d; }`) keeps
+  driving the value it assigned last while the condition is false, and the
+  value the signal is declared with before its first assignment; beside a
+  second driver it gave way to `'Z'` on every run that did not assign. A
+  tri-state driver says so: `if en == '1' { bus = d; } else { bus = 'Z'; }`,
+  or `bus = 'Z';` first in the process. This holds for a concurrent `if` too,
+  which is a driver of its own beside a concurrent `bus = 'Z';`. An element
+  of a vector that no process assigns has no driver and keeps the value it is
+  declared with; it read `'Z'` once another element was assigned. NVC reports
+  the same for the twins in `tests/mirror/logic_held_driver` and
+  `logic_partial_driver`.
 - **An input nothing connects is an error (`E-P005`)**, as VHDL's "missing actual for port of mode IN without a default expression": `let u: Inc = { .y = y };` with an `a: integer in` no longer builds. It built with the warning `unconnected_input` (W-P012) and the input read the default of its type for good, which no VHDL port does without a default written at the port. An input wired after the declaration (`u.a = a;`) is connected as before, also from a process of a test (`run: process { dut.a = 1; }`) and for a part of the port (`dut.data[i] = 42;`), and an output may stay unconnected. A slot of an instance array that nothing wires at all is still built on its defaults, with `unwired_instance` (W-P021). W-P012 is retired; the lint name `unconnected_input` is still accepted. **Connect every input; for a constant input, connect a signal that holds the constant.**
 - **`integer(r)` gives the nearest integer, a half away from zero**, as VHDL's conversion does in NVC: `integer(2.5)` is 3, `integer(-2.5)` is -3, `integer(2.4)` is 2. It dropped the fraction. The same holds in a constant, for `natural(r)` (which rounds and is then checked: `natural(-0.4)` is 0, `natural(-0.5)` stops the test), for a vector from a real (`unsigned<8>(100.75)` is 101) and where a real scales a `time` (`3fs * 0.5` is 2 fs, as VHDL's `t * r`). `trunc`, `floor`, `ceil` and `round` of `core::intrinsics` are as they were: **write `integer(trunc(r))` for the old result.** `ufixed`/`sfixed` from a real round as before, now by the conversion itself.
 - **`process { clk = not clk after 5ns; }` toggles the clock once**, as VHDL's `process begin clk <= not clk after 5 ns; wait; end process;`: a process runs its statements once, and the delayed write is one write like any other. It ran as a free-running clock. The clock that runs free is the statement outside a process, `clk = not clk after 5ns;`, as VHDL's concurrent assignment (a process sensitive to `clk`); it behaves as before, beside processes, connections and other clocks. **A test that wrote its clock as `clock: process { clk = not clk after 5ns; }` now gets one edge: drop the `process { }` around the statement.**

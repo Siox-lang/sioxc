@@ -1,0 +1,46 @@
+== TwoTestProcesses
+at start 'Z'
+one drives: '1'
+both drive: 'X'
+two drives: '0'
+weakly: 'L'
+-> ok
+== TestPullUp
+at start 'U'
+a delta later 'H'
+released: 'H'
+driven low: '0'
+driven high: '1'
+-> ok
+== ProcessAndOutput
+released 'Z'
+output '1' against the process's '0': 'X'
+the process's '0' alone: '0'
+released 'Z'
+-> ok
+== TwoAssignments
+at start 'Z'
+a delta later '0'
+released 'H'
+high '1'
+-> ok
+== VectorDrivers
+nobody 'Z' 'Z' 'Z' 'Z'
+instance '1' '0' '1' '0' '0'
+both 'X' '0' '1' 'X'
+process '0' '0' '1' '1'
+released 'Z' 'Z' 'Z' 'Z'
+-> ok
+== LegacyAndProcess
+start 'Z'
+one '1'
+both 'X'
+other '0'
+none 'Z'
+-> ok
+== Events
+0 at 1000000 w '1'
+1 at 2000000 w 'X'
+2 at 3000000 w '0'
+3 at 4000000 w 'Z'
+-> ok
