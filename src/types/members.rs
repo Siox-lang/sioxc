@@ -382,15 +382,12 @@ impl<'a> Checker<'a> {
                         self.type_literals(&wanted, argument, LiteralSite::Typed, sym);
                     }
                     if !self.site_assignable(&wanted, argument, sym) {
-                        self.error(
-                            codes::TYPE_MISMATCH,
-                            expr_span(argument),
-                            format!(
-                                "`{owner}::{}` needs an argument of type {}",
-                                field.text,
-                                self.ty_display(&wanted)
-                            ),
+                        let message = format!(
+                            "`{owner}::{}` needs an argument of type {}",
+                            field.text,
+                            self.ty_display(&wanted)
                         );
+                        self.report_store_mismatch(message, &wanted, argument, None, sym);
                     }
                 }
             }
@@ -977,19 +974,17 @@ impl<'a> Checker<'a> {
             if matches!(actual, Ty::Error) {
                 continue;
             }
-            self.error_with_help(
-                codes::TYPE_MISMATCH,
-                expr_span(argument),
-                format!(
-                    "cannot pass {} to the {} parameter of `{owner}::{name}`",
-                    self.ty_display(&actual),
-                    self.ty_display(&expected)
-                ),
-                format!(
-                    "wrap it in a conversion, e.g. `{}(...)`",
-                    self.ty_display(&expected)
-                ),
+            let actual = self.stored_type(&expected, argument, sym);
+            let message = format!(
+                "cannot pass {} to the {} parameter of `{owner}::{name}`",
+                self.ty_display(&actual),
+                self.ty_display(&expected)
             );
+            let help = format!(
+                "wrap it in a conversion, e.g. `{}(...)`",
+                self.ty_display(&expected)
+            );
+            self.report_store_mismatch(message, &expected, argument, Some(help), sym);
         }
     }
 }

@@ -2363,3 +2363,19 @@ not checked.
   own design, process code of tests with no native lowering, value parameters of
   functions. Touches `src/ir/lower/`, `src/llvm/`, `runtime/process.c` (not its delayed
   writes).
+
+## 2026-12-26 - Jeb: connections compare types; signed and unsigned convert where written
+
+- A block connection is checked by the assignment's rule in the type checker
+  (`types/assignments.rs`, `members.rs`), for in, out and inout; elaboration's
+  message carries the place and the conversion as help. A struct on a port of its
+  own view and an array on a newtype port through `Into` stay legal, and so do
+  `Bit`/`Logic` and vectors of them (#651).
+- `unsigned` against `signed` is a mismatch everywhere a value is stored (owner,
+  2026-12-26). The checker types a concatenation by its parts. std's own
+  rereading goes through a private vector type in `std::bits`, so
+  `signed<N>(u)` is still free.
+
+Open, for the owner: `ufixed` against `sfixed`, fixed point with no fraction
+bits against `unsigned`/`signed`, a user's `#[vector]` type and `[Logic; N]`
+against the numeric vectors still assign to one another.

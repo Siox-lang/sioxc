@@ -509,18 +509,14 @@ impl<'a> Checker<'a> {
             return;
         }
         if !matches!(lhs, Ty::Error) && !self.site_assignable(&lhs, value, sym) {
-            let rhs = self.type_of(value, sym);
-            let mut diag = Diagnostic::error(format!(
+            let rhs = self.stored_type(&lhs, value, sym);
+            let message = format!(
                 "cannot initialize {} with {} without an explicit conversion",
                 self.ty_display(&lhs),
                 self.ty_display(&rhs)
-            ))
-            .with_code(codes::TYPE_MISMATCH)
-            .at(expr_span(value));
-            if let Some(h) = strlit_help(&lhs, value) {
-                diag = diag.help(h);
-            }
-            self.sink.emit(diag);
+            );
+            let help = strlit_help(&lhs, value);
+            self.report_store_mismatch(message, &lhs, value, help, sym);
         }
         self.check_literal_fit(&lhs, value);
     }
@@ -585,6 +581,50 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// How a `target` comes from a value of type `from` that no `T(...)`
+    /// converts. `None` where that conversion is defined: a named type without
+    /// a route from the value's type would reject it.
+    pub(super) fn no_conversion_help(&self, target: &Ty, from: &Ty) -> Option<String> {
+        let route = match (self.type_kind_name(target), self.type_kind_name(from)) {
+            (Some(_), Some(_)) if self.is_struct_ty(target) || self.is_enum_ty(target) => {
+                self.conversion_exists(target, from)
+            }
+            _ => true,
+        };
+        // A tuple or an array has no conversion to wrap it in: it is built
+        // from converted parts.
+        if matches!(target, Ty::Tuple(_)) {
+            Some("build the tuple from converted parts, e.g. `(T(a), U(b))`".to_string())
+        } else if matches!(target, Ty::Array { family: None, len, .. } if *len > 0) {
+            Some("build the array from converted elements, e.g. `[T(a), T(b)]`".to_string())
+        } else if self.is_plain_data(target, from) {
+            Some(format!(
+                "a {} is no number; produce a {} from its elements",
+                self.ty_display(from),
+                self.ty_display(target)
+            ))
+        } else {
+            (!route).then(|| {
+                format!(
+                    "no `From<{}> for {}` exists; add one, or produce a {} another way",
+                    self.ty_display(from),
+                    self.ty_display(target),
+                    self.ty_display(target)
+                )
+            })
+        }
+    }
+
+    /// Whether `from` is an array of other things than bits, which a vector
+    /// `target` cannot be made from.
+    fn is_plain_data(&self, target: &Ty, from: &Ty) -> bool {
+        matches!((target, from), (
+            Ty::Array { family: Some(_), .. },
+            Ty::Array { elem, family: None, .. },
+        ) if !matches!(**elem, Ty::Char | Ty::Error)
+            && !self.implements_role(elem, "logic_encoding"))
+    }
+
     /// Spec 3.17: the right-hand side of `target = value` must be assignable to
     /// the target's type. Only fires when the target type is known.
     pub(super) fn check_assignment(
@@ -602,46 +642,21 @@ impl<'a> Checker<'a> {
             return;
         }
         if !matches!(lhs, Ty::Error) && !self.site_assignable(&lhs, value, sym) {
-            let rhs = self.type_of(value, sym);
-            // Suggest `T(...)` only where that conversion is defined: a named
-            // type without a route from the value's type would reject it.
-            let route = match (self.type_kind_name(&lhs), self.type_kind_name(&rhs)) {
-                (Some(_), Some(_)) if self.is_struct_ty(&lhs) || self.is_enum_ty(&lhs) => {
-                    self.conversion_exists(&lhs, &rhs)
-                }
-                _ => true,
-            };
-            let help = strlit_help(&lhs, value).unwrap_or_else(|| {
-                // A tuple or an array has no conversion to wrap it in: it is
-                // built from converted parts.
-                if matches!(lhs, Ty::Tuple(_)) {
-                    "build the tuple from converted parts, e.g. `(T(a), U(b))`".to_string()
-                } else if matches!(lhs, Ty::Array { family: None, len, .. } if len > 0) {
-                    "build the array from converted elements, e.g. `[T(a), T(b)]`".to_string()
-                } else if route {
+            let rhs = self.stored_type(&lhs, value, sym);
+            let help = strlit_help(&lhs, value)
+                .or_else(|| self.no_conversion_help(&lhs, &rhs))
+                .unwrap_or_else(|| {
                     format!(
                         "wrap it in a conversion, e.g. `{}(...)`",
                         self.ty_display(&lhs)
                     )
-                } else {
-                    format!(
-                        "no `From<{}> for {}` exists; add one, or produce a {} another way",
-                        self.ty_display(&rhs),
-                        self.ty_display(&lhs),
-                        self.ty_display(&lhs)
-                    )
-                }
-            });
-            self.sink.emit(
-                Diagnostic::error(format!(
-                    "cannot assign {} to {} without an explicit conversion",
-                    self.ty_display(&rhs),
-                    self.ty_display(&lhs)
-                ))
-                .with_code(codes::TYPE_MISMATCH)
-                .at(expr_span(value))
-                .help(help),
+                });
+            let message = format!(
+                "cannot assign {} to {} without an explicit conversion",
+                self.ty_display(&rhs),
+                self.ty_display(&lhs)
             );
+            self.report_store_mismatch(message, &lhs, value, Some(help), sym);
         }
         self.check_literal_fit(&lhs, value);
     }
@@ -1089,7 +1104,7 @@ impl<'a> Checker<'a> {
             && self.assignable(ty, operand, sym)
     }
 
-    fn is_literal(expression: &Expr) -> bool {
+    pub(super) fn is_literal(expression: &Expr) -> bool {
         matches!(
             expression,
             Expr::Int { text, .. } if !text.contains('.')

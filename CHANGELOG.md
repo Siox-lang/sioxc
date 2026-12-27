@@ -275,6 +275,15 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **`unsigned` and `signed` convert only where it is written** (owner,
+  2026-12-26): `let s: signed<8> = u;` reread the bits, so 200 became -56. It is
+  a type mismatch in assignments, initial values, arguments, returns, fields,
+  elements and connections, with the edit `signed<8>(u)`. A written conversion
+  costs nothing. A concatenation has the type of its parts.
+- **A connection compares types as an assignment does.** A port of another
+  fixed-point format (`ufixed<4,4>` on `ufixed<4,2>`: 0.5 arrived as 2) or of a
+  struct with other type arguments (`[F<integer>; 2]` on `[F<natural>; 2]`) is a
+  type mismatch. `Bit`, `Logic` and vectors of them still connect to one another.
 - **A parameter a function only reads holds the value at the call.** With `fn add(n: integer, v: integer) { n = n + v; n = n + v; }`, `add(a, a)` on an `a` of 10 gave 40: `v` read the variable that the write to `n` had changed. It gives 30. And `fn later(v: integer) { await 2ns; print!("{}", v); }` given a signal printed what the signal had become during the wait; it prints the value at the call. Both as VHDL's parameter of class constant. The copy is taken only where the argument can change during the call: one variable given both to such a parameter and to one whose place the function needs, or a signal given to a function that may wait. Every other argument stays the caller's place, at no cost. A parameter keeps being the caller's place (the signal itself) when the function assigns it, waits on it (`await p == '1';`, `p::event`, `p::old`), calls a method on it, or gives it to a function that does. **A function that polls a parameter over waits (`while done != '1' { await 1ns; }`) no longer sees the signal change: wait on it instead (`await done == '1';`).**
 - **A test runs only its own design.** Each test of a file also ran the declarations of every other test and settled their hardware at time zero, so one design that never settles failed all tests of its file, also one run alone by name. Now only the selected test's declarations, hardware and connections run, as a VHDL testbench is elaborated by itself; in a waveform the design of another test stays as its signals are declared. The table `sx_process_owners` is gone.
 - **A ranged signal of a design is checked at the assignment**, as a test's own is and as VHDL does: `r = n; r = 3;` with `n` outside the range of `r` stops the test at `r = n`, where the later write in the same delta cycle hid it. The commit no longer checks ranges: `sx.process.check.range` at the write replaces the staged candidate of each ranged signal.
