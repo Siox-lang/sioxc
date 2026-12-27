@@ -189,22 +189,3 @@ begin
     wait;
   end process;
 end;
-
-entity loose is
-  port (a : in integer := 0; b : in bit := '0'; k : in integer; y : out integer := 0; z : out bit := '0');
-end;
-architecture x of loose is begin y <= a + k; z <= not b; end;
-
-entity openinput is end;
-architecture t of openinput is
-  signal k : integer := 4; signal y : integer := 0; signal z : bit := '0';
-begin
-  u : entity work.loose port map (k => k, y => y, z => z);
-  process begin
-    report "start y " & integer'image(y) & " z " & bit'image(z);
-    wait for 0 fs; report "delta 1 y " & integer'image(y) & " z " & bit'image(z);
-    wait for 1 ns; k <= 9;
-    wait for 1 ns; report "settled y " & integer'image(y) & " z " & bit'image(z);
-    wait;
-  end process;
-end;

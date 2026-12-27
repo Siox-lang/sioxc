@@ -1542,7 +1542,7 @@ impl<'a> Elaborator<'a> {
         }
 
         for p in &edecl.ports {
-            // An `in` port must be driven; an `out`/`inout` port may be left
+            // An `in` port must be connected; an `out`/`inout` port may be left
             // open — its value is still readable as `<instance>.<port>`. A port
             // driven post-declaration (`dut.p = x;`) counts as connected.
             // A method's generated ports (`m#called`, `m#p`) are a protocol
@@ -1553,26 +1553,27 @@ impl<'a> Elaborator<'a> {
                 && !instance.is_empty()
                 && !p.name.text.contains('#')
             {
-                // An unconnected input isn't an error — it holds its default
-                // value (§3.29; "always initialized, may be undriven"). Warn so
-                // a forgotten connection is still surfaced.
+                // An input has no value of its own to fall back on: there is
+                // no port default to write, so this is VHDL's "missing actual
+                // for port of mode IN without a default expression". It read
+                // the default of its type, with a warning (W-P012).
                 // A slot of an instance array is named, since the array's
-                // other slots may be wired: a partly wired array still builds
-                // every slot, and this one simulates on its defaults.
+                // other slots may be wired.
                 let owner = if instance.ends_with(']') {
                     format!("`{instance}` (`{}`)", edecl.name.text)
                 } else {
                     format!("`{}`", edecl.name.text)
                 };
                 self.sink.emit(
-                    Diagnostic::warning(format!(
-                        "input port `{}` of {owner} is not connected; it holds its default value",
+                    Diagnostic::error(format!(
+                        "input port `{}` of {owner} is not connected",
                         p.name.text
                     ))
-                    .with_code(codes::UNCONNECTED_INPUT)
+                    .with_code(codes::MISSING_PORT_CONNECTION)
                     .at(site)
                     .help(format!(
-                        "connect it with `.{} = <signal>`, or leave it if the default is intended",
+                        "connect it with `.{} = <signal>`; for a constant input, connect a \
+                         signal that holds it",
                         p.name.text
                     )),
                 );
@@ -2223,7 +2224,7 @@ fn collect_field_assign_ports(s: &Stmt, inst: &str, out: &mut HashSet<String>) {
                     out.insert(field.text.clone());
                 }
                 // An instance-array element (`cells[0].a = ..`, `inst` being
-                // `cells[0]`), which W-P012 called unconnected. A literal index
+                // `cells[0]`), which was reported unconnected. A literal index
                 // names one element; a computed one (`cells[k]` in a loop) may
                 // name any, so it counts for all.
                 // ponytail: no loop-range evaluation, so `cells[k]` over
@@ -2941,11 +2942,10 @@ mod tests {
     }
 
     #[test]
-    /// An unconnected `in` port holds its default value, so it warns (W-P012)
-    /// rather than erroring.
-    fn unconnected_input_warns_not_errors() {
-        // A sub-instance with a forgotten `in` connection holds its default
-        // value (§3.29) — a warning (W-P012), not an error.
+    /// An unconnected `in` port is an error (E-P005): an input has no value
+    /// of its own, as a VHDL port without a default expression.
+    fn unconnected_input_is_an_error() {
+        // It read the default of its type, with the warning W-P012.
         let src = "module m;\n\
             entity Sub { a: Bit in, b: Bit in, y: Bit out }\n\
             impl Sub { y = a and b; }\n\
@@ -2965,14 +2965,14 @@ mod tests {
         let _ = elaborate(modules, &resolved, &typed, &mut sink);
         assert_eq!(
             sink.error_count() - before,
-            0,
-            "unconnected input must not error"
+            1,
+            "the unconnected input `b` is one error"
         );
-        let warned = sink
+        let reported = sink
             .diagnostics()
             .iter()
-            .any(|d| format!("{:?}", d.code).contains("W-P012"));
-        assert!(warned, "unconnected input `b` should warn W-P012");
+            .any(|d| format!("{:?}", d.code).contains("E-P005"));
+        assert!(reported, "unconnected input `b` should be E-P005");
     }
 
     #[test]
@@ -3088,11 +3088,10 @@ mod tests {
     }
 
     #[test]
-    /// A forgotten connection warns rather than erroring, since the input holds
-    /// its default value.
+    /// A forgotten connection of an input is an error.
     fn missing_connection_is_reported() {
-        // `rst` is left unconnected — a warning (it holds its default), not an
-        // error (§3.29). See `unconnected_input_warns_not_errors` for the code.
+        // `rst` is left unconnected: an error. See
+        // `unconnected_input_is_an_error` for the code.
         let src = "module m;\n\
             entity Counter<W: integer> { clk: Bit in, rst: Logic in, count: unsigned<W> out }\n\
             impl<W: integer> Counter<W> { count = 0; }\n\
@@ -3103,7 +3102,7 @@ mod tests {
               let dut: Counter<W = 8> = { .clk = clk, .count = count };\n\
             }\n";
         let (_, errors) = elaborate_src(src);
-        assert_eq!(errors, 0, "an unconnected input is a warning, not an error");
+        assert_eq!(errors, 1, "an unconnected input is an error");
     }
 
     #[test]

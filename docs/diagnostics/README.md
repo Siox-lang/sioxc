@@ -22,6 +22,7 @@ new active diagnostics. E-P028 no longer rejects multiple test processes.
 | [E-P002](E-P002.md) | Duplicate declaration |
 | [E-P003](E-P003.md) | Incompatible types or shapes |
 | [E-P004](E-P004.md) | Writing an input |
+| [E-P005](E-P005.md) | Unconnected child input |
 | [E-P006](E-P006.md) | Attribute on an invalid target |
 | [E-P007](E-P007.md) | Wrong attribute value type |
 | [E-P008](E-P008.md) | No matching method |
@@ -70,7 +71,7 @@ new active diagnostics. E-P028 no longer rejects multiple test processes.
 | [W-P009](W-P009.md) | Edge-detected reset |
 | [W-P010](W-P010.md) | Combinational feedback loop |
 | [W-P011](W-P011.md) | Undriven output or signal |
-| [W-P012](W-P012.md) | Unconnected child input |
+| [W-P012](W-P012.md) | Retired unconnected child input |
 | [W-P014](W-P014.md) | Earlier assignment is overridden |
 | [W-P015](W-P015.md) | Metadata has no implemented effect |
 | [W-P016](W-P016.md) | Struct literal omits fields |

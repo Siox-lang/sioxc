@@ -733,8 +733,9 @@ pub mod codes {
     /// An assignment to an `in` port. Inputs are driven by the
     /// instantiator, never from inside the entity.
     pub const WRITE_TO_INPUT_PORT: &str = "E-P004";
-    // E-P005 (MISSING_PORT_CONNECTION) retired: an unconnected input is not an
-    // error — it holds its default value (§3.29). See `UNCONNECTED_INPUT` below.
+    /// A sub-instance `in` port nothing connects. An input has no value of
+    /// its own, as a VHDL port of mode `in` without a default expression.
+    pub const MISSING_PORT_CONNECTION: &str = "E-P005";
     /// An attribute applied to a declaration kind its `attr`
     /// declaration does not list.
     pub const INVALID_ATTR_TARGET: &str = "E-P006";
@@ -896,9 +897,8 @@ pub mod codes {
     pub const COMBINATIONAL_LOOP: &str = "W-P010";
     /// An `out` port that is never driven inside its entity.
     pub const UNDRIVEN_OUTPUT: &str = "W-P011";
-    /// A sub-instance `in` port left unconnected — it holds its default value
-    /// (§3.29) rather than being an error (an unconnected input is just
-    /// undriven; "always initialized, may be undriven").
+    /// Retired: a sub-instance `in` port left unconnected is E-P005. The
+    /// lint name `unconnected_input` is still accepted.
     pub const UNCONNECTED_INPUT: &str = "W-P012";
     /// A signal assigned unconditionally twice in one block: the earlier
     /// assignment can never be observed (drivers in a context override).

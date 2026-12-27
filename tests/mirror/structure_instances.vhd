@@ -35,7 +35,7 @@ architecture a of acc is begin
 end;
 
 library ieee; use ieee.std_logic_1164.all;
-entity opt is port (a : in integer := 0; b : in bit := '0'; c : in std_logic := 'U';
+entity opt is port (a : in integer; b : in bit; c : in std_logic;
   y : out integer := 0; yb : out bit := '0'; yc : out std_logic := 'U'; spare : out integer := 0); end;
 architecture a of opt is begin y <= a + 1; yb <= not b; yc <= c; spare <= a + 100; end;
 
@@ -147,21 +147,6 @@ begin
 end;
 
 library ieee; use ieee.std_logic_1164.all;
-entity openin is end;
-architecture t of openin is
-  signal y : integer := 0; signal yb : bit := '0'; signal yc : std_logic := 'U';
-begin
-  u : entity work.opt port map (y => y, yb => yb, yc => yc);
-  process begin
-    report "start y " & integer'image(y) & " yb " & bit'image(yb) & " yc " & std_logic'image(yc);
-    wait for 0 fs; report "d1 y " & integer'image(y) & " yb " & bit'image(yb) & " yc " & std_logic'image(yc);
-    wait for 0 fs; report "d2 y " & integer'image(y) & " yb " & bit'image(yb) & " yc " & std_logic'image(yc);
-    wait for 1 ns; report "later y " & integer'image(y) & " yb " & bit'image(yb) & " yc " & std_logic'image(yc);
-    wait;
-  end process;
-end;
-
-library ieee; use ieee.std_logic_1164.all;
 entity openout is end;
 architecture t of openout is
   signal a : integer := 4; signal b : bit := '1'; signal c : std_logic := '1';
@@ -179,11 +164,12 @@ begin
   end process;
 end;
 
+library ieee; use ieee.std_logic_1164.all;
 entity later is end;
 architecture t of later is
-  signal a : integer := 3; signal y : integer := 0;
+  signal a : integer := 3; signal b : bit := '0'; signal c : std_logic := 'U'; signal y : integer := 0;
 begin
-  u : entity work.opt port map (a => a, y => y);
+  u : entity work.opt port map (a => a, b => b, c => c, y => y);
   process begin
     report "start y " & integer'image(y);
     wait for 0 fs; report "d1 y " & integer'image(y);

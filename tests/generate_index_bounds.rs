@@ -268,7 +268,7 @@ fn a_port_write_wires_a_slot_no_construction_names() {
         !out.contains("was not elaborated")
             && !out.contains("cannot be assigned")
             && !out.contains("W-P021")
-            && !out.contains("W-P012"),
+            && !out.contains("E-P005"),
         "both slots are built and wired, got:\n{out}"
     );
 }

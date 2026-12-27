@@ -44,12 +44,6 @@ d2 n 1 t 0
 d3 n 1 t 2
 end n 2 t 4
 -> ok
-== OpenIn
-start y 0 yb '0' yc 'U'
-d1 y 1 yb '1' yc 'U'
-d2 y 1 yb '1' yc 'U'
-later y 1 yb '1' yc 'U'
--> ok
 == OpenOut
 start y 0 s 0
 d1 y 5 s 104
