@@ -196,11 +196,11 @@ const STALE: &str = r#"module stale;
 #[test]
 entity T {}
 impl T {
-    let x: unsigned<8>;
+    let x: unsigned<8> = 0b0000_0011;
     let y: unsigned<8>;
-    drive: process {
-        x = 0b0000_0011;
-        await 10ns;
+    // A second process that wrote `x` would be a second driver of it.
+    watch: process {
+        await x::event;
     }
     stale: process {
         await 1ns;

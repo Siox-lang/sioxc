@@ -49,14 +49,16 @@ fn a_plain_write_beside_a_delayed_one_of_its_process_is_queued_with_no_delay() {
     );
 }
 
+/// The other process has a driver of its own, of a type that resolves: an
+/// `integer` has one source (E-P014).
 #[test]
 fn a_plain_write_of_another_process_or_another_signal_stays_a_store() {
     let text = llvm_ir(
         "apart",
         &format!(
-            "    let x: integer = 0; let z: integer = 0;\n    \
-             delayed: process {{ x = 1 after 5ns; z = 3; await 1ns; z = 4; }}\n    \
-             plain: process {{ await 2ns; x = 7; }}\n{READER}\n    \
+            "    let x: std::logic::Logic = 'Z'; let z: integer = 0;\n    \
+             delayed: process {{ x = '1' after 5ns; z = 3; await 1ns; z = 4; }}\n    \
+             plain: process {{ await 2ns; x = '0'; }}\n{READER}\n    \
              other: process {{ await z::event; print!(\"{{}}\", z); }}"
         ),
     );

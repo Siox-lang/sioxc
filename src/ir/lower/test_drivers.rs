@@ -502,8 +502,8 @@ impl<'a> Lowering<'a> {
     /// Let each `inout` port of the instance at `path` that the source of its
     /// entity never assigns nor connects drive the net it shares with what
     /// the port starts with: a port of mode inout is a source of the signal
-    /// connected to it whether or not its entity assigns it (IEEE 1076,
-    /// 6.5.6.3), and its own signal, which nothing writes, holds that value.
+    /// connected to it whether or not its entity assigns it (IEEE 1076-2008,
+    /// 6.4.2.3), and its own signal, which nothing writes, holds that value.
     pub(super) fn drive_unassigned_inouts(&mut self, path: &str, impls: &[&ast::ImplDecl]) {
         let Some(shared) = self.port_aliases.get(path).cloned() else {
             return;
