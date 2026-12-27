@@ -25,7 +25,12 @@ fn a_generic_into_converts_only_to_what_its_parameters_spell() {
         text.contains("cannot assign SrcPkt<16> to SrcPkt<8>"),
         "{text}"
     );
-    assert_eq!(text.matches("error[").count(), 2, "{text}");
+    // So is its connection, reported beside it.
+    assert!(
+        text.contains("the port is `SrcPkt<16>` but `p8` is `SrcPkt<8>`"),
+        "{text}"
+    );
+    assert_eq!(text.matches("error[").count(), 3, "{text}");
 }
 
 #[test]

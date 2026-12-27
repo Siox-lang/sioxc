@@ -342,7 +342,7 @@ impl<'a> Checker<'a> {
         )
     }
 
-    fn with_arguments<R>(
+    pub(super) fn with_arguments<R>(
         &self,
         arguments: Option<&[(DefId, TypeArgument)]>,
         query: impl FnOnce() -> R,

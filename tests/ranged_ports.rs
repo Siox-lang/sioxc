@@ -445,8 +445,7 @@ impl E {{ let s: natural; s = n; let l: L = {{ .p = s, .z = z }}; }}
             .output()
             .unwrap();
         let said = text(&output);
-        let wanted =
-            "type mismatch on port `E.l.p`: the port is an `integer`, but `s` is a `natural`";
+        let wanted = "type mismatch on port `p`: the port is `integer` but `s` is `natural`";
         assert!(said.contains(wanted), "{direction}: {said}");
         assert!(said.contains("m.siox:5:"), "{direction}: {said}");
     }

@@ -514,8 +514,8 @@ impl<'a> Checker<'a> {
                 self.check_assign_range(target, value, ranged);
                 self.check_compound_target(target, value);
                 if matches!(value, Expr::Construct { .. }) {
-                    let entity = self.entity_id(&self.type_of(target, sym));
-                    self.check_instance_connections(entity, value, sym);
+                    let instance = self.type_of(target, sym);
+                    self.check_instance_connections(&instance, value, sym);
                 }
                 let custom_index = self.check_index_assign(target, value, sym);
                 if !custom_index {
@@ -725,20 +725,17 @@ impl<'a> Checker<'a> {
                             if !matches!(expected, Ty::Error)
                                 && !self.site_assignable(expected, value, sym) =>
                         {
-                            let actual = self.type_of(value, sym);
-                            self.error_with_help(
-                                codes::TYPE_MISMATCH,
-                                expr_span(value),
-                                format!(
-                                    "cannot return {} from a function declared to return {}",
-                                    self.ty_display(&actual),
-                                    self.ty_display(expected)
-                                ),
-                                format!(
-                                    "return a {}, or convert the value explicitly",
-                                    self.ty_display(expected)
-                                ),
+                            let actual = self.stored_type(expected, value, sym);
+                            let message = format!(
+                                "cannot return {} from a function declared to return {}",
+                                self.ty_display(&actual),
+                                self.ty_display(expected)
                             );
+                            let help = format!(
+                                "return a {}, or convert the value explicitly",
+                                self.ty_display(expected)
+                            );
+                            self.report_store_mismatch(message, expected, value, Some(help), sym);
                         }
                         (Some(expected), None) if !matches!(expected, Ty::Error) => {
                             self.error(
