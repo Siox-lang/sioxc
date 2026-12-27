@@ -1347,14 +1347,26 @@ impl<'a> Elaborator<'a> {
     /// are driven post-declaration by `inst.port = ...` statements — the third
     /// struct-style connection form (`let dut: E; dut.a = a;`).
     fn post_decl_driven(&self, entity_id: DefId, inst: &str) -> HashSet<String> {
+        // A process that writes the port drives it as well: a test wires
+        // its instance so (`run: process { dut.a = 1; }`).
+        fn collect(items: &[ImplItem], inst: &str, out: &mut HashSet<String>) {
+            for item in items {
+                match item {
+                    ImplItem::Stmt(s) => collect_field_assign_ports(s, inst, out),
+                    ImplItem::Process(process) => {
+                        for s in &process.body.stmts {
+                            collect_field_assign_ports(s, inst, out);
+                        }
+                    }
+                    ImplItem::Block(block) => collect(&block.items, inst, out),
+                    _ => {}
+                }
+            }
+        }
         let mut out = HashSet::new();
         if let Some(impls) = self.impls.get(&entity_id) {
             for im in impls {
-                for item in &im.items {
-                    if let ImplItem::Stmt(s) = item {
-                        collect_field_assign_ports(s, inst, &mut out);
-                    }
-                }
+                collect(&im.items, inst, &mut out);
             }
         }
         out
@@ -2215,45 +2227,22 @@ fn render_expr(e: &Expr) -> String {
 /// as connected for the missing-connection check (spec 3.12, form 3).
 fn collect_field_assign_ports(s: &Stmt, inst: &str, out: &mut HashSet<String>) {
     match s {
-        Stmt::Assign {
-            target: Expr::Field { base, field, .. },
-            ..
-        } => {
-            match base.as_ref() {
-                Expr::Path(p) if p.segments.len() == 1 && p.segments[0].text == inst => {
-                    out.insert(field.text.clone());
-                }
-                // An instance-array element (`cells[0].a = ..`, `inst` being
-                // `cells[0]`), which was reported unconnected. A literal index
-                // names one element; a computed one (`cells[k]` in a loop) may
-                // name any, so it counts for all.
-                // ponytail: no loop-range evaluation, so `cells[k]` over
-                // `1..2` also covers `cells[0]`; a forgotten element 0 then
-                // goes unwarned.
-                // `grid[1][0].a` names one element of a nested array (#300).
-                Expr::Index { .. } => {
-                    let mut root = base.as_ref();
-                    let mut labels = Vec::new();
-                    while let Expr::Index { base, index, .. } = root {
-                        labels.push(match index.as_ref() {
-                            Expr::Int { text, .. } => Some(text.clone()),
-                            _ => None,
-                        });
-                        root = base;
-                    }
-                    if let Expr::Path(p) = root {
-                        let name = &p.segments[0].text;
-                        let element = match labels.iter().rev().cloned().collect::<Option<Vec<_>>>()
-                        {
-                            Some(labels) => inst == format!("{name}[{}]", labels.join("][")),
-                            None => inst.starts_with(&format!("{name}[")),
-                        };
-                        if p.segments.len() == 1 && element {
+        // A write to a part of a port (`dut.bus.valid = ..`, `dut.data[i] =
+        // ..`) writes the port.
+        Stmt::Assign { target, .. } => {
+            let mut place = target;
+            loop {
+                match place {
+                    Expr::Field { base, field, .. } => {
+                        if names_instance(base, inst) {
                             out.insert(field.text.clone());
+                            break;
                         }
+                        place = base;
                     }
+                    Expr::Index { base, .. } => place = base,
+                    _ => break,
                 }
-                _ => {}
             }
         }
         Stmt::If(iff) => {
@@ -2278,8 +2267,13 @@ fn collect_field_assign_ports(s: &Stmt, inst: &str, out: &mut HashSet<String>) {
                 }
             }
         }
-        Stmt::For { body, .. } => {
+        Stmt::For { body, .. } | Stmt::While { body, .. } => {
             for st in &body.stmts {
+                collect_field_assign_ports(st, inst, out);
+            }
+        }
+        Stmt::Process(process) => {
+            for st in &process.body.stmts {
                 collect_field_assign_ports(st, inst, out);
             }
         }
@@ -2291,6 +2285,44 @@ fn collect_field_assign_ports(s: &Stmt, inst: &str, out: &mut HashSet<String>) {
             }
         }
         _ => {}
+    }
+}
+
+/// Whether `base` names the instance `inst`, or the element of an instance
+/// array that `inst` is.
+fn names_instance(base: &Expr, inst: &str) -> bool {
+    match base {
+        Expr::Path(p) if p.segments.len() == 1 && p.segments[0].text == inst => true,
+        // An instance-array element (`cells[0].a = ..`, `inst` being
+        // `cells[0]`), which was reported unconnected. A literal index
+        // names one element; a computed one (`cells[k]` in a loop) may
+        // name any, so it counts for all.
+        // ponytail: no loop-range evaluation, so `cells[k]` over
+        // `1..2` also covers `cells[0]`; a forgotten element 0 then
+        // goes unreported.
+        // `grid[1][0].a` names one element of a nested array (#300).
+        Expr::Index { .. } => {
+            let mut root = base;
+            let mut labels = Vec::new();
+            while let Expr::Index { base, index, .. } = root {
+                labels.push(match index.as_ref() {
+                    Expr::Int { text, .. } => Some(text.clone()),
+                    _ => None,
+                });
+                root = base;
+            }
+            if let Expr::Path(p) = root {
+                let name = &p.segments[0].text;
+                let element = match labels.iter().rev().cloned().collect::<Option<Vec<_>>>() {
+                    Some(labels) => inst == format!("{name}[{}]", labels.join("][")),
+                    None => inst.starts_with(&format!("{name}[")),
+                };
+                p.segments.len() == 1 && element
+            } else {
+                false
+            }
+        }
+        _ => false,
     }
 }
 
@@ -2973,6 +3005,27 @@ mod tests {
             .iter()
             .any(|d| format!("{:?}", d.code).contains("E-P005"));
         assert!(reported, "unconnected input `b` should be E-P005");
+    }
+
+    #[test]
+    /// An input a process of the instantiating entity writes is connected:
+    /// a test drives its instance so, also an element of an instance array.
+    fn an_input_a_process_writes_is_connected() {
+        let src = "module m;\n\
+            entity Sub { a: Bit in, b: Bit in, y: Bit out }\n\
+            impl Sub { y = a and b; }\n\
+            entity T {}\n\
+            impl T {\n\
+              let dut: Sub;\n\
+              let cells: [Sub; 2];\n\
+              run: process {\n\
+                dut.a = '1';\n\
+                while dut.y == '0' { dut.b = '1'; }\n\
+                for i in 0..1 { cells[i].a = '1'; cells[i].b = '0'; }\n\
+              }\n\
+            }\n";
+        let (_, errors) = elaborate_src(src);
+        assert_eq!(errors, 0, "every input is written by the process");
     }
 
     #[test]
