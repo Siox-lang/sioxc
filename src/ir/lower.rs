@@ -31,6 +31,7 @@ mod source_aggregates;
 mod source_bindings;
 mod source_processes;
 mod source_values;
+mod test_drivers;
 #[cfg(test)]
 pub(super) use source_values::digital_expression;
 mod values;

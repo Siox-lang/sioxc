@@ -292,6 +292,7 @@ pub(super) fn emit_wave_metadata<'ctx>(
             .chain((design.procedural_items.iter()).flat_map(|item| {
                 (item.contributions.iter()).map(|(_, contribution)| &contribution.0)
             }))
+            .chain(design.test_drivers.iter().map(|driver| &driver.signal.0))
             .copied()
             .collect::<std::collections::HashSet<_>>();
     let mut composite = WaveLeaves::new();

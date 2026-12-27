@@ -275,6 +275,21 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A test is a driver of what it declares, as a VHDL testbench is.** Each
+  process of a test that assigns a name of the test, each assignment outside
+  a process and each output of an instance connected to the name is a source
+  of it. A `Logic` or a vector of it has what they resolve to: two processes
+  that write `'1'` and `'0'` give `'X'`, a concurrent `w = 'H';` is a pull-up
+  on a wire an instance drives, and a process beside an output is a second
+  driver. The write made last stood, and one beside an output was lost. A
+  name of a type without `Resolve` has one source: a second is `E-P014`,
+  where the result depended on the order of the processes in the text. This
+  holds for a name that is one signal and that every process writes whole; a
+  struct, an array of signals, a name written in part, given to a function
+  that may write it or named by a method of the test, and one whose first
+  value is no constant, are as they were. NVC reports the same for the twins
+  in `tests/mirror/logic_test_drivers`, `structure_test_is_a_driver` and
+  `waits_two_writers`.
 - **Clocked drivers of a resolved signal resolve.** Two clocked processes, or
   a clocked process and a concurrent assignment, that write one `Logic` or
   elements of one vector of it are drivers as any others, as in VHDL: each

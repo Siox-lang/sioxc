@@ -32,6 +32,8 @@ src/ir/lower/source_processes.rs:LoweringContext.shared_functions | state | gene
 src/ir/lower/source_processes.rs:LoweringContext.suffixes | symbol | affix symbol overload sets retain borrowed target and implementation identities
 src/ir/lower/source_processes.rs:Procedures.shared_functions | state | generated-function memo by concrete call signature, lent to each LoweringContext
 src/ir/lower/source_processes.rs:Procedures.suffixes | symbol | affix symbol overload sets retain borrowed target and implementation identities
+src/ir/lower/test_drivers.rs:Written.apart | state | names of the one test being read that have no driver of their own: written in part, by a generate, or declared anew
+src/ir/lower/test_drivers.rs:Written.whole | state | names of the one test being read with the processes that assign each whole
 src/ir/lower_helpers/builders.rs:WordConstants.env | state | bound scalar/attribute values in an explicit evaluation environment
 src/ir/mod.rs:OperatorImpls.0 | symbol | operator symbols and hook trait names select a table; implementing owners are resolved identities
 src/types/helpers.rs:PortDirs.consts | state | lexical constant names for assignment-direction checks

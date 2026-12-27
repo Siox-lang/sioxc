@@ -1,4 +1,4 @@
--- OPEN: differs (see the .siox): Siox does not resolve the drivers of a test.
+-- The twin of structure_test_is_a_driver.siox.
 library ieee; use ieee.std_logic_1164.all;
 entity tri is port (en : in bit; d : in std_logic; y : out std_logic); end;
 architecture a of tri is begin y <= d when en = '1' else 'Z'; end;

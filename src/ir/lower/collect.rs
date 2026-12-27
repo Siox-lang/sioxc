@@ -698,7 +698,13 @@ impl<'a> Lowering<'a> {
             }
         }
         let path = std::mem::replace(&mut self.cur_instance_path, name.into());
+        // What processes of the test drive too is a net with a driver each.
+        let driven = self.drive_test_names(&impls, name, env, &bindings);
+        self.reject_second_drivers(&impls, name, env, &driven);
         for (tbname, ports) in &bindings {
+            if driven.contains(tbname) {
+                continue;
+            }
             // A tristate net needs one shared node that folds each driver's
             // *expression*; the entity path builds one, this path has no
             // testbench signal to build it on. Connecting an `inout` here used

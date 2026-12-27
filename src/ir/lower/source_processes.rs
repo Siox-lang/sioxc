@@ -27,6 +27,7 @@ use crate::types::Typed;
 mod bodies;
 mod cfg_calls;
 mod constants;
+mod drivers;
 mod elements;
 mod ranges;
 pub(super) use ranges::{holds_numbers, same_ranges};
@@ -2002,6 +2003,8 @@ impl<'a> Procedures<'a> {
                 if *wiring {
                     process.region = ProcessRegion::Wiring;
                 }
+                let writer = crate::ir::TestWriter::Statement(item.span);
+                drivers::redirect(&mut process, writer, &root_path, design, &mut process_ir);
                 process_ir.processes.push(process);
                 test_processes.push(id);
             }
@@ -2022,7 +2025,7 @@ impl<'a> Procedures<'a> {
                             test.root,
                             &process_ir,
                         );
-                        let lowered = {
+                        let mut lowered = {
                             let mut context =
                                 self.context(design, &mut process_ir, &root_path, &parameters);
                             lower_process(
@@ -2035,6 +2038,14 @@ impl<'a> Procedures<'a> {
                                 &mut context,
                             )
                         };
+                        let writer = crate::ir::TestWriter::Process(process.span);
+                        drivers::redirect(
+                            &mut lowered,
+                            writer,
+                            &root_path,
+                            design,
+                            &mut process_ir,
+                        );
                         process_ir.processes.push(lowered);
                         test_processes.push(id);
                     }
@@ -2055,7 +2066,7 @@ impl<'a> Procedures<'a> {
                             test.root,
                             &process_ir,
                         );
-                        let lowered = {
+                        let mut lowered = {
                             let mut context =
                                 self.context(design, &mut process_ir, &root_path, &parameters);
                             lower_process(
@@ -2068,6 +2079,14 @@ impl<'a> Procedures<'a> {
                                 &mut context,
                             )
                         };
+                        let writer = crate::ir::TestWriter::Statement(ast::stmt_span(statement));
+                        drivers::redirect(
+                            &mut lowered,
+                            writer,
+                            &root_path,
+                            design,
+                            &mut process_ir,
+                        );
                         process_ir.processes.push(lowered);
                         test_processes.push(id);
                     }
@@ -2110,7 +2129,7 @@ impl<'a> Procedures<'a> {
                         _ => test.span,
                     })
                     .unwrap_or(test.span);
-                let lowered = {
+                let mut lowered = {
                     let mut context =
                         self.context(design, &mut process_ir, &root_path, &parameters);
                     lower_legacy_process(
@@ -2123,6 +2142,8 @@ impl<'a> Procedures<'a> {
                         &mut context,
                     )
                 };
+                let writer = crate::ir::TestWriter::Legacy;
+                drivers::redirect(&mut lowered, writer, &root_path, design, &mut process_ir);
                 process_ir.processes.push(lowered);
                 test_processes.push(id);
             }
@@ -2528,6 +2549,18 @@ pub(super) fn testbench_bindings(
             signal: net,
             direction: LayoutDirection::Out,
         });
+    }
+    // A name that processes of the test drive reads the net they drive.
+    let drivers = &design.test_drivers;
+    if (drivers.iter()).any(|driver| driver.test == root_path && driver.name == storage) {
+        if let Some(net) = design.testbench_nets.get(&format!("{root_path}.{storage}")) {
+            bindings.clear();
+            bindings.push(ProcessStorageBinding {
+                projection: String::new(),
+                signal: *net,
+                direction: LayoutDirection::Out,
+            });
+        }
     }
     bindings.sort_by(|left, right| {
         left.projection
@@ -25647,7 +25680,8 @@ mod tests {
                let cells: [Cell; 2] = [Cell::Low, Cell::High];\n\
                let flipped: [Cell; 2] = not cells;\n\
                let dut: Device = { .input = flag, .output = observed };\n\
-               clock: process { flag = not flag after 1ns; }\n\
+               let tick: Bool = true;\n\
+               clock: process { tick = not tick after 1ns; }\n\
                stimulus: process {\n\
                  let seen: Bool = flag;\n\
                  let mode: Mode = Mode::On;\n\
@@ -25770,10 +25804,16 @@ mod tests {
         let clock = &design.process_ir.processes[1];
         assert_eq!(clock.label.as_deref(), Some("Smoke::clock"));
         assert_eq!(clock.region, ProcessRegion::Procedural);
+        // The clock toggles a name of its own: a second process that wrote
+        // `flag` would be a second driver of it, which a `Bool` has not.
+        let tick_storage = (design.process_ir.storages.iter())
+            .find(|storage| storage.name == "tick")
+            .expect("tick storage")
+            .id;
         assert_eq!(
             clock.activation,
             ProcessActivation::Reactive {
-                sensitivity: vec![ProcessSensitivity::Storage(flag_storage)]
+                sensitivity: vec![ProcessSensitivity::Storage(tick_storage)]
             },
             "a self-toggle clock wakes on its persistent testbench storage"
         );

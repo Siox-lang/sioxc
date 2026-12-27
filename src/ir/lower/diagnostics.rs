@@ -928,9 +928,7 @@ impl<'a> Lowering<'a> {
                 self.out.test_connected.insert(ast::stmt_span(statement));
             }
         }
-        let assignments = assignments.unwrap_or_default();
-        self.reject_second_drivers(&assignments);
-        for (statement, instances) in assignments {
+        for (statement, instances) in assignments.unwrap_or_default() {
             let body = self.port_connection(&statement, &instances);
             let body = body.unwrap_or_else(|| {
                 let mut statement = statement.clone();
@@ -950,7 +948,7 @@ impl<'a> Lowering<'a> {
     /// The assignments of `impls` outside a process, those of a generate each
     /// with the instances around it, or `None` where there is another
     /// statement.
-    fn bare_assignments(&self, impls: &[&ast::ImplDecl]) -> Option<Vec<BareAssignment>> {
+    pub(super) fn bare_assignments(&self, impls: &[&ast::ImplDecl]) -> Option<Vec<BareAssignment>> {
         let items = || {
             impls
                 .iter()
@@ -995,11 +993,21 @@ impl<'a> Lowering<'a> {
         matches!(statement, ast::Stmt::Assign { target, .. } if self.is_net(target))
     }
 
-    /// Report the assignments of a test that drive what another one drives:
-    /// what a test declares has no resolution (§3.12).
-    fn reject_second_drivers(&mut self, assignments: &[BareAssignment]) {
+    /// Report the assignments of the test `test` outside a process that
+    /// drive what another one drives, but for the names in `nets`: each of
+    /// those is a net, whose drivers resolve or are reported as any net's.
+    pub(super) fn reject_second_drivers(
+        &mut self,
+        impls: &[&ast::ImplDecl],
+        test: &str,
+        env: &HashMap<String, i64>,
+        nets: &HashSet<String>,
+    ) {
+        let path = std::mem::replace(&mut self.cur_instance_path, test.into());
+        let outer = std::mem::replace(&mut self.cur_env, env.clone());
+        let assignments = self.bare_assignments(impls).unwrap_or_default();
         let mut driven: Vec<(String, Vec<PlaceStep>, crate::diag::Span)> = Vec::new();
-        for (statement, instances) in assignments {
+        for (statement, instances) in &assignments {
             let mut statement = statement.clone();
             source_processes::name_built_instances(&mut statement, instances);
             let ast::Stmt::Assign { target, span, .. } = &statement else {
@@ -1008,6 +1016,9 @@ impl<'a> Lowering<'a> {
             let Some((name, steps)) = self.place_steps(target) else {
                 continue;
             };
+            if nets.contains(&name) {
+                continue;
+            }
             let shares = |other: &&(String, Vec<PlaceStep>, crate::diag::Span)| {
                 other.0 == name && (other.1.iter().zip(&steps)).all(|steps| steps.0.shares(steps.1))
             };
@@ -1029,6 +1040,7 @@ impl<'a> Lowering<'a> {
             }
             driven.push((name, steps, *span));
         }
+        (self.cur_instance_path, self.cur_env) = (path, outer);
     }
 
     /// The name that `place` starts from and the steps from there to it.

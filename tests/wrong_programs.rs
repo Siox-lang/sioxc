@@ -108,6 +108,50 @@ fn a_register_clocked_from_two_processes_conflicts() {
     }
 }
 
+/// A test is a driver of what it declares, as a VHDL testbench is: two
+/// processes of it, or a process beside an output of an instance, are two
+/// sources of the name, which a type without `Resolve` does not have. The
+/// last write stood, or the test's was lost against the instance.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_name_of_a_test_with_two_sources_conflicts() {
+    for (name, body) in [
+        (
+            "x",
+            "let x: integer = 0;\n\
+             one: process { await 1ns; x = 1; }\n\
+             two: process { await 2ns; x = 2; }",
+        ),
+        (
+            "y",
+            "let a: integer = 1; let y: integer = 0;\n\
+             let u: Inc = { .a = a, .y = y };\n\
+             process { await 1ns; y = 50; }",
+        ),
+        (
+            "b",
+            "let b: Bit = '0';\n\
+             b = not b after 5ns;\n\
+             process { await 20ns; b = '0'; }",
+        ),
+    ] {
+        let (ok, text, _) = compile(
+            "test_sources",
+            &format!(
+                "module m;\nuse std::logic::Bit;\n\
+                 entity Inc {{ a: integer in, y: integer out }}\nimpl Inc {{ y = a + 1; }}\n\
+                 #[test] entity T {{}}\nimpl T {{\n{body}\n}}\n"
+            ),
+            true,
+        );
+        assert!(
+            !ok && text.contains("E-P014")
+                && text.contains(&format!("`T.{name}` is driven by 2 conflicting sources")),
+            "{name}: {text}"
+        );
+    }
+}
+
 /// Of a resolved type they are two drivers, as in VHDL: the element both
 /// write resolves, and each holds between the edges. It was E-P014.
 #[cfg(feature = "llvm")]

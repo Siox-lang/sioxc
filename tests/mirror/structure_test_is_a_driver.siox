@@ -1,14 +1,5 @@
-// OPEN: differs. A std_logic signal of a test that an instance drives and the
-// test process writes as well; and one that two processes of the test write.
-// In VHDL each process and each port is a driver, and the signal is the
-// resolution of all of them. In Siox the write of the test is lost against the
-// instance, and of two processes the last write stands.
-// Siox, InstanceAndTest: nobody 'Z' / the test 'Z' / both '1' / the instance '1' / nobody again 'Z' / -> ok
-// NVC,  InstanceAndTest: nobody 'Z' / the test '0' / both 'X' / the instance '1' / nobody again 'Z' / -> ok
-// Siox, TwoProcesses:    first '0' / both '1' / second 'Z' / nobody 'Z' / -> ok
-// NVC,  TwoProcesses:    first '0' / both 'X' / second '1' / nobody 'Z' / -> ok
-// Inside a hardware entity the same resolves and agrees (structure_drivers:
-// TwoAssigns, Tristate, InstanceAndAssign).
+// A `Logic` of a test that an instance and the test drive, or two processes of the test:
+// each is a driver, and the name has what they resolve to.
 module m;
 use std::logic::Bit;
 use std::logic::Logic;
