@@ -27,62 +27,26 @@ The compiler should instead lower Siox into a vendor-neutral RTL representation 
 
 SystemVerilog or VHDL generation then becomes serialization of that RTL representation rather than translation of Siox semantics into another language.
 
-The intended architecture is:
-
-```text
-Siox source
-    ↓
-typed Siox IR
-    ↓
-elaboration
-    ↓
-Siox RTL IR
-    ↓
-RTL legalization
-    ↓
-backend
-    ├── SystemVerilog
-    ├── VHDL
-    ├── CIRCT
-    ├── Yosys
-    └── future vendor interfaces
-```
-
-The RTL representation is the compiler boundary.
-
-HDL source is only one possible way to transport that representation into existing synthesis tools.
-
 ## Decision
 
-Siox defines a vendor-neutral synthesis-facing RTL IR.
-
-The IR describes elaborated hardware rather than Siox source semantics.
-
-A backend may serialize that IR into a form accepted by an external synthesis tool.
-
-Initially, the primary backend may be SystemVerilog because commercial and open-source synthesis tools commonly accept it.
-
-This does **not** make SystemVerilog the semantic target of Siox.
-
-The relationship is:
+Try **CIRCT as the first SystemVerilog exporter**. Keep the hardware model in
+Siox. This avoids writing a second HDL printer before we know which constructs
+our synthesis tools accept. It does not require CIRCT to build or simulate Siox.
 
 ```text
-Siox semantics
-    ↓
-Siox RTL
-    ↓
-SystemVerilog serialization
+Siox → resolution and type checking → elaboration → Design with ProcessIr
+    ├── native simulation → LLVM → executable
+    └── hardware extraction → Siox RTL → legalization
+                                ├── CIRCT (hw, comb, seq) → SystemVerilog
+                                └── other exporters, e.g. VHDL
 ```
 
-not:
-
-```text
-Siox semantics
-    ↓
-SystemVerilog semantics
-```
-
-The distinction matters because no SystemVerilog concept should become part of Siox merely because the initial synthesis backend uses SystemVerilog.
+The split is after process lowering, not after LLVM code generation. Use
+[`Design::process_ir`](../../src/ir/design.rs) and the existing
+[process control-flow graphs](../../src/ir/process.rs). Do not reconstruct
+registers from scheduler callbacks, LLVM instructions or simulator storage.
+Siox RTL is a small internal description of hardware, not a second frontend,
+a copy of every CIRCT operation or a stable file format.
 
 ## Why an RTL IR exists
 
@@ -167,8 +131,8 @@ The following belong to earlier compiler stages:
 - target-dependent constant folding;
 - simulation-only reachability;
 - delta-cycle source semantics;
-- `'old`;
-- `'event`;
+- `::old`;
+- `::event`;
 - pipeline directives (`#[latched]`, `#[latch]`).
 
 For example:
@@ -600,8 +564,8 @@ Siox supports behavior such as:
 
 - delta cycles;
 - resolution;
-- `'event`;
-- `'old`;
+- `::event`;
+- `::old`;
 - simulation-only entities;
 - foreign calls;
 - file access.
@@ -611,14 +575,14 @@ The native simulation path may operate on a richer design representation.
 Conceptually:
 
 ```text
-                  elaborated Siox design
+               Design with ProcessIr
                          │
               ┌──────────┴──────────┐
               ▼                     ▼
-       simulation lowering      RTL lowering
+       native simulation       hardware extraction
               │                     │
               ▼                     ▼
-      native simulator          Siox RTL IR
+      simulator executable       Siox RTL IR
 ```
 
 This avoids forcing synthesis-oriented RTL to represent behavior that cannot exist in the selected synthesis hierarchy.
@@ -735,39 +699,118 @@ VHDL support is therefore a backend concern rather than a separate compiler fron
 
 ## CIRCT backend
 
-CIRCT may be a useful backend or interoperability target.
+### From processes to hardware
 
-A Siox RTL operation such as:
+Starting at the selected synthesis root, visit only reachable hardware.
+An uninstantiated testbench does not disqualify a design. A reachable file
+read, foreign simulation call, timed wait or unsupported driver does. Report
+the offending source span through `DiagnosticSink` before invoking CIRCT.
 
-```text
-%sum = Add %a, %b
+1. Specialize instances and unroll statically bounded loops. Turn local
+   assignments into successive values and control-flow joins into muxes.
+   Reject unbounded iteration in the first version; do not invent a clock.
+2. Keep scheduled signal writes separate from local updates. For two
+   registers that exchange values on an edge, both reads see the **previous**
+   state. Combine writes per driver in source priority order. A missing
+   clocked assignment holds the register; an incomplete combinational
+   assignment is not permission to insert an accidental latch.
+3. Identify supported edge guards and record clock, reset, enable and next
+   value explicitly. Reject ambiguous clocks, combinational cycles and
+   observable delta-dependent behavior without a hardware interpretation.
+   Native simulation keeps all delta cycles. Never silently drop a reachable
+   range check or turn an unknown logic value into zero.
+4. Verify widths, driver counts and connections before export. Start with
+   single-driver, two-state data and one rising clock. Derive encodings from
+   elaborated types and std. A resolved bus needs a proven hardware resolution
+   rule or a diagnostic, not a bit cast.
+
+### Mapping legalized RTL
+
+| Siox RTL | CIRCT representation | What Siox must decide |
+| --- | --- | --- |
+| Module, instance, ports | [HW](https://circt.llvm.org/docs/Dialects/HW/): `hw.module`, `hw.instance`, `hw.output` | Specialized hierarchy, names, view directions and bit ordering |
+| Constant, arithmetic, select | `hw.constant` and [Comb](https://circt.llvm.org/docs/Dialects/Comb/): `comb.add`, `comb.mul`, `comb.icmp`, `comb.mux` | Width, extension, truncation and signed versus unsigned predicate |
+| Rising-edge state | [Seq](https://circt.llvm.org/docs/Dialects/Seq/): `!seq.clock`, `seq.compreg` | Synchronous active-high reset with explicit value; enable selects new data or feedback |
+| Memory (later) | Evaluate Seq memory operations against each port contract | Depth, latency, write masks and same-address read/write behavior |
+
+For example, a signed comparison and an unsigned comparison can both have
+`i8` operands. Select `slt` or `ult` from the resolved operation, not the
+MLIR integer type. Do not model a RAM as a register array just because the
+first exporter lacks a matching port mode. Reject unsupported modes until
+the mapping is tested. Likewise, never substitute synchronous reset for
+asynchronous reset.
+
+### Reproducible export experiment
+
+Save this **handwritten backend input** as `counter.mlir`. The feedback path
+crosses one register. Reset wins over enable, and the sum wraps at eight bits.
+
+```mlir
+hw.module @Counter(in %clk : !seq.clock, in %rst : i1, in %en : i1, out count : i8) {
+  %zero = hw.constant 0 : i8
+  %one = hw.constant 1 : i8
+  %inc = comb.add %q, %one : i8
+  %next = comb.mux %en, %inc, %q : i8
+  %q = seq.compreg %next, %clk reset %rst, %zero : i8
+  hw.output %q : i8
+}
 ```
 
-may map naturally to a CIRCT combinational operation.
+With the [CIRCT firtool-1.166.1 distribution](https://github.com/llvm/circt/releases/tag/firtool-1.166.1)
+on the path, run:
 
-Registers, modules, instances, and other RTL constructs likewise have close equivalents in hardware-oriented CIRCT dialects.
-
-However, Siox semantics should not be defined in terms of CIRCT.
-
-The relationship should remain:
-
-```text
-Siox semantics
-    ↓
-Siox elaborated design
-    ↓
-Siox RTL
-    ↓
-CIRCT
+```sh
+circt-opt counter.mlir --lower-seq-to-sv --lower-hw-to-sv --export-verilog -o /dev/null > counter.sv
 ```
 
-rather than:
+Here `--export-verilog` writes HDL to stdout; `-o /dev/null` discards the
+remaining MLIR. The Seq pass lowers the register and the HW pass prepares
+the design for [Verilog export](https://circt.llvm.org/docs/VerilogGeneration/).
+No FIRRTL frontend, generated C or Siox-specific SystemVerilog printer is needed.
 
-```text
-Siox semantics = CIRCT semantics
+Save the following as `bench.sv`. The first edge checks reset priority,
+the third checks hold, and passing 256 to a byte checks wraparound.
+
+```systemverilog
+module bench;
+  bit clk, rst, en;
+  wire [7:0] count;
+  Counter dut(.*);
+  task tick(input bit r, input bit e, input byte expected);
+    rst=r; en=e; #1 clk=1; #1;
+    if(count !== expected) $fatal(1,"expected %d got %d", expected,count);
+    clk=0;
+  endtask
+  initial begin
+    tick(1,1,0); tick(0,1,1); tick(0,0,1);
+    for(int i=2;i<=256;i++) tick(0,1,i);
+    tick(0,1,1); tick(1,1,0);
+    $display("PASS");
+  end
+endmodule
 ```
 
-This keeps the language independent of one external compiler framework.
+```sh
+iverilog -g2012 -o sim counter.sv bench.sv && vvp sim
+```
+
+This experiment produced one positive-edge `always_ff` with synchronous
+reset and enable feedback. Icarus Verilog 12 in SystemVerilog mode simulated
+reset with enable asserted, increment, hold, wrap from 255 to 0 and reset
+again. This tests the CIRCT-to-HDL path only. It does **not** prove Siox
+process extraction, memory inference or vendor synthesis.
+
+### Integration boundary
+
+First emit textual MLIR with source locations and run a pinned external
+`circt-opt` only when SystemVerilog is requested. Keep the input inspectable
+even without the tool. A missing executable, incompatible version, failed
+verification or failed export must not leave a partial HDL file presented as
+success. Capture stderr, map locations back to Siox spans and publish output
+only after success. This keeps CIRCT's LLVM build independent of the LLVM
+used by the simulator. Consider linking the C API only if measured overhead
+or diagnostics warrant it. CIRCT text is a versioned backend input, not the
+public Siox RTL interchange format.
 
 ## Yosys backend
 
@@ -1053,12 +1096,12 @@ constant folding
     ↓
 elaboration
     ↓
-Design IR
+Design with ProcessIr
     ├── native simulation lowering
     │       ↓
     │   simulator executable
     │
-    └── synthesis lowering
+    └── hardware extraction
             ↓
         Siox RTL IR
             ↓
@@ -1066,9 +1109,9 @@ Design IR
             ↓
         legalization
             ↓
-      ┌─────┼─────┬─────┐
-      ▼     ▼     ▼     ▼
-      SV   VHDL  CIRCT  future
+            ├── CIRCT → SystemVerilog
+            ├── VHDL (future)
+            └── other targets
 ```
 
 The exact number of IRs is an implementation decision.
@@ -1083,6 +1126,8 @@ The initial practical flow may still be:
 Siox
   ↓
 Siox RTL
+  ↓
+CIRCT
   ↓
 SystemVerilog
   ↓
@@ -1099,25 +1144,25 @@ The architecture is therefore designed around the hardware model rather than aro
 
 ## Implementation order
 
-A practical implementation path is:
+1. Define ports, instances, constants, sized operations, muxes and registers
+   with source spans. Dump the RTL before backend legalization. Exhaustively
+   compare a small adder/mux with native Siox, including overflow.
+2. Generate the counter above from a Siox process. Verify the MLIR, export
+   HDL, replay identical stimuli in native Siox and an HDL simulator, and
+   compare settled outputs after each edge. Check reset priority, hold,
+   wraparound and a two-register swap. Test unsupported constructs for a
+   source diagnostic and no HDL artifact.
+3. Instantiate a synchronous FIFO. Check empty/full boundaries, pointer
+   wrap, simultaneous reads and writes, read latency and collisions against
+   its declared contract. Inspect synthesis reports for retained memory,
+   not just correct simulation.
+4. Run hierarchy and synthesis checks in Yosys and smoke-test the exported
+   subset in Vivado and Quartus before claiming support for either. Record
+   tool versions and any required legalization. If the exporter cannot
+   preserve the contract, keep Siox RTL and evaluate a direct serializer.
 
-1. Define the minimum synthesis-facing RTL object model.
-2. Lower simple combinational Siox designs into it.
-3. Add registers, clocks, resets, and enables.
-4. Add instances.
-5. Add memories.
-6. Add source-location tracking.
-7. Add declarative RTL metadata.
-8. Build a minimal SystemVerilog serializer.
-9. Validate output against existing synthesis tools.
-10. Add legalization passes where portability requires them.
-11. Add `--emit=rtl` for inspection.
-12. Add additional backends only when useful.
-13. Consider stabilizing an external RTL file format after the internal model has matured.
-
-The initial goal should not be to model every possible FPGA or ASIC construct.
-
-It should be to establish the correct architectural boundary.
+Only then expand clocking, metadata and memory support or stabilize an
+external file format.
 
 ## Open questions
 
@@ -1135,7 +1180,6 @@ It should be to establish the correct architectural boundary.
 - Should pipeline latency remain explicit metadata after registers have been materialized?
 - What information is required for formal verification backends?
 - When, if ever, should the serialized RTL format become a stable public interface?
-- Should CIRCT be an optional backend or an internal implementation dependency?
 - How much optimization belongs in Siox before handing the design to vendor synthesis?
 
 These questions affect representation details but not the central architectural decision.
@@ -1186,9 +1230,8 @@ Everything after that is transport:
 
 ```text
 RTL
- ├── SystemVerilog
+ ├── CIRCT → SystemVerilog
  ├── VHDL
- ├── CIRCT
  ├── Yosys
  └── future interfaces
 ```
