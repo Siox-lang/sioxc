@@ -58,7 +58,8 @@ impl T {
 ",
     );
     assert!(out.contains("cells 31 20 0 18 6\n"), "{out}");
-    assert!(out.contains("bits 67108863 0 5\n"), "{out}");
+    let unset = "U".repeat(37);
+    assert!(out.contains(&format!("bits 67108863 {unset} 5\n")), "{out}");
 }
 
 #[test]

@@ -90,7 +90,7 @@ fn only_the_registers_of_a_clock_wake_with_it() {
            print!(\"after {} {}\", c, o);\n\
            }\n}\n";
     let printed = run("clocks", &source);
-    for line in ["held 7 0", "before 7 0", "after 7 7"] {
+    for line in ["held 7 UUUUUUUU", "before 7 UUUUUUUU", "after 7 7"] {
         assert!(printed.contains(line), "no `{line}` in\n{printed}");
     }
 }

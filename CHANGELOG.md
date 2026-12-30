@@ -27,7 +27,7 @@ assertions, and VCD export — predates this changelog. See
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
   91 files with 612 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
-  statements. 18 pairs that do not agree yet wait in
+  statements. 19 pairs that do not agree yet wait in
   `tests/mirror/open/`, 23 for differences that are decided are in
   `tests/mirror/decided/`, and 9 programs that both sides refuse in
   `tests/mirror/refused/`. These are run too: a record has what both sides

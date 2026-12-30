@@ -7,7 +7,8 @@ use std::process::Command;
 
 /// The lines a testbench prints, without the quotes of its characters.
 fn run(name: &str, source: &str) -> Vec<String> {
-    let dir = std::env::temp_dir().join(format!("siox_print_unknown_{name}_{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("siox_print_unknown_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(

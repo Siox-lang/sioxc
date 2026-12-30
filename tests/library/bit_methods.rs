@@ -1038,7 +1038,7 @@ impl T {
 "#,
     );
     let lines: Vec<&str> = stdout.lines().filter(|line| !line.is_empty()).collect();
-    for expected in ["10 0 4", "15 0 5", "15 12 5", "3 12 2"] {
+    for expected in ["10 UUUUUUUU 4", "15 UUUUUUUU 5", "15 12 5", "3 12 2"] {
         assert!(
             lines.contains(&expected),
             "missing `{expected}` in:\n{stdout}"
