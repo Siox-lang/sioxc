@@ -150,3 +150,21 @@ fn a_write_to_an_item() {
         ),
     ]);
 }
+
+#[test]
+fn an_argument_outside_its_parameters_range() {
+    refused(&[
+        (
+            "range_struct",
+            "struct B<N: integer<1..4>> { pub v: [Bit; N] }
+             #[test] entity T {} impl T { process { let b: B<9>; print!(\"{}\", b.v::length); } }",
+            &["E-P003 3:60 `N` of `B` takes 1..4, not 9"],
+        ),
+        (
+            "range_entity",
+            "entity S<W: integer<1..4>> { q: integer out } impl<W: integer<1..4>> S<W> { q = W; }
+             entity E { y: integer out } impl E { let s: S<9> = { .q = y }; }",
+            &["E-P003 3:58 `W` of `S` takes 1..4, not 9"],
+        ),
+    ]);
+}
