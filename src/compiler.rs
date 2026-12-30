@@ -1682,11 +1682,18 @@ fn select_top(
                 .any(|item| matches!(item, Item::Entity(_)))
         }) =>
         {
-            Err(CompileFailure::new(
-                FailureKind::Selection,
-                "no structural root entity: every entity is instantiated by another, \
-                 likely an instantiation cycle; name one with `--top` to see it",
-            ))
+            // Elaborating one of them reports the cycle at its entity.
+            let file = modules.first().map(|entry| entry.span.file);
+            match (entities.iter()).find(|(_, entity, _)| {
+                entity.params.params.is_empty() && Some(entity.name.span.file) == file
+            }) {
+                Some((_, _, qualified)) => Ok(qualified.clone()),
+                None => Err(CompileFailure::new(
+                    FailureKind::Selection,
+                    "no structural root entity: every entity is instantiated by another, \
+                     likely an instantiation cycle; name one with `--top` to see it",
+                )),
+            }
         }
         [] => Err(CompileFailure::new(
             FailureKind::Selection,

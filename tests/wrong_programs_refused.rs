@@ -168,3 +168,12 @@ fn an_argument_outside_its_parameters_range() {
         ),
     ]);
 }
+
+#[test]
+fn an_entity_that_contains_itself() {
+    refused(&[(
+        "recursive_entity",
+        "entity R { a: Bit in, y: Bit out } impl R { let r: R = { .a = a, .y = y }; }",
+        &["E-P002 2:8 cyclic instantiation of entity `R`"],
+    )]);
+}
