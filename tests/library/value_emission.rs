@@ -707,10 +707,11 @@ fn resolved_cost(width: u32, drivers: usize) -> usize {
 /// over the groups of their codes, every element at once: a fixed cost per
 /// further driver, whatever the width. Element by element, through a lookup
 /// indexed by both codes, a second driver took 270 machine instructions at 4
-/// elements and 4,019 at 64, each contribution a temporary signal.
+/// elements and 4,019 at 64, each contribution a temporary signal. The codes
+/// of the driver's input, which starts at all `'U'`, are part of it.
 #[test]
 fn resolved_drivers_are_one_table_over_the_groups() {
-    for (width, drivers, budget) in [(4, 2, 180), (64, 2, 180), (4, 3, 340), (64, 3, 340)] {
+    for (width, drivers, budget) in [(4, 2, 195), (64, 2, 195), (4, 3, 340), (64, 3, 340)] {
         let cost = resolved_cost(width, drivers);
         assert!(
             cost <= budget,
