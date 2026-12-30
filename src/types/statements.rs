@@ -458,6 +458,7 @@ impl<'a> Checker<'a> {
                 }
                 self.check_struct_literal_fields(l, sym);
                 if let Some(v) = &l.value {
+                    self.check_driven_connections(l.ty.as_ref(), v, dirs);
                     self.check_init(l.ty.as_ref(), v, sym);
                     // `let s: String = match k { 1 => "one", _ => "two!" }`:
                     // each arm is a `String`, whatever its length (#900).
@@ -514,6 +515,7 @@ impl<'a> Checker<'a> {
                 self.check_assign_range(target, value, ranged);
                 self.check_compound_target(target, value);
                 if matches!(value, Expr::Construct { .. }) {
+                    self.check_driven_connections(None, value, dirs);
                     let instance = self.type_of(target, sym);
                     self.check_instance_connections(&instance, value, sym);
                 }

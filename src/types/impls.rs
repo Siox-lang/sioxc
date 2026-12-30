@@ -266,6 +266,9 @@ impl<'a> Checker<'a> {
                     self.require_let_annotation(l);
                     self.check_struct_literal_fields(l, &sym);
                     self.check_port_connections(l, &sym);
+                    if let Some(value) = &l.value {
+                        self.check_driven_connections(l.ty.as_ref(), value, &dirs);
+                    }
                     self.check_signal_reset_value(l);
                     // Resolution owns implementation-member coherence across
                     // this block and every split inherent impl of the type.

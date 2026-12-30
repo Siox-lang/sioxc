@@ -98,3 +98,55 @@ fn two_parameters_of_one_name() {
         ),
     ]);
 }
+
+/// Every way to drive an `in` port from inside, not only `a = ..;`.
+#[test]
+fn a_write_to_an_input() {
+    refused(&[
+        (
+            "input_concat",
+            "entity E { a: Bit in, y: Bit out, c: unsigned<2> in } impl E { { a, y } = c; }",
+            &["E-P004 2:66 cannot assign to input port `a`"],
+        ),
+        (
+            "input_concat_process",
+            "entity E { a: Bit in, y: Bit out, c: unsigned<2> in } impl E { process { { a, y } = c; } }",
+            &["E-P004 2:76 cannot assign to input port `a`"],
+        ),
+        (
+            "input_output",
+            "entity S { q: Bit out } impl S { q = '1'; }
+             entity E { a: Bit in, y: Bit out } impl E { let s: S = { .q = a }; y = a; }",
+            &["E-P004 3:76 cannot assign to input port `a`"],
+        ),
+        (
+            "input_output_field",
+            "struct P { pub u: Bit } entity S { q: Bit out } impl S { q = '1'; }
+             entity E { a: P in, y: Bit out } impl E { let s: S = { .q = a.u }; y = a.u; }",
+            &["E-P004 3:74 cannot assign to input port `a`"],
+        ),
+    ]);
+}
+
+/// The name of an item is no storage: these ended in "cannot generate native
+/// code" without a place.
+#[test]
+fn a_write_to_an_item() {
+    refused(&[
+        (
+            "write_parameter",
+            "entity S<W: integer> { q: integer out } impl<W: integer> S<W> { process { W = 3; } q = W; }",
+            &["E-P018 2:75 cannot assign to `W`, which is a generic parameter"],
+        ),
+        (
+            "write_function",
+            "fn f() -> integer { return 1; } #[test] entity T {} impl T { process { f = 3; } }",
+            &["E-P018 2:72 cannot assign to `f`, which is a function"],
+        ),
+        (
+            "write_type",
+            "#[test] entity T {} impl T { process { integer = 3; } }",
+            &["E-P018 2:40 cannot assign to `integer`, which is a type"],
+        ),
+    ]);
+}

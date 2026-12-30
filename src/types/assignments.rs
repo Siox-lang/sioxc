@@ -26,6 +26,13 @@ impl<'a> Checker<'a> {
     /// bare port (`a = ..`), an `in` bus-mode leaf (`bus.ready = ..`), and any
     /// field/index of a plain (non-bus) `in` port (`a[3] = ..`, `p.f = ..`).
     pub(super) fn check_write_target(&mut self, target: &Expr, dirs: &PortDirs) {
+        // Each part of `{ a, y } = c;` is written.
+        if let Expr::Concat { parts, .. } = target {
+            for part in parts {
+                self.check_write_target(part, dirs);
+            }
+            return;
+        }
         // `f(a) = ..`: a value is nowhere to write. Lowering wrote through
         // the call to its argument, or failed in the backend.
         if !is_place(target) {
@@ -74,9 +81,40 @@ impl<'a> Checker<'a> {
         while let Expr::Field { base: inner, .. } | Expr::Index { base: inner, .. } = base {
             base = inner;
         }
-        let module_const = matches!(base, Expr::Path(path)
-            if self.resolved.resolved(path.span).and_then(|definition| self.resolved.kind_of(definition))
-                == Some(DefKind::Const));
+        let kind = match base {
+            Expr::Path(path) => (self.resolved.resolved(path.span))
+                .and_then(|definition| self.resolved.kind_of(definition)),
+            _ => None,
+        };
+        let module_const = kind == Some(DefKind::Const);
+        // Any other name of an item is none of storage: `W = 3;` of a generic
+        // parameter, `f = 1;`, `integer = 2;`.
+        if let Some(what) = match kind {
+            Some(DefKind::Param) => Some("a generic parameter"),
+            Some(DefKind::Fn) => Some("a function"),
+            Some(DefKind::EnumVariant) => Some("a variant"),
+            Some(DefKind::Entity) => Some("an entity"),
+            Some(DefKind::Trait) => Some("a trait"),
+            Some(
+                DefKind::Builtin
+                | DefKind::Struct
+                | DefKind::View
+                | DefKind::Enum
+                | DefKind::TypeAlias,
+            ) => Some("a type"),
+            _ => None,
+        } {
+            self.error_with_help(
+                codes::INVALID_ASSIGN_TARGET,
+                expr_span(target),
+                format!(
+                    "cannot assign to `{}`, which is {what}",
+                    crate::syntax::pretty::expr_string(base)
+                ),
+                "an assignment writes a signal or a variable: declare one with `let`".to_string(),
+            );
+            return;
+        }
         if let Some(root) = target_root_name(target) {
             if dirs.loop_vars.contains(&root) {
                 self.error_with_help(
@@ -108,6 +146,35 @@ impl<'a> Checker<'a> {
                     .at(expr_span(target))
                     .help("input ports are read-only inside the entity; drive it from the instantiating scope"),
             );
+        }
+    }
+
+    /// An instance's output drives what it is connected to: `.q = a` with `a`
+    /// an `in` port writes the port as `a = ..;` does.
+    pub(super) fn check_driven_connections(
+        &mut self,
+        instance: Option<&Type>,
+        value: &Expr,
+        dirs: &PortDirs,
+    ) {
+        let Expr::Construct { ty, args, .. } = value else {
+            return;
+        };
+        let entity = (ty.as_ref().or(instance)).and_then(|ty| self.declarations.entity_type_id(ty));
+        let Some(ports) = entity.and_then(|id| self.entities.get(&id)).cloned() else {
+            return;
+        };
+        for (position, argument) in args.iter().enumerate() {
+            let port = match &argument.field {
+                Some(name) => ports.iter().find(|port| port.name == name.text),
+                None => ports.get(position),
+            };
+            let drives = port.is_some_and(|port| {
+                matches!(port.dir, Some(Direction::Out | Direction::Inout))
+            });
+            if let Some(value) = argument.value.as_ref().filter(|value| drives && is_place(value)) {
+                self.check_write_target(value, dirs);
+            }
         }
     }
 
