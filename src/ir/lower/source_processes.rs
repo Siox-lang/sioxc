@@ -30,7 +30,7 @@ mod constants;
 mod drivers;
 mod elements;
 mod ranges;
-pub(super) use ranges::{holds_numbers, same_ranges};
+pub(super) use ranges::converts;
 mod wiring;
 
 #[derive(Clone, Copy)]
@@ -1804,6 +1804,9 @@ impl<'a> Procedures<'a> {
                     statements,
                     &mut context,
                 );
+                if matches!(item.body, ItemBody::Connection { .. }) {
+                    wiring::convert_connection(&mut process, &mut context);
+                }
                 split_group_index_writes(&mut process, &mut context);
                 process
             };
@@ -1993,6 +1996,8 @@ impl<'a> Procedures<'a> {
                     continue;
                 };
                 let id = ProcessId(process_ir.processes.len() as u32);
+                let context =
+                    &mut self.context(design, &mut process_ir, &root_path, &item.parameters);
                 let mut process = lower_process(
                     id,
                     test.root,
@@ -2002,8 +2007,9 @@ impl<'a> Procedures<'a> {
                         sensitivity: Vec::new(),
                     },
                     std::slice::from_ref(connection),
-                    &mut self.context(design, &mut process_ir, &root_path, &item.parameters),
+                    context,
                 );
+                wiring::convert_connection(&mut process, context);
                 process.activation = ProcessActivation::Reactive {
                     sensitivity: crate::ir::sensitivity::of_blocks(
                         &process.blocks,
@@ -10305,8 +10311,27 @@ fn compare_values(
     Some(bool_binary(operation, left, right, span, context))
 }
 
-/// The condition one pattern puts on a lowered scrutinee.
+/// The condition one pattern puts on a lowered scrutinee. One of numbers does
+/// not take a vector with an unknown element.
 fn pattern_condition(
+    pattern: &ast::Pattern,
+    scrutinee: ProcessValueId,
+    scrutinee_type: Option<&crate::types::Ty>,
+    span: crate::diag::Span,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    let condition =
+        one_pattern_condition(pattern, scrutinee, scrutinee_type, span, process, context)?;
+    Some(match pattern {
+        ast::Pattern::Range { .. } | ast::Pattern::Bounds { .. } | ast::Pattern::Path(_) => {
+            known_match(condition, scrutinee, span, context)
+        }
+        _ => condition,
+    })
+}
+
+fn one_pattern_condition(
     pattern: &ast::Pattern,
     scrutinee: ProcessValueId,
     scrutinee_type: Option<&crate::types::Ty>,
@@ -20743,6 +20768,7 @@ fn inline_value_arms(
         match inline_pattern_condition(&arm.pattern, scrutinee, context)? {
             None => result = Some(value),
             Some(condition) => {
+                let condition = known_match(condition, scrutinee, arm.span, context);
                 result = Some(match result {
                     Some(fallback) => {
                         inline_select_value(arm.span, condition, value, fallback, context)?
@@ -20753,6 +20779,35 @@ fn inline_value_arms(
         }
     }
     result
+}
+
+/// `condition` of a pattern on `scrutinee`, which a vector with an unknown
+/// element does not meet, as `==` does not hold for one.
+fn known_match(
+    condition: ProcessValueId,
+    scrutinee: ProcessValueId,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let numeric = matches!(
+        process_value_type(scrutinee, context),
+        Some(crate::types::Ty::Array { family: Some(family), .. })
+            if context.design.array_element_of_family.contains_key(&family)
+    );
+    if !numeric {
+        return condition;
+    }
+    push_value(
+        span,
+        bool_type(context.resolved),
+        Some(1),
+        ProcessValueKind::MetaCompare {
+            not_equal: false,
+            operands: vec![scrutinee],
+            inner: condition,
+        },
+        context,
+    )
 }
 
 /// `None` inside the outer option denotes a wildcard; an absent outer option

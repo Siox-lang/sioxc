@@ -2445,6 +2445,12 @@ against the numeric vectors still assign to one another.
   Left for after Jeb's batch: an unset `Logic` on a `Bit` port, and a `[Logic; N]` part of a
   concatenation into a vector.
 
+## 2026-12-30 - Bob: a number pattern does not take an unknown vector (`fix/match-unknown`)
+
+- `match_scrutinee_unknown` in `llvm/process/loops.rs` for `match` blocks and values, and
+  `known_match` in `ir/lower/source_processes.rs` for functions put in place. On top of
+  `fix/print-unknown`.
+
 ## 2026-12-30 - Bob: waveforms of whole designs against VHDL (`test/vhdl-waves`)
 
 - `scripts/compare-vhdl.py` compares 15 corpus designs with their twins in `vhdl/` of siox-tests
@@ -2465,3 +2471,10 @@ Open on main: `[Byte; 2]` of a `#[vector]` type "needs their width"; `Gray<4>`
 takes no initial value in a design; an unknown `Logic` on a `Bit` port gives an
 arbitrary bit; `{ x, y } = c` orders elements differently for signals and
 process vectors.
+
+## 2026-12-30 - Bob: `Logic` on a `Bit` port converts (`fix/bit-port`)
+
+- `convert_connection`, `converted` and `elements_differ` in
+  `ir/lower/source_processes/wiring.rs`; a test's array on a port of another kind of bit gets
+  a net of its own in `ir/lower/collect.rs`, as numbers of another range do. On top of
+  `fix/print-unknown`.

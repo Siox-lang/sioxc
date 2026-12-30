@@ -190,9 +190,7 @@ impl T {
 }",
     );
     for line in [
-        // `m` is 99 as a `match` reads an unset `b` as 0
-        // (`tests/mirror/open/logic_match_unknown`).
-        "XXXXXXXX XXXXXXXX 0 false 99",
+        "XXXXXXXX XXXXXXXX 0 false XXXXXXXX",
         "3 3 2 true 2 3",
         "0 0 0 false 99 255",
         "k 1",

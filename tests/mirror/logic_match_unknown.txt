@@ -1,0 +1,8 @@
+== Cases
+unset 99 99
+part 99 99
+low 99 99
+eight 8 8
+zero 0 0
+s other
+-> ok

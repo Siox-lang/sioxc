@@ -1,0 +1,37 @@
+module logic_match_unknown;
+
+// Only the arm for anything takes a vector with an unknown element, as
+// `when others`, in a process, a function and a design.
+
+use std::bits::{signed, unsigned};
+
+fn kind(u: unsigned<4>) -> integer {
+    return match u { 0 => 0, 1..7 => 7, 8 | 9 => 8, _ => 99 };
+}
+
+entity Decode { u: unsigned<4> in, y: integer out }
+impl Decode {
+    process { match u { 0 => { y = 0; } 8 => { y = 8; } _ => { y = 99; } } }
+}
+
+#[test]
+entity Cases {}
+impl Cases {
+    let u: unsigned<4>;
+    let y: integer;
+    let d: Decode = { .u = u, .y = y };
+    p: process {
+        let s: signed<4>;
+        await 1ns;
+        print!("unset {} {}", kind(u), y);
+        u = "1X0Z"; await 1ns;
+        print!("part {} {}", kind(u), y);
+        u = "0X0Z"; await 1ns;
+        print!("low {} {}", kind(u), y);
+        u = 8; await 1ns;
+        print!("eight {} {}", kind(u), y);
+        u = 0; await 1ns;
+        print!("zero {} {}", kind(u), y);
+        match s { -1..1 => { print!("s in"); } _ => { print!("s other"); } }
+    }
+}

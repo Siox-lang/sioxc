@@ -681,14 +681,78 @@ pub(super) fn process_pattern_condition<'ctx>(
     }
 }
 
+/// Whether `pattern` takes every value, an unknown one too.
+fn takes_anything(pattern: &ProcessPattern) -> bool {
+    match pattern {
+        ProcessPattern::Wildcard => true,
+        ProcessPattern::Or(alternatives) => alternatives.iter().any(takes_anything),
+        _ => false,
+    }
+}
+
+/// Whether the vector a `match` reads as a number has an unknown element: no
+/// pattern but `_` takes it then, as `==` does not hold. `None` where there
+/// is nothing to test. A bit pattern that is not lowered through the
+/// element's `Match` compares the value bits.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn match_scrutinee_unknown<'ctx, 'a>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    scrutinee: ProcessValueId,
+    patterns: impl Iterator<Item = &'a ProcessPattern>,
+    active: Option<IntValue<'ctx>>,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<IntValue<'ctx>> {
+    fn of_numbers(pattern: &ProcessPattern) -> bool {
+        match pattern {
+            ProcessPattern::Wildcard | ProcessPattern::Number(_) | ProcessPattern::Range { .. } => {
+                true
+            }
+            ProcessPattern::Or(alternatives) => alternatives.iter().all(of_numbers),
+            _ => false,
+        }
+    }
+    let mut numbers = false;
+    for pattern in patterns {
+        if !of_numbers(pattern) {
+            return None;
+        }
+        numbers |= !takes_anything(pattern);
+    }
+    if !numbers {
+        return None;
+    }
+    process_meta_operand_unknown(
+        context,
+        module,
+        builder,
+        design,
+        scrutinee,
+        active,
+        index_sites,
+        cache,
+    )
+    .filter(|unknown| !(unknown.is_const() && unknown.is_null()))
+}
+
+/// Which arm a `match` takes, one condition each. An `unknown` scrutinee
+/// ([`match_scrutinee_unknown`]) goes to the first arm for anything.
 pub(super) fn process_match_eligibility<'ctx>(
     context: &'ctx Context,
     builder: &Builder<'ctx>,
     design: &Design,
     scrutinee_id: ProcessValueId,
     scrutinee: IntValue<'ctx>,
+    unknown: Option<IntValue<'ctx>>,
     arms: &[siox::ir::ProcessValueMatchArm],
 ) -> Option<Vec<IntValue<'ctx>>> {
+    let known = match unknown {
+        Some(unknown) => Some(builder.build_not(unknown, "pv.match.known").ok()?),
+        None => None,
+    };
     let mut matched = context.bool_type().const_zero();
     let mut eligible = Vec::with_capacity(arms.len());
     for arm in arms {
@@ -700,6 +764,12 @@ pub(super) fn process_match_eligibility<'ctx>(
             scrutinee,
             &arm.pattern,
         )?;
+        let condition = match known {
+            Some(known) if !takes_anything(&arm.pattern) => builder
+                .build_and(condition, known, "pv.match.known.arm")
+                .ok()?,
+            _ => condition,
+        };
         let not_matched = builder.build_not(matched, "pv.match.not_matched").ok()?;
         eligible.push(
             builder
@@ -721,11 +791,25 @@ pub(super) fn emit_process_match<'ctx>(
     design: &Design,
     scrutinee_id: ProcessValueId,
     scrutinee: IntValue<'ctx>,
+    unknown: Option<IntValue<'ctx>>,
     arms: &[siox::ir::ProcessMatchArm],
-    fallback: Option<siox::ir::ProcessBlockId>,
+    (fallback, covered): (Option<siox::ir::ProcessBlockId>, bool),
     blocks: &[BasicBlock<'ctx>],
     invalid: BasicBlock<'ctx>,
 ) -> Option<()> {
+    if let Some(unknown) = unknown {
+        // Past the patterns, to the arm for anything. Where the patterns
+        // cover every number and there is none, the last arm takes the rest,
+        // as in a `match` that gives a value.
+        let anything = arms.iter().find(|arm| takes_anything(&arm.pattern));
+        let last = arms.last().filter(|_| covered || fallback.is_none());
+        let rest = (anything.or(last).map(|arm| arm.block)).or(fallback)?;
+        let known = context.append_basic_block(function, "process.match.known");
+        builder
+            .build_conditional_branch(unknown, blocks[rest.0 as usize], known)
+            .ok()?;
+        builder.position_at_end(known);
+    }
     for (index, arm) in arms.iter().enumerate() {
         let condition = process_pattern_condition(
             context,
