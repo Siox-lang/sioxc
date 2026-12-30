@@ -83,7 +83,7 @@ fn a_partial_struct_literal_defaults_the_rest() {
 
 #[test]
 fn a_register_clocked_from_two_processes_conflicts() {
-    // Writers of separate halves do not conflict (tests/element_writers.rs).
+    // Writers of separate halves do not conflict (tests/library/element_writers.rs).
     for (ty, contested) in [("Bit", "`E.v`"), ("[Bit; 8]", "`E.v[4]`")] {
         let body = if ty == "Bit" {
             "pa: process { if clk.rising() { v = a; } }\npb: process { if clk.rising() { v = a; } }"

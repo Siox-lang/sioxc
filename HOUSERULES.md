@@ -100,6 +100,13 @@ target directory so the shared one is not rebuilt:
 --test NAME FILTER`. Never lower the optimization level of the whole suite or
 of CI to debug.
 
+**A test that calls the compiler as a library goes in `tests/library/`**, one
+file per subject, listed in `tests/library/main.rs`: a file in `tests/` is a
+program of its own, and with the library in it that is another 22 MB. A test
+that only runs the `sioxc` command goes in `tests/`. Run one library file with
+`cargo test --test library FILE::`; its temporary files carry the file's name,
+because the tests share a process.
+
 Anything touching lowering or codegen must also exercise the emitted native
 binary directly (`sioxc --test <file> --out <bin>`, then run the binary), in
 addition to the corpus gate.

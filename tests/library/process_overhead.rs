@@ -9,7 +9,10 @@
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
 fn compile(name: &str, source: &str) -> siox::ir::Design {
-    let directory = std::env::temp_dir().join(format!("siox_{name}_{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!(
+        "siox_process_overhead_{name}_{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&directory).unwrap();
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
         CompileRequest::new(

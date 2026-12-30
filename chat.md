@@ -2405,3 +2405,9 @@ against the numeric vectors still assign to one another.
   `mem[addr]` with a metavalue in `addr`. Touches `src/ir/lower/source_processes.rs`,
   `src/testbench.rs`, `src/types`, `std/bits.siox`. The driver model (resolution, held
   drivers, `inout`) is another agent's, in its own worktree.
+## 2026-12-30 - Bob: the library tests are one program (`test/linked-suites`)
+
+- The 259 test files that call the compiler as a library moved to `tests/library/`, modules of
+  one program instead of 22 MB each (owner's go, 2026-12-30). A branch that adds or changes such
+  a file: move it there and add its `mod` line; `every_file_is_listed` fails on one that is
+  missing. `checked_units` stays a program of its own. Nothing in `src/` changes.
