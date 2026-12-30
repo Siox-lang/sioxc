@@ -12904,12 +12904,33 @@ fn lower_process_kernel_conversion(
     else {
         return None;
     };
-    if !type_args.is_empty() || args.len() != 1 {
+    if args.len() != 1 {
         return None;
     }
     let ast::Expr::Path(path) = callee.as_ref() else {
         return None;
     };
+    // `integer<0..15>(x)`: the number, which must be one of the range.
+    if !type_args.is_empty() {
+        let number = lower_process_kernel_conversion(
+            &ast::Expr::Call {
+                callee: callee.clone(),
+                type_args: Vec::new(),
+                qualifier: None,
+                args: args.clone(),
+                bang: false,
+                span: *span,
+            },
+            process,
+            context,
+        )?;
+        let ranged = ast::Type::Generic {
+            base: Box::new(ast::Type::Path(path.clone())),
+            args: type_args.clone(),
+            span: *span,
+        };
+        return Some(ranges::declared(number, Some(&ranged), process, context));
+    }
     let definition = context.resolved.resolved(path.span)?;
     let definition = context.resolved.def(definition)?;
     if definition.kind != crate::resolve::DefKind::Builtin {

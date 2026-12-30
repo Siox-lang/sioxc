@@ -1426,6 +1426,22 @@ impl<'a> Interpreter<'a> {
             let value = environment
                 .convert_value(callee, value)
                 .ok_or_else(|| fail(Reason::Unsupported))?;
+            // `integer<0..15>(x)` is one of the range.
+            if let [GenericArg::Positional(Expr::Range { lo, hi, .. })] = type_args {
+                let mut bound = |bound: &Expr| {
+                    let bound = self.expression(bound, None, depth + 1)?;
+                    bound.exact().ok_or_else(|| fail(Reason::Unsupported))
+                };
+                let (one, other) = (bound(lo)?, bound(hi)?);
+                let number = match &value {
+                    Value::Natural(value) => Some(Wide::from_i128(i128::from(*value))),
+                    value => value.exact(),
+                };
+                let number = number.ok_or_else(|| fail(Reason::Unsupported))?;
+                if number < one.clone().min(other.clone()) || number > one.max(other) {
+                    return Err(fail(Reason::Overflow));
+                }
+            }
             return self.checked_value(value, span);
         }
         let (selected, receiver) = if let Expr::Field { base, field, .. } = callee {
