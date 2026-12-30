@@ -233,6 +233,10 @@ bent to make the two agree. A pair that does not agree goes to
 fix or a difference for the owner to decide. A pair for a difference that is
 decided is in `tests/mirror/decided/`.
 
+Whole designs have twins in `vhdl/` of siox-tests, and
+`scripts/compare-vhdl.py` compares their waveforms, signal by signal, with
+NVC's (`NAME.txt`, written with `--bless`).
+
 The owner's measure (2026-12-26): what breaks the logic of a design against
 VHDL, process by process and signal by signal, is changed; what is an
 improvement on VHDL is kept.
