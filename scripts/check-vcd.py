@@ -190,9 +190,10 @@ def check_profile(
     elif profile == "metavalue_state_test":
         root = "MetavalueStateTest.dut."
         assert changes[root + "comb"] == [(0, "x000"), (3_000_000, "0000")]
-        assert values(changes, root + "concurrent") == ["x000"]
+        # The driver under `clear` has written nothing yet: it holds 'U'.
+        assert values(changes, root + "concurrent") == ["xxxx", "x000"]
         assert changes[root + "reg"] == [
-            (0, "0000"), (1_000_000, "x000"), (4_000_000, "0000")
+            (0, "xxxx"), (1_000_000, "x000"), (4_000_000, "0000")
         ]
         assert values(changes, root + "narrowed") == ["xxxx"]
     elif profile == "packed_partial_write_test":
@@ -220,6 +221,7 @@ def check_profile(
         ]
         assert changes["EnumEventMonitorTest.dut.previous"] == [(0, "idle"), (3_000_000, "burst")]
     elif profile == "packet_struct_event":
+        unset = "x" * 128
         zero = "0" * 128
         wide = "1" + "0" * 63 + "z" + "0" * 62 + "x"
         root = "PacketArrayHistoryTest.dut."
@@ -233,20 +235,24 @@ def check_profile(
             [(0, 3), (2_000_000, 2), (3_000_000, 3), (reset, 0)]
         ]
         assert changes[root + "history[-1].payload.data"] == [
-            (0, zero), (2_000_000, wide), (3_000_000, f"{21:0128b}"), (reset, zero)
+            (0, unset), (1_000_000, zero), (2_000_000, wide),
+            (3_000_000, f"{21:0128b}"), (reset, unset)
         ]
         assert changes[root + "selected.payload.data"] == [
-            (0, zero), (3_000_000, f"{21:0128b}"), (reset, zero)
+            (0, unset), (1_000_000, zero), (3_000_000, f"{21:0128b}"), (reset, unset)
         ]
         root = "PacketStructEventTest.dut."
-        assert changes[root + "changes"] == [
+        assert changes[root + "changes"] == [(0, "x" * 8)] + [
             (time, f"{value:08b}") for time, value in
-            [(0, 0), (reset, 0), (reset + 1_000_000, 1),
+            [(reset, 0), (reset + 1_000_000, 1),
              (reset + 2_000_000, 2), (reset + 4_000_000, 3)]
         ]
-        # Each field of the old value is the one before its own last change:
-        # the data was 0 before it became 21, and does not change again.
-        assert changes[root + "previous.payload.data"] == [(0, zero), (reset, zero)]
+        # Nothing has been saved before the first event. Each field of the old
+        # value is the one before its own last change: the data was 0 before it
+        # became 21, and does not change again.
+        assert changes[root + "previous.payload.data"] == [
+            (0, unset), (reset, unset), (reset + 1_000_000, zero)
+        ]
     elif profile == "stream_bus":
         root = "StreamBusExampleTest.dut."
         # The first stimulus is written at time zero.
@@ -386,17 +392,18 @@ def check_profile(
             "001",
             "000",
         ]
+        # Nothing resets the memory: an element never written is unknown.
         assert values(changes, "FifoTest.d.dout") == [
-            "00000000",
+            "xxxxxxxx",
             "00001011",
             "00010110",
             "00100001",
-            "00000000",
+            "xxxxxxxx",
         ]
         assert values(changes, "FifoTest.d.empty") == ["1", "0", "1"]
     elif profile == "regfile_test":
-        assert values(changes, "T.d.regs[2]") == ["00000000", "01100011"]
-        assert values(changes, "T.d.rdata") == ["00000000", "01100011"]
+        assert values(changes, "T.d.regs[2]") == ["xxxxxxxx", "01100011"]
+        assert values(changes, "T.d.rdata") == ["xxxxxxxx", "01100011"]
     elif profile == "spi_test":
         assert values(changes, "SpiTest.d.rx")[-1] == "10100101"
         assert values(changes, "SpiTest.d.busy") == ["0", "1", "0"]
