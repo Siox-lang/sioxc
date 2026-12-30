@@ -1055,6 +1055,23 @@ fn wrapping_planes<'ctx>(
         return None;
     };
     let mut plane = |operand, operand_layout: &SourceLayout| {
+        // A number beside a vector wraps into it, by its sign: -5 beside a
+        // `signed<65>` was 2^64 - 5.
+        if process_value_packed_width(design, operand).is_none() {
+            let signed = process_value_is_signed(design, operand);
+            return process_value_at(
+                context,
+                module,
+                builder,
+                design,
+                operand,
+                width,
+                signed,
+                active,
+                index_sites,
+                cache,
+            );
+        }
         let plane = process_value_in_layout(
             context,
             module,

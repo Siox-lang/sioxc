@@ -1565,7 +1565,7 @@ impl<'a> Interpreter<'a> {
                     None => return exact(op),
                 },
                 BinOp::Div | BinOp::Rem if b == 0 => return Err(fail(Reason::DivisionByZero)),
-                BinOp::Div | BinOp::Rem
+                BinOp::Div
                     if matches!(self.environment.domain(), IntegerDomain::NativeWord)
                         && a == i128::from(i64::MIN)
                         && b == -1 =>

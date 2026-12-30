@@ -1011,27 +1011,46 @@ impl<'a> Interpreter<'a> {
                 }
                 let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
                 let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
+                let shift = matches!(op, BinOp::Shl | BinOp::Shr);
                 let word = match (left_word, right_word) {
-                    (Some(word), _) => Some(word),
-                    (None, Some(word))
-                        if Self::numeric_literal_parts(lhs).is_some()
-                            || bit_string_number(lhs).is_some() =>
-                    {
-                        Some(word)
+                    // An `unsigned` and a `signed` meet in a `signed` one bit
+                    // wider, which has every number of both.
+                    (Some(left), Some(right)) if left.signed != right.signed && !shift => {
+                        Some(Word {
+                            width: left.width.max(right.width) + 1,
+                            signed: true,
+                        })
                     }
-                    // An integer receiver's result type is not a packed word.
-                    (None, Some(_)) => return Err(fail(Reason::Unsupported)),
-                    (None, None) => None,
+                    (Some(word), _) => Some(word),
+                    // An `integer` that is shifted stays one.
+                    (None, Some(_)) if shift => None,
+                    (None, word) => word,
                 };
-                // A literal operand is stored at its peer's format first:
-                // `200` beside a `signed<8>` is -56. A shift count is a count.
+                // A number is stored at its peer's format first: `200` beside
+                // a `signed<8>` is -56. A shift count is a count, and what is
+                // divided or divides counts in full: 200 / 300 is 0.
                 if let Some(word) = word.filter(|_| !matches!(op, BinOp::Shl | BinOp::Shr)) {
+                    let number = Word {
+                        width: match op {
+                            BinOp::Div | BinOp::Rem => word.width.max(64),
+                            _ => word.width,
+                        },
+                        ..word
+                    };
+                    let stored = |operand: &Expr, value: &Wide| {
+                        literal_word(operand, value, word)
+                            .unwrap_or_else(|| wrap_word(value, number))
+                    };
                     if left_word.is_none() {
-                        left = wrap_word(&left, word);
+                        left = stored(lhs, &left);
                     }
                     if right_word.is_none() {
-                        right = wrap_word(&right, word);
+                        right = stored(rhs, &right);
                     }
+                }
+                if let (BinOp::Custom { symbol, .. }, Some(word)) = (op, word) {
+                    let span = expr_span(expression);
+                    return self.word_operator(symbol, [&left, &right], word, depth + 1, span);
                 }
                 let value = word_operation(op, &left, &right, word).map_err(fail)?;
                 return Ok((value, word));
@@ -1307,11 +1326,20 @@ impl<'a> Interpreter<'a> {
         }
         let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
         let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
+        let bits = crate::types::helpers::is_radix_literal;
+        // Bits have their peer's format (`0xFF` beside a `signed<8>` is -1);
+        // numbers are compared as they are: no `unsigned<8>` is below -5.
         if let Some(word) = left_word.or(right_word) {
             if left_word.is_none() {
-                left = wrap_word(&left, word);
+                left = literal_word(lhs, &left, word).unwrap_or(left);
             }
             if right_word.is_none() {
+                right = literal_word(rhs, &right, word).unwrap_or(right);
+            }
+            if left_word.is_none() && bits(lhs) {
+                left = wrap_word(&left, word);
+            }
+            if right_word.is_none() && bits(rhs) {
                 right = wrap_word(&right, word);
             }
         }
@@ -2281,8 +2309,15 @@ pub(super) enum Elements {
 /// A packed word's format: its width and whether it is two's complement.
 #[derive(Clone, Copy)]
 pub(super) struct Word {
-    width: u32,
-    signed: bool,
+    pub(super) width: u32,
+    pub(super) signed: bool,
+}
+
+/// The number the bits `"1011"` or `x"FB"` spell beside a value of `peer`'s
+/// format: a vector of its kind, as long as the literal.
+fn literal_word(literal: &Expr, value: &Wide, peer: Word) -> Option<Wide> {
+    let width = u32::try_from(literal_bits(literal)?.chars().count()).ok()?;
+    Some(wrap_word(value, Word { width, ..peer }))
 }
 
 /// The value of a word's low `width` bits: unsigned, or two's complement.
@@ -2337,6 +2372,9 @@ pub(super) fn word_operation(
             let shift = right
                 .to_i128()
                 .and_then(|shift| u32::try_from(shift).ok())
+                // Total for a word, as `std::bits` has it: a negative count
+                // shifts everything out, as one past the width does.
+                .or(word.map(|word| word.width))
                 .ok_or(Reason::InvalidShift)?;
             match (op, word) {
                 // Shifted out entirely: zero, or a signed word's sign.

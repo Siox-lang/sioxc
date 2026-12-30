@@ -19218,24 +19218,32 @@ fn inline_process_binary_operator(
         return Some(value);
     }
     let right_type = operand_type(rhs, process, context);
-    // A literal on the left takes the right operand's type, as one on the
+    // A number on the left takes the right operand's type, as one on the
     // right takes the left's: `255 xor a`, and `102 / (c and c)`, which
-    // otherwise divided as unsigned kernel words.
-    let literal_left = matches!(lhs, ast::Expr::Int { .. })
+    // otherwise divided as unsigned kernel words. `n << u` shifts the number.
+    let vector_right = matches!(
+        right_type,
+        Some(crate::types::Ty::Array {
+            family: Some(_),
+            ..
+        })
+    ) && !matches!(operator, ast::BinOp::Shl | ast::BinOp::Shr);
+    let number_left = vector_right
+        && matches!(&right_type, Some(crate::types::Ty::Array { family: Some(family), .. })
+            if crate::types::numeric_rung(context.resolved, *family)
+                .is_some_and(|(rung, _)| rung == 1))
         && matches!(
-            right_type,
-            Some(crate::types::Ty::Array {
-                family: Some(_),
-                ..
-            })
+            operand_type(lhs, process, context),
+            Some(crate::types::Ty::Integer | crate::types::Ty::Natural)
         );
+    let literal_left = vector_right && (number_left || matches!(lhs, ast::Expr::Int { .. }));
     // A character literal beside an enum is that enum's variant: `u and
     // '1'` found no `And<Char>` for `Logic` and fell back to raw
     // discriminant arithmetic, `'U' and '1'` giving `'0'` (#190).
     let named = |ty: &Option<crate::types::Ty>| matches!(ty, Some(crate::types::Ty::Named(..)));
     let char_left = matches!(lhs, ast::Expr::CharLit { .. }) && named(&right_type);
     let left_type = match operand_type(lhs, process, context) {
-        Some(crate::types::Ty::Integer) | None if literal_left => right_type.clone()?,
+        _ if literal_left => right_type.clone()?,
         _ if char_left => right_type.clone()?,
         left => left?,
     };
@@ -19325,11 +19333,16 @@ fn inline_process_binary_operator(
     let function = selected.function;
 
     let first_value = context.process_ir.values.len();
-    let left = value_ref_with_type(lhs, process, context, Some(&left_type));
+    let mut left = value_ref_with_type(lhs, process, context, Some(&left_type));
+    let counted = number_as_vector(left, (operator, &left_type), context);
+    if let Some((number, _)) = counted {
+        left = number;
+    }
     // A literal receiver (`255 xor a`) has no declaration to give it a
     // layout, and the operator's body reads its elements.
     if literal_left && context.process_ir.value_layouts[left.0 as usize].is_none() {
-        let layout = process_layout_for_type(&left_type, ast::expr_span(lhs), context);
+        let ty = counted.as_ref().map_or(&left_type, |(_, ty)| ty);
+        let layout = process_layout_for_type(ty, ast::expr_span(lhs), context);
         context.process_ir.value_layouts[left.0 as usize] = layout;
     }
     // A width-generic operand (`x: signed` in a function) has its argument's
@@ -19375,13 +19388,19 @@ fn inline_process_binary_operator(
     // and that word's type must not stand in for the format.
     let own_type = process_type_owner(&left_type, context)
         .is_some_and(|owner| context.functions.returns_owner(function, owner));
-    let return_type = return_type.or(own_type.then_some(&left_type));
+    let return_type = (counted.as_ref().map(|(_, ty)| ty))
+        .or(return_type)
+        .or(own_type.then_some(&left_type));
     let result =
         selected_operator_value(selected, at, left, &[right], process, context, return_type);
     if result.is_none() {
         truncate_process_values(context, first_value);
     }
     result.map(|result| {
+        if let (Some(_), crate::types::Ty::Array { len, .. }) = (&counted, &left_type) {
+            let kind = ProcessValueKind::RawResize { operand: result };
+            return push_converted(at, left_type.clone(), *len, kind, context);
+        }
         let result = inherit_receiver_layout(result, left, context);
         label_declared_result(result, function.ret.as_ref(), context);
         result
@@ -21866,10 +21885,32 @@ fn value_ref_with_type_inner(
                         .as_ref()
                         .and_then(|ty| process_type_key(ty, context))
                         .and_then(|name| context.design.enum_code(&name, value as u64));
-                    ProcessNumber::Integer(vec![code.unwrap_or(value as u64)])
+                    // A vector's number is its bits, as many as it has: a
+                    // negative `signed<65>` was 64 of them.
+                    let words = match (code, ty.as_ref()) {
+                        (
+                            None,
+                            Some(crate::types::Ty::Array {
+                                len,
+                                family: Some(_),
+                                ..
+                            }),
+                        ) if *len > 0 => {
+                            crate::types::consteval::Wide::from_i128(i128::from(value)).words(*len)
+                        }
+                        (code, _) => vec![code.unwrap_or(value as u64)],
+                    };
+                    ProcessNumber::Integer(words)
                 };
                 let kind = ProcessValueKind::Number(number);
-                let width = source_value_width(&kind, ty.as_ref(), process, context);
+                let width = match ty.as_ref() {
+                    Some(crate::types::Ty::Array {
+                        len,
+                        family: Some(_),
+                        ..
+                    }) if *len > 0 => Some(*len),
+                    ty => source_value_width(&kind, ty, process, context),
+                };
                 return push_value(span, ty, width, kind, context);
             }
         }

@@ -403,6 +403,11 @@ pub(super) fn process_binary<'ctx>(
     let operand_width = match operation {
         ProcessBinaryOp::Shr => operand_width.max(left_width),
         ProcessBinaryOp::ArithmeticShr => operand_width.max(left_width.checked_add(1)?),
+        // So does a division of both: an `unsigned<8>` of 200 divided by 300
+        // is 0, as numeric_std's, not 200 / 44.
+        ProcessBinaryOp::Div | ProcessBinaryOp::Rem => {
+            operand_width.max(left_width).max(right_width)
+        }
         _ => operand_width,
     };
     if operand_width > super::super::emit::LLVM_MAX_INT_BITS {
@@ -531,12 +536,21 @@ pub(super) fn process_binary<'ctx>(
                 && process_value_is_signed(design, operand)
         })
     });
+    // A number beside a vector wraps into it, by its sign: -5 beside an
+    // `unsigned<65>` was 2^64 - 5.
+    let number = |operand: ProcessValueId, other: ProcessValueId| {
+        process_value_packed_width(design, operand).is_none()
+            && process_value_packed_width(design, other).is_some()
+            && process_value_is_signed(design, operand)
+    };
     let left_signed = signed_operands
+        || number(left, right)
         || (matches!(operation, ProcessBinaryOp::Eq | ProcessBinaryOp::Ne)
             && packed_signed
             && process_value_packed_width(design, left).is_none()
             && process_value_is_signed(design, left));
     let right_signed = signed_operands
+        || number(right, left)
         || (matches!(operation, ProcessBinaryOp::Eq | ProcessBinaryOp::Ne)
             && packed_signed
             && process_value_packed_width(design, right).is_none()
