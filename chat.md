@@ -2432,3 +2432,10 @@ against the numeric vectors still assign to one another.
 - `tests/vhdl_mirror.rs` runs `open/` and `decided/` as well; their records hold both sides.
   Pairs that both sides refuse are in `refused/`. When a fix makes a pair agree, the suite says
   to move it to `tests/mirror/`. Nothing in `src/` changes.
+
+## 2026-12-30 - Bob: a split takes its value from the left (`fix/split-order`)
+
+- `assign_parts` (was `assign_signal_parts`) in `ir/lower/source_processes.rs`: elements from the
+  leftmost on, for any target. Two tests had the reversed order written down and are corrected.
+  Left for after Jeb's batch: an unset `Logic` on a `Bit` port, and a `[Logic; N]` part of a
+  concatenation into a vector.
