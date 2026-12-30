@@ -119,6 +119,7 @@ impl<'a> Checker<'a> {
             if !self.pattern_intervals(&arm.pattern, &mut covered) {
                 return;
             }
+                self.check_bit_arms_exhaustive(ty, arms, span, value);
         }
         covered.sort_unstable();
         // Walk the domain, consuming intervals that touch or overlap the
@@ -163,6 +164,38 @@ impl<'a> Checker<'a> {
 
     /// A signal's initializer is its **reset value** (spec 3.4), so it has to
     /// be a constant. A runtime expression there was silently dropped — the
+    /// Bit patterns alone: a value none of them matches took the last arm.
+    fn check_bit_arms_exhaustive(&mut self, ty: &Ty, arms: &[MatchArm], span: Span, value: bool) {
+        fn collect(pattern: &Pattern, out: &mut Vec<(Vec<u64>, Vec<u64>)>) -> bool {
+            match pattern {
+                Pattern::Or { alts, .. } => alts.iter().all(|alt| collect(alt, out)),
+                Pattern::BitPattern { text, .. } => {
+                    out.extend(crate::syntax::bit_pattern_mask(text));
+                    true
+                }
+                _ => false,
+            }
+        }
+        let Ty::Array { len, .. } = ty else { return };
+        let mut patterns = Vec::new();
+        if *len == 0 || !arms.iter().all(|arm| collect(&arm.pattern, &mut patterns)) {
+            return;
+        }
+        let mut steps = 0;
+        let patterns: Vec<_> = patterns.iter().collect();
+        let Some(missing) = unmatched_bits(&patterns, *len, &mut steps) else {
+            return;
+        };
+        self.sink.emit(
+            self.non_exhaustive(
+                value,
+                format!("non-exhaustive match: `\"{missing}\"` is not covered"),
+            )
+            .at(span)
+            .help("add the missing arms, or a `_` wildcard"),
+        );
+    }
+
     /// signal simply kept its default, and `let v: unsigned<8> = if c { 7 }
     /// else { 9 };` read 0 with nothing said. A testbench `let` is sequential
     /// storage, where a computed initial value is meaningful and is evaluated.
@@ -1043,4 +1076,35 @@ fn flatten_tuple_pattern(pattern: &Pattern, elems: &[Ty], out: &mut Vec<Pattern>
         }
         _ => None,
     }
+}
+
+/// The highest `width` bits, as a pattern, that none of `patterns` (which bits
+/// each fixes, and to what) matches; `None` if there are none, or too many ways
+/// to tell in `steps`.
+fn unmatched_bits(
+    patterns: &[&(Vec<u64>, Vec<u64>)],
+    width: u32,
+    steps: &mut u32,
+) -> Option<String> {
+    let bit = |words: &[u64], at: u32| {
+        (words.get(at as usize / 64)).is_some_and(|word| word >> (at % 64) & 1 == 1)
+    };
+    *steps += 1;
+    if patterns.is_empty() {
+        return Some("-".repeat(width as usize));
+    }
+    if width == 0 || *steps > 10_000 {
+        return None;
+    }
+    let at = width - 1;
+    if !patterns.iter().any(|(fixed, _)| bit(fixed, at)) {
+        return unmatched_bits(patterns, at, steps).map(|rest| format!("-{rest}"));
+    }
+    [false, true].into_iter().find_map(|set| {
+        let left: Vec<_> = (patterns.iter().copied())
+            .filter(|(fixed, value)| !bit(fixed, at) || bit(value, at) == set)
+            .collect();
+        let rest = unmatched_bits(&left, at, steps)?;
+        Some(format!("{}{rest}", u8::from(set)))
+    })
 }
