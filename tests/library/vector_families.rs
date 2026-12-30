@@ -111,3 +111,21 @@ impl Tb {
         "01101000 0111 0011 01001101\n00001111\n",
     );
 }
+
+/// A fixed-point format without a fraction and an integer of its width are
+/// the same word, so the conversion keeps metavalues and what is past the 64
+/// bits of an `integer`: it went through one, and gave neither.
+#[test]
+fn an_integer_and_a_format_without_a_fraction_are_one_word() {
+    let source = r#"module m;
+use std::bits::*; use std::fixed::*; use std::logic::*;
+#[test] entity Tb {}
+impl Tb { process {
+    let u: unsigned<4> = "1X0Z"; let s: signed<4> = "1X0Z"; let w: unsigned<100> = 1; w = w << 90;
+    let a: ufixed<4, 0> = ufixed<4, 0>(u); let b: sfixed<4, 0> = sfixed<4, 0>(s);
+    let c: ufixed<100, 0> = ufixed<100, 0>(w);
+    print!("{:?} {:?} {:?} {:?}", a, b, c[90], c[89]);
+} }
+"#;
+    prints("one_word", source, "1X0Z 1X0Z '1' '0'\n");
+}
