@@ -29,11 +29,16 @@ fn errors(name: &str, source: &str) -> Vec<String> {
     let found: Vec<String> = (lines.iter().enumerate())
         .filter_map(|(at, line)| {
             let (code, message) = line.strip_prefix("error[")?.split_once("]: ")?;
-            let place = lines[at + 1].rsplit_once("m.siox:").map_or("", |(_, at)| at);
+            let place = lines[at + 1]
+                .rsplit_once("m.siox:")
+                .map_or("", |(_, at)| at);
             Some(format!("{code} {place} {message}"))
         })
         .collect();
-    assert!(!found.is_empty(), "{name} has no error with a code:\n{said}");
+    assert!(
+        !found.is_empty(),
+        "{name} has no error with a code:\n{said}"
+    );
     found
 }
 
@@ -176,4 +181,52 @@ fn an_entity_that_contains_itself() {
         "entity R { a: Bit in, y: Bit out } impl R { let r: R = { .a = a, .y = y }; }",
         &["E-P002 2:8 cyclic instantiation of entity `R`"],
     )]);
+}
+
+/// What a pattern's names stand for: with one twice, missing or of another
+/// type in an alternative, a value of another field was read.
+#[test]
+fn a_patterns_names() {
+    let program = |arm: &str| {
+        format!(
+            "enum S {{ A(integer), B(Bit), C {{ v: integer, w: Bit }}, D(integer, integer) }}\n\
+             #[test] entity T {{}} impl T {{ process {{ let s: S = S::A(5); let o: Option<Bit> = None;\n\
+             match (s, o) {{ {arm} _ => {{}} }}\n}} }}"
+        )
+    };
+    for (name, arm, expected) in [
+        (
+            "alternatives",
+            "(S::A(x) | S::B(_), _) => { print!(\"{}\", x); }",
+            "E-P009 4:22 `x` is not bound in every alternative of this pattern",
+        ),
+        (
+            "alternative_types",
+            "(S::A(x) | S::B(x), _) => { print!(\"{}\", x); }",
+            "E-P003 4:32 `x` is `Bit` in this alternative and `integer` in another",
+        ),
+        (
+            "alternative_positions",
+            "(S::A(x), None) | (_, Some(x)) => { print!(\"{}\", x); }",
+            "E-P003 4:43 `if` branches yield incompatible types: integer and Bit",
+        ),
+        (
+            "bound_twice",
+            "(S::D(x, x), _) => { print!(\"{}\", x); }",
+            "E-P002 4:25 `x` is bound twice in this pattern",
+        ),
+        (
+            "too_many",
+            "(S::A(x, y), _) => { print!(\"{} {}\", x, y); }",
+            "E-P003 4:17 `A` carries 1 value(s), not 2",
+        ),
+        (
+            "left_out",
+            "(S::C { v }, _) => { print!(\"{}\", v); }",
+            "E-P003 4:17 this pattern of `C` leaves out `w`",
+        ),
+    ] {
+        let source = format!("module m;\n{}", program(arm));
+        assert_eq!(errors(name, &source)[0], expected, "{source}");
+    }
 }

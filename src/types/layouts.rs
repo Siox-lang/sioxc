@@ -369,13 +369,14 @@ impl<'a> Checker<'a> {
         // `B<9>` of a `B<N: integer<1..4>>`.
         for parameter in &parameters.params {
             let range = (parameter.bound.as_ref()).and_then(|bound| self.declared_range(bound));
-            let value = (self.resolved.declared(parameter.name.span))
-                .and_then(|id| arguments.value(id));
+            let value =
+                (self.resolved.declared(parameter.name.span)).and_then(|id| arguments.value(id));
             let (Some((left, right)), Some(value)) = (range, value) else {
                 continue;
             };
             let (low, high) = (left.min(right), left.max(right));
-            if let Some(value) = (self.constant_value(value)).filter(|v| !(low..=high).contains(v)) {
+            if let Some(value) = (self.constant_value(value)).filter(|v| !(low..=high).contains(v))
+            {
                 issues.push(LayoutIssue {
                     span,
                     message: format!(

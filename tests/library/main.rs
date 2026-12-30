@@ -246,6 +246,7 @@ mod track_caller;
 mod try_from;
 mod try_operator;
 mod tuple_arguments;
+mod tuple_of_variants;
 mod twin_modules;
 mod typed_constant_parity;
 mod typed_defaults;
