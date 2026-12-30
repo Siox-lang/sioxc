@@ -1231,6 +1231,10 @@ impl Expander<'_> {
                     self.expr(spread, depth);
                 }
             }
+            Expr::Repeat { value, count, .. } => {
+                self.expr(value, depth);
+                self.expr(count, depth);
+            }
             Expr::Concat { parts: items, .. }
             | Expr::Array { elems: items, .. }
             | Expr::Tuple { elems: items, .. } => {

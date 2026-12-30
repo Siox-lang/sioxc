@@ -329,6 +329,11 @@ pub fn subst_expr_paths(e: &ast::Expr, map: &HashMap<String, ast::Expr>) -> ast:
             parts: parts.iter().map(|p| subst_expr_paths(p, map)).collect(),
             span: *span,
         },
+        Expr::Repeat { value, count, span } => Expr::Repeat {
+            value: sub(value),
+            count: sub(count),
+            span: *span,
+        },
         Expr::Array { elems, span } => Expr::Array {
             elems: elems.iter().map(|e| subst_expr_paths(e, map)).collect(),
             span: *span,
@@ -559,6 +564,11 @@ pub(in crate::ir) fn subst_expr(e: &ast::Expr, var: &str, val: i64) -> ast::Expr
         },
         Expr::Concat { parts, span } => Expr::Concat {
             parts: parts.iter().map(|p| subst_expr(p, var, val)).collect(),
+            span: *span,
+        },
+        Expr::Repeat { value, count, span } => Expr::Repeat {
+            value: sub(value),
+            count: sub(count),
             span: *span,
         },
         Expr::Array { elems, span } => Expr::Array {

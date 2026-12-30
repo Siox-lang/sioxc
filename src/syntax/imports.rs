@@ -1536,6 +1536,10 @@ impl Rewriter<'_> {
                     self.expr(spread, env, sink);
                 }
             }
+            Expr::Repeat { value, count, .. } => {
+                self.expr(value, env, sink);
+                self.expr(count, env, sink);
+            }
             Expr::Concat { parts: items, .. }
             | Expr::Array { elems: items, .. }
             | Expr::Tuple { elems: items, .. } => {

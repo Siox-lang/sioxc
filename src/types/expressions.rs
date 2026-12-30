@@ -485,6 +485,7 @@ impl<'a> Checker<'a> {
                         Expr::StrLit { .. }
                             | Expr::BitStrLit { .. }
                             | Expr::Array { .. }
+                            | Expr::Repeat { .. }
                             | Expr::Concat { .. }
                             | Expr::Int { .. }
                             | Expr::CharLit { .. }
@@ -625,7 +626,7 @@ impl<'a> Checker<'a> {
                     // arrays.
                     // An array literal on the right is the left's array, as
                     // under `and`/`or`: `m xor ["1100", "0011"]`.
-                    let rhs_ty = if matches!(rhs.as_ref(), Expr::Array { .. })
+                    let rhs_ty = if matches!(rhs.as_ref(), Expr::Array { .. } | Expr::Repeat { .. })
                         && self.assignable(&lhs_ty, rhs, sym)
                     {
                         lhs_ty.clone()
@@ -1237,6 +1238,10 @@ impl<'a> Checker<'a> {
                 for e in elems {
                     self.check_expr(e, sym);
                 }
+            }
+            Expr::Repeat { value, count, .. } => {
+                self.check_expr(value, sym);
+                self.check_expr(count, sym);
             }
             Expr::SuffixLit {
                 text, suffix, span, ..

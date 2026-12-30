@@ -89,10 +89,10 @@ fn retired_array_suffix_inside_an_array_type_still_migrates() {
 
 #[test]
 fn a_non_type_element_stays_an_expression_for_later_stages() {
-    // `1` is no element type: the argument stays an expression (the array
-    // type expression of `[Bit; 4](din)`), and the parameter's kind rejects it
-    // later instead of the parser cascading here.
+    // `1` is no element type: the argument stays an expression (an array of
+    // two `1`s), and the parameter's kind rejects it later instead of the
+    // parser cascading here.
     let (ast, errors) = parse(&in_impl("[1; 2]"));
     assert!(errors.is_empty(), "{errors:?}");
-    assert!(ast.contains("Positional(Index {"), "{ast}");
+    assert!(ast.contains("Positional(Repeat {"), "{ast}");
 }

@@ -177,7 +177,7 @@ macro_rules! walk {
                 match expression {
                     Expr::Int { .. } | Expr::SuffixLit { .. } | Expr::BitStrLit { .. } | Expr::CharLit { .. } | Expr::StrLit { .. } | Expr::Path(_) => {}
                     Expr::Field { base, .. } | Expr::SysAttr { base, .. } => expr(base, types, expressions),
-                    Expr::Index { base: lhs, index: rhs, .. } | Expr::Range { lo: lhs, hi: rhs, .. } | Expr::Binary { lhs, rhs, .. } => { expr(lhs, types, expressions); expr(rhs, types, expressions); }
+                    Expr::Index { base: lhs, index: rhs, .. } | Expr::Repeat { value: lhs, count: rhs, .. } | Expr::Range { lo: lhs, hi: rhs, .. } | Expr::Binary { lhs, rhs, .. } => { expr(lhs, types, expressions); expr(rhs, types, expressions); }
                     Expr::PartialRange { lo, hi, .. } => for bound in [lo, hi].into_iter().flatten() { expr(bound, types, expressions); },
                     Expr::Unary { rhs, .. } => expr(rhs, types, expressions),
                     Expr::IfExpr { cond, then, els, .. } => { expr(cond, types, expressions); expr(then, types, expressions); expr(els, types, expressions); }

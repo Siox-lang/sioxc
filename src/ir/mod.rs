@@ -54,6 +54,8 @@ pub use design::*;
 pub use expr::*;
 pub(crate) use functions::{ConstMember, SelectedOperator};
 pub use functions::{FunctionIndex, Intrinsic};
+#[cfg(feature = "llvm")]
+pub(crate) use known_locals::known_part;
 pub(crate) use known_locals::mark_known_locals;
 pub use layout::*;
 pub(crate) use lower::lower_with;

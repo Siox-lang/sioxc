@@ -1283,6 +1283,7 @@ impl Checker<'_> {
             let inferred = match value {
                 Expr::StrLit { text, .. } => text.chars().count(),
                 Expr::Array { elems, .. } => elems.len(),
+                Expr::Repeat { count, .. } => self.index_shape(count).0 as usize,
                 _ => match self.type_of(value, names) {
                     Ty::Array { len, .. } => len as usize,
                     _ => 0,
@@ -1294,6 +1295,7 @@ impl Checker<'_> {
             }
         }
         match value {
+            Expr::Repeat { value, .. } => filled |= self.fill_lengths(elem, value, names),
             Expr::Array { elems, .. } => {
                 if let Some(first) = elems.first() {
                     let unconstrained = matches!(
@@ -1307,15 +1309,17 @@ impl Checker<'_> {
                     filled |= self.fill_lengths(elem, first, names);
                     // The first row sizes the rest: `[[1, 2], [3]]` is
                     // ragged, which an array of arrays cannot be.
-                    let length = |e: &Expr| match e {
+                    let length = |checker: &Self, e: &Expr| match e {
                         Expr::Array { elems, .. } => Some(elems.len()),
+                        Expr::Repeat { count, .. } => Some(checker.index_shape(count).0 as usize),
                         Expr::StrLit { text, .. } => Some(text.chars().count()),
                         _ => None,
                     };
                     if unconstrained {
-                        if let Some(expected) = length(first) {
+                        if let Some(expected) = length(self, first) {
                             for row in &elems[1..] {
-                                if let Some(found) = length(row).filter(|found| *found != expected)
+                                if let Some(found) =
+                                    length(self, row).filter(|found| *found != expected)
                                 {
                                     self.error(
                                         codes::TYPE_MISMATCH,

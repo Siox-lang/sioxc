@@ -687,6 +687,49 @@ fn change_companion<'ctx>(
     gathered(builder, ty, groups)
 }
 
+/// The one value that all of `parts` are, where there are several: `[v; N]`.
+pub(super) fn repeated(parts: &[ProcessValueId]) -> Option<ProcessValueId> {
+    let (first, rest) = parts.split_first()?;
+    (!rest.is_empty() && rest.iter().all(|part| part == first)).then_some(*first)
+}
+
+/// `part` side by side `count` times: as many steps as `count` has bits, where
+/// each inserted on its own would copy the whole every time.
+pub(super) fn repeat_region<'ctx>(
+    builder: &Builder<'ctx>,
+    part: IntValue<'ctx>,
+    count: u32,
+) -> Option<IntValue<'ctx>> {
+    let width = part.get_type().get_bit_width();
+    let total = std::num::NonZeroU32::new(width.checked_mul(count)?)?;
+    let ty = (part.get_type().get_context())
+        .custom_width_int_type(total)
+        .ok()?;
+    let mut filled = fit(builder, part, total.get())?;
+    let mut have = 1;
+    while have < count {
+        let by = ty.const_int(u64::from(width) * u64::from(have), false);
+        let more = builder
+            .build_left_shift(filled, by, "pv.repeat.place")
+            .ok()?;
+        filled = builder.build_or(filled, more, "pv.repeat").ok()?;
+        have = have.saturating_mul(2);
+    }
+    Some(filled)
+}
+
+/// [`repeat_region`] of a companion.
+pub(super) fn repeat_companion<'ctx>(
+    builder: &Builder<'ctx>,
+    companion: IntValue<'ctx>,
+    count: u32,
+) -> Option<IntValue<'ctx>> {
+    let elements = companion_elements(companion)?.checked_mul(count)?;
+    change_companion(builder, companion, elements, |group| {
+        repeat_region(builder, group, count)
+    })
+}
+
 /// `companion` cut to `elements`, or with known ones above its own.
 pub(super) fn resize_companion<'ctx>(
     builder: &Builder<'ctx>,

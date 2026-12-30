@@ -358,6 +358,15 @@ impl<'a> Checker<'a> {
                     low: 0,
                 }
             }
+            Expr::Repeat { value, count, .. } => {
+                let (len, low) = self.index_shape(count);
+                Ty::Array {
+                    elem: Box::new(self.type_of(value, sym)),
+                    len,
+                    family: None,
+                    low,
+                }
+            }
             Expr::Range { .. } | Expr::PartialRange { .. } => {
                 self.resolved.lang("range").map_or(Ty::Error, Ty::named)
             }

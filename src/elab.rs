@@ -74,12 +74,17 @@ pub enum EType {
 
 /// The first array or text literal in `value` whose length is not that of
 /// the array of `ty` it is connected to, with its length and that type.
-fn misfit_literal<'a>(value: &'a Expr, ty: &'a EType) -> Option<(&'a Expr, usize, &'a EType)> {
+fn misfit_literal<'a>(
+    value: &'a Expr,
+    ty: &'a EType,
+    count: &dyn Fn(&Expr) -> Option<u32>,
+) -> Option<(&'a Expr, usize, &'a EType)> {
     let EType::Array { elem, len, packed } = ty else {
         return None;
     };
     let length = match value {
         Expr::Array { elems, .. } => elems.len(),
+        Expr::Repeat { count: length, .. } => count(length)? as usize,
         Expr::StrLit { text, .. } if *packed => text.chars().filter(|c| *c != '_').count(),
         Expr::StrLit { text, .. } => text.chars().count(),
         _ => return None,
@@ -90,7 +95,8 @@ fn misfit_literal<'a>(value: &'a Expr, ty: &'a EType) -> Option<(&'a Expr, usize
     match value {
         Expr::Array { elems, .. } if !packed => elems
             .iter()
-            .find_map(|element| misfit_literal(element, elem)),
+            .find_map(|element| misfit_literal(element, elem, count)),
+        Expr::Repeat { value, .. } if !packed => misfit_literal(value, elem, count),
         _ => None,
     }
 }
@@ -1521,7 +1527,9 @@ impl<'a> Elaborator<'a> {
             }
             let signal = render_signal(e, render_env, self.source());
             let ty = self.concrete_ty(port_ty, env);
-            if let Some((literal, length, ty)) = misfit_literal(e, &ty) {
+            if let Some((literal, length, ty)) =
+                misfit_literal(e, &ty, &|count| index_width(count, env, self.source()))
+            {
                 self.error(
                     codes::TYPE_MISMATCH,
                     expr_span(literal),

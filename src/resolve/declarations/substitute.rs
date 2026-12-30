@@ -327,6 +327,10 @@ fn expr(
                 expr(spread, bindings, resolved)?;
             }
         }
+        Expr::Repeat { value, count, .. } => {
+            expr(value, bindings, resolved)?;
+            expr(count, bindings, resolved)?;
+        }
         Expr::Tuple { elems, .. }
         | Expr::Array { elems, .. }
         | Expr::Concat { parts: elems, .. } => {

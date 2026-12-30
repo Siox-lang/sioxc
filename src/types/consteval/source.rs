@@ -976,6 +976,8 @@ impl<'i, 'a> Source<'i, 'a> {
     pub(super) fn bits_literal(&self, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
         match expression {
             Expr::StrLit { .. } | Expr::BitStrLit { .. } => true,
+            // Of one character, or a constant bit.
+            Expr::Repeat { .. } => true,
             Expr::Call {
                 callee,
                 type_args,
@@ -1126,6 +1128,11 @@ impl<'i, 'a> Source<'i, 'a> {
             return false;
         };
         match (normalized.as_ref(), expression) {
+            // A character for each element: `[Logic; 4] = "1X0Z"`.
+            (
+                Type::Indexed { vector: false, .. },
+                Expr::StrLit { .. } | Expr::BitStrLit { .. } | Expr::Concat { .. },
+            ) => true,
             (
                 Type::Indexed {
                     base,
@@ -1136,6 +1143,14 @@ impl<'i, 'a> Source<'i, 'a> {
             ) => elems
                 .iter()
                 .all(|element| self.written_bits_in(base, element, active)),
+            (
+                Type::Indexed {
+                    base,
+                    vector: false,
+                    ..
+                },
+                Expr::Repeat { value, .. },
+            ) => self.written_bits_in(base, value, active),
             (
                 _,
                 Expr::Construct {

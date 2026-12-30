@@ -1525,6 +1525,9 @@ fn expr_inner(e: &Expr) -> (String, u8) {
             let p = elems.iter().map(expr).collect::<Vec<_>>().join(", ");
             (format!("[{p}]"), POSTFIX_PREC)
         }
+        Expr::Repeat { value, count, .. } => {
+            (format!("[{}; {}]", expr(value), expr(count)), POSTFIX_PREC)
+        }
     }
 }
 

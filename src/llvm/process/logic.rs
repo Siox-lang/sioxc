@@ -68,6 +68,14 @@ pub(in crate::llvm) fn meta_free_process_values(design: &Design) -> Vec<bool> {
             ProcessValueKind::Construct { fields, spread, .. } => {
                 spread.is_none_or(free) && fields.iter().all(|field| field.value.is_none_or(free))
             }
+            ProcessValueKind::Concat(values)
+                if !concat_joins_codes(design, ProcessValueId(facts.len() as u32)) =>
+            {
+                values.iter().all(|value| {
+                    let encoding = process_scalar_logic_encoding(design, *value);
+                    siox::ir::known_part(design, &facts, encoding, *value)
+                })
+            }
             ProcessValueKind::Array(values) | ProcessValueKind::Concat(values) => {
                 values.iter().all(|value| free(*value))
             }
@@ -611,7 +619,10 @@ fn process_packed_meta_uncached<'ctx>(
         }
         ProcessValueKind::Concat(parts) => {
             let mut result = ty.const_zero();
-            for (part, part_layout, offset) in concat_parts(design, layout, parts)? {
+            let mut placed = concat_parts(design, layout, parts)?;
+            let one = repeated(parts).is_some();
+            placed.truncate(if one { 1 } else { parts.len() });
+            for (part, part_layout, offset) in placed {
                 let metadata = process_packed_meta_in_layout(
                     context,
                     module,
@@ -623,6 +634,9 @@ fn process_packed_meta_uncached<'ctx>(
                     index_sites,
                     cache,
                 )?;
+                if one {
+                    return repeat_companion(builder, metadata, parts.len() as u32);
+                }
                 result = insert_companion(builder, result, metadata, offset)?;
             }
             Some(result)
@@ -976,9 +990,17 @@ pub(super) fn process_packed_plane<'ctx>(
         }
         ProcessValueKind::Concat(parts) => {
             let mut result = ty.const_zero();
-            for (part, part_layout, offset) in concat_parts(design, layout, parts)? {
+            let mut placed = concat_parts(design, layout, parts)?;
+            let one = repeated(parts).is_some();
+            placed.truncate(if one { 1 } else { parts.len() });
+            for (part, part_layout, offset) in placed {
                 let (part_width, _) = packed_logic_layout(design, &part_layout)?;
                 let plane = read(part, &part_layout)?;
+                if one {
+                    let plane = fit(builder, plane, part_width)?;
+                    let filled = repeat_region(builder, plane, parts.len() as u32)?;
+                    return Some(Some(filled));
+                }
                 result = insert_region(builder, result, plane, offset, part_width)?;
             }
             result

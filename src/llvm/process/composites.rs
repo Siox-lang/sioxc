@@ -1021,7 +1021,9 @@ pub(super) fn composite_concat<'ctx>(
         .ok()?;
     let mut joined = ty.const_zero();
     let mut at = width;
-    for part in parts {
+    // One of `[v; N]` is stored once, and the rest filled from it.
+    let one = repeated(parts);
+    for part in one.as_ref().map_or(parts, std::slice::from_ref) {
         at = at.checked_sub(field)?;
         let value = process_value_in_layout(
             context,
@@ -1049,6 +1051,11 @@ pub(super) fn composite_concat<'ctx>(
             false => None,
         };
         let stored = element_to_stored(builder, design, element, field, value, meta)?;
+        if one.is_some() {
+            let stored = fit(builder, stored, field)?;
+            let filled = repeat_region(builder, stored, parts.len() as u32)?;
+            return (filled.get_type().get_bit_width() == width).then_some(filled);
+        }
         joined = insert_region(builder, joined, stored, at, field)?;
     }
     (at == 0).then_some(joined)
