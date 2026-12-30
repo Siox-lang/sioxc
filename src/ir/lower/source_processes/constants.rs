@@ -42,12 +42,32 @@ impl ConstantTarget for ProcessConstant<'_, '_> {
         layout: &SourceLayout,
         children: Vec<ProcessValueId>,
     ) -> Option<ProcessValueId> {
+        // The variants of a payload enum share their bits, so only the tagged
+        // one is written.
+        let tag = match (&layout.kind, children.first()) {
+            (LayoutKind::Struct { fields, .. }, Some(tag)) if layout.is_overlay() => {
+                match &self.context.process_ir.values[tag.0 as usize].kind {
+                    ProcessValueKind::Number(ProcessNumber::Integer(words)) => {
+                        Some((&fields[0], *words.first()?))
+                    }
+                    _ => return None,
+                }
+            }
+            _ => None,
+        };
+        let context = &*self.context;
+        let held = |name: &str| {
+            tag.is_none_or(|(tag, code)| {
+                name == tag.name || payload_code(&tag.layout, name, context) == Some(code)
+            })
+        };
         let kind = match &layout.kind {
             LayoutKind::Struct { fields, .. } => ProcessValueKind::Construct {
                 ty: value.ty(),
                 fields: fields
                     .iter()
                     .zip(children)
+                    .filter(|(field, _)| held(&field.name))
                     .map(|(field, value)| ProcessAggregateField {
                         name: Some(field.name.clone()),
                         value: Some(value),

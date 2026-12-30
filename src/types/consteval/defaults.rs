@@ -139,6 +139,11 @@ impl<'a> Interpreter<'a> {
         let value = self.default_value(&element, receiver, depth + 1, span)?;
         let (len, left, descending) =
             self.array_bounds(Some(&index), None, true, depth + 1, span)?;
+        // Wider than any backend's integer: rejected there by its width, not
+        // spelled out here element by element.
+        if len > 1 << 23 {
+            return Err(fail());
+        }
         let element = Arc::new(self.contract(&element, receiver, depth + 1)?);
         let values = vec![value; usize::try_from(len).map_err(|_| fail())?];
         Ok(Some(Value::Record {
