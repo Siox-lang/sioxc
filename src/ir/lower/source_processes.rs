@@ -3490,8 +3490,7 @@ fn lower_ordered_storage_initializer(
         let layout = context.process_ir.storages[storage.0 as usize]
             .layout
             .clone();
-        let Some(value) =
-            declared_default(declaration, ty.as_ref(), layout.as_ref(), context)
+        let Some(value) = declared_default(declaration, ty.as_ref(), layout.as_ref(), context)
         else {
             return Some(block);
         };
