@@ -97,7 +97,7 @@ impl AliasTest {
 fn an_entity_instantiated_through_an_alias_is_not_an_extra_structural_root() {
     let (compiler, dir) = setup("roots");
     let source = "module alias_roots; use entity_alias_provider::Link;
-        entity Top {} impl Top { let child: Link = { .input = 0 }; }";
+        entity Top {} impl Top { let child: Link = {}; }";
     let compiled = compiler.compile(CompileRequest::new(
         SourceInput::memory(dir.join("roots.siox"), source),
         Emit::Metadata,
