@@ -958,6 +958,12 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     );
     u8_table(context, module, "sx_process_activations", &activations);
     u32_global(context, module, "sx_process_signal_count", signals as u32);
+    u32_global(
+        context,
+        module,
+        "sx_process_source_count",
+        waiting.len() as u32,
+    );
     u32_table(
         context,
         module,
