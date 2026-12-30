@@ -169,10 +169,13 @@ impl<'a> Checker<'a> {
                 Some(name) => ports.iter().find(|port| port.name == name.text),
                 None => ports.get(position),
             };
-            let drives = port.is_some_and(|port| {
-                matches!(port.dir, Some(Direction::Out | Direction::Inout))
-            });
-            if let Some(value) = argument.value.as_ref().filter(|value| drives && is_place(value)) {
+            let drives = port
+                .is_some_and(|port| matches!(port.dir, Some(Direction::Out | Direction::Inout)));
+            if let Some(value) = argument
+                .value
+                .as_ref()
+                .filter(|value| drives && is_place(value))
+            {
                 self.check_write_target(value, dirs);
             }
         }
@@ -829,6 +832,7 @@ impl<'a> Checker<'a> {
             let Some(parameter) = self.resolved.declared(gp.name.span) else {
                 continue;
             };
+            self.check_value_argument(&gp.name.text, parameter, declaration, args, sym);
             let occurrences: Vec<&Expr> = declaration
                 .params
                 .iter()
@@ -941,6 +945,49 @@ impl<'a> Checker<'a> {
                         gp.name.text
                     ),
                 );
+            }
+        }
+    }
+
+    /// `f<N: integer>(a: [Bit; N], b: [Bit; N])` takes two arrays of one
+    /// length: the first argument gives `N`, and the others have it.
+    fn check_value_argument(
+        &mut self,
+        name: &str,
+        parameter: DefId,
+        declaration: &FnDecl,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) {
+        let mut first: Option<u32> = None;
+        let declared = declaration.params.iter().filter(|it| !it.is_self);
+        for (declared, argument) in declared.zip(args) {
+            let mut ty = match declared.ty.as_ref() {
+                Some(ty) => ty,
+                None => continue,
+            };
+            let mut actual = self.type_of(argument, sym);
+            while let (Type::Indexed { base, index, .. }, Ty::Array { elem, len, .. }) =
+                (ty, &actual)
+            {
+                let names = matches!(index.as_deref(), Some(Expr::Path(path))
+                    if self.resolved.resolved(path.span) == Some(parameter));
+                match first {
+                    _ if !names || *len == 0 => {}
+                    None => first = Some(*len),
+                    Some(first) if first != *len => {
+                        self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            expr_span(argument),
+                            format!("`{name}` is {first} from an argument before, and {len} here"),
+                            format!("pass arguments of one `{name}`"),
+                        );
+                        return;
+                    }
+                    Some(_) => {}
+                }
+                let elem = elem.as_ref().clone();
+                (ty, actual) = (base.as_ref(), elem);
             }
         }
     }

@@ -265,3 +265,13 @@ fn a_port_without_a_direction() {
         &["E-P003 2:12 port `a` has no direction"],
     )]);
 }
+
+#[test]
+fn arguments_of_one_length() {
+    refused(&[(
+        "two_lengths",
+        "fn f<N: integer>(a: [Bit; N], b: [Bit; N]) -> integer { return N; }
+         #[test] entity T {} impl T { process { let c: [Bit; 3]; let b: [Bit; 4]; print!(\"{}\", f(b, c)); } }",
+        &["E-P003 3:98 `N` is 4 from an argument before, and 3 here"],
+    )]);
+}
