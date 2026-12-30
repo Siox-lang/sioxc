@@ -81,7 +81,12 @@ fn layouts_check_named_forwarding_nested_types_aliases_and_newtypes() {
         "entity Packet<N: integer> { data: [integer; N] out }",
     ] {
         for width in ["0", "-2", "4294967296"] {
-            let source = format!("module model; {shape} fn inspect(value: Packet<N = {width}>) {{}}");
+            // An entity is no type of a value, only of an instance.
+            let site = match shape.starts_with("entity") {
+                true => format!("entity Top {{}} impl Top {{ let value: Packet<N = {width}>; }}"),
+                false => format!("fn inspect(value: Packet<N = {width}>) {{}}"),
+            };
+            let source = format!("module model; {shape} {site}");
             let sink = check_modules(&[(&source, FileId(0))]);
             assert_eq!(sink.error_count(), 1, "{source}: {:?}", sink.diagnostics());
             let diagnostic = sink.diagnostics().iter().find(|d| d.code == Some(codes::TYPE_MISMATCH)).unwrap();

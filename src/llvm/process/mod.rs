@@ -62,7 +62,7 @@ pub(super) use activation_locals::promote_activation_locals;
 use aggregate_logic::*;
 use binary::*;
 use bindings::*;
-pub use blocks::unsupported_code;
+pub use blocks::{unsupported_code, UNSUPPORTED_CODE};
 use blocks::*;
 pub(super) use blocks::{reject_unlowered_returns, reject_unsupported_blocks};
 pub(super) use bodies::scheduled_count;

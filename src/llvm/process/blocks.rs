@@ -258,6 +258,9 @@ pub(in crate::llvm) fn reject_unsupported_blocks(
     }
 }
 
+/// How the failure begins that [`unsupported_code`] has the place of.
+pub const UNSUPPORTED_CODE: &str = "no native lowering for this process code yet";
+
 /// Where the first process code is that has no native lowering, for a design
 /// whose emission failed.
 pub fn unsupported_code(design: &Design) -> Option<siox::diag::Span> {
@@ -328,7 +331,7 @@ fn unlowered(
         .and_then(|sources| sources.location(span))
         .unwrap_or_default();
     format!(
-        "no native lowering for this process code yet (process {} block {block}): {location}",
+        "{UNSUPPORTED_CODE} (process {} block {block}): {location}",
         process.id.0
     )
 }

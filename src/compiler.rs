@@ -1425,7 +1425,10 @@ impl Compiler {
     /// error at the user's line, like any other.
     fn backend_failed(result: &mut Compilation, error: String) {
         let design = result.design.as_ref().expect("validated design");
-        let place = crate::llvm::unsupported_code(design)
+        // Any other failure says what it is about itself.
+        let place = (error.starts_with(crate::llvm::UNSUPPORTED_CODE))
+            .then(|| crate::llvm::unsupported_code(design))
+            .flatten()
             .filter(|span| result.sources.location(*span).is_some());
         let Some(place) = place else {
             result.failure = Some(CompileFailure::new(FailureKind::Backend, error));
