@@ -15,6 +15,8 @@ assertions, and VCD export — predates this changelog. See
 - **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
   test the same numbers alone, with a filter, and after other tests. `seed` counts for the
   test that calls it.
+- **Large designs simulate 15 to 22% faster**: a change wakes the processes that wait for
+  it 64 at a time (1,000 and 10,000 registers on one clock).
 - **Writing a waveform costs what changes, not the size of the design**: a sample no longer
   compares every signal. 1,000 idle counters over 1,000 clock cycles take 28 ms with a VCD,
   as without one; it was 84 ms. The files are the same.

@@ -323,9 +323,9 @@ Amdahl's bound is far off, for reasons that can be named:
   reason it gets so little of what the bound allows; it was not measured apart.
 - **A clock's fan-out is one change.** The commit of `clk` has one signal and a
   thousand waiters, and one thread wakes them all. In the counters that is two
-  of three wake-ups. It need not be: a list of (word, bits) for a change with
-  16 plain waiters or more sets 64 of them with one `or`. Tried in the copy of
-  the runtime, that also helps one thread:
+  of three wake-ups. It need not be: a list of (word, bits) for a change sets 64
+  of them with one `or`. The runtime does so by now, and the tables above are
+  from before. Tried with the lanes, it also helps one thread:
 
 | Whole cycle, with that wake-up | 1 | 2 | 4 | 6 | 8 |
 | --- | --: | --: | --: | --: | --: |
@@ -624,11 +624,9 @@ libraries and co-simulation need for reasons of their own.
 
 ## Order of work
 
-1. Outside this proposal, and worth more to most users: a change with many
-   plain waiters wakes them a word of the ready set at a time.
-2. Step (a), when compiled machine code or co-simulation starts, whichever is first.
-3. `--jobs N` with `fork`.
-4. Steps (b), (c) and (d) when there is a real design with a thousand processes
+1. Step (a), when compiled machine code or co-simulation starts, whichever is first.
+2. `--jobs N` with `fork`.
+3. Steps (b), (c) and (d) when there is a real design with a thousand processes
    ready in a delta cycle and a run without a waveform that is too slow. (b)
    lands by itself; (c) and (d) are released together.
 

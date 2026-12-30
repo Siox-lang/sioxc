@@ -95,6 +95,42 @@ fn only_the_registers_of_a_clock_wake_with_it() {
     }
 }
 
+/// A clock wakes 64 processes at a time: every register of the test counts each
+/// edge once, wherever in a word its process is and whichever test ran before.
+#[test]
+fn a_clock_wakes_every_register_of_its_test() {
+    let test = |name: &str, count: usize| {
+        format!(
+            "#[test] entity {name} {{}}\n\
+             impl {name} {{\n\
+             let clk: Bit = '0'; let q: [unsigned<8>; {count}]; let seen: integer = 0;\n\
+             for i in 0..{last} {{ let s: Step = {{ .clk = clk, .q = q[i] }}; }}\n\
+             process {{ seen = seen + 1; await clk.rising(); await 3ns; }}\n\
+             process {{\n\
+             for i in 1..4 {{ clk = '1'; await 1ns; clk = '0'; await 1ns; }}\n\
+             let sum: integer = 0;\n\
+             for i in 0..{last} {{ sum = sum + integer(q[i]); }}\n\
+             print!(\"{name} {{}} {{}}\", sum, seen);\n\
+             stop();\n\
+             }}\n}}\n",
+            last = count - 1
+        )
+    };
+    let source = "module m;\n\
+         use std::logic::Bit;\n\
+         use std::bits::unsigned;\n\
+         entity Step { clk: Bit in, q: unsigned<8> out }\n\
+         impl Step { let n: unsigned<8> = 0;\n\
+         process { if clk.rising() { n = n + 1; } } q = n; }\n"
+        .to_string()
+        + &test("Few", 3)
+        + &test("Many", 70);
+    let printed = run("grouped", &source);
+    for line in ["Few 12 ", "Many 280 "] {
+        assert!(printed.contains(line), "no `{line}` in\n{printed}");
+    }
+}
+
 /// A process waiting for a condition, one with a timeout and a testbench
 /// process waiting for another's variable all see the change they wait for.
 #[test]

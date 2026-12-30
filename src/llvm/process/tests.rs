@@ -1566,7 +1566,7 @@ fn emits_runtime_discovery_metadata() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(llvm.contains("@sx_process_abi_version = constant i32 27"));
+    assert!(llvm.contains("@sx_process_abi_version = constant i32 28"));
     assert!(llvm.contains("define i8 @sx_process_commit()"));
     assert!(llvm.contains("@sx_process_change_count = global i32 0"));
     assert!(llvm.contains("@sx_process_changes = global [1 x i32]"));
@@ -1584,6 +1584,7 @@ fn emits_runtime_discovery_metadata() {
     assert!(llvm.contains("@sx_process_initial_blocks = constant [2 x i32] zeroinitializer"));
     assert!(llvm.contains("@sx_process_activations = constant [2 x i8] c\"\\00\\01\""));
     assert!(llvm.contains("@sx_process_signal_count = constant i32 1"));
+    assert!(llvm.contains("@sx_process_source_count = constant i32 1"));
     assert!(llvm.contains("@sx_process_waiter_offsets = constant [2 x i32] [i32 0, i32 1]"));
     assert!(llvm.contains("@sx_process_waiters = constant [1 x i32] [i32 1]"));
     assert!(llvm.contains("@sx_wave_signal_count = constant i32 1"));
