@@ -426,5 +426,24 @@ fn arrays_meet_vectors() {
             print!(\"| {}{}{} {} {} {}{} {}{}\", a0, b3, e1, o, z, x, y, p, q);
           }
         }";
-    assert_eq!(run("meet", source), ["ZX1 ZX 1Z 1Z", "001 6 6 10 10"]);
+    assert_eq!(run("meet", source), ["ZX1 ZX Z1 Z1", "001 6 6 01 01"]);
+}
+
+/// `{ c[1], c[0] } = c` swaps: the value is taken once, before any part is
+/// written. (NVC 1.23.1 gives `ZZ` for `(c(1), c(0)) := c`, against the
+/// standard, so `tests/mirror/logic_split` leaves this one out.)
+#[test]
+fn a_split_takes_its_value_once() {
+    let source = "module once; use std::logic::Logic; use std::bits::unsigned;
+        #[test] entity Tb {}
+        impl Tb {
+          let s: [Logic; 2] = \"ZX\";
+          run: process {
+            let c: [Logic; 2] = \"ZX\"; let h: unsigned<4> = 10; let l: unsigned<4> = 5;
+            { c[1], c[0] } = c; { h, l } = { l, h }; { s[1], s[0] } = s;
+            await 1ns;
+            print!(\"| {} {} {} {}\", c, h, l, s);
+          }
+        }";
+    assert_eq!(run("once", source), ["XZ 5 10 XZ"]);
 }

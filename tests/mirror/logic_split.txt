@@ -1,0 +1,14 @@
+== Signals
+up '1' 0ZX down '1' 0ZX
+two 10 ZX clocked 'U' UUU
+clocked '1' 0ZX
+up 'L' H-W two LH -W clocked '1' 0ZX
+-> ok
+== Vectors
+'1' '1'
+'0' '0'
+-> ok
+== Variables
+'1' '0' ZX
+'0' '1'
+-> ok
