@@ -12,6 +12,19 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
+  test the same numbers alone, with a filter, and after other tests. `seed` counts for the
+  test that calls it.
+- **Waveforms are written several times faster**: values are turned into text 64 bits at a
+  time, not bit by bit. A pipeline of 1,000 stages over 2,000 clock cycles takes 135 ms with
+  a VCD in place of 1,444, and 239 with an FST in place of 1,244. The contents are the same.
+- **An array whose elements are ports of many instances is committed once a cycle**, not
+  once for each connection: 1,000 counters in one array take 56 ms in place of 1,491.
+- **Large designs simulate 15 to 22% faster**: a change wakes the processes that wait for
+  it 64 at a time (1,000 and 10,000 registers on one clock).
+- **Writing a waveform costs what changes, not the size of the design**: a sample no longer
+  compares every signal. 1,000 idle counters over 1,000 clock cycles take 28 ms with a VCD,
+  as without one; it was 84 ms. The files are the same.
 - **A literal takes the type of the place it stands in**, as in VHDL: `v or "00001111"`,
   `"00001111" or v` and `v and x"0F"` on a plain array, `u + "0001"` and `u > "0001"` on
   numbers of any length, and `match v { x"81" => .. }` on a `[Logic; N]` or `[Bit; N]`.
