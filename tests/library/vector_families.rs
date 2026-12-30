@@ -129,3 +129,28 @@ impl Tb { process {
 "#;
     prints("one_word", source, "1X0Z 1X0Z '1' '0'\n");
 }
+
+/// A written conversion of a constant is one, as the value a signal starts
+/// with and in a concatenation: none of them was folded there.
+#[test]
+fn a_written_conversion_is_a_constant() {
+    let source = r#"module m;
+use std::bits::*; use std::fixed::*; use std::logic::*;
+#[vector] struct Word([Logic]);
+const U: unsigned<4> = 10; const S: signed<4> = -6; const W: Word<4> = "1XZ0"; const L: [Logic; 4] = "01HL";
+entity E { a: signed<4> out, b: unsigned<4> out, c: ufixed<4, 0> out, e: unsigned<4> out, f: Word<8> out, g: sfixed<4, 2> out }
+impl E {
+    let i: signed<4> = signed<4>(U); let j: unsigned<4> = unsigned<4>(S); let k: ufixed<4, 0> = ufixed<4, 0>(U);
+    let m: unsigned<4> = unsigned<4>(L); let n: Word<8> = { W, Word<4>(U) };
+    let o: sfixed<4, 2> = sfixed<4, 2>(W);
+    a = i; b = j; c = k; e = m; f = n; g = o;
+}
+#[test] entity Tb {}
+impl Tb {
+    let a: signed<4>; let b: unsigned<4>; let c: ufixed<4, 0>; let e: unsigned<4>; let f: Word<8>; let g: sfixed<4, 2>;
+    let x: E = { .a = a, .b = b, .c = c, .e = e, .f = f, .g = g };
+    process { await 1ns; print!("{} {} {} {:?} {:?} {:?}", a, b, real(c), e, f, g); }
+}
+"#;
+    prints("constant", source, "-6 10 10 6 1XZ01010 1XZ0\n");
+}

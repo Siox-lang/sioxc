@@ -196,6 +196,9 @@ impl<'a> Interpreter<'a> {
                 return Ok(value);
             }
         }
+        if let Some(value) = self.reread_vector(expression, ty, depth) {
+            return Ok(value);
+        }
         if let Some(bits) = self.family_bits(expression, ty, depth)? {
             return Ok(bits);
         }
@@ -471,6 +474,40 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// The vector a conversion written for a `ty` keeps the bits of:
+    /// `signed<8>(u)`. `None` for one that converts a number or
+    /// runs a `From` of the program's own.
+    fn reread<'e>(&self, expression: &'e Expr, ty: &Type) -> Option<&'e Expr> {
+        let source = self.environment.source()?;
+        let (family, _) = source.vector_family_index(ty)?;
+        let argument = source.constructor_argument(expression, family)?;
+        let from = self.declared_type(argument)?;
+        source.keeps_bits(ty, &from).then_some(argument)
+    }
+
+    /// The value of a conversion that rereads a vector of the same length.
+    fn reread_vector(&mut self, expression: &Expr, ty: &Type, depth: u32) -> Option<Value> {
+        let argument = self.reread(expression, ty)?;
+        let span = expr_span(expression);
+        // `ufixed<8, 4>(u)` converts the number, where `ufixed<8, 0>(u)` keeps it.
+        let source = self.environment.source()?;
+        let numeric = |ty: &Type| {
+            let (family, index) = source.vector_family_index(ty)?;
+            crate::types::numeric_rung(source.resolved(), family).map(|_| index)
+        };
+        let from = self.declared_type(argument)?;
+        if let (Some(to), Some(from)) = (numeric(ty), numeric(&from)) {
+            for index in [to, from] {
+                let (width, left, _) =
+                    (self.array_bounds(Some(&index), None, true, depth + 1, span)).ok()?;
+                if left != i64::from(width) - 1 {
+                    return None;
+                }
+            }
+        }
+        (self.concatenation(std::slice::from_ref(argument), ty, depth + 1, span)).ok()?
+    }
+
     /// One part's elements of `element`, MSB first, onto `values`: a literal
     /// as written, a character one element, a nested concatenation its
     /// parts, an element of a pattern one element, and any other value its
@@ -528,7 +565,12 @@ impl<'a> Interpreter<'a> {
                 self.slice(value, index, depth + 1)?
             }
             _ => {
-                let value = self.expression(part, Some(element), depth + 1)?;
+                let ty = self.declared_type(part);
+                let reread = ty.and_then(|ty| self.reread_vector(part, &ty, depth + 1));
+                let value = match reread {
+                    Some(value) => value,
+                    None => self.expression(part, Some(element), depth + 1)?,
+                };
                 if value.enum_owner() == Some(element) {
                     values.push(value);
                     return Ok(());
