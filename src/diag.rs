@@ -1004,6 +1004,25 @@ mod tests {
         );
     }
 
+    /// Every offset, those past the end too, has the line and column that counting gives.
+    #[test]
+    fn line_starts_agree_with_counting() {
+        for text in ["", "\n", "a", "a\n", "\n\nab\r\nc\n\n", "é\nx"] {
+            let mut sources = SourceMap::new();
+            let file = sources.add("t.siox", text);
+            for offset in 0..text.len() as u32 + 2 {
+                let before = &text.as_bytes()[..text.len().min(offset as usize)];
+                let line = before.iter().filter(|byte| **byte == b'\n').count();
+                let column = before.iter().rev().take_while(|byte| **byte != b'\n');
+                assert_eq!(
+                    sources.line_col(file, offset),
+                    (line as u32 + 1, column.count() as u32 + 1),
+                    "{text:?} at {offset}"
+                );
+            }
+        }
+    }
+
     /// A span whose file is not in the map has nothing to show.
     #[test]
     fn an_unknown_file_has_no_snippet() {
