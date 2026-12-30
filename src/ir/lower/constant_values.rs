@@ -402,6 +402,11 @@ pub(super) fn materialize_value<T: ConstantTarget>(
             let LayoutKind::Array { range, element } = &mut spread.kind else {
                 return None;
             };
+            // An element that is a struct keeps its own arrays joined, as it
+            // is stored.
+            if let Some(stored) = layout.composite_element() {
+                **element = stored.clone();
+            }
             let Value::Array {
                 values,
                 left,
