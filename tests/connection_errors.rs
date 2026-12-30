@@ -140,13 +140,7 @@ fn a_generic_port_has_the_type_of_its_instance() {
             ),
         );
         match error {
-            // The other inputs of `Gen` stay unconnected here, which is its
-            // own error (E-P005) and says nothing about the types.
-            "" => assert_eq!(
-                said.matches("error[").count(),
-                said.matches("error[E-P005]").count(),
-                "{name}: {said}"
-            ),
+            "" => assert!(!said.contains("error"), "{name}: {said}"),
             error => assert_eq!(said.matches(error).count(), 2, "{name}: {said}"),
         }
     }
