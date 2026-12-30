@@ -787,6 +787,7 @@ impl<'a> Checker<'a> {
             Ty::Char => true,
             Ty::Array {
                 elem, family: None, ..
+            self.close_type(argument, sym);
             } => matches!(elem.as_ref(), Ty::Char),
             _ => false,
         };

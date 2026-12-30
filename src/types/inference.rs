@@ -83,6 +83,65 @@ impl<'a> Checker<'a> {
         ty
     }
 
+    /// Record what a constructor's values say of its type where nothing around
+    /// it does: `match Some(7) { .. }`, `print!("{:?}", Some((1, Ok('1'))))`.
+    pub(super) fn close_type(&self, e: &Expr, sym: &HashMap<String, Ty>) {
+        if self.type_of(e, sym).contains_error() {
+            self.closed_type(e, sym);
+        }
+    }
+
+    fn closed_type(&self, e: &Expr, sym: &HashMap<String, Ty>) -> Ty {
+        let open = self.type_of(e, sym);
+        if !open.contains_error() {
+            return open;
+        }
+        let closed = match e {
+            Expr::Tuple { elems, .. } => {
+                Ty::Tuple(elems.iter().map(|it| self.closed_type(it, sym)).collect())
+            }
+            Expr::Call {
+                callee,
+                args,
+                qualifier: None,
+                ..
+            } => {
+                let Expr::Path(path) = callee.as_ref() else {
+                    return open;
+                };
+                let Some((method, ret)) = (path.segments.len() >= 2)
+                    .then(|| self.associated_owner_key(path))
+                    .flatten()
+                    .and_then(|owner| self.method(owner, &path.segments.last()?.text))
+                    .and_then(|method| Some((method, method.function.ret.as_ref()?)))
+                else {
+                    return open;
+                };
+                let mut bindings = HashMap::new();
+                for parameter in &method.implementation.params.params {
+                    let Some(id) = self.resolved.declared(parameter.name.span) else {
+                        continue;
+                    };
+                    let given = method.parameters().zip(args).find(|(declared, _)| {
+                        (declared.ty.as_ref()).is_some_and(|ty| self.is_direct_type_param(ty, id))
+                    });
+                    if let Some((_, argument)) = given {
+                        bindings.insert(id, self.closed_type(argument, sym));
+                    }
+                }
+                let saved = self.type_bindings.replace(bindings);
+                let closed = self.ast_ty(ret);
+                self.type_bindings.replace(saved);
+                closed
+            }
+            _ => return open,
+        };
+        if !closed.contains_error() {
+            self.record_type(e, closed.clone(), sym);
+        }
+        closed
+    }
+
     /// The type an expression has for what is around it, instead of its own.
     pub(super) fn record_type(&self, e: &Expr, ty: Ty, sym: &HashMap<String, Ty>) {
         let key = (

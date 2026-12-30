@@ -310,6 +310,7 @@ impl<'a> Checker<'a> {
             let ty = match (&declaration.ty, &declaration.value) {
                 (Some(ty), _) => self.ast_ty(ty),
                 (None, Some(value)) if is_synthetic_local(&declaration.name.text) => {
+                    self.close_type(value, &names);
                     self.type_of(value, &names)
                 }
                 _ => Ty::Error,

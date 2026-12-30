@@ -251,6 +251,7 @@ pub fn lower(modules: &mut Vec<Module>, sources: &mut SourceMap, sink: &mut Diag
         next: 0,
         module: String::new(),
         imports: Vec::new(),
+        callee: None,
     };
     for module in modules.iter_mut() {
         lowering.module = module_name(module);
@@ -459,6 +460,8 @@ struct Lowering<'a> {
     module: String,
     /// Tag imports a `match` needs: (where, from module, tag enum).
     imports: Vec<(String, String, String)>,
+    /// The name of the call being walked, which is no value of its own.
+    callee: Option<crate::diag::Span>,
 }
 
 /// A span of its own for a node synthesized at a `match`: inside its
@@ -686,11 +689,29 @@ impl Lowering<'_> {
     fn construct(&mut self, e: &mut Expr) -> bool {
         match e {
             // `Some(3)`: the type's constructor, `Option::Some(3)`.
-            Expr::Call { callee, .. } => {
-                if let Expr::Path(path) = callee.as_mut() {
-                    if path.segments.len() == 1 && self.sum_of(path).is_some() {
-                        *path = self.qualified(path);
-                    }
+            Expr::Call { callee, args, .. } => {
+                let Expr::Path(path) = callee.as_mut() else {
+                    return false;
+                };
+                if path.segments.len() == 1 && self.sum_of(path).is_some() {
+                    *path = self.qualified(path);
+                }
+                self.callee = Some(path.span);
+                // `S::B(3)` of a variant that carries nothing.
+                let unit = self.sum_of(path).is_some_and(|(sum, _, variant)| {
+                    (sum.variant(variant)).is_some_and(|(_, fields, _)| fields.is_empty())
+                });
+                if unit && !args.is_empty() {
+                    self.sink.emit(
+                        Diagnostic::error(format!(
+                            "`{}` carries no value",
+                            path.segments.last().map_or("", |name| &name.text)
+                        ))
+                        .with_code(codes::TYPE_MISMATCH)
+                        .at(path.span)
+                        .help("write the variant alone"),
+                    );
+                    args.clear();
                 }
                 false
             }
@@ -737,25 +758,18 @@ impl Lowering<'_> {
                 };
                 true
             }
-            Expr::Path(path) => {
-                if let Some((sum, _, variant)) = self.sum_of(path) {
-                    if sum
-                        .variant(variant)
-                        .is_some_and(|(_, fields, _)| fields.is_empty())
-                    {
-                        let span = path.span;
-                        *e = Expr::Call {
-                            callee: Box::new(Expr::Path(self.qualified(path))),
-                            type_args: Vec::new(),
-                            qualifier: None,
-                            args: Vec::new(),
-                            bang: false,
-                            span,
-                        };
-                        return true;
-                    }
-                }
-                false
+            // One that carries data too: its constructor says what it takes.
+            Expr::Path(path) if self.callee != Some(path.span) && self.sum_of(path).is_some() => {
+                let span = path.span;
+                *e = Expr::Call {
+                    callee: Box::new(Expr::Path(self.qualified(path))),
+                    type_args: Vec::new(),
+                    qualifier: None,
+                    args: Vec::new(),
+                    bang: false,
+                    span,
+                };
+                true
             }
             Expr::Construct {
                 ty: Some(Type::Path(path)),
@@ -805,6 +819,7 @@ impl Lowering<'_> {
                     }
                 }
                 let span = *span;
+                self.callee = Some(path.span);
                 *e = Expr::Call {
                     callee: Box::new(Expr::Path(path.clone())),
                     type_args: Vec::new(),
