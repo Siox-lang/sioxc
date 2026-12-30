@@ -1,5 +1,5 @@
 //! A newtype port (`a: Vector<integer, 3>`) wired to the array it wraps,
-//! by the implicit `Into` or the newtype's constructor: the port read zero.
+//! by the implicit `Assign` or the newtype's constructor: the port read zero.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 use std::process::Command;

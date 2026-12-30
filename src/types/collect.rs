@@ -147,7 +147,7 @@ impl<'a> Checker<'a> {
             .into(),
             oversized_literals: HashMap::new(),
             promotions: Recorded::from_parts(base.promotions, own.promotions),
-            into_sigs: HashMap::new(),
+            assign_sigs: HashMap::new(),
             conversions: Recorded::from_parts(base.conversions, own.conversions),
             array_from_calls: Recorded::from_parts(base.array_from_calls, own.array_from_calls),
             specialized_calls: Recorded::from_parts(base.specialized_calls, own.specialized_calls),
@@ -289,18 +289,18 @@ impl<'a> Checker<'a> {
                 .as_ref()
                 .and_then(|path| self.trait_key(path))
                 .as_deref()
-                != Some("Into")
+                != Some("Assign")
             {
                 continue;
             }
             let function = implementation.items.iter().find_map(|item| match item {
-                ImplItem::Fn(function) if function.name.text == "into" => {
+                ImplItem::Fn(function) if function.name.text == "assign" => {
                     self.resolved.declared(function.name.span)
                 }
                 _ => None,
             });
             if let Some(function) = function {
-                self.into_sigs.insert(function, implementation);
+                self.assign_sigs.insert(function, implementation);
             }
         }
         for m in modules {
@@ -445,7 +445,7 @@ impl<'a> Checker<'a> {
                             "cannot implement `From` for a type parameter: the impl is for \
                              every type"
                                 .to_string(),
-                            "implement `Into<T>` on the source type instead".to_string(),
+                            "implement `Assign` for it instead, which converts where a value is stored".to_string(),
                         );
                     }
                     if let Some(mut t) = trait_name {

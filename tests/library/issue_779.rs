@@ -1,5 +1,5 @@
-//! #779: generic arguments. A generic `Into` converted to any target when
-//! its two sides' arguments differed, `Into<Swapped<B, A>>` (a nested generic
+//! #779: generic arguments. A generic `Assign` converted to any target when
+//! its two sides' arguments differed, `Assign<Pair<A, B>>` (a nested generic
 //! of two arguments) was never collected, and value arguments were erased:
 //! a `SrcPkt<16>` assigned, converted and connected as a `SrcPkt<8>`.
 
@@ -114,14 +114,14 @@ struct Target<T> { pub val: T }
 struct Pair<A, B> { pub a: A, pub b: B }
 struct Swapped<A, B> { pub a: B, pub b: A }
 
-impl<A, B> Into<Swapped<B, A>> for Pair<A, B> {
-    fn into() -> Swapped<B, A> {
-        return Swapped<B, A> { .a = self.a, .b = self.b };
+impl<A, B> Assign<Pair<A, B>> for Swapped<B, A> {
+    static fn assign(value: Pair<A, B>) -> Swapped<B, A> {
+        return Swapped<B, A> { .a = value.a, .b = value.b };
     }
 }
 
-impl<T> Into<Target<integer>> for Source<T> {
-    fn into() -> Target<integer> {
+impl<T> Assign<Source<T>> for Target<integer> {
+    static fn assign(value: Source<T>) -> Target<integer> {
         return Target<integer> { .val = 0 };
     }
 }
@@ -129,9 +129,9 @@ impl<T> Into<Target<integer>> for Source<T> {
 struct SrcPkt<W: integer> { pub val: unsigned<W> }
 struct DstPkt<W: integer> { pub val: unsigned<W> }
 
-impl<W: integer> Into<DstPkt<W>> for SrcPkt<W> {
-    fn into() -> DstPkt<W> {
-        return DstPkt<W> { .val = self.val };
+impl<W: integer> Assign<SrcPkt<W>> for DstPkt<W> {
+    static fn assign(value: SrcPkt<W>) -> DstPkt<W> {
+        return DstPkt<W> { .val = value.val };
     }
 }
 
@@ -174,16 +174,16 @@ struct Source<T> { pub val: T }
 struct Target<T> { pub val: T }
 struct Pair<A, B> { pub a: A, pub b: B }
 struct Swapped<A, B> { pub a: B, pub b: A }
-impl<A, B> Into<Swapped<B, A>> for Pair<A, B> {
-    fn into() -> Swapped<B, A> { return Swapped<B, A> { .a = self.a, .b = self.b }; }
+impl<A, B> Assign<Pair<A, B>> for Swapped<B, A> {
+    static fn assign(value: Pair<A, B>) -> Swapped<B, A> { return Swapped<B, A> { .a = value.a, .b = value.b }; }
 }
-impl<T> Into<Target<integer>> for Source<T> {
-    fn into() -> Target<integer> { return Target<integer> { .val = 7 }; }
+impl<T> Assign<Source<T>> for Target<integer> {
+    static fn assign(value: Source<T>) -> Target<integer> { return Target<integer> { .val = 7 }; }
 }
 struct SrcPkt<W: integer> { pub val: unsigned<W> }
 struct DstPkt<W: integer> { pub val: unsigned<W> }
-impl<W: integer> Into<DstPkt<W>> for SrcPkt<W> {
-    fn into() -> DstPkt<W> { return DstPkt<W> { .val = self.val }; }
+impl<W: integer> Assign<SrcPkt<W>> for DstPkt<W> {
+    static fn assign(value: SrcPkt<W>) -> DstPkt<W> { return DstPkt<W> { .val = value.val }; }
 }
 #[test] entity Tb {}
 impl Tb {
@@ -220,8 +220,8 @@ use std::bits::unsigned;
 const N: integer = 16;
 struct SrcPkt<W: integer> { pub val: unsigned<W> }
 struct DstPkt<W: integer> { pub val: unsigned<W> }
-impl<W: integer> Into<DstPkt<W>> for SrcPkt<W> {
-    fn into() -> DstPkt<W> { return DstPkt<W> { .val = self.val }; }
+impl<W: integer> Assign<SrcPkt<W>> for DstPkt<W> {
+    static fn assign(value: SrcPkt<W>) -> DstPkt<W> { return DstPkt<W> { .val = value.val }; }
 }
 entity Hw { p16: SrcPkt<16> in, p8: SrcPkt<8> out, pn: SrcPkt<N> out }
 impl Hw {

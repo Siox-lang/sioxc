@@ -316,7 +316,7 @@ struct Lowering<'a> {
     expr_types: HashMap<crate::diag::Span, crate::types::Ty>,
     /// The element enum each string literal of a vector spells out.
     literal_elements: HashMap<crate::diag::Span, crate::resolve::DefId>,
-    /// Values an `impl Into` converts where stored.
+    /// Values an `impl Assign` converts where stored.
     conversions: HashMap<crate::diag::Span, crate::types::Conversion>,
     specialized_calls: Option<&'a HashMap<crate::diag::Span, DefId>>,
     /// Root for relative compile-time file reads (the source directory).

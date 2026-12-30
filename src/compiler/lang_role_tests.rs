@@ -25,7 +25,7 @@ impl Mul<integer, Pt> for Pt { fn mul(rhs: integer) -> Pt { return { .x = self.x
 impl Neg<Pt> for Pt { fn neg() -> Pt { return { .x = 0 - self.x, .y = 0 - self.y }; } }
 impl Default for Pt { static fn default() -> Pt { return { .x = 3, .y = 4 }; } }
 impl From<integer> for Pt { static fn from(n: integer) -> Pt { return { .x = n, .y = n }; } }
-impl Into<integer> for Pt { fn into() -> integer { return self.x * 100 + self.y; } }
+impl Assign<Pt> for integer { static fn assign(value: Pt) -> integer { return value.x * 100 + value.y; } }
 impl Display for Pt { fn fmt(f: Formatter) { write!(f, "<{}, {}>", self.x, self.y); } }
 impl Suffix<"mtr", integer> for Meters { static fn suffix(v: integer) -> Meters { return Meters(v * 2); } }
 fn half(n: integer) -> Option<integer> { if n % 2 == 0 { return Some(n / 2); } return None; }
@@ -59,7 +59,7 @@ impl T {
     print!("{} {} {}", k[3], unsigned<8>(200) + unsigned<8>(100), unsigned<8>(3) and 6);
     let f: float<16, 10> = float<16, 10>(1.5); let fx: ufixed<8, 4> = ufixed<8, 4>(2.25); let fy: sfixed<8, 4> = sfixed<8, 4>(-1.5); print!("{} {} {}", f + f, fx, fy);
     let ov: Option<unsigned<4>> = Some(k); print!("{}", match ov { Some(x) => integer(x), None => 0 });
-    let i2: integer = r.into(); print!("{}", i2);
+    let i2: integer = r; print!("{}", i2);
     assert!(q == 12, "q {}", q); await clk.rising() for 2ns; print!("done");
   }
 }
@@ -220,7 +220,7 @@ fn a_renamed_hook_keeps_its_role() {
         "Bool",
         "Default",
         "From",
-        "Into",
+        "Assign",
         "Eq",
         "Ord",
         "Display",

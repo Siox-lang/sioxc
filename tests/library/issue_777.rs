@@ -1,7 +1,7 @@
 //! #777: generic trait impls on generic structs. `impl<T> Eq<T> for Box<T>`
 //! and `Ord<T>` matched no operand in hardware ("no value named `b`") and
 //! compared raw bits in a testbench; a `From` for a type parameter was
-//! dropped in silence, and an `Into` to one (`impl<T> Into<T> for Box<T>`)
+//! dropped in silence, and an `Assign` to one (`impl<T> Assign<Box<T>> for T`)
 //! had no conversion.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
@@ -194,9 +194,9 @@ impl<T: Eq<T>> Eq<T> for Pair<T> {
     }
 }
 
-impl<T> Into<T> for Box<T> {
-    fn into() -> T {
-        return self.val;
+impl<T> Assign<Box<T>> for T {
+    static fn assign(value: Box<T>) -> T {
+        return value.val;
     }
 }
 
@@ -238,7 +238,7 @@ impl Tb {
 const INTO: &str = r#"module i777e;
 use std::bits::unsigned;
 struct Box<T> { pub val: T }
-impl<T> Into<T> for Box<T> { fn into() -> T { return self.val; } }
+impl<T> Assign<Box<T>> for T { static fn assign(value: Box<T>) -> T { return value.val; } }
 #[test] entity Tb {}
 impl Tb {
     process {

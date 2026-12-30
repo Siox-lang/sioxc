@@ -107,8 +107,8 @@ impl<T, N: integer> From<[T; N]> for Vector<T, N> {
 }
 
 // `let v: Vector<integer, 3> = [1, 2, 3];`: the conversion is implicit.
-impl<T, N: integer> Into<Vector<T, N>> for [T; N] {
-    fn into() -> Vector<T, N> { return Vector { self }; }
+impl<T, N: integer> Assign<[T; N]> for Vector<T, N> {
+    static fn assign(value: [T; N]) -> Vector<T, N> { return Vector { value }; }
 }
 
 // `a == b`: element by element (#899).
@@ -179,8 +179,8 @@ impl<T, R: integer, C: integer> From<[[T; C]; R]> for Matrix<T, R, C> {
 }
 
 // `let m: Matrix<integer, 2, 2> = [[1, 2], [3, 4]];`: implicit too.
-impl<T, R: integer, C: integer> Into<Matrix<T, R, C>> for [[T; C]; R] {
-    fn into() -> Matrix<T, R, C> { return Matrix { self }; }
+impl<T, R: integer, C: integer> Assign<[[T; C]; R]> for Matrix<T, R, C> {
+    static fn assign(value: [[T; C]; R]) -> Matrix<T, R, C> { return Matrix { value }; }
 }
 
 impl<T, R: integer, C: integer> Eq<Matrix<T, R, C>> for Matrix<T, R, C> {
@@ -274,8 +274,8 @@ impl<T, P: integer, R: integer, C: integer> From<[[[T; C]; R]; P]> for Tensor<T,
 }
 
 // `let t: Tensor<integer, 2, 2, 2> = [[[..], ..], ..];`: implicit too.
-impl<T, P: integer, R: integer, C: integer> Into<Tensor<T, P, R, C>> for [[[T; C]; R]; P] {
-    fn into() -> Tensor<T, P, R, C> { return Tensor { self }; }
+impl<T, P: integer, R: integer, C: integer> Assign<[[[T; C]; R]; P]> for Tensor<T, P, R, C> {
+    static fn assign(value: [[[T; C]; R]; P]) -> Tensor<T, P, R, C> { return Tensor { value }; }
 }
 
 impl<T, P: integer, R: integer, C: integer> Eq<Tensor<T, P, R, C>> for Tensor<T, P, R, C> {

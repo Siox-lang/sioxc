@@ -413,7 +413,7 @@ impl<'a> Checker<'a> {
         let target = &implementation.target;
         let supported = match target {
             Type::Tuple { .. } => false,
-            // `impl Into<unsigned> for [Logic]`: an implicit conversion is
+            // `impl Assign<unsigned> for [Logic]`: an implicit conversion is
             // filed under `[Logic]`, apart from `Logic` (conversions proposal).
             Type::Indexed { index: None, .. }
                 if implementation
@@ -421,7 +421,7 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .and_then(|path| self.trait_key(path))
                     .as_deref()
-                    == Some("Into") =>
+                    == Some("Assign") =>
             {
                 true
             }

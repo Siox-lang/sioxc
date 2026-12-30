@@ -18,7 +18,7 @@
 //! The payload is read as `syntax::sum` lays it out, not through `unwrap`,
 //! whose `error!` would keep the function out of hardware. A `Result`
 //! returns `Err(local.Err.v0)`; its error converts to the
-//! function's through an `Into` implicitly, as any value stored as a call
+//! function's through an `Assign` implicitly, as any value stored as a call
 //! argument does. A `?` that would run only sometimes (an `else if`
 //! condition, a `while` condition, an `if`/`match` expression's branch, the
 //! right of `and`/`or`) is an error: lifting it ahead would run it always.

@@ -204,8 +204,8 @@ impl<'a> FunctionIndex<'a> {
             .insert(source, function);
     }
 
-    /// The exact `into` body selected before lowering.
-    pub fn get_into(&self, definition: DefId) -> Option<&'a ast::FnDecl> {
+    /// The exact `assign` body selected before lowering.
+    pub fn stored_conversion(&self, definition: DefId) -> Option<&'a ast::FnDecl> {
         self.impl_method(definition)
     }
 

@@ -9,10 +9,10 @@ module core::prelude;
 // Not to be named: loading it gives fixed arrays their methods.
 use core::array;
 pub use core::primitive::Bool;
-pub use core::ops::{Boolean, Range, Iterator, IntoIterator, Index, IndexAssign, Resolve};
+pub use core::ops::{Boolean, Range, Iterator, IntoIterator, Index, IndexAssign, Assign, Resolve};
 pub use core::cmp::{Eq, Ord, Ordering, Match};
 pub use core::default::Default;
-pub use core::convert::{From, Into, TryFrom, TryInto};
+pub use core::convert::{From, TryFrom, TryInto};
 pub use core::attrs::precedence;
 pub use core::macros::{
     assert, assert_eq, assert_ne, error, matches, print, todo, unreachable, warn, write

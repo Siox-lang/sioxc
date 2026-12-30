@@ -5,10 +5,10 @@ use super::*;
 #[test]
 fn nested_into_literals_read_through_the_declared_source_shape() {
     let declarations = "module model;
-        use core::convert::Into;
+        use core::convert::Assign;
         struct Grid<T, R: integer, C: integer> { pub cells: [[T; C]; R] }
-        impl<T, R: integer, C: integer> Into<Grid<T, R, C>> for [[T; C]; R] {
-            fn into() -> Grid<T, R, C> { return { .cells = self }; }
+        impl<T, R: integer, C: integer> Assign<[[T; C]; R]> for Grid<T, R, C> {
+            static fn assign(value: [[T; C]; R]) -> Grid<T, R, C> { return { .cells = value }; }
         }";
     for (expression, errors) in [
         ("[[1, 2, 3], [4, 5, 6]]", 0),
@@ -33,14 +33,14 @@ fn nested_into_literals_read_through_the_declared_source_shape() {
 }
 
 #[test]
-fn into_contracts_bind_source_arguments_before_checking_the_target() {
+fn assign_contracts_bind_source_arguments_before_checking_the_target() {
     let source = "module model;
-        use core::convert::Into;
+        use core::convert::Assign;
         struct Source<A, N: integer, B> { pub first: A, pub second: B }
         struct Target<X, Y, N: integer> { pub first: X, pub second: Y }
-        impl<X, Y, W: integer> Into<Target<Y, X, W>> for Source<A = X, B = Y, N = W> {
-            fn into() -> Target<Y, X, W> {
-                return { .first = self.second, .second = self.first };
+        impl<X, Y, W: integer> Assign<Source<A = X, B = Y, N = W>> for Target<Y, X, W> {
+            static fn assign(value: Source<A = X, B = Y, N = W>) -> Target<Y, X, W> {
+                return { .first = value.second, .second = value.first };
             }
         }
         fn probe(source: Source<integer, 8, real>, good: Target<real, integer, 8>,
@@ -93,7 +93,7 @@ fn into_contracts_bind_source_arguments_before_checking_the_target() {
             return None;
         };
         implementation.items.iter().find_map(|member| match member {
-            ImplItem::Fn(function) if function.name.text == "into" => {
+            ImplItem::Fn(function) if function.name.text == "assign" => {
                 resolved.declared(function.name.span)
             }
             _ => None,

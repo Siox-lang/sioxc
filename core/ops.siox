@@ -125,6 +125,17 @@ pub trait IndexAssign<I, Value> {
     fn index_assign(index: I, value: Value);
 }
 
+// What `target = value` does where the two have different types (language.md
+// 3.17): `impl Assign<S> for T` converts an `S` wherever a `T` is stored — a
+// `let` initializer, an assignment, an argument, a returned value, a field, a
+// port — through its own `assign` body. It gives the value and nothing else:
+// when the target changes and who drives it stay the assignment's. Never an
+// operator's operand: `a + b` dispatches on the operands' types, so a
+// conversion there is written `T(x)`. A `From` does not imply it.
+pub trait Assign<Source> {
+    static fn assign(value: Source) -> Self;
+}
+
 // `and`/`or` have one type-directed meaning. For Bool-like operands they are
 // scalar boolean logic; for bit-derived operands they apply per bit.
 impl And<Bool, Bool> for Bool {
@@ -314,6 +325,7 @@ attr lang for Suffix = "suffix";
 attr lang for Range = "range";
 attr lang for Iterator = "iterator";
 attr lang for IntoIterator = "into_iterator";
+attr lang for Assign = "assign";
 attr lang for Index = "index";
 attr lang for IndexAssign = "index_assign";
 attr lang for Boolean = "boolean";

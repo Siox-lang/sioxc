@@ -2456,7 +2456,7 @@ pub(super) fn testbench_bindings(
                 continue;
             }
             // Whole storage of the type a newtype port wraps (`.a = arr` on
-            // `a: Vector<integer, 3>`): the `Into` puts it in field `0`, so
+            // `a: Vector<integer, 3>`): the `Assign` puts it in field `0`, so
             // the port's `.0[i]` reads the storage's `[i]`.
             let wrapped = storage_prefix.is_empty()
                 && design
@@ -8594,9 +8594,9 @@ fn operand_type(
     ty
 }
 
-/// A value stored where an `impl Into` converts it: the impl's `into`,
-/// inlined with the value as `self` (conversions proposal). The span is held
-/// while the receiver lowers, so it lowers unconverted.
+/// A value stored where an `impl Assign` converts it: the impl's `assign`,
+/// inlined with the value as its argument. The span is held while the value
+/// lowers, so it lowers unconverted.
 fn process_converted_value(
     expression: &ast::Expr,
     process: &ProcessCfg,
@@ -8607,19 +8607,47 @@ fn process_converted_value(
         return None;
     }
     let conversion = context.typed.conversion(span)?.clone();
-    let function = context.functions.get_into(conversion.function)?;
+    let function = context.functions.stored_conversion(conversion.function)?;
     context.widening.insert(span);
-    let receiver = value_ref_with_type(expression, process, context, Some(&conversion.source));
+    let value = value_ref_with_type(expression, process, context, Some(&conversion.source));
     context.widening.remove(&span);
-    inline_process_function(
-        function,
-        span,
-        Some(receiver),
-        &[],
-        process,
-        context,
-        Some(&conversion.target),
-    )
+    let convert = |target: &crate::types::Ty, context: &mut LoweringContext<'_>| {
+        inline_process_function(
+            function,
+            span,
+            None,
+            &[value],
+            process,
+            context,
+            Some(target),
+        )
+    };
+    let first = context.process_ir.values.len();
+    let converted = convert(&conversion.target, context)?;
+    // An unsized `[T]` is as long as what `assign` returns, no runtime array:
+    // once the length is known it is converted into that.
+    if let crate::types::Ty::Array {
+        elem,
+        len: 0,
+        family: None,
+        low,
+    } = conversion.target
+    {
+        let len = operand_source_layout(converted, process, context)
+            .and_then(|layout| layout.index_range())
+            .and_then(|range| u32::try_from(range.len()?).ok());
+        if let Some(len) = len {
+            truncate_process_values(context, first);
+            let sized = crate::types::Ty::Array {
+                elem,
+                len,
+                family: None,
+                low,
+            };
+            return convert(&sized, context);
+        }
+    }
+    Some(converted)
 }
 
 /// Whether `expression` is arithmetic on written numbers, `1 << 199` too.
@@ -11781,7 +11809,7 @@ fn sized_by_value(
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> Option<ast::LetDecl> {
-    // `let l: [Logic] = u.into();`: a `[T]` is never a runtime array (2026-11-05
+    // `let l: [Logic] = u;`: a `[T]` is never a runtime array (2026-11-05
     // ruling), so an unsized local is as long as its value (#542). It was
     // read as a runtime handle and the value's packed bits as one.
     if let Some(ast::Type::Indexed {
@@ -23257,8 +23285,8 @@ fn unsized_call_layout_inner(
             .position(|parameter| parameter.name.as_ref().is_some_and(|n| n.text == name))?;
         arguments.get(index).copied()
     };
-    // Follow a thin forwarding wrapper (`impl Into<Logic[]> for unsigned { fn
-    // into() -> Logic[] { return elements(self); } }`) to the callee that
+    // Follow a thin forwarding wrapper (`impl Assign<unsigned> for [Logic] {
+    // static fn assign(value: unsigned) -> [Logic] { return elements(value); } }`) to the callee that
     // declares the returned local's length (#542).
     if let Some(body) = &function.body {
         if let [ast::Stmt::Return {

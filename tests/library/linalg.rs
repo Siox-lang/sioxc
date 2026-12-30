@@ -397,8 +397,8 @@ impl<T, N: integer> U<T, N> { pub fn n() -> integer { return N; } }
 impl<T, N: integer> From<[T; N]> for U<T, N> {
     static fn from(e: [T; N]) -> U<T, N> { return U { e }; }
 }
-impl<T, N: integer> Into<U<T, N>> for [T; N] {
-    fn into() -> U<T, N> { return U { self }; }
+impl<T, N: integer> Assign<[T; N]> for U<T, N> {
+    static fn assign(value: [T; N]) -> U<T, N> { return U { value }; }
 }
 impl<T> U<T, 3> { pub fn which() -> integer { return 30 + self.n(); } }
 impl<T> U<T, 7> { pub fn which() -> integer { return 70 + self.n(); } }

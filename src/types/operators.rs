@@ -822,13 +822,13 @@ impl<'a> Checker<'a> {
     /// Whether `value` may be stored into `lhs` where a value is stored — a
     /// `let` initializer, an assignment, an argument, a returned value. A
     /// nominal vector family and a plain array over the same elements
-    /// (`unsigned<8>`, `[Logic; 8]`) are different types there; an `impl Into`
+    /// (`unsigned<8>`, `[Logic; 8]`) are different types there; an `impl Assign`
     /// converts between them, and the site is recorded for lowering. A
     /// literal or constructor keeps reading through its target.
     /// Check a call to a generic constructor / static factory (such as
     /// `Some(v)`, `Ok(v)`, `Err(e)`) against the concrete type arguments of
     /// `lhs`: bind the return type's generic parameters from `lhs`, verify
-    /// every argument with `site_assignable` (which also records `Into`
+    /// every argument with `site_assignable` (which also records `Assign`
     /// conversions), and record `lhs` as the call's expression type (#841).
     fn check_generic_constructor_call(
         &mut self,
@@ -997,24 +997,14 @@ impl<'a> Checker<'a> {
             return false;
         }
         let mut candidates = self
-            .into_sigs
+            .assign_sigs
             .iter()
             .filter_map(|(function, implementation)| {
-                let target = implementation
-                    .trait_
-                    .as_ref()
-                    .and_then(|path| self.resolved.resolved(path.span))
-                    .and_then(|id| self.declarations.trait_decl(id))
-                    .and_then(|contract| contract.params.params.first())
-                    .and_then(|parameter| self.resolved.declared(parameter.name.span))?;
+                let source = self.assigned_source(implementation)?;
                 let fits = self
-                    .with_impl_scope(&rhs, implementation, || {
-                        let source = self.ast_ty(&implementation.target);
-                        let target = self.type_bindings.borrow().get(&target).cloned();
-                        target.is_some_and(|target| {
-                            Self::into_type_matches(&source, &rhs)
-                                && Self::into_type_matches(&target, lhs)
-                        })
+                    .with_impl_operand_scope(lhs, implementation, Some((&source, &rhs)), || {
+                        Self::assign_type_matches(&self.ast_ty(&source), &rhs)
+                            && Self::assign_type_matches(&self.ast_ty(&implementation.target), lhs)
                     })
                     .unwrap_or(false);
                 fits.then_some(*function)
@@ -1025,32 +1015,20 @@ impl<'a> Checker<'a> {
             }
             (function, rhs)
         } else if matches!((value, lhs), (Expr::Array { .. }, Ty::Named(_, _))) {
-            let mut contextual = self
-                .into_sigs
-                .iter()
-                .filter_map(|(function, implementation)| {
-                    let contract = self.declarations.trait_decl(
-                        self.resolved
-                            .resolved(implementation.trait_.as_ref()?.span)?,
-                    )?;
-                    let [target] = contract.params.params.as_slice() else {
-                        return None;
-                    };
-                    let id = self.resolved.declared(target.name.span)?;
-                    let applied = self
-                        .declarations
-                        .arguments(&contract.params, &implementation.trait_args)
-                        .ok()?;
-                    let (source, target) = self.contextual_impl_source(
-                        implementation,
-                        applied.type_argument(id)?,
-                        lhs,
-                    )?;
-                    (matches!(source, Ty::Array { family: None, .. })
-                        && Self::into_type_matches(&target, lhs)
-                        && self.assignable(&source, value, sym))
-                    .then_some((*function, source))
-                });
+            let mut contextual =
+                self.assign_sigs
+                    .iter()
+                    .filter_map(|(function, implementation)| {
+                        let (source, target) = self.contextual_impl_source(
+                            implementation,
+                            &self.assigned_source(implementation)?,
+                            lhs,
+                        )?;
+                        (matches!(source, Ty::Array { family: None, .. })
+                            && Self::assign_type_matches(&target, lhs)
+                            && self.assignable(&source, value, sym))
+                        .then_some((*function, source))
+                    });
             let Some(selected) = contextual.next() else {
                 return false;
             };
@@ -1080,9 +1058,25 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// `S` of an `impl Assign<S> for T`.
+    fn assigned_source(&self, implementation: &ImplDecl) -> Option<Type> {
+        let contract = (self.resolved)
+            .resolved(implementation.trait_.as_ref()?.span)
+            .and_then(|id| self.declarations.trait_decl(id))?;
+        let [source] = contract.params.params.as_slice() else {
+            return None;
+        };
+        let id = self.resolved.declared(source.name.span)?;
+        self.declarations
+            .arguments(&contract.params, &implementation.trait_args)
+            .ok()?
+            .type_argument(id)
+            .cloned()
+    }
+
     /// An unconstrained array contract accepts the site's concrete shape,
     /// but never another nominal family or another element declaration.
-    pub(super) fn into_type_matches(declared: &Ty, actual: &Ty) -> bool {
+    pub(super) fn assign_type_matches(declared: &Ty, actual: &Ty) -> bool {
         match (declared, actual) {
             (
                 Ty::Array {
@@ -1099,7 +1093,7 @@ impl<'a> Checker<'a> {
                 },
             ) => {
                 family == actual_family
-                    && Self::into_type_matches(a, b)
+                    && Self::assign_type_matches(a, b)
                     && (*len == 0
                         || *actual_len == 0
                         || (*len == *actual_len
@@ -1108,7 +1102,10 @@ impl<'a> Checker<'a> {
                                 || low == actual_low)))
             }
             (Ty::Tuple(a), Ty::Tuple(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Self::into_type_matches(a, b))
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b)
+                        .all(|(a, b)| Self::assign_type_matches(a, b))
             }
             (Ty::Error, _) | (_, Ty::Error) => false,
             _ => declared == actual,

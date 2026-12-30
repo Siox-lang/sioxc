@@ -496,7 +496,7 @@ impl SourceLayout {
     }
 
     /// A newtype (`struct Vector<T, N>([T; N])`): its one field `0`, which
-    /// an `Into` from the wrapped type fills.
+    /// an `Assign` from the wrapped type fills.
     pub fn newtype_field(&self) -> Option<&SourceLayout> {
         match &self.kind {
             LayoutKind::Struct { fields, .. } => match fields.as_slice() {

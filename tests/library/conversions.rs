@@ -1,4 +1,4 @@
-//! Conversions (language.md 3.17): `Default`, `From` and `Into`.
+//! Conversions (language.md 3.17): `Default`, `From` and `Assign`.
 
 use std::process::Command;
 
@@ -186,7 +186,7 @@ impl T { process { let old: Pair = Pair::new(); } }
 }
 
 /// `[Logic]` and the vector families over it convert implicitly where a
-/// value is stored, both ways, through std's `impl Into` (#298, #301).
+/// value is stored, both ways, through std's `impl Assign` (#298, #301).
 #[test]
 fn into_converts_between_logic_arrays_and_vector_families() {
     let out = run(
@@ -347,7 +347,7 @@ impl T { process {
 }
 
 /// A struct-literal field is a store site: `Pkt { .data = u }` with
-/// `data: [Logic; 8]` and `u: unsigned<8>` converts through std's `Into`, in a
+/// `data: [Logic; 8]` and `u: unsigned<8>` converts through std's `Assign`, in a
 /// combinational assignment, a process local and a testbench.
 #[test]
 fn into_converts_into_struct_fields() {
