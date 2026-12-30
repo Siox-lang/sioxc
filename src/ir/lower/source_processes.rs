@@ -273,6 +273,10 @@ struct LoweringContext<'a> {
     inline_value_written: Vec<Option<Vec<ProcessValueId>>>,
     /// Memoized call reachability in the append-only procedural value arena.
     cfg_call_cache: Vec<bool>,
+    signals: std::rc::Rc<SignalPaths>,
+    /// The first value of this lowering, which the cache starts at: another process has
+    /// asked about those before.
+    first_value: usize,
     /// Whether each value is, or is computed from, a call that shows every
     /// time it runs ([`shows_each_run`]): 0 while not worked out, then 1 for
     /// no and 2 for yes. As long as the arena it is cut back with.
@@ -1310,9 +1314,18 @@ fn process_layout_for_type_inner(
                     .iter()
                     .filter(|storage| storage.ty.as_ref() == Some(ty))
                     .filter_map(|storage| storage.layout.as_ref())
-                    .chain(context.design.source_layouts.values().filter(|layout| {
-                        process_type_from_layout(layout, context.functions).as_ref() == Some(ty)
-                    }));
+                    .chain(
+                        (context
+                            .signals
+                            .structs
+                            .get(definition)
+                            .into_iter()
+                            .flatten())
+                        .filter_map(|path| context.design.source_layouts.get(path))
+                        .filter(|layout| {
+                            process_type_from_layout(layout, context.functions).as_ref() == Some(ty)
+                        }),
+                    );
                 let first = candidates.next()?.clone();
                 return candidates
                     .all(|candidate| process_layout_same_shape(&first, candidate))
@@ -1567,6 +1580,7 @@ fn normalized_suffix(
 /// share: the source's constants and functions, the function bodies shared
 /// across processes, and what is reported when lowering ends.
 pub(crate) struct Procedures<'a> {
+    signals: std::cell::RefCell<std::rc::Rc<SignalPaths>>,
     modules: &'a [Module],
     resolved: &'a Resolved,
     typed: &'a Typed,
@@ -1599,6 +1613,7 @@ impl<'a> Procedures<'a> {
         keep_calls: bool,
     ) -> Self {
         Self {
+            signals: Default::default(),
             modules,
             resolved,
             typed,
@@ -1643,6 +1658,20 @@ impl<'a> Procedures<'a> {
         }
     }
 
+    /// Take the signals of `design`, which is not the one the last were of.
+    fn index_signals(&self, design: &Design) {
+        *self.signals.borrow_mut() = std::rc::Rc::new(SignalPaths::new(design));
+    }
+
+    /// The signals of `design` as it is now.
+    fn signals(&self, design: &Design) -> std::rc::Rc<SignalPaths> {
+        let mut known = self.signals.borrow_mut();
+        if known.made_of != SignalPaths::parts(design) {
+            *known = std::rc::Rc::new(SignalPaths::new(design));
+        }
+        known.clone()
+    }
+
     /// What one process of the instance at `root_path` is lowered with.
     fn context<'c>(
         &'c self,
@@ -1651,6 +1680,7 @@ impl<'a> Procedures<'a> {
         root_path: &'c str,
         parameters: &'c std::collections::HashMap<String, i64>,
     ) -> LoweringContext<'c> {
+        let first_value = process_ir.values.len();
         LoweringContext {
             keep_calls: self.keep_calls,
             modules: self.modules,
@@ -1686,6 +1716,8 @@ impl<'a> Procedures<'a> {
             inline_value_branches: Vec::new(),
             inline_value_written: Vec::new(),
             cfg_call_cache: Vec::new(),
+            first_value,
+            signals: self.signals(design),
             shown_calls: Vec::new(),
             argument_marks: Vec::new(),
             selected_operator_calls: Vec::new(),
@@ -1723,6 +1755,8 @@ impl<'a> Procedures<'a> {
                 })
                 .collect(),
         );
+        self.index_signals(design);
+        let items = crate::testbench::items_by_entity(modules, resolved);
         let mut lowered = Vec::new();
         for (index, item) in design.procedural_items.iter().enumerate() {
             let connection = match &item.body {
@@ -1735,65 +1769,67 @@ impl<'a> Procedures<'a> {
                 continue;
             };
             let entity = hierarchy.instance(owner).entity_id;
-            let items = crate::testbench::implementation_items(modules, resolved, entity);
             let statements = connection.or_else(|| {
-                items.iter().find_map(|candidate| match candidate {
-                    ImplItem::Process(process) if process.span == item.span => {
-                        Some(process.body.stmts.clone())
-                    }
-                    ImplItem::Stmt(statement) if ast::stmt_span(statement) == item.span => {
-                        Some(vec![statement.clone()])
-                    }
-                    // A statement a generate built, its loop values written in.
-                    // A concurrent one reads the generate's block locals it names
-                    // (`let s: T = a[k] + 1; y[k] = s;`): they open the item.
-                    ImplItem::Stmt(statement) => {
-                        generate_leaf(statement, item.span).map(|(leaf, lets)| {
-                            let written = |statement: &Stmt| {
-                                let mut statement = (item.bindings.iter()).fold(
-                                    statement.clone(),
-                                    |statement, (name, value)| {
-                                        crate::ir::subst_stmt(&statement, name, *value)
-                                    },
-                                );
-                                name_built_instances(&mut statement, &item.instances);
-                                statement
-                            };
-                            match written(leaf) {
-                                Stmt::Process(process) => process.body.stmts,
-                                statement => {
-                                    let mut read = crate::syntax::pretty::print_stmts(
-                                        std::slice::from_ref(&statement),
+                items
+                    .get(&entity)?
+                    .iter()
+                    .find_map(|candidate| match candidate {
+                        ImplItem::Process(process) if process.span == item.span => {
+                            Some(process.body.stmts.clone())
+                        }
+                        ImplItem::Stmt(statement) if ast::stmt_span(statement) == item.span => {
+                            Some(vec![statement.clone()])
+                        }
+                        // A statement a generate built, its loop values written in.
+                        // A concurrent one reads the generate's block locals it names
+                        // (`let s: T = a[k] + 1; y[k] = s;`): they open the item.
+                        ImplItem::Stmt(statement) => {
+                            generate_leaf(statement, item.span).map(|(leaf, lets)| {
+                                let written = |statement: &Stmt| {
+                                    let mut statement = (item.bindings.iter()).fold(
+                                        statement.clone(),
+                                        |statement, (name, value)| {
+                                            crate::ir::subst_stmt(&statement, name, *value)
+                                        },
                                     );
-                                    let mut opening = Vec::new();
-                                    for local in lets.into_iter().rev() {
-                                        let Stmt::Let(declaration) = local else {
-                                            continue;
-                                        };
-                                        // An instance is structure, which the
-                                        // statement reads as the entity's own.
-                                        if declaration_is_entity(declaration, resolved) {
-                                            continue;
+                                    name_built_instances(&mut statement, &item.instances);
+                                    statement
+                                };
+                                match written(leaf) {
+                                    Stmt::Process(process) => process.body.stmts,
+                                    statement => {
+                                        let mut read = crate::syntax::pretty::print_stmts(
+                                            std::slice::from_ref(&statement),
+                                        );
+                                        let mut opening = Vec::new();
+                                        for local in lets.into_iter().rev() {
+                                            let Stmt::Let(declaration) = local else {
+                                                continue;
+                                            };
+                                            // An instance is structure, which the
+                                            // statement reads as the entity's own.
+                                            if declaration_is_entity(declaration, resolved) {
+                                                continue;
+                                            }
+                                            if super::block_locals::mentions_name(
+                                                &read,
+                                                &declaration.name.text,
+                                            ) {
+                                                read.push_str(&crate::syntax::pretty::print_stmts(
+                                                    std::slice::from_ref(local),
+                                                ));
+                                                opening.push(written(local));
+                                            }
                                         }
-                                        if super::block_locals::mentions_name(
-                                            &read,
-                                            &declaration.name.text,
-                                        ) {
-                                            read.push_str(&crate::syntax::pretty::print_stmts(
-                                                std::slice::from_ref(local),
-                                            ));
-                                            opening.push(written(local));
-                                        }
+                                        opening.reverse();
+                                        opening.push(statement);
+                                        opening
                                     }
-                                    opening.reverse();
-                                    opening.push(statement);
-                                    opening
                                 }
-                            }
-                        })
-                    }
-                    _ => None,
-                })
+                            })
+                        }
+                        _ => None,
+                    })
             });
             let Some(statements) = statements else {
                 continue;
@@ -1860,6 +1896,7 @@ impl<'a> Procedures<'a> {
         // from a scheduler view. Procedural entries stay before hardware entries
         // to preserve the runtime's foreground/clock dispatch order.
         let parameters = std::collections::HashMap::new();
+        self.index_signals(design);
         self.called_bodies.borrow_mut().enabled = true;
         let mut process_ir = std::mem::take(&mut design.process_ir);
         let hardware_processes = std::mem::take(&mut process_ir.processes);
@@ -1880,7 +1917,6 @@ impl<'a> Procedures<'a> {
 
             register_test_storages(
                 &items,
-                modules,
                 &DeclaredTypes {
                     resolved,
                     functions,
@@ -2339,7 +2375,6 @@ pub(crate) fn finish_items(design: &Design, process_ir: &mut ProcessIr, items: &
 #[allow(clippy::too_many_arguments)]
 fn register_test_storages(
     items: &[&ImplItem],
-    modules: &[Module],
     types: &DeclaredTypes<'_, '_>,
     hierarchy: &Hierarchy,
     root: crate::elab::InstanceId,
@@ -2349,6 +2384,7 @@ fn register_test_storages(
 ) {
     let resolved = types.resolved;
     let typed = types.typed;
+    let ports = ConnectedPorts::new(hierarchy, root, types.functions, design);
     for item in items {
         let ImplItem::Let(declaration) = item else {
             continue;
@@ -2415,10 +2451,108 @@ fn register_test_storages(
             ty,
             layout: Some(layout),
             initializer: None,
-            bindings: testbench_bindings(
-                name, modules, resolved, hierarchy, root, root_path, design,
-            ),
+            bindings: testbench_bindings(name, &ports, root_path, design),
         });
+    }
+}
+
+/// The signals of a design in the order of their paths: each name a process reads is
+/// looked up among them.
+#[derive(Default)]
+struct SignalPaths {
+    /// How much of the design there was: signals are only ever added.
+    made_of: [usize; 5],
+    sorted: Vec<u32>,
+    /// Those [`is_representation_signal`] holds for.
+    hidden: std::collections::HashSet<u32>,
+    /// The paths of [`Design::source_layouts`] that are no arrays, by the type of each.
+    structs: std::collections::HashMap<crate::resolve::DefId, Vec<String>>,
+}
+
+impl SignalPaths {
+    fn parts(design: &Design) -> [usize; 5] {
+        let contributions = design
+            .procedural_items
+            .iter()
+            .map(|item| item.contributions.len());
+        [
+            design.signals.len(),
+            design.source_layouts.len(),
+            design.meta_of.len(),
+            design.metavalue_temps.len(),
+            contributions.sum::<usize>() + design.test_drivers.len(),
+        ]
+    }
+
+    fn new(design: &Design) -> Self {
+        let mut sorted: Vec<u32> = (0..design.signals.len() as u32).collect();
+        sorted.sort_by_key(|id| &design.signals[*id as usize].path);
+        let contributions = (design.procedural_items.iter()).flat_map(|item| &item.contributions);
+        let hidden = (design.meta_of.values().copied())
+            .chain(design.metavalue_temps.iter().copied())
+            .chain(contributions.map(|(_, contribution)| contribution.0))
+            .chain(design.test_drivers.iter().map(|driver| driver.signal.0))
+            .collect();
+        let mut structs = std::collections::HashMap::<_, Vec<_>>::new();
+        for (path, layout) in &design.source_layouts {
+            let owner = match &layout.kind {
+                LayoutKind::Scalar { owner, .. } => *owner,
+                LayoutKind::Struct { owner, .. } => {
+                    owner.map(|(head, backing)| backing.unwrap_or(head))
+                }
+                _ => None,
+            };
+            if let Some(owner) = owner {
+                structs.entry(owner).or_default().push(path.clone());
+            }
+        }
+        Self {
+            made_of: Self::parts(design),
+            sorted,
+            hidden,
+            structs,
+        }
+    }
+}
+
+/// What the names of a testbench are connected to.
+pub(super) struct ConnectedPorts<'a> {
+    functions: &'a crate::ir::FunctionIndex<'a>,
+    /// The connections of its instances to each of its names, in order.
+    connections: std::collections::HashMap<
+        &'a str,
+        Vec<(&'a crate::elab::Instance, &'a crate::elab::Connection)>,
+    >,
+    /// The signals of the source, by path.
+    signals: Vec<u32>,
+}
+
+impl<'a> ConnectedPorts<'a> {
+    pub(super) fn new(
+        hierarchy: &'a Hierarchy,
+        root: crate::elab::InstanceId,
+        functions: &'a crate::ir::FunctionIndex<'a>,
+        design: &Design,
+    ) -> Self {
+        let mut connections = std::collections::HashMap::<_, Vec<_>>::new();
+        for &child in &hierarchy.instance(root).children {
+            let child = hierarchy.instance(child);
+            for connection in &child.connections {
+                let signal = connection.signal.as_str();
+                let name = &signal[..signal.find(['.', '[']).unwrap_or(signal.len())];
+                connections
+                    .entry(name)
+                    .or_default()
+                    .push((child, connection));
+            }
+        }
+        let mut signals = design.by_path();
+        signals.retain(|signal| !design.is_contribution(*signal));
+        Self {
+            functions,
+            connections,
+            signals,
+        }
     }
 }
 
@@ -2426,125 +2560,103 @@ fn register_test_storages(
 /// object. Fan-out deliberately retains several bindings with one projection.
 pub(super) fn testbench_bindings(
     storage: &str,
-    modules: &[Module],
-    resolved: &Resolved,
-    hierarchy: &Hierarchy,
-    root: crate::elab::InstanceId,
+    ports: &ConnectedPorts<'_>,
     root_path: &str,
     design: &Design,
 ) -> Vec<ProcessStorageBinding> {
     let mut bindings = Vec::new();
-    for &child_id in &hierarchy.instance(root).children {
-        let child = hierarchy.instance(child_id);
-        for connection in &child.connections {
-            let Some(storage_prefix) = storage_projection(&connection.signal, storage) else {
+    for &(child, connection) in ports.connections.get(storage).into_iter().flatten() {
+        let Some(storage_prefix) = storage_projection(&connection.signal, storage) else {
+            continue;
+        };
+        // A computed index (rendered `[<expr>]`) is no storage
+        // projection: an input reads it as a value.
+        if storage_prefix.contains("<expr>") {
+            continue;
+        }
+        // One element of a vector whose elements share one register
+        // (`v[2]` of a `[Bit; 4]`) has no storage of its own to bind: the
+        // connection is an assignment, as that of a slice of it is.
+        if (design.source_layouts)
+            .get(&format!("{root_path}.{storage}"))
+            .is_some_and(|layout| names_vector_element(layout, storage_prefix))
+        {
+            continue;
+        }
+        let port_path = format!("{root_path}.{}.{}", child.name, connection.port);
+        // `.inp = ai[2..]`: port position `p` is the slice's `p`-th label
+        // (#358). An open end is as far from the other as the port is
+        // long. ponytail: it reads the array as ascending.
+        let slice = slice_projection(storage_prefix).and_then(|(before, lo, hi)| {
+            let range = design.source_layouts.get(&port_path)?.index_range()?;
+            let own = crate::ir::lower_helpers::loop_range(range.left, range.right);
+            let length = i64::try_from(own.len()).ok()?;
+            let (lo, hi) = match (lo, hi) {
+                (Some(lo), Some(hi)) => (lo, hi),
+                (Some(lo), None) => (lo, lo + length - 1),
+                (None, Some(hi)) => (hi - length + 1, hi),
+                (None, None) => (0, length - 1),
+            };
+            let selected = crate::ir::lower_helpers::loop_range(lo, hi);
+            (selected.len() == own.len()).then(|| {
+                let labels: std::collections::HashMap<i64, i64> =
+                    own.into_iter().zip(selected).collect();
+                (before.to_string(), labels)
+            })
+        });
+        if slice_projection(storage_prefix).is_some() && slice.is_none() {
+            continue;
+        }
+        // Whole storage of the type a newtype port wraps (`.a = arr` on
+        // `a: Vector<integer, 3>`): the `Assign` puts it in field `0`, so
+        // the port's `.0[i]` reads the storage's `[i]`.
+        let wrapped = storage_prefix.is_empty()
+            && design
+                .source_layouts
+                .get(&port_path)
+                .is_some_and(|port| port.newtype_field().is_some())
+            && design
+                .source_layouts
+                .get(&format!("{root_path}.{storage}"))
+                .is_some_and(|own| own.newtype_field().is_none());
+        for signal in design.signals_below(&ports.signals, &port_path) {
+            let port_projection = &design.signals[signal.0 as usize].path[port_path.len()..];
+            let Some(direction) = port_direction(
+                ports.functions,
+                child.entity_id,
+                &connection.port,
+                port_projection,
+                &port_path,
+                design,
+            ) else {
                 continue;
             };
-            // A computed index (rendered `[<expr>]`) is no storage
-            // projection: an input reads it as a value.
-            if storage_prefix.contains("<expr>") {
-                continue;
-            }
-            // One element of a vector whose elements share one register
-            // (`v[2]` of a `[Bit; 4]`) has no storage of its own to bind: the
-            // connection is an assignment, as that of a slice of it is.
-            if (design.source_layouts)
-                .get(&format!("{root_path}.{storage}"))
-                .is_some_and(|layout| names_vector_element(layout, storage_prefix))
-            {
-                continue;
-            }
-            let port_path = format!("{root_path}.{}.{}", child.name, connection.port);
-            // `.inp = ai[2..]`: port position `p` is the slice's `p`-th label
-            // (#358). An open end is as far from the other as the port is
-            // long. ponytail: it reads the array as ascending.
-            let slice = slice_projection(storage_prefix).and_then(|(before, lo, hi)| {
-                let range = design.source_layouts.get(&port_path)?.index_range()?;
-                let own = crate::ir::lower_helpers::loop_range(range.left, range.right);
-                let length = i64::try_from(own.len()).ok()?;
-                let (lo, hi) = match (lo, hi) {
-                    (Some(lo), Some(hi)) => (lo, hi),
-                    (Some(lo), None) => (lo, lo + length - 1),
-                    (None, Some(hi)) => (hi - length + 1, hi),
-                    (None, None) => (0, length - 1),
-                };
-                let selected = crate::ir::lower_helpers::loop_range(lo, hi);
-                (selected.len() == own.len()).then(|| {
-                    let labels: std::collections::HashMap<i64, i64> =
-                        own.into_iter().zip(selected).collect();
-                    (before.to_string(), labels)
-                })
-            });
-            if slice_projection(storage_prefix).is_some() && slice.is_none() {
-                continue;
-            }
-            // Whole storage of the type a newtype port wraps (`.a = arr` on
-            // `a: Vector<integer, 3>`): the `Assign` puts it in field `0`, so
-            // the port's `.0[i]` reads the storage's `[i]`.
-            let wrapped = storage_prefix.is_empty()
-                && design
-                    .source_layouts
-                    .get(&port_path)
-                    .is_some_and(|port| port.newtype_field().is_some())
-                && design
-                    .source_layouts
-                    .get(&format!("{root_path}.{storage}"))
-                    .is_some_and(|own| own.newtype_field().is_none());
-            for (index, signal) in design.signals.iter().enumerate() {
-                let port_projection = if signal.path == port_path {
-                    ""
-                } else if let Some(suffix) = signal.path.strip_prefix(&port_path) {
-                    if !suffix.starts_with('.') && !suffix.starts_with('[') {
+            let projection = match &slice {
+                Some((before, labels)) => {
+                    let Some((label, rest)) = port_projection
+                        .strip_prefix('[')
+                        .and_then(|inner| inner.split_once(']'))
+                    else {
                         continue;
-                    }
-                    suffix
-                } else {
-                    continue;
-                };
-                let Ok(index) = u32::try_from(index) else {
-                    continue;
-                };
-                if is_representation_signal(design, index) {
-                    continue;
+                    };
+                    let Some(selected) =
+                        label.parse().ok().and_then(|label: i64| labels.get(&label))
+                    else {
+                        continue;
+                    };
+                    format!("{before}[{selected}]{rest}")
                 }
-                let Some(direction) = port_direction(
-                    modules,
-                    resolved,
-                    child.entity_id,
-                    &connection.port,
-                    port_projection,
-                    &port_path,
-                    design,
-                ) else {
-                    continue;
-                };
-                let projection = match &slice {
-                    Some((before, labels)) => {
-                        let Some((label, rest)) = port_projection
-                            .strip_prefix('[')
-                            .and_then(|inner| inner.split_once(']'))
-                        else {
-                            continue;
-                        };
-                        let Some(selected) =
-                            label.parse().ok().and_then(|label: i64| labels.get(&label))
-                        else {
-                            continue;
-                        };
-                        format!("{before}[{selected}]{rest}")
-                    }
-                    None if wrapped => port_projection
-                        .strip_prefix(".0")
-                        .unwrap_or(port_projection)
-                        .to_string(),
-                    None => format!("{storage_prefix}{port_projection}"),
-                };
-                bindings.push(ProcessStorageBinding {
-                    projection,
-                    signal: SignalId(index),
-                    direction,
-                });
-            }
+                None if wrapped => port_projection
+                    .strip_prefix(".0")
+                    .unwrap_or(port_projection)
+                    .to_string(),
+                None => format!("{storage_prefix}{port_projection}"),
+            };
+            bindings.push(ProcessStorageBinding {
+                projection,
+                signal,
+                direction,
+            });
         }
     }
     // An input of another range is driven by its connection, from the net of
@@ -2653,24 +2765,14 @@ fn storage_projection<'a>(connected: &'a str, storage: &str) -> Option<&'a str> 
 
 /// Direction of one flattened child port leaf.
 fn port_direction(
-    modules: &[Module],
-    resolved: &Resolved,
+    functions: &crate::ir::FunctionIndex<'_>,
     entity: crate::resolve::DefId,
     port: &str,
     projection: &str,
     port_path: &str,
     design: &Design,
 ) -> Option<LayoutDirection> {
-    let declaration = modules
-        .iter()
-        .flat_map(|module| &module.items)
-        .find_map(|item| {
-            let ast::Item::Entity(declaration) = item else {
-                return None;
-            };
-            (resolved.declared(declaration.name.span) == Some(entity)).then_some(declaration)
-        })?;
-    let port = declaration
+    let port = (functions.entity(entity)?)
         .ports
         .iter()
         .find(|candidate| candidate.name.text == port)?;
@@ -8147,7 +8249,7 @@ fn repeated_literal(
     let same = (earlier.iter().copied()).find(|other| same_constant(ir, value, *other))?;
     context.process_ir.values.truncate(before[0]);
     context.process_ir.value_layouts.truncate(before[0]);
-    context.cfg_call_cache.truncate(before[0]);
+    cfg_calls::forget_calls(context, before[0]);
     context.shown_calls.truncate(before[0]);
     context.argument_marks.truncate(before[0]);
     Some(same)
@@ -20712,7 +20814,7 @@ fn written_before<'a>(
         let index = result.0 as usize;
         context.argument_marks.truncate(index);
         context.shown_calls.truncate(index);
-        context.cfg_call_cache.truncate(index);
+        cfg_calls::forget_calls(context, index);
         return Some((result, result_span));
     }
     let result = evaluated_before(vec![value], result, span, context);
@@ -23616,7 +23718,7 @@ fn unsized_call_layout_inner(
 
 /// Insert one already-lowered value node.
 fn truncate_process_values(context: &mut LoweringContext<'_>, length: usize) {
-    context.cfg_call_cache.truncate(length);
+    cfg_calls::forget_calls(context, length);
     context.shown_calls.truncate(length);
     context.argument_marks.truncate(length);
     let selected = &mut context.selected_operator_calls;
@@ -25025,16 +25127,12 @@ fn signal_reference(
             .find_map(|(port, net)| (*port == signal).then_some(*net))
             .unwrap_or(signal)
     };
-    let exact = context
-        .design
-        .signals
-        .iter()
-        .enumerate()
-        .find(|(_, signal)| signal.path == qualified)
-        .and_then(|(index, _)| u32::try_from(index).ok())
-        .filter(|id| !is_representation_signal(context.design, *id));
-    if let Some(id) = exact {
-        return Some(vec![net(SignalId(id))]);
+    let mut signals = (context.design).signals_below(&context.signals.sorted, &qualified);
+    let is_whole = |id: &SignalId| context.design.signals[id.0 as usize].path == qualified;
+    let whole = signals.iter().copied().find(is_whole);
+    signals.retain(|id| !context.signals.hidden.contains(&id.0));
+    if let Some(id) = whole.filter(|id| signals.contains(id)) {
+        return Some(vec![net(id)]);
     }
 
     // A net of a testbench is a part of what it declares, whose storage has
@@ -25044,20 +25142,10 @@ fn signal_reference(
     if stored.is_some() {
         return None;
     }
-    let field_prefix = format!("{qualified}.");
-    let index_prefix = format!("{qualified}[");
-    let signals = context
-        .design
-        .signals
-        .iter()
-        .enumerate()
-        .filter(|(_, signal)| {
-            signal.path.starts_with(&field_prefix) || signal.path.starts_with(&index_prefix)
-        })
-        .filter_map(|(index, _)| u32::try_from(index).ok())
-        .filter(|id| !is_representation_signal(context.design, *id))
-        .map(|id| net(SignalId(id)))
-        .collect::<Vec<_>>();
+    let signals: Vec<_> = (signals.into_iter())
+        .filter(|id| !is_whole(id))
+        .map(net)
+        .collect();
     (!signals.is_empty()).then_some(signals)
 }
 
@@ -25521,6 +25609,8 @@ mod tests {
             inline_value_branches: vec![],
             inline_value_written: vec![],
             cfg_call_cache: vec![],
+            first_value: 0,
+            signals: std::rc::Rc::new(SignalPaths::new(&design)),
             shown_calls: vec![],
             argument_marks: vec![],
             selected_operator_calls: Vec::new(),
@@ -26204,6 +26294,8 @@ mod tests {
             inline_value_branches: Vec::new(),
             inline_value_written: Vec::new(),
             cfg_call_cache: vec![],
+            first_value: 0,
+            signals: Default::default(),
             shown_calls: vec![],
             argument_marks: vec![],
             selected_operator_calls: Vec::new(),
