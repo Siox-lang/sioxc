@@ -2542,3 +2542,10 @@ syntax.
 - `runtime/wave.c`: a sample takes over the words of an entry once (`sx_wave_take`); the text
   is made of those (`sx_wave_write_digits`), not of the signals. The VCD goes through a
   buffer of 64 kB, and each entry's identifier is made once.
+
+## 2026-12-31 - Bob: a proposal for grouping assignments (`docs/assignment-grouping`)
+
+- `docs/proposals/assignment-grouping.md`: when assignments may run as one block across delta
+  cycles without a process being able to tell, what it gains, and in which steps. No code yet.
+- HOUSERULES section 10 (owner): a delta cycle no process can observe may go. A debugger
+  keeps a step for each assignment.
