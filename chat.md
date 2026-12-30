@@ -2530,3 +2530,9 @@ syntax.
 - `src/llvm/emit/wiring.rs`: a signal that several wires write has a place of its own in
   the order, after the last of them (`Place::Commit`). A wire that runs marks it ready in
   place of committing the signal; in the run after a reset each still commits its own.
+
+## 2026-12-30 - Bob: Verilator read and measured for `multiprocess.md` (`docs/parallel-verilator`)
+
+- What it adds to the proposal: processes in fixed clusters by who talks to whom, their
+  signals laid out together, a cost in place of a count, a word of progress a thread.
+- Its waveform writer on one thread is about ten times ours: taken up next, in `runtime/wave.c`.
