@@ -12,6 +12,12 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **A literal takes the type of the place it stands in**, as in VHDL: `v or "00001111"`,
+  `"00001111" or v` and `v and x"0F"` on a plain array, `u + "0001"` and `u > "0001"` on
+  numbers of any length, and `match v { x"81" => .. }` on a `[Logic; N]` or `[Bit; N]`.
+  `unsigned("0101")` has the length it spells: `integer(unsigned("0101"))` gave
+  210453397552. Bitwise operands of two lengths, and text with a character that is no
+  value of the element, are errors.
 - **`[Logic; 8](u)` and `[Logic](u)` convert a value into an array**, as VHDL's
   `std_logic_vector(u)`. The length is checked, or taken from `u`. Any `impl From<S> for
   [T]` gives it; std has them from `unsigned`, `signed`, `ufixed`, `sfixed` and `float`, and
@@ -42,7 +48,7 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
-  96 files with 623 tests agree: waits and time, signals and events, clocked
+  97 files with 626 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
   statements. 18 pairs that do not agree yet wait in
   `tests/mirror/open/`, 23 for differences that are decided are in

@@ -2488,3 +2488,10 @@ process vectors.
   differ too. std's ten `Assign` impls are gone. On top of `fix/bit-port`.
 - `[T]` followed by `(` must keep parsing as a call on an array of one path.
 - Open: `v or "00001111"` on a `[Logic; 8]` does not lower (it did not before either).
+
+## 2026-12-30 - Bob: literals take the type of their place (`fix/string-literals`)
+
+- `literal_type`, `report_unequal_bits` in `types/operators.rs` and `check_spelled_argument`
+  in `types/calls.rs`; a bit pattern matches a plain array of bits, and `Bit` has a `Match`.
+  A plain array's literal has its layout in Process IR. On top of `feat/array-conversion`.
+- Open: `not "0011"` and an operator between two literals still have no type.

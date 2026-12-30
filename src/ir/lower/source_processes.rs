@@ -6691,6 +6691,31 @@ fn lower_format_value(
         plain.kind = crate::syntax::format::FormatKind::Display;
         return lower_format_value(None, text, &plain, parts, process, context);
     }
+    // `unsigned("1X0Z")` with an unknown element prints as it is written.
+    let written = {
+        let values = &context.process_ir.values;
+        let node = &values[value.0 as usize];
+        let source = match &node.kind {
+            ProcessValueKind::RawResize { operand } => &values[operand.0 as usize],
+            _ => node,
+        };
+        match (&source.kind, &node.ty) {
+            (
+                ProcessValueKind::String(text),
+                Some(crate::types::Ty::Array {
+                    family: Some(_), ..
+                }),
+            ) if source.bit_width == node.bit_width => Some(text.clone()),
+            _ => None,
+        }
+    };
+    if let Some(text) = written {
+        use crate::syntax::format::FormatKind;
+        if matches!(spec.kind, FormatKind::Display | FormatKind::Binary) && spec.width.is_none() {
+            parts.push(ProcessFormatPart::Text(text));
+            return Some(());
+        }
+    }
     // A DUT's aggregate port read directly (`print!("{}", dut.z)`) is its
     // signals, untyped: take the checked type, as a `let` copy would.
     // Its layout too, which a `Logic[4]` port needs to print as symbols.
@@ -23309,6 +23334,10 @@ fn value_ref_with_type_inner(
             process_aggregate_layout_for_type(ty.as_ref()?, span, context)
                 .filter(|layout| layout.bit_width().is_some())
         }),
+        // `"01Z"` as a `[Logic; 3]`: what reads its elements finds them.
+        ProcessValueKind::BitString { .. } => (ty.as_ref())
+            .filter(|ty| matches!(ty, crate::types::Ty::Array { family: None, .. }))
+            .and_then(|ty| process_layout_for_type(ty, span, context)),
         // `Boxed { .val = x }` of a generic struct, inside an inlined
         // `wrap<T>`: `Boxed<T>` has no declared layout, so its field values
         // give it one. Without it the construct did not lower (#204).

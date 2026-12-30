@@ -151,12 +151,58 @@ impl<'a> Checker<'a> {
         {
             return None;
         }
+        // `unsigned("0101")` is the four elements its text spells.
+        let made = Ty::Array {
+            elem: Box::new(self.array_element_ty(family)),
+            len: 0,
+            family: Some(family),
+            low: 0,
+        };
+        if let Some(ty) = self.literal_type(argument, &made) {
+            self.record_type(argument, ty, sym);
+        }
         match self.type_of(argument, sym) {
             Ty::Array { elem, len, .. } if *elem == self.array_element_ty(family) && len > 0 => {
                 Some(len)
             }
             _ => None,
         }
+    }
+
+    /// `unsigned("01a1")`: text that makes a vector spells its elements.
+    pub(super) fn check_spelled_argument(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) {
+        let [argument @ Expr::StrLit { text, .. }] = args else {
+            return;
+        };
+        let head = match callee {
+            Expr::Index { base, .. } => base.as_ref(),
+            callee => callee,
+        };
+        let family = match head {
+            Expr::Path(path) => self.resolved.resolved(path.span),
+            _ => None,
+        };
+        let element = match self.array_conversion(callee, args, sym) {
+            Some(Ty::Array { elem, .. }) => *elem,
+            _ => match family {
+                Some(id) if self.is_array_family(id) => self.array_element_ty(id),
+                _ => return,
+            },
+        };
+        let Ty::Named(id, _) = element else { return };
+        let Some(wrong) = (text.chars()).find(|ch| !self.enum_has_char_variant(id, *ch)) else {
+            return;
+        };
+        self.error(
+            codes::TYPE_MISMATCH,
+            expr_span(argument),
+            format!("`{wrong}` is no value of `{}`", self.ty_display(&element)),
+        );
     }
 
     /// The array that `[T; N](x)` or `[T](x)` gives: an unsized one is as long
@@ -232,6 +278,9 @@ impl<'a> Checker<'a> {
         );
         if !vector && self.assignable(&target, argument, sym) {
             self.type_literals(&target, argument, LiteralSite::Typed, sym);
+            if let Some(ty) = self.literal_type(argument, &target) {
+                self.record_type(argument, ty, sym);
+            }
             return true;
         }
         if from.contains_error() {
@@ -260,6 +309,12 @@ impl<'a> Checker<'a> {
         }
         let keys = (self.conversion_key(&target)).zip(self.conversion_key(&from));
         let (Some(function), Some((target_key, source_key))) = (selected, keys) else {
+            // Text that spells other elements is reported by its character.
+            if matches!((argument, &target), (Expr::StrLit { text, .. }, Ty::Array { elem, .. })
+                if !self.spells(elem, text))
+            {
+                return true;
+            }
             self.error_with_help(
                 codes::TYPE_MISMATCH,
                 expr_span(callee),

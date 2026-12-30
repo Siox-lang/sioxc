@@ -47,16 +47,11 @@ impl<'a> Checker<'a> {
     /// itself.
     pub(super) fn type_chosen_operands(&self, lhs: &Expr, rhs: &Expr, sym: &HashMap<String, Ty>) {
         for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
-            // `x"80"` beside a `[Logic; 8]` is the elements it spells.
-            if let (Expr::BitStrLit { .. }, Some(bits)) =
-                (operand, consteval::literal_bits(operand))
-            {
-                let ty = self.type_of(other, sym);
-                let spelled = matches!(&ty, Ty::Array { elem, len, family: None, .. }
-                    if *len as usize == bits.len() && self.spells(elem, &bits));
-                if spelled {
+            if matches!(operand, Expr::StrLit { .. } | Expr::BitStrLit { .. }) {
+                if let Some(ty) = self.literal_type(operand, &self.type_of(other, sym)) {
                     self.record_type(operand, ty, sym);
                 }
+                continue;
             }
             if !Self::chooses_text(operand) {
                 continue;
@@ -66,6 +61,87 @@ impl<'a> Checker<'a> {
                 self.record_chosen(&ty, operand, sym);
             }
         }
+    }
+
+    /// Bits that are combined one by one are as many on both sides: VHDL's `or`
+    /// fails on others when it runs. A literal of another length never equals a
+    /// plain array either; numbers are compared and added at any length.
+    pub(super) fn report_unequal_bits(
+        &mut self,
+        op: &BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        sym: &HashMap<String, Ty>,
+    ) -> bool {
+        let is_literal = |e: &Expr| matches!(e, Expr::StrLit { .. } | Expr::BitStrLit { .. });
+        let literal = is_literal(lhs) || is_literal(rhs);
+        let symbol = crate::syntax::pretty::bin_op(op);
+        let bitwise = matches!(symbol, "and" | "or" | "xor" | "nand" | "nor" | "xnor");
+        let (
+            Ty::Array {
+                elem,
+                len: left,
+                family,
+                ..
+            },
+            Ty::Array {
+                elem: other,
+                len: right,
+                family: other_family,
+                ..
+            },
+        ) = (self.type_of(lhs, sym), self.type_of(rhs, sym))
+        else {
+            return false;
+        };
+        let plain = family.is_none() && other_family.is_none();
+        let bits = elem == other && self.implements_role(&elem, "logic_encoding");
+        let refused = match bitwise {
+            true => literal || plain,
+            false => literal && plain && is_comparison(op),
+        };
+        if !bits || !refused || left == 0 || right == 0 || left == right {
+            return false;
+        }
+        self.error_with_help(
+            codes::TYPE_MISMATCH,
+            span,
+            format!("`{symbol}` takes bits of one length, found {left} and {right}"),
+            "write every bit of the literal, or slice the longer side".to_string(),
+        );
+        true
+    }
+
+    /// The vector a text or radix literal is beside a value of type `ty`, or as
+    /// what makes one: `"0101"` and `x"5"` have no type of their own. It has the
+    /// length it spells, whatever the other's is. `None` where `ty` is no
+    /// vector whose elements it spells.
+    pub(super) fn literal_type(&self, literal: &Expr, ty: &Ty) -> Option<Ty> {
+        let bits = consteval::literal_bits(literal)?;
+        let Ty::Array {
+            elem, len, family, ..
+        } = ty
+        else {
+            return None;
+        };
+        let length = u32::try_from(bits.chars().count()).ok()?;
+        let radix = matches!(literal, Expr::BitStrLit { .. });
+        if length == 0 || (radix && family.is_some()) || !self.spells(elem, &bits) {
+            return None;
+        }
+        if *len == length {
+            return Some(ty.clone());
+        }
+        // A format or a named vector says what its bits are at one length.
+        let integer =
+            |family| numeric_rung(self.resolved, family).is_some_and(|(rung, _)| rung == 1);
+        family.is_none_or(integer).then(|| Ty::Array {
+            elem: elem.clone(),
+            len: length,
+            family: *family,
+            low: 0,
+        })
     }
 
     /// Record `ty` for a value that [`Self::chooses_text`], and for the parts of it that
@@ -1341,7 +1417,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether every character of `text` is a value of the element type.
-    fn spells(&self, element: &Ty, text: &str) -> bool {
+    pub(super) fn spells(&self, element: &Ty, text: &str) -> bool {
         matches!(element, Ty::Named(id, _)
             if text.chars().all(|ch| self.enum_has_char_variant(*id, ch)))
     }
