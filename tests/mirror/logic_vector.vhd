@@ -71,3 +71,25 @@ begin
     wait;
   end process;
 end architecture;
+
+library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all; use ieee.fixed_pkg.all;
+entity joined is end entity;
+architecture test of joined is
+  constant a : std_logic_vector(0 to 1) := "0Z";
+  signal c : unsigned(2 downto 0) := '1' & unsigned(a);
+begin
+  p : process
+    variable l : std_logic := 'X'; variable v : std_logic_vector(0 to 1) := "ZX";
+    variable u : unsigned(2 downto 0); variable w : std_logic_vector(0 to 3);
+    variable q : ufixed(1 downto -2); variable s : sfixed(1 downto -2);
+  begin
+    report to_string(std_logic_vector(c));
+    u := l & unsigned(v); report to_string(std_logic_vector(u));
+    w := "01" & v; report to_string(w);
+    w := std_logic_vector(unsigned(v) & unsigned'("1W")); report to_string(w);
+    q := to_ufixed(w, 1, -2);
+    report to_string(to_slv(q)) & " " & std_logic'image(q(1)) & " " & std_logic'image(q(-2));
+    s := to_sfixed(std_logic_vector'("1110"), 1, -2); report to_string(to_slv(s));
+    wait;
+  end process;
+end architecture;

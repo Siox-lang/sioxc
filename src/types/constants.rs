@@ -118,6 +118,22 @@ impl<'a> Checker<'a> {
             },
             &mut |_| {},
         );
+        crate::syntax::visit::read_roots::modules(modules, &mut |_| {}, &mut |value| {
+            if let Expr::Repeat { count, .. } = value {
+                let ends = match count.as_ref() {
+                    Expr::Range { lo, hi, .. } => vec![lo.as_ref(), hi.as_ref()],
+                    count => vec![count],
+                };
+                for end in ends {
+                    if let Some(problem) = self.constant_problem(end, None, Place::Index, &runtime)
+                    {
+                        let message =
+                            format!("the length of an array must be constant, and this {problem}");
+                        found.push((expr_span(end), message));
+                    }
+                }
+            }
+        });
         for (span, message) in found {
             self.report_not_constant(span, message);
         }

@@ -644,6 +644,15 @@ fn process_declared_type(
     declared_source_type(ty, &process_declared_types(context))
 }
 
+/// Whether an expression calls anything.
+fn holds_call(expression: &ast::Expr) -> bool {
+    let mut found = false;
+    crate::syntax::visit::read::expr(expression, &mut |_| {}, &mut |e| {
+        found |= matches!(e, ast::Expr::Call { .. });
+    });
+    found
+}
+
 /// Whether an expression indexes or slices a call's result anywhere in it.
 fn indexes_call(expression: &ast::Expr) -> bool {
     let mut found = false;
@@ -675,6 +684,30 @@ fn declared_source_type(
     context: &DeclaredTypes<'_, '_>,
 ) -> Option<crate::types::Ty> {
     process_declared_type_inner(ty, context, &mut std::collections::HashSet::new())
+}
+
+/// The length and the lowest label that the index of an array states.
+fn declared_shape(index: &ast::Expr, context: &DeclaredTypes<'_, '_>) -> Option<(u32, i64)> {
+    let bounds = match index {
+        ast::Expr::Range { lo, hi, .. } => Some((context.index_word(lo)?, context.index_word(hi)?)),
+        index => crate::ir::eval_range_fns(index, context.parameters, context.functions),
+    };
+    match bounds {
+        Some((left, right)) => Some((
+            u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?,
+            left.min(right),
+        )),
+        None => Some((u32::try_from(context.index_word(index)?).ok()?, 0)),
+    }
+}
+
+/// How many elements an array written as one has: `[a, b]`, `[v; N]`.
+fn written_length(value: &ast::Expr, context: &DeclaredTypes<'_, '_>) -> Option<u32> {
+    match value {
+        ast::Expr::Array { elems, .. } => u32::try_from(elems.len()).ok(),
+        ast::Expr::Repeat { count, .. } => Some(declared_shape(count, context)?.0),
+        _ => None,
+    }
 }
 
 fn process_declared_type_inner(
@@ -780,23 +813,7 @@ fn process_declared_type_inner(
             let base = process_declared_type_inner(base, context, aliases)?;
             let (length, low) = match index.as_deref() {
                 None => (0, 0),
-                Some(ast::Expr::Range { lo, hi, .. }) => {
-                    let left = context.index_word(lo)?;
-                    let right = context.index_word(hi)?;
-                    (
-                        u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?,
-                        left.min(right),
-                    )
-                }
-                Some(index) => {
-                    match crate::ir::eval_range_fns(index, context.parameters, context.functions) {
-                        Some((left, right)) => (
-                            u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?,
-                            left.min(right),
-                        ),
-                        None => (u32::try_from(context.index_word(index)?).ok()?, 0),
-                    }
-                }
+                Some(index) => declared_shape(index, context)?,
             };
             match base {
                 crate::types::Ty::Array {
@@ -3125,6 +3142,28 @@ fn signal_group_layout(
     all.then(|| layout.clone())
 }
 
+/// The layout of the array whose elements are the signals of `target`, one or
+/// more each: `y[0]`, `y[1]` of `y: [integer; W]`.
+fn split_array_layout<'c>(
+    target: ProcessValueId,
+    context: &'c LoweringContext<'_>,
+) -> Option<&'c SourceLayout> {
+    let ProcessValueKind::Signal { signals, .. } =
+        &context.process_ir.values[target.0 as usize].kind
+    else {
+        return None;
+    };
+    let path = &context
+        .design
+        .signals
+        .get(signals.first()?.0 as usize)?
+        .path;
+    let width = context.process_ir.values[target.0 as usize].bit_width;
+    (path.rmatch_indices('['))
+        .filter_map(|(at, _)| context.design.source_layouts.get(&path[..at]))
+        .find(|layout| layout.packed_width() == width)
+}
+
 /// The type the signals `target` names were declared with, by the path
 /// `source` spells, noted on the value too.
 fn declared_signal_type(
@@ -3818,7 +3857,8 @@ fn lower_statement_inner(
                     // `let v: Vec<integer> = [1, 2];`: the literal is built
                     // in a local at its own length, then copied into the
                     // runtime array, as an assignment of it is.
-                    let literal = literal_type(value, target.as_ref());
+                    let literal =
+                        literal_type(value, target.as_ref(), &process_declared_types(context));
                     let value = value_ref_with_type(
                         value,
                         process,
@@ -4285,6 +4325,11 @@ fn array_slice_elements(
     };
     let (elements, source_base) = match value {
         ast::Expr::Array { elems, .. } => (elems.clone(), None),
+        // Each element is written on its own, so a call would run for each.
+        ast::Expr::Repeat { value: one, .. } if !holds_call(one) => {
+            let length = written_length(value, &process_declared_types(context))?;
+            (vec![one.as_ref().clone(); length as usize], None)
+        }
         ast::Expr::Index {
             base: source,
             index: source_index,
@@ -4327,7 +4372,7 @@ fn array_slice_elements(
             None,
         ),
         // A call read per element would run once per element.
-        ast::Expr::Call { .. } => {
+        ast::Expr::Call { .. } | ast::Expr::Repeat { .. } => {
             context.rejected.borrow_mut().push(
                 crate::diag::Diagnostic::error(format!(
                     "a slice cannot be assigned the call `{}` directly",
@@ -4847,7 +4892,7 @@ fn lower_array_call(
     let handle = elements::own_result(from, from, process, block, context);
     let (operation, changed) = match intrinsic {
         crate::ir::Intrinsic::ArrayPush => {
-            let literal = literal_type(operand, Some(&element));
+            let literal = literal_type(operand, Some(&element), &process_declared_types(context));
             let pushed = value_ref_with_type(
                 operand,
                 process,
@@ -5364,6 +5409,7 @@ fn is_literal_operand(expression: &ast::Expr) -> bool {
         ast::Expr::Array { elems, .. } | ast::Expr::Tuple { elems, .. } => {
             elems.iter().all(is_literal_operand)
         }
+        ast::Expr::Repeat { value, .. } => is_literal_operand(value),
         _ => false,
     }
 }
@@ -9577,6 +9623,7 @@ fn assign_process_value(
         }
         (Some(declared), _) if !runtime_string(&declared) && open(&declared) => {
             process_value_source_layout(target, context.process_ir)
+                .or_else(|| split_array_layout(target, context))
                 .and_then(|layout| process_type_from_layout(layout, context.functions))
                 .filter(|place| matches!(place, crate::types::Ty::Array { len, .. } if *len > 0))
                 .or(Some(declared))
@@ -9597,7 +9644,11 @@ fn assign_process_value(
         process_place_assignment(target, context.process_ir).unwrap_or(source_semantics);
     let value = match value {
         AssignedValue::Source(value) => {
-            let ty = literal_type(value, target_type.as_ref());
+            let ty = literal_type(
+                value,
+                target_type.as_ref(),
+                &process_declared_types(context),
+            );
             let lowered = value_ref_with_type(
                 value,
                 process,
@@ -11538,14 +11589,36 @@ fn process_local_layout(
     }
     let mut layout = process_layout_for_type(ty?, declaration.span, context)?;
     if let Some(declared) = &declaration.ty {
+        let written = (declaration.value.as_ref()).and_then(|value| written_range(declared, value));
         apply_process_declared_ranges(
             &mut layout,
-            declared,
+            written.as_ref().unwrap_or(declared),
             context,
             &mut std::collections::HashSet::new(),
         )?;
     }
     Some(layout)
+}
+
+/// `[T]` as the range that `[value; 5..2]` gives it.
+fn written_range(declared: &ast::Type, value: &ast::Expr) -> Option<ast::Type> {
+    match (declared, value) {
+        (
+            ast::Type::Indexed {
+                base,
+                index: None,
+                vector: false,
+                span,
+            },
+            ast::Expr::Repeat { value, count, .. },
+        ) => Some(ast::Type::Indexed {
+            base: Box::new(written_range(base, value).unwrap_or_else(|| base.as_ref().clone())),
+            index: Some(count.clone()),
+            vector: false,
+            span: *span,
+        }),
+        _ => None,
+    }
 }
 
 /// Recover record layouts not seeded by hardware storage, retaining source
@@ -12197,32 +12270,39 @@ fn declares_string(declaration: &ast::LetDecl, context: &LoweringContext<'_>) ->
 
 /// `ty` with each unconstrained (`T[]`) level sized by the array literal
 /// `value` at that level, the first element standing for the rest.
-fn literal_lengths(ty: &crate::types::Ty, value: &ast::Expr) -> Option<crate::types::Ty> {
-    let (
-        crate::types::Ty::Array {
-            elem,
-            len,
-            family: None,
-            low,
-        },
-        ast::Expr::Array { elems, .. },
-    ) = (ty, value)
+fn literal_lengths(
+    ty: &crate::types::Ty,
+    value: &ast::Expr,
+    context: &DeclaredTypes<'_, '_>,
+) -> Option<crate::types::Ty> {
+    let crate::types::Ty::Array {
+        elem,
+        len,
+        family: None,
+        low,
+    } = ty
     else {
         return None;
     };
-    let len = match len {
-        0 => u32::try_from(elems.len()).ok()?,
-        len => *len,
+    let first = match value {
+        ast::Expr::Array { elems, .. } => elems.first(),
+        ast::Expr::Repeat { value, .. } => Some(value.as_ref()),
+        _ => return None,
     };
-    let elem = elems
-        .first()
-        .and_then(|first| literal_lengths(elem, first))
+    // `[v; 2..5]` has labels of its own.
+    let (len, low) = match (len, value) {
+        (0, ast::Expr::Repeat { count, .. }) => declared_shape(count, context)?,
+        (0, _) => (written_length(value, context)?, *low),
+        (len, _) => (*len, *low),
+    };
+    let elem = first
+        .and_then(|first| literal_lengths(elem, first, context))
         .unwrap_or_else(|| elem.as_ref().clone());
     Some(crate::types::Ty::Array {
         elem: Box::new(elem),
         len,
         family: None,
-        low: *low,
+        low,
     })
 }
 
@@ -12260,10 +12340,11 @@ fn push_local(
             // Every unconstrained level does: `integer[][] = [[1, 2], [3,
             // 4]]` is an `integer[2][2]` (#423).
             // A `Vec<T>` stays growable, whatever fills it.
-            (Some(declared), Some(value @ ast::Expr::Array { .. }))
-                if matches!(declaration.ty, Some(ast::Type::Indexed { .. })) =>
-            {
-                literal_lengths(declared, value)
+            (
+                Some(declared),
+                Some(value @ (ast::Expr::Array { .. } | ast::Expr::Repeat { .. })),
+            ) if matches!(declaration.ty, Some(ast::Type::Indexed { .. })) => {
+                literal_lengths(declared, value, &process_declared_types(context))
             }
             _ => None,
         })
@@ -13106,15 +13187,17 @@ fn lower_process_named_conversion(
     // `Vec<String>(["a", "bc"])`: the literal's elements are the vector's,
     // as `let s: Vec<String> = ["a", "bc"];` types them.
     let vec_literal = match argument {
-        ast::Expr::Array { elems, .. } => runtime_vec_element(&target_type, context.resolved)
-            .and_then(|element| {
+        ast::Expr::Array { .. } | ast::Expr::Repeat { .. } => {
+            let length = written_length(argument, &process_declared_types(context));
+            runtime_vec_element(&target_type, context.resolved).and_then(|element| {
                 Some(crate::types::Ty::Array {
                     elem: Box::new(element.clone()),
-                    len: u32::try_from(elems.len()).ok()?,
+                    len: length?,
                     family: None,
                     low: 0,
                 })
-            }),
+            })
+        }
         _ => None,
     };
     // The checker types an unsized conversion's argument as its target
@@ -13382,6 +13465,34 @@ fn lower_process_raw_resize(
         .as_ref()
         .filter(|ty| matches!(ty, crate::types::Ty::Array { len, .. } if *len > 0))
         .or(target);
+    // `Byte(['0'; 8])`: one bit repeated, as it is stored in a `Byte`.
+    if let (
+        ast::Expr::Repeat { .. },
+        Some(crate::types::Ty::Array {
+            family: Some(_), ..
+        }),
+    ) = (&args[0], target)
+    {
+        let mut own = target.cloned();
+        let written = written_length(&args[0], &process_declared_types(context));
+        if let (Some(crate::types::Ty::Array { len, .. }), Some(written)) = (&mut own, written) {
+            *len = written;
+        }
+        let operand = value_ref_with_type(&args[0], process, context, own.as_ref());
+        // Of another length it is cut or filled at the top, as a string is.
+        let (Some(crate::types::Ty::Array { len, .. }), true) = (target, own.as_ref() != target)
+        else {
+            return Some(operand);
+        };
+        let kind = ProcessValueKind::RawResize { operand };
+        return Some(push_value(
+            *span,
+            target.cloned(),
+            Some(*len),
+            kind,
+            context,
+        ));
+    }
     // `Byte(['0', '1', ..])`: an array of bit characters is the bit string
     // it spells, which reads through the newtype's field; an unpacked array
     // into a packed newtype had no lowering (#405).
@@ -13447,33 +13558,8 @@ fn lower_process_raw_resize(
             // A bound is a constant, or a function's value parameter bound
             // at its call (`unsigned<W>(v)` of `slice_lo<W>` with `W` taken
             // from the result, #564), which lowers to one.
-            let mut eval = |bound: &ast::Expr| {
-                crate::ir::eval_const_fns(bound, context.parameters, context.functions, 0).or_else(
-                    || {
-                        let first = context.process_ir.values.len();
-                        let value = value_ref_with_type(
-                            bound,
-                            process,
-                            context,
-                            Some(&crate::types::Ty::Integer),
-                        );
-                        let constant = arena_constant_integer(value, &context.process_ir.values)
-                            .and_then(|value| i64::try_from(value).ok());
-                        truncate_process_values(context, first);
-                        constant
-                    },
-                )
-            };
-            let (len, low) = match index.as_ref() {
-                ast::Expr::Range { lo, hi, .. } => {
-                    let (left, right) = eval(lo).zip(eval(hi))?;
-                    (
-                        u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?,
-                        left.min(right),
-                    )
-                }
-                width => (u32::try_from(eval(width)?).ok()?, 0),
-            };
+            let (len, labels) = applied_shape(index, process, context)?;
+            let low = labels.left.min(labels.right);
             let (elem, family) = match target {
                 Some(crate::types::Ty::Array {
                     elem,
@@ -15816,7 +15902,11 @@ fn holds_open_vector(ty: &crate::types::Ty) -> bool {
 }
 
 /// The fixed shape of a nonempty literal given to an unconstrained array.
-fn literal_type(value: &ast::Expr, ty: Option<&crate::types::Ty>) -> Option<crate::types::Ty> {
+fn literal_type(
+    value: &ast::Expr,
+    ty: Option<&crate::types::Ty>,
+    context: &DeclaredTypes<'_, '_>,
+) -> Option<crate::types::Ty> {
     let crate::types::Ty::Array {
         elem,
         len: 0,
@@ -15828,6 +15918,7 @@ fn literal_type(value: &ast::Expr, ty: Option<&crate::types::Ty>) -> Option<crat
     };
     let len = match value {
         ast::Expr::Array { elems, .. } => elems.len(),
+        ast::Expr::Repeat { .. } => written_length(value, context)? as usize,
         ast::Expr::StrLit { text, .. } if matches!(elem.as_ref(), crate::types::Ty::Char) => {
             text.chars().count()
         }
@@ -15853,7 +15944,7 @@ fn runtime_initializer(
     context: &mut LoweringContext<'_>,
     block: ProcessBlockId,
 ) -> ProcessValueId {
-    let literal = literal_type(value, ty);
+    let literal = literal_type(value, ty, &process_declared_types(context));
     let mut lowered = value_ref_with_type(value, process, context, literal.as_ref().or(ty));
     if literal.is_some() {
         lowered = cfg_calls::frame_copy(lowered, process, context, block);
@@ -16789,9 +16880,7 @@ fn inline_process_call(
                     return None;
                 };
                 let element = context.resolved.resolved(element.span)?;
-                let ast::Expr::Array { elems, .. } = argument else {
-                    return None;
-                };
+                let length = written_length(argument, &process_declared_types(context))?;
                 Some(crate::types::Ty::Array {
                     elem: Box::new(ret_bindings.iter().find_map(
                         |(id, argument)| match argument {
@@ -16801,7 +16890,7 @@ fn inline_process_call(
                             _ => None,
                         },
                     )?),
-                    len: u32::try_from(elems.len()).ok()?,
+                    len: length,
                     family: None,
                     low: 0,
                 })
@@ -18518,6 +18607,7 @@ fn literal_expression(expression: &ast::Expr) -> bool {
         | ast::Expr::CharLit { .. }
         | ast::Expr::StrLit { .. } => true,
         ast::Expr::Array { elems, .. } => elems.iter().all(literal_expression),
+        ast::Expr::Repeat { value, .. } => literal_expression(value),
         _ => false,
     }
 }
@@ -19152,8 +19242,10 @@ fn inline_process_binary_operator(
     // hardware. `m and ["1111", "1XZ0"]` on `[unsigned<4>; 2]` kept the
     // checker's `[[Char; 4]; 2]`, found no element operator, and did not
     // lower; `u == "1010"` on `unsigned<4>` compared characters and was false.
-    let text_literal_right = matches!(rhs, ast::Expr::Array { .. } | ast::Expr::StrLit { .. })
-        && literal_expression(rhs)
+    let text_literal_right = matches!(
+        rhs,
+        ast::Expr::Array { .. } | ast::Expr::Repeat { .. } | ast::Expr::StrLit { .. }
+    ) && literal_expression(rhs)
         && matches!(left_type, crate::types::Ty::Array { .. });
     // `a == Some(3)`, `Some(3) == a`: the constructor's own type leaves
     // parameters open, which the other operand's fills in.
@@ -19828,9 +19920,15 @@ fn metavalue_comparison<const N: usize>(
             ) && arena_constant_integer(operand, &context.process_ir.values)
                 .is_none();
             if narrowed && context.process_ir.value_layouts[operand.0 as usize].is_none() {
-                let span = context.process_ir.values[operand.0 as usize].span;
-                context.process_ir.value_layouts[operand.0 as usize] =
-                    process_layout_for_type(left_type, span, context);
+                let node = &context.process_ir.values[operand.0 as usize];
+                // Beside a call that returns a `float` of no written length the
+                // operand has its own (`x.sqrt() == y`).
+                let sized = |ty: &&crate::types::Ty| matches!(ty, crate::types::Ty::Array { len, .. } if *len > 0);
+                let ty = (Some(left_type).filter(sized))
+                    .or(node.ty.as_ref().filter(sized))
+                    .unwrap_or(left_type);
+                let layout = process_layout_for_type(ty, node.span, context);
+                context.process_ir.value_layouts[operand.0 as usize] = layout;
             }
         }
     }
@@ -21648,8 +21746,12 @@ fn value_ref_with_type_inner(
                         .cloned()
                         .or(declared)
                         .or_else(|| ty.clone());
-                    let constant_type =
-                        literal_type(&declaration.value, constant_type.as_ref()).or(constant_type);
+                    let constant_type = literal_type(
+                        &declaration.value,
+                        constant_type.as_ref(),
+                        &process_declared_types(context),
+                    )
+                    .or(constant_type);
                     // A vector family's bit pattern is the evaluator's value,
                     // as hardware reads it (`Word<4> = "10XZ"`).
                     if let Some(value) = constant_type.as_ref().and_then(|target| {
@@ -23065,52 +23167,55 @@ fn value_ref_with_type_inner(
         // was rewritten to a struct literal before lowering.
         ast::Expr::Tuple { .. } => ProcessValueKind::Invalid,
         ast::Expr::Concat { parts, .. } => {
+            let parts = &flat_parts(parts, ty.as_ref(), context);
             match element_array_concat(parts, ty.as_ref(), process, context) {
+                Some(elements)
+                    if (ty.as_ref()).is_some_and(|ty| is_packed_array(ty, span, context)) =>
+                {
+                    ProcessValueKind::Concat(elements)
+                }
                 Some(elements) => ProcessValueKind::Array(elements),
                 None => {
-                    // A character is an element of the vector being built, and a
-                    // bit-string one for each of its bits.
-                    let packed = ty.clone().filter(|ty| {
-                        matches!(ty, crate::types::Ty::Array { family: Some(_), .. })
-                            || is_packed_array(ty, span, context)
-                    });
-                    let parts = parts
-                        .iter()
-                        .map(|part| {
-                            let written = match packed.clone() {
-                                Some(crate::types::Ty::Array {
-                                    elem, family, low, ..
-                                }) => match (part, crate::types::consteval::literal_bits(part)) {
-                                    (ast::Expr::CharLit { .. }, _) => Some(*elem),
-                                    (_, Some(bits)) => Some(crate::types::Ty::Array {
-                                        elem,
-                                        len: bits.chars().count() as u32,
-                                        family,
-                                        low,
-                                    }),
-                                    _ => None,
-                                },
-                                _ => None,
-                            };
-                            match written {
-                                Some(ty) => {
-                                    let id = value_ref_with_type(part, process, context, Some(&ty));
-                                    // It joins as elements, not as codes, by its layout.
-                                    let layout = process_layout_for_type(&ty, span, context);
-                                    let known = &mut context.process_ir.value_layouts;
-                                    known.resize(known.len().max(id.0 as usize + 1), None);
-                                    known[id.0 as usize] = known[id.0 as usize].take().or(layout);
-                                    id
-                                }
-                                None => value_ref(part, process, context),
-                            }
-                        })
-                        .collect();
+                    let parts = concatenation_parts(parts, ty.as_ref(), process, context);
                     ProcessValueKind::Concat(parts)
                 }
             }
         }
-        ast::Expr::Array { elems, .. } => {
+        // `['1'; 8]` into a vector is that bit, joined with itself.
+        ast::Expr::Repeat { value, count, .. }
+            if matches!(
+                contextual_type.or(ty.as_ref()),
+                Some(crate::types::Ty::Array { family: Some(_), .. })
+            ) =>
+        {
+            let vector = contextual_type.or(ty.as_ref()).cloned();
+            let bit = concatenation_parts(
+                std::slice::from_ref(value),
+                vector.as_ref(),
+                process,
+                context,
+            );
+            let shape = applied_shape(count, process, context);
+            misfit_fill(expression, shape.map(|(len, _)| len), contextual_type, context);
+            match (vector, bit.as_slice(), shape) {
+                (Some(crate::types::Ty::Array { elem, family, low, .. }), [bit], Some((len, _))) => {
+                    ty = Some(crate::types::Ty::Array { elem, len, family, low });
+                    ProcessValueKind::Concat(vec![*bit; len as usize])
+                }
+                _ => ProcessValueKind::Invalid,
+            }
+        }
+        ast::Expr::Array { .. } | ast::Expr::Repeat { .. } => {
+            // The values written, and how many elements they are.
+            let (elems, shape) = match expression {
+                ast::Expr::Repeat { value, count, .. } => (
+                    std::slice::from_ref(value.as_ref()),
+                    applied_shape(count, process, context)
+                        .map_or((0, 0), |(len, labels)| (len, labels.left.min(labels.right))),
+                ),
+                ast::Expr::Array { elems, .. } => (elems.as_slice(), (elems.len() as u32, 0)),
+                _ => unreachable!("matched above"),
+            };
             let expected_elem = match contextual_type {
                 Some(crate::types::Ty::Array { elem, .. }) => Some(elem.as_ref().clone()),
                 _ => None,
@@ -23140,14 +23245,17 @@ fn value_ref_with_type_inner(
                 && (runtime_elem
                     || matches!(ty, None | Some(crate::types::Ty::Array { len: 0, .. })))
             {
-                if let (Some(elem), Ok(len)) = (element_type.clone(), u32::try_from(elems.len())) {
+                if let Some(elem) = element_type.clone() {
                     ty = Some(crate::types::Ty::Array {
                         elem: Box::new(elem),
-                        len,
+                        len: shape.0,
                         family: None,
-                        low: 0,
+                        low: shape.1,
                     });
                 }
+            }
+            if matches!(expression, ast::Expr::Repeat { .. }) {
+                misfit_fill(expression, Some(shape.0), contextual_type, context);
             }
             let mut lowered: Vec<ProcessValueId> = Vec::with_capacity(elems.len());
             for element in elems {
@@ -23159,6 +23267,20 @@ fn value_ref_with_type_inner(
                     repeated_literal(value, &lowered, before, context).unwrap_or(value)
                 };
                 lowered.push(value);
+            }
+            // One value is each element of `[v; N]`: it is worked out once, and
+            // text or a vector of its own is copied.
+            if let (ast::Expr::Repeat { .. }, [one]) = (expression, lowered.as_slice()) {
+                let one = *one;
+                lowered = match runtime_elem {
+                    true => (0..shape.0)
+                        .map(|at| match at {
+                            0 => one,
+                            _ => runtime_array_copy(one, element_type.as_ref(), context),
+                        })
+                        .collect(),
+                    false => vec![one; shape.0 as usize],
+                };
             }
             ProcessValueKind::Array(lowered)
         }
@@ -23187,21 +23309,23 @@ fn value_ref_with_type_inner(
         // Concatenation evaluates its parts at their own widths, then the
         // consumer resizes the result; its target cannot enlarge a part.
         // A plain array keeps its elements whole; a vector's are one bit each.
-        let field = match ty.as_ref() {
+        let (field, composite) = match ty.as_ref() {
             Some(array @ crate::types::Ty::Array { family: None, .. }) => {
                 process_layout_for_type(array, span, context).and_then(|layout| match layout.kind {
-                    LayoutKind::Packed { field, .. } => Some(field),
+                    LayoutKind::Packed { field, element, .. } => Some((field, element.is_some())),
                     _ => None,
                 })
             }
             _ => None,
-        };
+        }
+        .map_or((None, false), |(field, composite)| (Some(field), composite));
         let natural = parts.iter().try_fold(0u32, |width, part| {
             let logic = process_value_type(*part, context)
                 .filter(|ty| matches!(ty, crate::types::Ty::Named(_, _)))
                 .and_then(|ty| process_type_key(&ty, context))
                 .is_some_and(|key| context.design.logic_encodings.contains_key(&key));
-            width.checked_add(if logic {
+            // A vector or struct is stored in a field wider than it is.
+            width.checked_add(if logic || composite {
                 field.unwrap_or(1)
             } else {
                 context.process_ir.values.get(part.0 as usize)?.bit_width?
@@ -23214,7 +23338,7 @@ fn value_ref_with_type_inner(
             }
             let value = push_value(span, ty, Some(natural), kind, context);
             return match (target, width) {
-                (Some(target), Some(width)) if width != natural => push_converted(
+                (Some(target), Some(width)) if width != natural && !composite => push_converted(
                     span,
                     target,
                     width,
@@ -23241,8 +23365,27 @@ fn value_ref_with_type_inner(
             .filter(|layout| !holds_unsized(layout)),
         _ => None,
     };
+    // `f([v; 5..2])`: a parameter `[T]` has the labels it is given.
+    let labelled = match expression {
+        ast::Expr::Repeat { count, .. } if matches!(count.as_ref(), ast::Expr::Range { .. }) => {
+            let labels = applied_shape(count, process, context).map(|(_, labels)| labels);
+            let layout = ty
+                .as_ref()
+                .and_then(|ty| process_layout_for_type(ty, span, context));
+            layout.zip(labels).map(|(mut layout, labels)| {
+                if let LayoutKind::Array { range, .. } | LayoutKind::Packed { range, .. } =
+                    &mut layout.kind
+                {
+                    *range = Some(labels);
+                }
+                layout
+            })
+        }
+        _ => None,
+    };
     let local_layout = match &kind {
         _ if written_generic.is_some() => written_generic,
+        _ if labelled.is_some() => labelled,
         ProcessValueKind::Local { local, .. } => process
             .locals
             .get(local.0 as usize)
@@ -23608,9 +23751,215 @@ fn is_packed_array(
         .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. }))
 }
 
+/// Report the fill `[value; count]` of `written` elements where the place it is
+/// for has another length: one that depends on a parameter is known only here.
+fn misfit_fill(
+    fill: &ast::Expr,
+    written: Option<u32>,
+    place: Option<&crate::types::Ty>,
+    context: &mut LoweringContext<'_>,
+) {
+    let (
+        Some(written),
+        Some(crate::types::Ty::Array {
+            len: place @ 1.., ..
+        }),
+    ) = (written, place)
+    else {
+        return;
+    };
+    if written != *place {
+        let misfit = crate::diag::Diagnostic::error(format!(
+            "`{}` has {written} elements, and the place it is written to has {place}",
+            crate::syntax::pretty::expr_string(fill)
+        ))
+        .with_code(crate::diag::codes::TYPE_MISMATCH);
+        reject_failure(misfit, ast::expr_span(fill), context);
+    }
+}
+
+/// The length and the labels that an index states where it is applied. A
+/// bound is a constant, or a function's value parameter bound at its call, which
+/// lowers to one.
+fn applied_shape(
+    index: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<(u32, crate::ir::LayoutRange)> {
+    // A range constant (`0..3` by its name).
+    let whole = match index {
+        ast::Expr::Range { .. } => None,
+        index => crate::ir::eval_range_fns(index, context.parameters, context.functions),
+    };
+    let mut eval = |bound: &ast::Expr| {
+        crate::ir::eval_const_fns(bound, context.parameters, context.functions, 0).or_else(|| {
+            let first = context.process_ir.values.len();
+            let integer = Some(&crate::types::Ty::Integer);
+            let value = value_ref_with_type(bound, process, context, integer);
+            let constant = arena_constant_integer(value, &context.process_ir.values)
+                .and_then(|value| i64::try_from(value).ok());
+            truncate_process_values(context, first);
+            constant
+        })
+    };
+    let bounds = match index {
+        ast::Expr::Range { lo, hi, .. } => Some(eval(lo).zip(eval(hi))?),
+        _ => whole,
+    };
+    match bounds {
+        Some((left, right)) => {
+            let length = left.abs_diff(right).checked_add(1)?;
+            let labels = crate::ir::LayoutRange { left, right };
+            Some((u32::try_from(length).ok()?, labels))
+        }
+        None => {
+            let length = u32::try_from(eval(index)?).ok()?;
+            let (left, right) = (0, i64::from(length) - 1);
+            Some((length, crate::ir::LayoutRange { left, right }))
+        }
+    }
+}
+
+/// The values that the `parts` of a concatenation into a `ty` join as they are
+/// stored: a vector, or an array of codes or numbers.
+fn concatenation_parts(
+    parts: &[ast::Expr],
+    ty: Option<&crate::types::Ty>,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Vec<ProcessValueId> {
+    let Some(first) = parts.first() else {
+        return Vec::new();
+    };
+    let span = ast::expr_span(first);
+    // A character is an element of the vector being built, and a
+    // bit-string one for each of its bits.
+    let packed = ty.cloned().filter(|ty| {
+        matches!(
+            ty,
+            crate::types::Ty::Array {
+                family: Some(_),
+                ..
+            }
+        ) || is_packed_array(ty, span, context)
+    });
+    let codes = matches!(
+        ty,
+        Some(crate::types::Ty::Array {
+            family: Some(_),
+            ..
+        })
+    );
+    parts
+        .iter()
+        .flat_map(|part| {
+            if let (ast::Expr::Repeat { value, count, .. }, true) = (part, packed.is_some()) {
+                let count = applied_shape(count, process, context);
+                let one = std::slice::from_ref(value.as_ref());
+                let one = concatenation_parts(one, ty, process, context);
+                return one.repeat(count.map_or(0, |(length, _)| length as usize));
+            }
+            let written = match packed.clone() {
+                Some(crate::types::Ty::Array {
+                    elem, family, low, ..
+                }) => match (part, crate::types::consteval::literal_bits(part)) {
+                    (ast::Expr::CharLit { .. }, _) => Some(*elem),
+                    (_, Some(bits)) => Some(crate::types::Ty::Array {
+                        elem,
+                        len: bits.chars().count() as u32,
+                        family,
+                        low,
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match written {
+                Some(ty) => {
+                    let id = value_ref_with_type(part, process, context, Some(&ty));
+                    // It joins as elements, not as codes, by its layout.
+                    let layout = process_layout_for_type(&ty, span, context);
+                    let known = &mut context.process_ir.value_layouts;
+                    known.resize(known.len().max(id.0 as usize + 1), None);
+                    known[id.0 as usize] = known[id.0 as usize].take().or(layout);
+                    vec![id]
+                }
+                None => {
+                    let id = value_ref(part, process, context);
+                    let elements = codes.then(|| coded_elements(id, context));
+                    elements.flatten().unwrap_or_else(|| vec![id])
+                }
+            }
+        })
+        .collect()
+}
+
+/// The parts of a concatenation into a `ty`, those of one inside it in its
+/// place: `{ { a, b }, c }` is `{ a, b, c }`. An element that is a struct, an
+/// array or a vector is written with braces of its own.
+fn flat_parts(
+    parts: &[ast::Expr],
+    ty: Option<&crate::types::Ty>,
+    context: &LoweringContext<'_>,
+) -> Vec<ast::Expr> {
+    let whole = match ty {
+        Some(crate::types::Ty::Array { elem, .. }) => match elem.as_ref() {
+            crate::types::Ty::Named(id, _) => {
+                context.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Struct)
+            }
+            crate::types::Ty::Array { .. } => true,
+            _ => false,
+        },
+        _ => true,
+    };
+    (parts.iter())
+        .flat_map(|part| match part {
+            ast::Expr::Concat { parts, .. } if !whole => flat_parts(parts, ty, context),
+            part => vec![part.clone()],
+        })
+        .collect()
+}
+
+/// The elements of `value`, the leftmost first, where it is an array of a
+/// logic enum that stores their codes: a vector takes each as one bit and its
+/// companion, not the bits of the codes. `None` for any other value.
+fn coded_elements(
+    value: ProcessValueId,
+    context: &mut LoweringContext<'_>,
+) -> Option<Vec<ProcessValueId>> {
+    let layout = process_value_source_layout(value, context.process_ir)?;
+    let LayoutKind::Packed {
+        field: field @ 2..,
+        range: Some(range),
+        element_owner: Some(element),
+        ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    if !is_plain_packed(layout) {
+        return None;
+    }
+    let (field, range, ty) = (*field, *range, crate::types::Ty::named(*element));
+    let span = context.process_ir.values[value.0 as usize].span;
+    let layout = process_layout_for_type(&ty, span, context)?;
+    let elements = crate::ir::loop_range(range.left, range.right)
+        .into_iter()
+        .map(|label| {
+            let number = ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64]));
+            let shape = (Some(crate::types::Ty::Integer), None, Some(64));
+            let index = push_laid_out(context.process_ir, span, number, shape);
+            let kind = ProcessValueKind::Index { base: value, index };
+            let shape = (Some(ty.clone()), Some(&layout), Some(field));
+            push_laid_out(context.process_ir, span, kind, shape)
+        });
+    Some(elements.collect())
+}
+
 /// `{ v[3..0], '1' }` into a `[Bit; N]`/`[Logic; N]`: the parts' elements in
 /// order (a slice as written, a whole array from `'left`), as the elements
-/// of an array value. `None` for a packed (numeric) target.
+/// of an array value. `None` for a target whose parts join as they are stored:
+/// a vector, or an array of codes or numbers.
 fn element_array_concat(
     parts: &[ast::Expr],
     ty: Option<&crate::types::Ty>,
@@ -23626,7 +23975,12 @@ fn element_array_concat(
     // Any element with a packed form: a nominal one (`Bit`), a kernel one
     // (`integer[4]`, #158) or a vector (`unsigned<8>[4]`).
     let element_layout = process_layout_for_type(elem, ast::expr_span(&parts[0]), context);
-    if is_packed_array(ty?, ast::expr_span(&parts[0]), context) {
+    // One of vectors or structs is packed too, and joined by the element;
+    // codes and numbers are joined as they are stored.
+    let whole = process_layout_for_type(ty?, ast::expr_span(&parts[0]), context);
+    if is_packed_array(ty?, ast::expr_span(&parts[0]), context)
+        && whole.is_none_or(|layout| layout.composite_element().is_none())
+    {
         return None;
     }
     // A struct or array element too (`[Pair; 4]`, `[[unsigned<8>; 4]; 4]`, #182):
@@ -23644,6 +23998,11 @@ fn element_array_concat(
         match operand_source_layout(value, process, context)?.kind {
             LayoutKind::Array {
                 range: Some(range), ..
+            }
+            | LayoutKind::Packed {
+                range: Some(range),
+                element: Some(_),
+                ..
             } => Some((range.left, range.right)),
             _ => None,
         }
@@ -23651,12 +24010,33 @@ fn element_array_concat(
     let mut elements = Vec::new();
     for part in parts {
         let span = ast::expr_span(part);
+        if let (ast::Expr::Repeat { value, count, .. }, false) = (
+            part,
+            matches!(elem.as_ref(), crate::types::Ty::Array { family: None, .. }),
+        ) {
+            let (count, _) = applied_shape(count, process, context)?;
+            let one = value_ref_with_type(value, process, context, Some(elem));
+            elements.extend(std::iter::repeat_n(one, count as usize));
+            continue;
+        }
+        // An array of the elements joins as them, and an element, which may be
+        // an array too, as itself.
+        let joins = match context.typed.expr_type(span) {
+            Some(crate::types::Ty::Array {
+                elem: one,
+                family: None,
+                ..
+            }) => one == elem,
+            Some(_) => false,
+            None => true,
+        };
         let (base, labels) = match part {
             ast::Expr::Index { base, index, .. }
-                if matches!(
-                    index.as_ref(),
-                    ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                ) =>
+                if joins
+                    && matches!(
+                        index.as_ref(),
+                        ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+                    ) =>
             {
                 let base = value_ref(base, process, context);
                 let (declared_left, declared_right) = range_of(base, context)?;
@@ -23674,8 +24054,9 @@ fn element_array_concat(
                 (base, crate::ir::loop_range(left, right))
             }
             _ => {
-                let value = value_ref_with_type(part, process, context, Some(elem));
-                match range_of(value, context) {
+                let one = (!joins).then_some(elem.as_ref());
+                let value = value_ref_with_type(part, process, context, one);
+                match range_of(value, context).filter(|_| joins) {
                     Some((left, right)) => (value, crate::ir::loop_range(left, right)),
                     None => {
                         elements.push(value);

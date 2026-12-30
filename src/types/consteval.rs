@@ -806,6 +806,7 @@ impl<'a> Interpreter<'a> {
             }
             Expr::StrLit { .. }
             | Expr::Array { .. }
+            | Expr::Repeat { .. }
             | Expr::Tuple { .. }
             | Expr::Construct { .. } => self.aggregate_expression(expression, None, None, depth)?,
             Expr::Field { base, field, .. } => {
@@ -1392,7 +1393,10 @@ impl<'a> Interpreter<'a> {
                 return self
                     .derived_conversion(target, value, depth + 1, span)
                     .or_else(|error| match argument {
-                        Expr::Int { .. } | Expr::Unary { .. } | Expr::Array { .. } => {
+                        Expr::Int { .. }
+                        | Expr::Unary { .. }
+                        | Expr::Array { .. }
+                        | Expr::Repeat { .. } => {
                             self.wrapped_literal(target, argument, depth + 1, span)
                         }
                         _ => Err(error),

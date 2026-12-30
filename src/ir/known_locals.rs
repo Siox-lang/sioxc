@@ -225,6 +225,12 @@ fn known_values(design: &Design, known: &[Vec<bool>]) -> Vec<bool> {
             ProcessValueKind::Match { scrutinee, arms } => {
                 free(*scrutinee) && arms.iter().all(|arm| free(arm.value))
             }
+            ProcessValueKind::Concat(values) if plain_vector(ProcessValueId(id as u32)) => {
+                values.iter().all(|value| {
+                    part_encoding(design, *value)
+                        .is_ok_and(|encoding| known_part(design, &facts, encoding, *value))
+                })
+            }
             ProcessValueKind::Array(values) | ProcessValueKind::Concat(values) => {
                 values.iter().all(|value| free(*value))
             }
@@ -281,6 +287,51 @@ fn unknown_write(
         _ => false,
     };
     (!known).then_some(local)
+}
+
+/// Whether `value`, a part of a concatenation into a vector, joins it with no
+/// companion bits; `encoding` is that of a part that is one element. A single
+/// `Logic` has no companion beside it, as it is its code: `{ l, l }` of an `l`
+/// that is `'Z'` was `00`.
+pub(crate) fn known_part(
+    design: &Design,
+    facts: &[bool],
+    encoding: Option<&LogicEncoding>,
+    value: ProcessValueId,
+) -> bool {
+    let coded = |encoding: &&LogicEncoding| {
+        (encoding.value_bits.keys()).any(|code| !encoding.binary.contains(code))
+    };
+    match encoding.filter(coded) {
+        Some(encoding) => known_element(design, facts, encoding, value),
+        None => facts.get(value.0 as usize).copied().unwrap_or(false),
+    }
+}
+
+/// The encoding of a value that is one element of a logic enum, or `Err` where
+/// what it is laid out as is not recorded.
+fn part_encoding(design: &Design, value: ProcessValueId) -> Result<Option<&LogicEncoding>, ()> {
+    let ir = &design.process_ir;
+    let node = ir.values.get(value.0 as usize).ok_or(())?;
+    let own = ir
+        .value_layouts
+        .get(value.0 as usize)
+        .and_then(Option::as_ref);
+    let layout = own.or_else(|| match node.kind {
+        ProcessValueKind::Local { process, local } => {
+            let locals = &ir.processes.get(process.0 as usize)?.locals;
+            locals.get(local.0 as usize)?.layout.as_ref()
+        }
+        _ => None,
+    });
+    match layout.map(|layout| &layout.kind) {
+        Some(LayoutKind::Scalar {
+            domain: ScalarDomain::Enum(element),
+            ..
+        }) => Ok(design.logic_encodings.get(element)),
+        None if matches!(node.ty, Some(crate::types::Ty::Named(..))) => Err(()),
+        _ => Ok(None),
+    }
 }
 
 /// Whether the element `value` is a code with no companion bits.

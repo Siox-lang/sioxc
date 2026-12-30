@@ -976,6 +976,8 @@ impl<'i, 'a> Source<'i, 'a> {
     pub(super) fn bits_literal(&self, expression: &Expr, active: &mut HashSet<DefId>) -> bool {
         match expression {
             Expr::StrLit { .. } | Expr::BitStrLit { .. } => true,
+            // Of one character, or a constant bit.
+            Expr::Repeat { .. } => true,
             Expr::Call {
                 callee,
                 type_args,
@@ -1021,7 +1023,22 @@ impl<'i, 'a> Source<'i, 'a> {
             // A concatenation of such patterns and of packed words' numbers
             // (`{ U, "1X" }`), each part at its own width.
             Expr::Concat { parts, .. } => parts.iter().all(|part| {
-                matches!(part, Expr::CharLit { .. })
+                let mut part = part;
+                let declared = |value: &Expr| self.declared_type(value).cloned();
+                while let Some(bits) = self.reread_bits(part, &declared) {
+                    part = bits;
+                }
+                let mut root = part;
+                while let Expr::Index { base, .. } = root {
+                    root = base;
+                }
+                // The elements of a plain array are values already.
+                let plain = (declared(root))
+                    .and_then(|ty| self.normalized_type(&ty).map(Cow::into_owned))
+                    .is_some_and(|ty| matches!(ty, Type::Indexed { vector: false, .. }));
+                plain
+                    || matches!(part, Expr::CharLit { .. })
+                    || matches!(part, Expr::StrLit { .. } | Expr::BitStrLit { .. })
                     || self.bits_literal(part, active)
                     || self.closed_word(part, true, active)
                     || matches!(part, Expr::Call { callee, type_args, .. }
@@ -1092,6 +1109,10 @@ impl<'i, 'a> Source<'i, 'a> {
             let mut reread = || {
                 let (family, _) = self.vector_family_index(ty)?;
                 let argument = self.constructor_argument(expression, family)?;
+                // `ufixed<4, 1>([Logic]({ a, b }))`: joined bits.
+                if self.array_bits(argument).is_some() {
+                    return Some(true);
+                }
                 let from = self.declared_type(argument)?;
                 // The elements of a plain array are values already.
                 let written = self.vector_family_index(from).is_none()
@@ -1126,6 +1147,11 @@ impl<'i, 'a> Source<'i, 'a> {
             return false;
         };
         match (normalized.as_ref(), expression) {
+            // A character for each element: `[Logic; 4] = "1X0Z"`.
+            (
+                Type::Indexed { vector: false, .. },
+                Expr::StrLit { .. } | Expr::BitStrLit { .. } | Expr::Concat { .. },
+            ) => true,
             (
                 Type::Indexed {
                     base,
@@ -1136,6 +1162,14 @@ impl<'i, 'a> Source<'i, 'a> {
             ) => elems
                 .iter()
                 .all(|element| self.written_bits_in(base, element, active)),
+            (
+                Type::Indexed {
+                    base,
+                    vector: false,
+                    ..
+                },
+                Expr::Repeat { value, .. },
+            ) => self.written_bits_in(base, value, active),
             (
                 _,
                 Expr::Construct {
@@ -1559,6 +1593,86 @@ impl<'i, 'a> Source<'i, 'a> {
             (Some(to), None) => numeric(to).is_some(),
             (None, _) => false,
         }
+    }
+
+    /// The bits that `[Logic]({ a, b })` or `[Logic]("0Z")` makes an array of.
+    pub(super) fn array_bits<'e>(&self, expression: &'e Expr) -> Option<&'e Expr> {
+        match expression {
+            Expr::Call { callee, args, .. } => match (callee.as_ref(), args.as_slice()) {
+                (Expr::Array { .. }, [bits @ (Expr::Concat { .. } | Expr::StrLit { .. })]) => {
+                    Some(bits)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The vector a conversion without a length keeps the bits of:
+    /// `unsigned(v)`, `unsigned("01")`, `[Logic](b)`. `declared` gives the type
+    /// a value is declared with.
+    pub(super) fn reread_bits<'e>(
+        &self,
+        expression: &'e Expr,
+        declared: &dyn Fn(&Expr) -> Option<Type>,
+    ) -> Option<&'e Expr> {
+        let Expr::Call {
+            callee,
+            args,
+            type_args,
+            ..
+        } = expression
+        else {
+            return None;
+        };
+        let [argument] = args.as_slice() else {
+            return None;
+        };
+        let to_array = match callee.as_ref() {
+            Expr::Array { .. } => true,
+            Expr::Index { .. } => matches!(
+                crate::syntax::ast::type_from_expr(callee)?,
+                Type::Indexed { vector: false, .. }
+            )
+            .then_some(true)?,
+            Expr::Path(path) if type_args.is_empty() => {
+                let family = self.type_id(&Type::Path(path.clone()), None)?;
+                crate::types::numeric_rung(self.resolved(), family)
+                    .filter(|(rung, _)| *rung == 1)?;
+                false
+            }
+            _ => return None,
+        };
+        if matches!(
+            argument,
+            Expr::StrLit { .. } | Expr::BitStrLit { .. } | Expr::Concat { .. }
+        ) || self.reread_bits(argument, declared).is_some()
+        {
+            return Some(argument);
+        }
+        let mut root = argument;
+        while let Expr::Index { base, index, .. } = root {
+            if !matches!(
+                index.as_ref(),
+                Expr::Range { .. } | Expr::PartialRange { .. }
+            ) {
+                return None;
+            }
+            root = base;
+        }
+        let from = &declared(root)?;
+        let whole = match self.vector_family_index(from) {
+            Some((family, _)) => {
+                to_array
+                    || crate::types::numeric_rung(self.resolved(), family)
+                        .is_some_and(|(rung, _)| rung == 1)
+            }
+            None => matches!(
+                self.normalized_type(from)?.as_ref(),
+                Type::Indexed { vector: false, .. }
+            ),
+        };
+        whole.then_some(argument)
     }
 
     /// Whether a `From` makes a `target` of a value of the family `from`.

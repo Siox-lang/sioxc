@@ -1,266 +1,518 @@
-# Cooperative and parallel Process runtime
+# Several threads for one simulation
 
-Status: proposal; multithreading is not implemented. Updated 2026-10-06.
-Scope: the Phase 2 runtime optimization in [the project board](https://github.com/orgs/Siox-lang/projects/1) (Area: Output),
-not a replacement for the Phase 1 compiler pipeline.
+Status: **proposal**, not implemented (2026-12-30). Nothing of it is in the
+compiler or the runtime; the numbers come from a prototype outside the
+repository. It replaces the text of 2026-10-06, which was older than most of
+today's runtime.
 
 ## Decision
 
-Keep many lightweight language processes on a bounded number of host threads.
-With one thread, the runtime acts like a small cooperative RTOS: a process runs
-until suspension, settling, completion or termination, then the scheduler runs
-other ready processes. Simulation time is logical time, not a wall-clock time
-slice. This is not a hard-real-time system or an OS-thread-per-process model.
+Keep many processes on few host threads, as now, and let the processes that are
+ready in one delta cycle run on several of them. One thread stays the default,
+and what a simulation prints, reports and writes is the same byte for byte with
+any number of threads. The Process IR, the entries, the scheduler and the
+delta cycles stay as they are. No keyword, no coroutines, no interpreter, no
+generated C and no simulation runner in the compiler.
 
-With more threads, execute only proven-independent process slices concurrently.
-Use the same canonical Process IR, LLVM entries and fixed scheduler in both
-modes. Preserve one-thread behavior, including results, diagnostics, host effects
-and VCD/FST output. Keep workers opt-in until correctness and measured throughput
-justify them.
+What the measurements below say about it:
 
-No new language keyword, coroutine system, interpreter, JIT, design-specific
-generated C, or compiler-owned simulation runner is required.
+- It pays for a design with about a thousand processes ready in a delta cycle
+  or more: 2.0 to 2.4 times as fast on four threads for four of the five
+  measured, 1.7 for the fifth. Below a few hundred it is slower than one thread.
+- Running only the process bodies on threads is not enough: at best 1.4 times.
+  The commit and the wake-up have to go with them.
+- No program of the corpus comes near. The most processes any of them has ready
+  is 39, the average is 2.
+- With a waveform file open, 72 to 97% of the time is spent writing it, and no
+  thread here helps with that.
 
-## Existing implementation to extend
+So the order proposed is: the cheap work that helps one thread first, then the
+state of a run behind a pointer, which has other uses, and the threads when a
+design asks for them.
 
-The compiler already has the continuation model this proposal needs:
+## What is true today
 
-| Existing boundary | Role |
+### The pieces
+
+| Where | What it does |
 | --- | --- |
-| [src/ir/process.rs](../../src/ir/process.rs) | `Design::process_ir` owns `ProcessCfg`, block/value IDs, locals, persistent storage, activation, sensitivity, suspension and test descriptors. |
-| [src/ir/lower/source_processes.rs](../../src/ir/lower/source_processes.rs) | Lowers procedural source into canonical CFGs alongside hardware CFGs; calls use ordinary CFG continuations. |
-| [src/llvm/process/entry.rs](../../src/llvm/process/entry.rs) | Emits native entries resumed by `ProcessBlockId`; the runtime does not interpret source or IR. |
-| [src/llvm/process/state.rs](../../src/llvm/process/state.rs) | Emits exact-width local/storage/loop frames, currently as object-owned mutable globals. |
-| [src/llvm/process/metadata.rs](../../src/llvm/process/metadata.rs) | Exports immutable process/test tables, activations, sensitivities, layouts and source metadata under a versioned ABI. |
-| [runtime/process.c](../../runtime/process.c) | Owns ready/resume state, event ordering, time, suspension, settling and host services; invokes emitted commit/change helpers. |
-| [runtime/process.h](../../runtime/process.h) | Declares the fixed service ABI used by emitted entries. |
-| [runtime/main.c](../../runtime/main.c) and [runtime/wave.c](../../runtime/wave.c) | Own executable test selection/reporting and waveform output. |
+| [src/ir/process.rs](../../src/ir/process.rs) | `Design::process_ir`: the control flow of every process, its locals, the storages of tests, activation, sensitivity and suspension. |
+| [src/llvm/process/entry.rs](../../src/llvm/process/entry.rs), [shared.rs](../../src/llvm/process/shared.rs) | The native entry of a process. Processes that differ only in their signals share one, `sx.process.run.N`. |
+| [src/llvm/emit.rs](../../src/llvm/emit.rs), [emit/wiring.rs](../../src/llvm/emit/wiring.rs) | The state of the signals, the staging helpers, `sx_process_commit` and the wiring it runs. |
+| [src/llvm/process/metadata.rs](../../src/llvm/process/metadata.rs) | The constant tables the runtime reads: entries, contexts, activations, waiters, conditions, sites. |
+| [src/llvm/split.rs](../../src/llvm/split.rs) | Divides a module into codegen units. State that two units use gets a hidden external name. |
+| [runtime/process.c](../../runtime/process.c) | Ready sets, time, events, suspension, host services. The same object for every design. |
+| [runtime/main.c](../../runtime/main.c), [wave.c](../../runtime/wave.c) | Selects and reports tests; writes VCD and FST. |
 
-The existing native entry has this ABI shape:
+Hardware and tests both run as processes, on this one path.
+
+### The entry
+
+Process ABI 27 (`SX_PROCESS_ABI`):
 
 ```c
 uint8_t entry(uint32_t resume_block, const uint32_t *signals);
 ```
 
-`signals` is the list of the signals of the process, where the processes of
-the instances of an entity share the entry, and null otherwise.
+`resume_block` is where the process goes on. `signals` is the list of signals
+of this process where the entry is shared (`sx_process_contexts`), and null
+otherwise. The result is completed, suspended, stopped, finished, settling or
+unsupported. Where and when to resume goes to the runtime through hooks
+(`sx_runtime_suspend_time`, `sx_runtime_suspend_condition` and others) which
+note it in runtime globals, not in the result.
 
-Its status distinguishes completed, suspended, stopped, finished, settling and
-unsupported execution. Timed, condition and settle resumes register through
-runtime hooks. Completion does not permanently stop a reactive process: a later
-sensitivity change can activate it again. Do not replace this with a speculative
-Rust `RuntimeProcess` trait, fibers or LLVM coroutine lowering.
+A process has no native stack while it does not run. It may go on on another
+thread than it stopped on; it never runs on two.
 
-The scheduler currently invokes ready entries serially in process-ID order and
-publishes staged changes through `sx_process_commit`. That helper is emitted in
-the design object; the runtime remains design-independent. Delayed transactions
-retain event-owned payloads, captured target offsets, driver/waveform identity,
-masks and optional packed companion planes.
+### Where mutable state lives
 
-Reset-time initialization uses source-ordered CFGs and the same scheduler for
-resumes before hardware bootstrap and foreground stimulus. The ABI 15 startup
-boundary and the subsequent API/effect fixes are verified by full
-default/bitpack corpus and native waveform gates. The completed Phase 1
-requirement audit is [recorded separately](https://github.com/Siox-lang/siox-paper/blob/main/docs/phase1-audit.md); this proposal
-does not claim worker threads are implemented.
-Preserve this ordered startup boundary when introducing workers.
+All of it is in globals: one linked design holds one run.
 
-## One compiler pipeline
+| State | Where | Written by |
+| --- | --- | --- |
+| Signal values: `cur`, `old`, `event`, `pending`, a packed struct `sx.state` each | emitted (`state_globals`) | processes write `pending`; the commit the others |
+| `sx.process.valid`, a byte a signal; `sx.process.staged` and its count, the list of what is staged | emitted (`process_staging_globals`) | processes (`sx.process.mark.changed`), cleared by the commit |
+| `sx_process_changes` and its count | emitted, read by the runtime | the commit |
+| `sx.wiring.ready`, `.start`, `.fresh`, `.root` | emitted (`wiring.rs`) | the commit, the reset |
+| Locals a process keeps over an `await`, and where its loops are: `sx.process.local.P.L`, `sx.process.loop.*` | emitted (`declare_state`). One no activation hands on is an `alloca` (`activation_locals.rs`); a shared body has no others. | its process |
+| Variables of a test: `sx.process.storage.N`, with `.seen`, `.old` and the codes beside them; `storage.changed`, `storage.dirty`, a byte each | emitted (`state.rs`, `flags.rs`) | processes of the test, the commit |
+| Failures: `index_error`, `index_value`, `range_error`, `range_value`, `range_site`, `arith_error`, `arith_kind`, `process_stop` | emitted | any check that fails, in a process or in the wiring |
+| With `-g`: `sx.debug.*`, copies for the debugger | emitted (`debug.rs`) | processes |
+| `sx_current_process`, `sx_suspension_kind`, the two resume blocks | runtime | the scheduler and the hooks |
+| `sx_events`, `sx_sequence`, `sx_armed_timeouts`, `sx_now` | runtime | hooks, the scheduler |
+| `sx_error` (the first message), `sx_warnings` | runtime | any service that fails |
+| `sx_format*`, `sx_notation*`: the text being formatted | runtime | `print!`, a failed `assert!`, strings |
+| `sx_random_state` | runtime | `rand`, `randint`, `uniform`, `seed` |
+| `sx_strings`: strings and growable arrays by handle | runtime | services of tests |
+| `sx_frame_stacks`, a stack for each process; `sx_stack_base` | runtime | recursion in a test |
+| `sx_schedule`: the ready sets and one record of eight bytes for each process (`sx_process_state`) | allocated by each run | the scheduler |
+| The waveform writer's last values and files | `wave.c` | the scheduler |
+
+`sx_random_state` and `sx_warnings` are not reset between tests: a test that
+draws random numbers draws others when a test before it did.
+
+### The order of a delta cycle
+
+`sx_runtime_run_test`, for the delta cycles after the declarations have run:
+
+1. **Run.** Every member of the ready set, by process number. The set does not
+   change while they run. After each: did the design fail (`sx_design_fault`,
+   the latches or'ed)? Then the test ends there, and the processes with higher
+   numbers do not run. A plain process (`sx_process_state` all zero) that
+   completed needs nothing else. For the others the status and the suspension
+   are noted. `stop()` and `finish()` end the test after this delta cycle's
+   commit, so the rest of the set still runs.
+2. **Due events.** Delayed writes due now, a zero delay included, are staged
+   (`sx_process_apply_scheduled`), and processes whose time has come go to the
+   next ready set, in the order of due time and then of `sx_sequence`.
+3. **Commit** (`sx_process_commit`):
+   1. the `event` flags of what the last commit changed are taken back;
+   2. every signal on the staged list is published: `old` and `cur` advance,
+      `event` is set, and it goes on the list of changes if it differs. A value
+      equal to the present one was not listed in the first place;
+   3. the wiring that reads signals runs, in a fixed order, each wire once;
+   4. the variables of tests get the values written to them
+      (`sx.process.commit.storage`);
+   5. the wiring that reads those variables runs;
+   6. what did not change of a value that several signals hold gets its present
+      value as `old` (`keep_values_whole`), which is VHDL's `'last_value`.
+4. **Settled?** If nothing changed, the waveform is sampled and processes that
+   wait for the design to settle are released.
+5. **Wake** (`sx_wake`). For each change its waiters become ready, and the
+   processes awaiting a condition that reads it. The sets are exchanged.
+6. The delta limit is counted.
+
+When nothing is ready the waveform is sampled, time advances to the next event,
+the events due are applied, and a commit and a wake-up follow as above. A
+process whose time has come runs in the first delta cycle of that time, beside
+those that the writes due then wake.
+
+Before all this the declarations of the test run, one after the other, through
+the same loop. They may take time. Then the hardware and the processes of the
+test start together, in the first delta cycle of time zero, as in VHDL.
+
+This order stays. Threads change who does steps 1, 3.1, 3.2 and 5, and nothing else.
+
+## What VHDL allows
+
+In a delta cycle every process reads the values of the last update and
+schedules its own (IEEE 1076, 14.7.5). VHDL does not say in which order the
+processes of a cycle run, because nobody can see it. The same holds here: a
+process reads `cur`, `old` and `event`, which only the commit writes, and
+writes `pending`, which only the commit reads. So the processes ready in one
+delta cycle are independent, except through what is not a signal.
+
+This is all that is not, in today's compiler:
+
+| What | Who reaches it | Shared? |
+| --- | --- | --- |
+| Locals, loop state | the process | No. Private, whatever thread it runs on. |
+| A test variable that one process alone names (`own_variables`, `signal_storages`) | that process | No. |
+| A test variable the design or a second process sees | processes of the test | It is a signal: read as committed (`.seen`). But `storage.dirty` and the first `.old` are set by the writer, and two processes may write one. |
+| An `impl`-level `let` of an entity | processes of the instance | It is a signal. The old text called this immediate storage that several processes touch; it no longer is. |
+| **`static let` in a function** | every process that calls it | **Yes**, written at once and seen at once, in the order of the processes. Hardware cannot reach one (`E-P008`). |
+| **Several processes that write parts of one packed signal** | hardware too | **Yes**, see below. |
+| **The staged list and its count** | every process that writes | **Yes**: one counter. |
+| **The failure latches, `process_stop`** | every process with a check | **Yes**: the first by process number is the one reported. |
+| **`after`** | hardware and tests | **Yes**: one event list, and `sx_sequence` decides between events of one time. |
+| **`await`** | tests | **Yes**: one suspension record, the event list, the timers a met `await … for` disarms. |
+| **`print!`, `warn!`, `assert!` with a message** | tests | **Yes**: one format buffer, one output, one error. |
+| **`rand` and the like, files, strings, growable arrays** | tests | **Yes**: the generator's state, handles in the order they are made, the files. |
+| **`extern "C"`** | tests and hardware | **Yes, unknown.** The compiler cannot see what C does. |
+| The depth check of recursion (`sx_stack_base`) | tests | It compares with the main thread's stack, so it is wrong on any other. |
+| Waveform sampling | the scheduler, between delta cycles | No process is running then. |
+| `sx.debug.*` of a `-g` build | every process | **Yes**: one buffer for each width. |
+
+The type checker already refuses `print!`, `assert!`, `warn!`, `await`,
+`rand`, `static let` and everything that reaches them in the hardware of an
+entity (`E-P008`). What is left there is the staged list, the latches, parts of
+a signal, `after` and `extern "C"`. In the LLVM IR of the 271 programs of the
+corpus, 1,408 processes are reactive and not wiring:
+
+| Of 1,408 reactive processes | |
+| --- | --: |
+| call a service of the runtime (31 `after`, 20 `assert!` beside a test's processes) | 51 |
+| call C or the C math library | 10 |
+| write a part of a signal | 44 |
+| none of these | at least 1,303 (93%) |
+
+### Two processes, one packed signal
+
+```siox
+process { if clk.rising() { v[0] = not v[0]; } }
+process { if clk.rising() { v[1] = not v[1]; } }
+```
+
+Each element has a driver of its own, as in VHDL, and the two do not conflict
+(`element_writers.rs`). But they share a word: `sx.process.stage.masked.iN`
+reads `pending`, changes its bits and writes all of it back, and the first
+write of a delta cycle copies `cur` there. On two threads one of the two gets
+lost. The prototype shows it: 128 such processes give
+`ffffffff…` on one thread and another wrong number in each run on four.
+
+Whole signals of their own are safe side by side: `sx.state` is packed to
+bytes, no two signals share one, and a store of one byte does not touch its
+neighbour. With `bitpack` they share words, so there every write is of this kind.
+
+## Measurements
+
+On an i7-5820K (6 cores, 12 threads, 3.3 GHz) with main `f634df79`. Best of 7
+or 9 runs, with the other heavy jobs of the machine locked out. The designs are
+generated:
+
+- **counters**: N instances of a 16-bit counter on one clock. A clocked process
+  and `q = r;` each.
+- **mixers**: the same with 64 bits and 32 rounds of shift, xor, multiply and
+  add in place of `r + 1`. A long body.
+- **pipelines**: N stages of 32 bits, each a register, `q = r;` and a stage of
+  logic, in rows of 50.
+- **chain**: 256 adders, one after the other.
+- **wide test**: 64 processes of a test, each drives and checks a counter of its
+  own with `await clk.falling()`.
+
+### How many processes are ready
+
+| Design | Delta cycles | Processes run | Ready in most of the work |
+| --- | --: | --: | --- |
+| 1,000 counters | 50,002 | 30.0 million | 1,000 in 60% of the cycles, 1 (the clock) in 40% |
+| 10,000 counters | 5,002 | 30.0 million | 10,000 in 60%, 1 in 40% |
+| 1,000 mixers | 20,002 | 16.0 million | 1,000 to 2,000 in 60%, 1 in 40% |
+| Pipeline, 1,000 stages | 24,004 | 16.0 million | about 1,000 in 67%, 1 in 33% |
+| Pipeline, 5,000 stages | 4,804 | 15.9 million | about 5,000 in 65%, 1 in 33% |
+| Chain of 256 | 5,160,002 | 5.2 million | 1 in all of them |
+| Wide test | 180,010 | 11.6 million, 45% of them the test's | 64 to 128 in 56%, 1 in 44% |
+
+The 260 programs of the corpus with a test, together:
+
+| Processes ready | Delta cycles | Process runs |
+| --- | --: | --: |
+| 1 | 62.2% | 29.3% |
+| 2 to 3 | 25.6% | 29.5% |
+| 4 to 7 | 9.1% | 21.6% |
+| 8 to 15 | 2.4% | 11.4% |
+| 16 to 31 | 0.6% | 5.8% |
+| 32 to 39 | 0.1% | 2.3% |
+
+That is 2,970 delta cycles and 6,298 runs for the whole corpus. Its programs
+are there to be right, not to be long, so they say what small designs look like
+and nothing about large ones.
+
+### Where the time goes
+
+Share of a run's time, from the processor's time stamp at the end of each phase,
+and the share of the process bodies alone, from sampling:
+
+| Design | A delta cycle | Running (of it bodies) | Commit | Wake | Rest |
+| --- | --: | --: | --: | --: | --: |
+| 100 counters | 0.9 µs | 44% (21%) | 29% | 22% | 5% |
+| 1,000 counters | 8.0 µs | 46% (23%) | 30% | 23% | 1% |
+| 10,000 counters | 82 µs | 46% (23%) | 31% | 22% | 1% |
+| 1,000 mixers | 14.5 µs | 57% (38%) | 27% | 16% | 0% |
+| Pipeline, 1,000 stages | 14.8 µs | 46% (30%) | 38% | 15% | 1% |
+| Pipeline, 5,000 stages | 77 µs | 44% (28%) | 41% | 15% | 0% |
+| Chain of 256 | 0.07 µs | 31% (21%) | 16% | 11% | 42% |
+| Wide test | 1.7 µs | 39% (18%) | 42% | 16% | 3% |
+
+(The chain's cycle is so short that reading the clock is part of it.) Even
+32 rounds of arithmetic a clock leave more than half of the time to the kernel.
+This is `simulation-loop.md` seen from the other side: it counts instructions
+for each run, and what it takes off the commit and the wake-up also comes off
+the serial part here.
+
+With a waveform file:
+
+| Design | Time of a run, against none | Sampling and writing |
+| --- | --: | --: |
+| 1,000 counters, VCD / FST | 20 / 15 times | 95% / 93% |
+| Pipeline of 1,000, VCD / FST | 39 / 34 times | 97% / 97% |
+| Wide test, VCD / FST | 5.4 / 3.6 times | 79% / 72% |
+
+`sx_wave_sample` compares every signal of the design at every settled time.
+
+### What the prototype does
+
+The prototype is the emitted LLVM IR of these designs with the staged list, the
+change list and the latches made thread-local, linked with a copy of
+`process.c` that has a pool. The ready set is cut into as many pieces as there
+are threads, by process number. Two forms:
+
+- **bodies**: the pieces run on the pool; the staged lists are joined in order;
+  commit and wake-up are as today.
+- **whole cycle**: after all bodies are done each thread commits what it staged
+  and wakes into a ready set of its own; the sets are joined.
+
+Fewer than 64 ready processes are run by one thread. The waveforms of both forms
+are the same bytes as today's for the 1,000 counters, the mixers and the
+pipeline over 40 clock cycles, on 2, 4 and 6 threads, five runs each.
+
+Speed against today's one thread. "Bound" is Amdahl's: what the measured share
+allows if the parallel part were divided perfectly and handing out cost nothing.
+
+| Bodies only | 2 | 4 | 6 | 8 | Bound for 4 / 8 |
+| --- | --: | --: | --: | --: | --: |
+| 100 counters | 0.73 | 0.62 | 0.61 | 0.51 | 1.5 / 1.6 |
+| 1,000 counters | 1.09 | 1.13 | 1.15 | 0.89 | 1.5 / 1.7 |
+| 10,000 counters | 1.14 | 1.22 | 1.23 | 0.92 | 1.5 / 1.7 |
+| 1,000 mixers | 1.21 | 1.33 | 1.36 | 1.17 | 1.7 / 2.0 |
+| Pipeline, 1,000 stages | 1.11 | 1.16 | 1.15 | 0.97 | 1.5 / 1.7 |
+| Pipeline, 5,000 stages | 1.13 | 1.19 | 1.21 | 1.08 | 1.5 / 1.6 |
+| Wide test | 0.85 | 0.77 | 0.77 | | 1.4 / 1.5 |
+
+| Whole cycle | 2 | 4 | 6 | 8 | Bound for 4 / 8 |
+| --- | --: | --: | --: | --: | --: |
+| 100 counters | 0.69 | 0.54 | 0.52 | 0.51 | 3.5 / 5.9 |
+| 1,000 counters | 1.37 | 1.68 | 1.84 | 1.43 | 3.9 / 7.6 |
+| 10,000 counters | 1.47 | 2.05 | 2.27 | 1.72 | 3.9 / 7.8 |
+| 1,000 mixers | 1.55 | 2.24 | 2.53 | 2.06 | 3.9 / 7.7 |
+| Pipeline, 1,000 stages | 1.58 | 2.20 | 2.56 | 2.02 | 3.9 / 7.7 |
+| Pipeline, 5,000 stages | 1.62 | 2.39 | 2.61 | 2.23 | 4.0 / 7.8 |
+
+Eight threads share six cores here, and the threads of the prototype wait
+spinning, so that column is a warning and not a forecast: a machine with
+eight cores would likely be somewhat above the column for six.
+
+Amdahl's bound is far off, for reasons that can be named:
+
+- **Handing out costs.** A round of the pool with no work takes 170 to 240 ns
+  for 2 to 6 threads. The whole cycle needs two. 100 counters are 1.5 µs of
+  work in a cycle, before any signal has moved between two cores.
+- **Signals move between cores.** With bodies only, one thread commits what the
+  others have just written, line by line from their caches. This is the likely
+  reason it gets so little of what the bound allows; it was not measured apart.
+- **A clock's fan-out is one change.** The commit of `clk` has one signal and a
+  thousand waiters, and one thread wakes them all. In the counters that is two
+  of three wake-ups. It need not be: a list of (word, bits) for a change with
+  16 plain waiters or more sets 64 of them with one `or`. Tried in the copy of
+  the runtime, that also helps one thread:
+
+| Whole cycle, with that wake-up | 1 | 2 | 4 | 6 | 8 |
+| --- | --: | --: | --: | --: | --: |
+| 1,000 counters | 1.10 | 1.58 | 1.99 | 2.25 | 1.74 |
+| 10,000 counters | 1.10 | 1.72 | 2.58 | 3.14 | 2.23 |
+| 1,000 mixers | 1.08 | 1.76 | 2.54 | 2.86 | 2.48 |
+| Pipeline, 5,000 stages | 1.05 | 1.72 | 2.71 | 2.48 | 2.05 |
+
+Where it starts to pay, the whole cycle without the better wake-up:
+
+| Design | 2 | 4 | 6 |
+| --- | --: | --: | --: |
+| 200 counters | 0.97 | 0.82 | 0.76 |
+| 400 counters | 1.23 | 1.35 | 1.33 |
+| 100 mixers | 0.88 | 0.82 | 0.78 |
+| 400 mixers | 1.40 | 1.78 | 1.78 |
+
+So the smallest set worth sharing out is a few hundred processes, less if their
+bodies are long. What to expect of a design with thousands ready, on a machine
+with that many cores free: 1.5 to 1.7 times on two threads, 2 to 2.7 on four,
+and on eight not much more than the 2.3 to 3.1 measured on six.
+
+### Shapes that threads do not help
+
+- A chain, or any design with a few processes ready in each cycle. A cycle of
+  the chain takes less time than handing out does.
+- A test with many processes of its own: they print, wait and check, and stay on
+  one thread (below).
+- A run that writes a waveform.
+- A run of many short tests. See "One thread for each test" below.
+
+## The design
 
 ```mermaid
 flowchart TD
-    SRC["Source + std"] --> FE["Parse / resolve / types / elaborate"]
-    FE --> IR["Design::process_ir<br/>canonical hardware + procedural CFGs"]
-    IR --> LLVM["LLVM entries + exact-width frames<br/>immutable metadata + commit helpers"]
-    LLVM --> OBJ["Native object"]
-    OBJ --> LINK["Native linker"]
-    FIXED["Fixed scheduler / CLI / host / wave runtime"] --> LINK
-    LINK --> EXE["Native test executable"]
-    EXE --> COORD["Coordinator<br/>ready / time / commit / settle"]
-    COORD -->|dispatch independent slices| WORK["One thread or bounded worker pool"]
-    WORK -->|resume results + buffered effects| COORD
-    COORD -->|settled observations| OUT["Diagnostics / VCD / FST"]
+    R["Ready set of this delta cycle"] --> P["Pool: hardware processes,<br/>a lane for each thread"]
+    P --> J1(("all done"))
+    J1 --> S["One thread: serial processes<br/>by number, then the lanes' delayed writes"]
+    S --> E["Due events"]
+    E --> C["Pool: each lane publishes<br/>what it staged"]
+    C --> J2(("all done"))
+    J2 --> W["One thread: wiring,<br/>variables of the test"]
+    W --> K["Pool: each lane wakes<br/>the waiters of its changes"]
+    K --> J3(("all done"))
+    J3 --> N["One thread: awaited conditions,<br/>join the ready sets, waveform, time"]
+    N --> R
 ```
 
-Worker count changes runtime dispatch, not source lowering or the executable
-representation. Scheduling facts come from canonical CFGs and layouts, not from
-re-reading the AST or reviving the removed test IR adapter. Derived hardware
-driver metadata is useful but is not a second execution track.
+A **lane** is what one thread needs to itself: its staged list, its change
+list, its failure latches, its current process and suspension, its delayed
+writes, its next ready set.
 
-`#[test]` registers roots; it does not create a distinct process engine.
-`sioxc` compiles objects and native test executables. A future project tool can
-compile/select/run tests, but execution configuration belongs to the emitted
-executable or embedding runtime API.
+**Which process may leave the main thread.** Decided when the design is
+compiled, from the Process IR, and written into a table beside the activations:
 
-## Process slices and startup
+1. Processes of a test, and processes that reach a runtime service other than
+   `after`, or `extern "C"`: **serial**. So is what the compiler does not know.
+2. A signal that several processes write, or signals that hold one value
+   together (`value_groups`), join their writers in one **group**
+   (`Design::written_signals`). A group runs in one lane, so no two threads
+   stage the same signal.
+3. All others are free.
 
-A slice starts at an existing resume block and follows CFG edges until the
-emitted entry returns to the scheduler. Branches, loops and inlined calls are
-not automatically scheduler boundaries. Locals and loop snapshots survive
-suspension in their frames; processes need no dedicated native stack. Migration
-between workers happens only between slices. A process can never run on two
-workers simultaneously.
+Two processes of an entity that write different signals are free; an array
+whose elements 1,000 processes write is one group, and that design stays on one
+thread. The check is on what is written, not on the bits, until something calls
+for more.
 
-Use current syntax, including labels and `await`, not removed `wait`/`tick`
-syntax or a proposed source-level `barrier`:
+### Step (a): the state of a run behind a pointer
 
-```siox
-stimulus: process {
-    await 10ns;
-    await clk.rising();
-    await ready == '1';
-}
-```
+*What.* Every mutable global of the emitted design becomes a field of one struct,
+`%sx.run`. The object exports its size and its first value. A thread-local
+pointer, `sx_run`, says which run a thread works on; a function that touches
+state reads it once at its start. The runtime's own globals go into a struct of
+their own beside it.
 
-Preserve these coordinator-owned boundaries:
+*How.* One pass over the finished module, not a change to each place that emits
+a load: collect the globals that are not constant, lay them out, replace each
+use in a function by an address from the pointer. It runs after
+`promote_activation_locals`, which looks at the uses of the globals, and after
+the passes for the whole module in `split.rs`, which drop state nobody reads:
+`globalopt` can do that for a global, not for a field.
 
-- Reset frames and publish initial port bindings before observers run.
-- Initialization CFGs run in root/declaration order before
-  reactive bootstrap and ordinary foreground stimulus. They use the same
-  scheduler across suspension and may advance time; stimulus need not start at
-  timestamp zero. Preserve existing filtered-test reset behavior.
-- Reactive bootstrap reaches a fixed point before foreground observations.
-- At a shared timestamp, due writes and reactive consequences settle before
-  timed foreground observers continue, as in the existing scheduler.
-- A settle continuation resumes after reactive quiescence, not as an
-  interchangeable zero-delay timer.
-- Advance time only after immediate work, publication and settling are exhausted.
-  Drain foreground transactions at completion without letting support clocks
-  keep a completed test alive forever.
+| | |
+| --- | --- |
+| Files | new `src/llvm/run_state.rs`; its call in `src/llvm/aot.rs` before the split; `split.rs` (one external name in place of each exported global); `runtime/process.c`, `process.h`, `wave.c` |
+| ABI | 28: `sx_run`, `sx_run_size`, `sx_run_initial`; the change list is found through the run. The entry keeps its two parameters. |
+| Accepted when | corpus output and waveforms are the same bytes, two runs of one object in one process do not see each other, and the cost is as below |
+| Risk | Speed of short cycles. State that LLVM saw whole in one unit is now a field it must assume others write. `-g` names globals by address: such a build keeps them, and one run. |
 
-Workers never advance time, select tests, release settling continuations or
-write waveform files independently.
+Measured with the IR rewritten that way, against today's:
 
-## Why buffering signal writes is not sufficient
+| Design | Rewritten as emitted | Rewritten after the whole-module passes |
+| --- | --: | --: |
+| 1,000 counters | 0% | -1% |
+| 10,000 counters | +3% | |
+| 1,000 mixers | +2% | 0% |
+| Pipeline, 1,000 stages | -1 to 0% | -1% |
+| Pipeline, 5,000 stages | 0% | |
+| Chain of 256 | +6 to 8% | +6% |
+| Wide test | +1 to 8% (5% more instructions) | |
 
-The current implementation has immediate and shared effects beyond signals:
+A second pair of runs gave the ranges. The chain pays most: its cycles are short
+and wait for each other, so one more load on the way is seen.
 
-1. Immediate storage assignments mutate impl-owned state, old snapshots, dirty
-   flags and port bindings. Multiple processes may access that storage.
-2. Staged writes can update the same pending root, mask or driver bookkeeping.
-   Disjoint source fields may share a packed read-modify-write location.
-3. Emitted bounds/range errors and runtime suspension/error/format state are
-   shared. Even a checked read can mutate an error slot on failure.
-4. RNG, dynamic string handles, files, printing and `extern "C"` calls have
-   effects outside a signal-write buffer.
-5. LLVM frames and signal state are mutable object globals. Moving only the C
-   scheduler globals into a context does not make the design reentrant.
+*Meets.* Signal aliases: an alias has no field of its own, so nothing changes.
+Shared entries: they already find a signal by its offset (`sx.signal.offset`),
+to which the pointer is added. Compiled libraries: their machine code (step 7 of
+`compiled-libraries.md`) cannot know the address of `cur`, so it needs this or
+something like it; the two should agree on one form before either is built.
+`vpi-vhpi.md` waits for the same step for a second instance of a wrapper.
 
-A mutex prevents a data race but can still let host timing choose semantic
-order. Correctness needs ownership, ordered publication and conservative
-dispatch, not just locking.
+### Step (b): lanes, still on one thread
 
-## Parallel eligibility
+*What.* What a process leaves behind outside its signals goes into the lane it
+runs in, and is put in order afterwards:
 
-Initially, unknown independence means serial fallback. Derive conservative
-effect summaries from reachable CFGs, expanded calls and value operands:
+| Effect | In the lane | Put in order |
+| --- | --- | --- |
+| Staged signals | list and count | lanes commit their own; the order cannot be seen, since the message of the delta limit sorts by signal and a waveform goes by descriptor |
+| A failed check | the latches and the process number | the lowest number is reported |
+| `after` | the arguments of `sx_runtime_schedule`, the value copied | replayed by process number; `sx_sequence` and the rejection of earlier writes happen there, as today |
 
-- committed signal reads and staged signal/driver writes;
-- immediate storage reads/writes, aliases and frame ownership;
-- packed companions, pending masks and dirty/error bookkeeping;
-- schedules, resumes, diagnostics, host services and termination.
+Everything else stays on the serial lane, which is the main thread and runs its
+processes by number after the others are done. It cannot matter that they run
+later: they read committed signals. Three rules keep it exact:
 
-Sensitivity metadata is a wakeup set, not a complete read/write/effect summary.
-Dynamic selectors initially count as access to the entire root, including its
-companions and bookkeeping. Unknown aliasing or host behavior remains serial.
+- If a hardware process failed, the serial lane runs only the processes with a
+  lower number. Today those after it do not run, so they do not print.
+- If a serial process fails, a hardware failure counts only if its number is lower.
+- Delayed writes of serial processes and of lanes are replayed as one sequence.
 
-Allow initial parallel batches only for slices with exclusive local frames,
-stable shared reads and disjoint mutable destinations, after shared runtime/error
-state is isolated. Keep shared-root writes serial until safe per-process staging
-exists, even when source ranges appear disjoint. Resolution across drivers uses
-source-owned type/Resolve metadata, never last-worker-wins merging.
+| | |
+| --- | --- |
+| Files | `src/llvm/emit.rs` (lists), `src/llvm/process/state.rs` and `checks.rs` (latches), `metadata.rs` (the table of serial processes and groups), `runtime/process.c` |
+| ABI | 29: a lane pointer beside the run, the table, the lane's layout |
+| Accepted when | with one thread and the ready set cut into 1, 2, 3 and 7 lanes that run one after the other, in both directions, everything is the same bytes |
+| Risk | An effect missed in the table above. The run in reverse is what finds it, with no thread involved. |
 
-Dependency checks are a correctness prerequisite for the current immediate
-effects. More precise analysis, locality grouping and work stealing are later
-optimizations.
+Cost on one thread, measured with the lists and latches thread-local: 0 to 3%,
+6 to 8% for the chain, and between -3 and 6% for the wide test in two runs.
 
-## Ownership and ABI migration
+### Step (c): the pool
 
-Separate immutable design descriptors, coordinator-owned per-run state, and
-exclusively owned process/slice state. The coordinator owns time, ordered queues,
-committed state, host resources and output. Each slice owns its continuation,
-lexical frames, captured operands, suspension result and effect buffer.
+*What.* `--threads N` starts N - 1 threads. The free processes of a ready set of
+at least a certain size are cut by number into N pieces, groups kept whole. The
+same process mostly gets the same thread, since the cut only depends on the
+set, and finds its signals in that core's cache. Workers wait spinning for a
+short time and then sleep. They never advance time, select tests, or touch a
+file.
 
-Replace process-global runtime variables with explicit run/slice contexts passed
-through entry/service calls, not one global `sx_current_process` or suspension
-record. A future entry may receive run/frame and slice-context pointers alongside
-its resume block. Design that ABI with the emitted frame layout; its final shape
-is not specified here. Update compiler helpers/tables, runtime headers, waveform
-readers and ABI tests together. Bump the ABI on layout/encoding changes and
-explicitly reject incompatible objects.
+| | |
+| --- | --- |
+| Files | `runtime/process.c`, `runtime/main.c` (the option), `src/driver/build.rs` and `build.rs` (`-lpthread`) |
+| ABI | none |
+| Accepted when | the mirror suite and the corpus are the same bytes under 1, 2, 4 and 8 threads; the thread sanitizer is silent; 100 counters are not slower with `--threads 4` than without |
+| Risk | On its own it gains 1.1 to 1.35 times and is slower for small sets. It should not be released without (d). |
 
-Initially permit only one active simulation per linked design object while
-object-owned mutable globals remain. Exclusive frame/root ownership can permit
-disjoint slices within that run; it does not permit concurrent tests or two runs
-of the same object. True reentrancy requires moving *all* mutable emitted state
-into per-run design frames: signals, pending/old values, dirty/error flags,
-locals and companions. Preserve exact widths, alignment and recursive
-`SourceLayout` offsets.
+### Step (d): commit and wake-up in the lanes
 
-Use ordinary mutexes/condition variables for dispatch and completion where
-needed. Keep committed signal data immutable during a parallel batch and
-coordinator-owned during commit; avoid a mutex per signal read. Protect host
-resources or keep their users serial initially. No lock-free queue, fibers,
-async framework dependency or affinity API is required.
+*What.* The lanes publish what they staged, then wake the waiters of what they
+changed into a ready set of their own. What stays with one thread: the wiring
+(its order is fixed), the variables of tests, awaited conditions (they write
+the record of a process), joining the sets, which is an `or` of a word for each
+64 processes. The `event` flags a lane set are taken back by the same lane in the
+next commit, also when that cycle is too small to be shared out.
 
-## Ordered epochs and effects
+| | |
+| --- | --- |
+| Files | `src/llvm/emit.rs` and `emit/wiring.rs` (a commit in two parts: the signals of a lane, then the rest), `runtime/process.c` |
+| ABI | 30: `sx_process_commit` becomes `sx_process_publish(lane)` and `sx_process_carry()` |
+| Accepted when | as (c); 1,000 mixers are at least twice as fast on four cores |
+| Risk | A design with much wiring gains less: its part stays serial. How much that is in a large design is not measured. |
 
-An epoch is ready work at a particular time and publication boundary. Preserve
-the serial scheduler's process-ID order as the reference. Inside an entry,
-preserve dynamic execution order, including repeated loop/call visits; static
-instruction indices alone cannot order effects.
+Together the prototype has (b), (c) and (d) for processes without groups,
+delayed writes or failures. It is about 60 lines of C and says the approach
+works, not that the rest is easy.
 
-Partition the ordered ready list into independent batches. Immediate
-read-after-write dependencies and impure slices split a batch and execute in
-reference order. Do not add commits, deltas or settles between batches unless
-the original semantics require them. Immediate storage visibility and staged
-signal visibility must remain distinct.
+### Ownership and ABI migration
 
-Workers return status and owned effects. The coordinator joins each batch and
-merges effects in reference order, then performs the existing publication,
-event and settle steps at the original epoch boundary. Order buffered effects by
-`(epoch, process order, dynamic effect ordinal)`; assign global event sequence
-numbers during merge, never on worker arrival. Preserve simultaneous-event
-tie breaking and the saturating unsigned 64-bit femtosecond timeline.
+A run owns the signals, the variables, the locals, the events and time. A lane
+owns its lists until the join. The main thread owns the output, the files, the
+random generator, strings and the waveform. The design's tables are constant
+and belong to nobody. An object of another ABI is refused, as today.
 
-Retain source-order overrides within drivers and resolution between drivers.
-Delayed events retain captured values/selectors, physical subelement identity,
-inertial rejection rules, masks and companions. Workers never re-read selectors
-at expiry or cancel each other's projected waveforms; the coordinator owns event
-insertion and rejection.
-
-Do not copy full signal/frame state per worker. Share stable committed values
-and buffer only effects/payloads needed across boundaries. Keep copies required
-for scheduled writes, old/assignment snapshots and suspension. Redundant-copy
-optimization stays a separate deferred task, not a prerequisite here.
-
-## Host effects, failure and output
-
-Initially keep file I/O, impure foreign calls, RNG, string allocation and unknown
-effects on the serial lane. Buffering a foreign call's output cannot defer the
-call if its return value controls the slice. A lock cannot define which process
-gets the next random draw. Keep reference ordering; explicit purity/replay
-contracts would be separate work.
-
-Isolate runtime and emitted checked-read errors per slice before admitting those
-slices to workers. Select the first error in reference order, not the fastest
-worker's error. Later speculative effects must not become visible where serial
-execution would have stopped. If that cannot be guaranteed, potentially failing
-slices stay serial. Preserve baseline stop/finish behavior and process/span
-identity; unsupported lowering must still fail explicitly.
-
-One owner orders printing, diagnostics, formatting and waveform sampling.
-VCD/FST observe settled values, not worker completions or initialization defaults.
-Worker IDs and performance telemetry belong in a separate optional trace, not
-normal deterministic output. Source-level DWARF is emitted by the existing
-LLVM Process backend; see [debugger conventions and remaining inspection work](https://github.com/Siox-lang/siox-paper/blob/main/docs/testing.md#native-debugger-smoke-test).
-Worker-thread execution must preserve these source identities and coordinate
-debug inspection snapshots with each committed epoch.
-
-Reuse buffer capacity and release strings/events and workers at their defined
-test/run lifetimes. Buffer limits cannot silently drop effects or introduce
-semantic suspensions. Handle exhaustion explicitly, or choose safe serial
-dispatch before execution when appropriate.
+`bitpack` stays with one thread: signals share words there. `-g` stays with one
+thread as well: the debugger's copies are one for the design, and stepping
+through a delta cycle on several threads helps nobody. `--threads` above 1 is
+an error for both, with a message that says why.
 
 ## A channel between testbench processes
 
@@ -270,9 +522,15 @@ waits, and another waits for `rx.recv()`. Two processes on two threads may use i
 in one delta cycle, so the order of what arrives must be the serial order: a send
 is an ordered effect, merged like the others above. Testbench only.
 
+With the steps above the processes of a test stay on the serial lane, so a
+channel is a queue that they use one after the other, and its order is that of
+the processes. If the processes of a test ever run in lanes, a send goes into
+the lane as a delayed write does. When a waiting `recv` goes on, in the same
+delta cycle or in the next, is to be decided with the channel.
+
 ## Configuration
 
-Current, supported compiler/executable separation:
+Today:
 
 ```bash
 sioxc --test design.siox --out design-tests
@@ -280,81 +538,117 @@ sioxc --test design.siox --out design-tests
 ./design-tests module::Test -o trace.vcd
 ```
 
-Proposed executable option, **not implemented**:
+Proposed, **not implemented**:
 
 ```bash
 ./design-tests --threads 1 module::Test -o single.vcd
 ./design-tests --threads 8 module::Test -o parallel.vcd
 ```
 
-Default to one execution thread. Define `N` as total process-execution lanes,
-including any coordinator lane executing serial slices; do not turn
-`--threads 8` into nine simultaneously executing slices. Reject zero/invalid
-counts; small batches may use fewer lanes. An embedding API should express the
-same policy without a compiler/project configuration file.
+The default is one thread. `N` counts all threads that run processes, the main
+one included. Zero and what is not a number are errors. A small ready set uses
+fewer. No automatic choice, no pinning to cores, no work stealing until a
+measurement asks for them. It is an option of the test executable: the compiler
+does not run tests, and there is no configuration file.
 
-Automatic sizing, CPU affinity, NUMA, adaptive batching and work stealing wait
-for evidence. This does not introduce `siox sim`, `sioxc run`, or a compiler
-test-running subcommand.
+## Determinism and VHDL
 
-## Delivery order
+What threads must not change, and why they do not:
 
-These are steps within the runtime optimization, not new roadmap phases.
-Thread safety and deterministic effects must precede parallel dispatch.
+| | Kept by |
+| --- | --- |
+| Delta cycles: what runs in which, and what it sees | One join before the commit, one after it. No process sees a staged value. |
+| The value of a signal several processes drive | Each driver is staged by itself and resolved by the wiring, on one thread. |
+| Events of one time | Numbered when replayed, by process, not when they arrive. |
+| Messages, prints, the random sequence | The serial lane, by process number. |
+| Which failure is reported | The lowest process number. |
+| Waveforms | Sampled by one thread when the design has settled. |
 
-1. **Freeze the serial reference.** Complete canonical-pipeline/initialization
-   verification. Record native results, diagnostics, timing, VCD/FST and resource
-   baselines in default and `bitpack`.
-2. **Isolate state while staying serial.** Introduce run/slice contexts, exclusive
-   continuation ownership and isolated checked-error/suspension records. Document
-   the single-active-run restriction for remaining emitted globals. Validate ABI
-   changes through object and native-executable tests.
-3. **Establish eligibility and ordered effects.** Derive conservative summaries
-   and required per-process staging/buffers. Exercise ordered merge with one
-   thread; unknown/conflicting slices remain serial. Verify immediate reads,
-   resolution, delays and host ordering before workers.
-4. **Add an opt-in bounded pool.** Reuse entries and coordinator with ordered
-   batches and a simple join barrier, no work stealing. Add executable
-   thread-count parsing and compare several counts against serial execution.
-5. **Optimize after measurement.** Refine batching, locality or conflict analysis
-   where measured throughput warrants it. Concurrent tests/reentrant runs require
-   full per-run emitted-frame migration, not just a worker-count option.
+It is shown by:
 
-No slice preemption or process fusion is initially required. Workers cannot make
-a non-suspending infinite source loop safe; cancellation/checkpoints need a
-separately specified boundary.
+1. **The mirror suite** (`tests/vhdl_mirror.rs`, 612 tests with twins that NVC
+   ran) under `--threads 1`, `2` and `4`, each 20 times. Its designs are small
+   and would never leave one thread, so an option for tests, not in `--help`,
+   sets the size from which a ready set is shared out to 1.
+2. **The corpus**, output and waveforms, the same way, and
+   `scripts/compare-vhdl.py`.
+3. **Large generated designs**, those measured here, compared by waveform.
+4. **Programs made to go wrong**: 128 processes that write a bit each of one
+   signal; two processes that fail in one delta cycle, in both orders; a
+   process of the test that prints beside a hardware process that fails, with
+   the lower and with the higher number; writes `after` the same time from
+   several processes, some of which reject earlier ones; `stop()` beside other
+   processes; `extern "C"` that counts its calls; an `await … for` met in the
+   cycle its time runs out.
+5. **The thread sanitizer.** Repeating a run does not prove that there is no
+   race. It needs `process.c` compiled with `-fsanitize=thread`, and the
+   emitted functions marked `sanitize_thread` and put through LLVM's `tsan`
+   pass before code generation. Tried with the prototype on four threads:
+   1,000 counters give no report in either form, and the 128 processes that
+   write one signal give 399. So it finds what it should and nothing else. A
+   debug option of the compiler that adds the attribute and the pass is all
+   that is missing.
 
-## Acceptance gates
+## Alternatives
 
-Run Rust tests, the sibling corpus and emitted native executables in default and
-`bitpack`. Compare one thread with multiple counts and repeated parallel runs.
-Require matching exit status, assertions, diagnostics, stdout and normalized
-waveform content; require byte-identical VCD/FST files where existing writers
-are deterministic.
+**One thread for each test.** 249 of the 260 corpus programs with a test have
+exactly one, so there is nothing to win there; a suite of long tests is a
+different matter. It is much simpler than threads within a test, and does not
+need step (a): `--jobs N` can `fork` once for each test. The child has its own
+copy of every global, writes its output to a pipe, and the parent prints the
+outputs in the order of the tests. Three things are in the way. The random
+generator goes on from test to test, so a test would draw other numbers than
+in a serial run (tried: `randint(1, 1000000)` in the second of two tests gives
+984488 after the first and 12411 alone). A waveform file holds all tests, one
+after the other in time. And two tests may use the same file. With step (a) the
+same works with threads in one process, which only matters where there is no
+`fork`. Today it can be had by starting the executable several times with a
+filter each.
 
-Add focused cases for:
+**Regions with a lookahead.** Cut the design into regions, one for each thread,
+which run on their own and exchange signals only where they touch. This is how
+parallel discrete event simulators work, and Verilator's `--threads` partitions
+a design at compile time. It gets rid of most joins, and signals stay with their
+core, which is where the time goes in the measurements. But the lookahead is
+how far a region can run without hearing from the others, and between two
+regions on one clock with VHDL's delta cycles it is one delta cycle: they would
+join as often as here. Verilator does not have that problem because it has no
+delta cycles to keep; a levelized schedule is ruled out (HOUSERULES section
+10). What is left of the idea is to choose the lanes by who talks to whom in
+place of by number, which is a refinement of (c) that changes no result.
 
-- initialization order/suspension, bootstrap, filtering and per-test resets;
-- same-time writes/resumes, condition rechecks and settle continuations;
-- shared immediate storage/aliases, packed shared-root writes and unknown
-  dynamic targets falling back to serial execution;
-- resolved/unresolved multi-driver signals, overlapping inertial transactions,
-  delayed dynamic offsets, multiword values and X/Z companions;
-- RNG, formatting, files and foreign calls in reference order;
-- multiple failures/finish requests without leaked later host effects, and
-  incompatible ABI rejection;
-- frame/buffer/handle cleanup and repeated-run memory use.
+**Doing nothing.** Reasonable. The corpus has no design that would gain, the
+kernel is still getting faster on one thread, and a waveform costs more than
+everything threads could save. What it leaves undone is step (a), which compiled
+libraries and co-simulation need for reasons of their own.
 
-Use race/sanitizer checks on the fixed runtime and suitable emitted-code builds;
-timing repetition is not a race proof. Benchmark wall time, RSS, buffer bytes,
-batch sizes, serial fallback, merge/barrier cost and worker utilization. More
-threads or fewer locks alone do not demonstrate a speedup. Prefer one thread
-for workloads that regress.
+## Order of work
 
-## Recommendation
+1. Outside this proposal, and worth more to most users: the waveform writer
+   looks at what changed in place of at every signal, and a change with many
+   plain waiters wakes them a word of the ready set at a time.
+2. Step (a), when compiled machine code or co-simulation starts, whichever is first.
+3. `--jobs N` with `fork`, once each test has a random sequence of its own.
+4. Steps (b), (c) and (d) when there is a real design with a thousand processes
+   ready in a delta cycle and a run without a waveform that is too slow. (b)
+   lands by itself; (c) and (d) are released together.
 
-Extend the existing cooperative scheduler rather than rebuilding it. Make
-immediate effects and ABI ownership explicit first, then parallelize safe slices
-with deterministic merge and serial fallback. This preserves many concurrent
-processes sharing one thread, scaling to several threads, without changing the
-language or splitting the compiler pipeline.
+Each is a pull request with the measurements above repeated.
+
+## Open questions for the owner
+
+1. **Now or later?** Recommended: later for the threads, as in the order above.
+   They make a large design twice as fast on four cores, and nobody has one yet.
+2. **Does each test start with the same random seed?** Recommended: yes. Today
+   what a test draws depends on the tests before it, and so on the filter. It
+   changes what existing tests draw.
+3. **Hardware that calls `extern "C"`: always serial?** Recommended: yes, with
+   no annotation to promise that a function is pure. Ten of the corpus's
+   1,408 reactive processes call C at all, five of them only the math library,
+   which the compiler can list as safe.
+4. **`--jobs` and a waveform file?** Recommended: an error at first. One file
+   for each test is the better answer, but it is a new behaviour of `-o`.
+5. **Is one thread for `-g` and `bitpack` all right?** Recommended: yes.
+6. **May the processes of a test run in lanes one day?** Recommended: not
+   planned. The wide test spends 45% of its runs in them, but each may print,
+   wait or fail, and the channel is simpler without it.

@@ -63,7 +63,12 @@ impl<'a> Checker<'a> {
                 continue;
             }
             has_array = true;
-            let concrete = if let Expr::Array { elems, .. } = operand {
+            let written = match operand {
+                Expr::Array { elems, .. } => u32::try_from(elems.len()).ok(),
+                Expr::Repeat { count, .. } => Some(self.index_shape(count).0),
+                _ => None,
+            };
+            let concrete = if let Some(length) = written {
                 let mut expected = self.ast_ty_for_impl(&source, &target, implementation);
                 // In `Vec<T>([...])`, the result binds T, but only the
                 // literal supplies the impl's N. Keep contextual element
@@ -73,9 +78,6 @@ impl<'a> Checker<'a> {
                 } = &mut expected
                 {
                     if *len == 0 {
-                        let Ok(length) = u32::try_from(elems.len()) else {
-                            continue;
-                        };
                         *len = length;
                     }
                 }
@@ -134,6 +136,44 @@ impl<'a> Checker<'a> {
                         self.ty_display(&actual), self.ty_display(&target)),
                 );
             }
+        }
+    }
+
+    /// `unsigned({ v, u })` joins values of one type, as a concatenation that is
+    /// stored does: a part of another is converted first.
+    pub(super) fn check_joined_argument(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) {
+        let [argument @ Expr::Concat { .. }] = args else {
+            return;
+        };
+        let mut head = callee;
+        while let Expr::Index { base, .. } = head {
+            head = base;
+        }
+        let family = matches!(head, Expr::Path(path)
+            if self.resolved.resolved(path.span).is_some_and(|id| self.is_array_family(id)));
+        if !family && self.array_conversion(callee, args, sym).is_none() {
+            return;
+        }
+        let joined = self.type_of(argument, sym);
+        for (part, _) in self.family_conflicts(&joined, argument, sym) {
+            let shown = crate::syntax::pretty::expr_string(part);
+            let ty = self.type_of(part, sym);
+            let message = format!(
+                "a concatenation joins values of one type, and `{shown}` is `{}`",
+                self.ty_display(&ty)
+            );
+            let help = "convert it where it is joined, e.g. `unsigned(v)` or `[Logic](u)`";
+            self.error_with_help(
+                codes::TYPE_MISMATCH,
+                expr_span(part),
+                message,
+                help.to_string(),
+            );
         }
     }
 
@@ -276,7 +316,11 @@ impl<'a> Checker<'a> {
                 ..
             }
         );
-        if !vector && self.assignable(&target, argument, sym) {
+        // Joined bits and text are of no family of their own yet.
+        let open = matches!(argument, Expr::Concat { .. })
+            && self.family_conflicts(&target, argument, sym).is_empty();
+        if (!vector || open) && self.assignable(&target, argument, sym) {
+            self.record_type(argument, target.clone(), sym);
             self.type_literals(&target, argument, LiteralSite::Typed, sym);
             if let Some(ty) = self.literal_type(argument, &target) {
                 self.record_type(argument, ty, sym);

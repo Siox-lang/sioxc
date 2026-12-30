@@ -684,6 +684,10 @@ impl Reads<'_> {
                     self.fold_expr(spread, scope, sink);
                 }
             }
+            Expr::Repeat { value, count, .. } => {
+                self.fold_expr(value, scope, sink);
+                self.fold_expr(count, scope, sink);
+            }
             Expr::Concat { parts: items, .. }
             | Expr::Array { elems: items, .. }
             | Expr::Tuple { elems: items, .. } => {

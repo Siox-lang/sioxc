@@ -1057,6 +1057,76 @@ pub(super) struct GroupLeaf {
     guards: Vec<(usize, u64)>,
 }
 
+/// The elements of `value`, an array written as them (`[a, b]`, `[v; N]`),
+/// where each is a number in a signal of its own.
+pub(super) fn written_elements<'d>(
+    design: &'d Design,
+    signals: &[SignalId],
+    value: ProcessValueId,
+    layout: &'d SourceLayout,
+) -> Option<(&'d [ProcessValueId], &'d SourceLayout)> {
+    let ProcessValueKind::Array(parts) = &design.process_ir.values.get(value.0 as usize)?.kind
+    else {
+        return None;
+    };
+    let LayoutKind::Array { element, .. } = &layout.kind else {
+        return None;
+    };
+    let coded = |signal: &SignalId| design.meta_of.contains_key(&signal.0);
+    (parts.len() == signals.len()
+        && matches!(element.kind, LayoutKind::Scalar { .. })
+        && !signals.iter().any(coded))
+    .then_some((parts, element.as_ref()))
+}
+
+/// Write [`written_elements`] each to its signal. Joined first, the whole array
+/// was cut up again for every one of them.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_elements<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    signals: &[SignalId],
+    (parts, element): (&[ProcessValueId], &SourceLayout),
+    span: siox::diag::Span,
+    index_sites: &HashMap<IndexSite, u32>,
+    range_sites: &HashMap<siox::diag::Span, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let whole = GroupLeaf {
+        offset: 0,
+        guards: Vec::new(),
+    };
+    for (signal, part) in signals.iter().zip(parts) {
+        let value = process_value_in_layout(
+            context,
+            module,
+            builder,
+            design,
+            *part,
+            element,
+            None,
+            index_sites,
+            cache,
+        )?;
+        let value = fit(builder, value, design.signal_width(*signal)?)?;
+        let (signal, whole) = (std::slice::from_ref(signal), std::slice::from_ref(&whole));
+        stage_signal_group(
+            context,
+            module,
+            builder,
+            design,
+            signal,
+            whole,
+            value,
+            span,
+            range_sites,
+        )?;
+    }
+    Some(())
+}
+
 /// The signals of a value laid out as `layout`: one after another, or, where
 /// a payload enum is in it, whose variants share their bits, each at its own
 /// place. They are its scalar leaves, in the order `layout` declares them.
