@@ -78,6 +78,25 @@ fn shown(name: &str, count: usize) -> String {
     )
 }
 
+/// How a part is written in a `target`: an array of bits joins numbers as a
+/// number, and a format is made from an array of `Logic`.
+fn converted(target: &str, part: &Part) -> String {
+    let (_, ty, _, written, _) = part;
+    if target.starts_with('[') {
+        return written.to_string();
+    }
+    let logic = match ty.starts_with("[Bit") {
+        true => format!("[Logic]({written})"),
+        false => written.to_string(),
+    };
+    match (target.starts_with("unsigned"), *ty) {
+        (false, "Bit") => format!("Logic({written})"),
+        (true, ty) if ty.starts_with('[') => format!("unsigned({logic})"),
+        (true, "") => written.replace("la", "unsigned(la)"),
+        _ => logic,
+    }
+}
+
 /// Each of `parts` beside each into a `target<N>`, written in `place`.
 fn joined(target: &str, place: &str, parts: &[Part]) {
     let of = |count: String| target.replace('N', &count);
@@ -92,8 +111,13 @@ fn joined(target: &str, place: &str, parts: &[Part]) {
     let pairs: Vec<_> = (parts.iter())
         .flat_map(|one| parts.iter().map(move |other| (one, other)))
         .map(|(one, other)| {
-            let written = format!("{{ {}, {} }}", one.3, other.3);
-            (written, format!("{}{}", one.4, other.4))
+            let bits = format!("{}{}", one.4, other.4);
+            let written = [one, other].map(|part| converted(target, part)).join(", ");
+            let written = match target.starts_with("ufixed") {
+                true => format!("{}([Logic]({{ {written} }}))", of(bits.len().to_string())),
+                false => format!("{{ {written} }}"),
+            };
+            (written, bits)
         })
         .collect();
     let each = |write: &dyn Fn(usize, &str, usize) -> String| -> String {
@@ -285,7 +309,7 @@ impl Tb {{
 fn a_parameter_is_joined() {
     let source = format!(
         "{DECLARED}fn twice(a: Logic) -> unsigned<2> {{ return {{ a, a }}; }}
-fn join(a: [Logic; 2], b: Bit) -> unsigned<3> {{ return {{ a, b }}; }}
+fn join(a: [Logic; 2], b: Bit) -> unsigned<3> {{ return {{ unsigned(a), b }}; }}
 entity E {{ l: Logic in, a: [Logic; 2] in, r: unsigned<2> out, s: unsigned<3> out }}
 impl E {{ r = twice(l); s = join(a, '1'); }}
 #[test] entity Tb {{}}

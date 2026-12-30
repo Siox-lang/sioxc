@@ -216,6 +216,11 @@ impl LogicEncoding for Logic {
 // `std_match` per element (VHDL-2008 `?=`): `'-'` on either side matches
 // anything; otherwise both must be known and the same as `0`/`1`, with
 // `'L'`/`'H'` reading as `'0'`/`'1'`. A metavalue matches nothing.
+impl Match<Bit> for Bit {
+    fn matches(pattern: Bit) -> Bool { return self == pattern; }
+    fn unknown() -> Bool { return false; }
+}
+
 impl Match<Logic> for Logic {
     fn matches(pattern: Logic) -> Bool {
         if self == '-' or pattern == '-' { return true; }

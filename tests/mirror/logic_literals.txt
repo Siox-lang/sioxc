@@ -1,0 +1,24 @@
+== Hardware
+10001111 '1'
+10001111 'Z'
+10001111 '0'
+-> ok
+== Arrays
+10001111
+10001111
+00000001
+1X0101XX
+10001111
+true true true
+11100001
+new
+yes
+-> ok
+== Numbers
+130 -126
+true true true true
+true true
+10001111 00000001
+5 -3
+1X0Z
+-> ok

@@ -1,0 +1,14 @@
+== Values
+a 7 7
+m 3 3
+v 255
+l 'Z' 'Z'
+t 1 1 9
+-> ok
+== Clocked
+start '0' '0' 5
+w1 '0' 5
+w2 '0' 5
+w3 '1' 8
+next 'X' 'X' 1
+-> ok

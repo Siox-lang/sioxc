@@ -415,6 +415,9 @@ impl<'a> Checker<'a> {
                     _ => self.check_expr(rhs, sym),
                 }
                 self.type_chosen_operands(lhs, rhs, sym);
+                if self.report_unequal_bits(op, lhs, rhs, *span, sym) {
+                    return;
+                }
                 // A literal takes the type of the operand beside it.
                 let (left, right) = (self.type_of(lhs, sym), self.type_of(rhs, sym));
                 for (operand, ty) in [(lhs, right), (rhs, left)] {
@@ -1043,20 +1046,18 @@ impl<'a> Checker<'a> {
                                 .resolved(path.span)
                                 .and_then(|owner| self.declarations.structure(owner))
                                 .is_some_and(|structure| !structure.fields.is_empty());
-                            // `[Bit; 4](x)`, `[Logic; 4](x)`: an array of an enum
-                            // has no constructor either (#324). A `[Logic]`
-                            // takes a vector family implicitly, by `Assign`.
+                            // `[Bit; 4](x)`: an array of an enum has no
+                            // constructor either (#324), unless a `From` makes
+                            // one: `[Logic; 4](u)` (`check_array_conversion`).
                             let enumeration = self.is_enum_ty(&self.path_ty(path));
-                            if !default && (kernel || record || enumeration) {
-                                let help = if enumeration && path.segments[0].text == "Logic" {
-                                    "store the vector into a `[Logic; N]` (`let v: [Logic; 4] = u;`), \
-                                     which converts it, or slice or build the array"
-                                        .to_string()
-                                } else {
+                            if !default
+                                && (kernel || record || enumeration)
+                                && !self.check_array_conversion(callee, args, sym)
+                            {
+                                let help =
                                     "slice the array (`x[0..1]`) or build one from its elements \
                                      (`[x[0], x[1]]`)"
-                                        .to_string()
-                                };
+                                        .to_string();
                                 self.error_with_help(
                                     codes::TYPE_MISMATCH,
                                     expr_span(callee),
@@ -1107,6 +1108,20 @@ impl<'a> Checker<'a> {
                         )
                     }
                     Expr::Tuple { .. } | Expr::Index { .. } if default => {}
+                    // `[Logic](u)`: the array as long as `u`.
+                    Expr::Array { .. } if self.array_conversion(callee, args, sym).is_some() => {
+                        if !self.check_array_conversion(callee, args, sym) {
+                            self.error_with_help(
+                                codes::TYPE_MISMATCH,
+                                expr_span(callee),
+                                format!(
+                                    "`{}` is an array, not a vector family, and has no constructor",
+                                    crate::syntax::pretty::expr_string(callee)
+                                ),
+                                "write the array itself, `[a, b]`".to_string(),
+                            );
+                        }
+                    }
                     _ => self.check_expr(callee, sym),
                 }
                 for a in args {
@@ -1168,6 +1183,8 @@ impl<'a> Checker<'a> {
                 // range checks later (with the S3 reporting machinery).
                 self.check_conversion_fit(callee, args, e);
                 self.check_conversion_arity(callee, args);
+                self.check_spelled_argument(callee, args, sym);
+                self.check_joined_argument(callee, args, sym);
                 self.check_applied_array_from(e, sym);
                 self.check_conversion_route(callee, args, sym);
                 self.check_composite_conversion(callee, args, sym);
