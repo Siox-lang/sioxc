@@ -1,0 +1,554 @@
+//! One expression has one value wherever it is computed: when the design is
+//! built (a constant, a signal's initial value, a constant function), in a test
+//! process and in hardware (continuous, clocked, in a function). The rows are
+//! what a generator that crossed types, operators and places found to differ.
+#![cfg(feature = "cli")]
+
+use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
+use std::process::Command;
+
+const PRELUDE: &str = "module m;
+use std::bits::*; use std::fixed::*; use std::float::*; use std::logic::*;
+#[derive(Eq)] struct Num(integer);
+#[derive(Eq)] struct Byt(unsigned<8>);
+#[inline(never)] fn number(v: unsigned<8>) -> integer { return integer(v); }
+";
+
+/// The operands, the expression, its type, the format it prints with, and what
+/// that gives.
+type Row = (
+    &'static [(&'static str, &'static str, &'static str)],
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+/// Rows whose value the constant evaluator has too. There the expression is a
+/// function's, whose parameters no check knows the values of.
+const FOLDED: &[Row] = &[
+    // The numbers are compared: no `unsigned` is below a negative `integer`.
+    (
+        &[("a", "unsigned<8>", "0"), ("n", "integer", "-5")],
+        "a < n",
+        "Bool",
+        "{}",
+        "false",
+    ),
+    (
+        &[("a", "unsigned<8>", "0")],
+        "a < -5",
+        "Bool",
+        "{}",
+        "false",
+    ),
+    (
+        &[("a", "unsigned<8>", "251")],
+        "a == -5",
+        "Bool",
+        "{}",
+        "false",
+    ),
+    (
+        &[("a", "signed<8>", "-56")],
+        "a == 200",
+        "Bool",
+        "{}",
+        "false",
+    ),
+    (
+        &[("a", "signed<8>", "-56")],
+        "a == 0xC8",
+        "Bool",
+        "{}",
+        "true",
+    ),
+    // A negative `signed` that a function returns keeps its sign.
+    (
+        &[("a", "signed<8>", "0"), ("n", "integer", "5")],
+        "a - n",
+        "signed<8>",
+        "{}",
+        "-5",
+    ),
+    (
+        &[("a", "signed<65>", "0"), ("n", "integer", "5")],
+        "a - n",
+        "signed<65>",
+        "{}",
+        "-5",
+    ),
+    // An `unsigned` beside a `signed` is a number of the `signed` they meet in.
+    (
+        &[("a", "unsigned<8>", "0"), ("b", "signed<8>", "-1")],
+        "a + b",
+        "signed<9>",
+        "{}",
+        "-1",
+    ),
+    (
+        &[("a", "unsigned<8>", "200"), ("b", "signed<8>", "100")],
+        "a + b",
+        "signed<9>",
+        "{}",
+        "-212",
+    ),
+    // A negative `integer` beside a vector past the kernel's word.
+    (
+        &[("a", "signed<65>", "-5"), ("n", "integer", "-5")],
+        "a + n",
+        "signed<65>",
+        "{}",
+        "-10",
+    ),
+    (
+        &[("a", "signed<200>", "7"), ("n", "integer", "-5")],
+        "a * n",
+        "signed<200>",
+        "{}",
+        "-35",
+    ),
+    (
+        &[("a", "unsigned<65>", "5"), ("n", "integer", "-5")],
+        "a + n",
+        "unsigned<65>",
+        "{}",
+        "0",
+    ),
+    (
+        &[("a", "signed<65>", "35"), ("n", "integer", "-5")],
+        "a / n",
+        "signed<65>",
+        "{}",
+        "-7",
+    ),
+    // The number may be on the left.
+    (
+        &[("a", "signed<8>", "2"), ("n", "integer", "-7")],
+        "n / a",
+        "signed<8>",
+        "{}",
+        "-3",
+    ),
+    (
+        &[("a", "signed<8>", "2"), ("n", "integer", "-7")],
+        "n % a",
+        "signed<8>",
+        "{}",
+        "-1",
+    ),
+    (
+        &[("a", "unsigned<65>", "5"), ("n", "integer", "-5")],
+        "n - a",
+        "unsigned<65>",
+        "{}",
+        "36893488147419103222",
+    ),
+    // What is divided and what divides count in full, as numeric_std's.
+    (
+        &[("a", "unsigned<8>", "200"), ("n", "integer", "300")],
+        "a / n",
+        "unsigned<8>",
+        "{}",
+        "0",
+    ),
+    (
+        &[("a", "unsigned<8>", "200"), ("n", "integer", "256")],
+        "a % n",
+        "unsigned<8>",
+        "{}",
+        "200",
+    ),
+    (
+        &[("a", "signed<8>", "-128"), ("n", "integer", "300")],
+        "a % n",
+        "signed<8>",
+        "{}",
+        "-128",
+    ),
+    (
+        &[("a", "unsigned<8>", "200"), ("n", "integer", "300")],
+        "n / a",
+        "unsigned<8>",
+        "{}",
+        "1",
+    ),
+    (
+        &[("a", "signed<8>", "-128"), ("n", "integer", "300")],
+        "n / a",
+        "signed<8>",
+        "{}",
+        "-2",
+    ),
+    // The bits of a literal are the vector's beside it.
+    (
+        &[("a", "signed<8>", "0")],
+        "a < x\"FB\"",
+        "Bool",
+        "{}",
+        "false",
+    ),
+    (
+        &[("a", "signed<8>", "-5")],
+        "x\"FB\" == a",
+        "Bool",
+        "{}",
+        "true",
+    ),
+    // std's own functions run on a constant.
+    (
+        &[("a", "unsigned<8>", "200")],
+        "a.count_zeros()",
+        "integer",
+        "{}",
+        "5",
+    ),
+    (
+        &[("a", "unsigned<8>", "200")],
+        "a.reverse_bits()",
+        "unsigned<8>",
+        "{}",
+        "19",
+    ),
+    (
+        &[("a", "signed<8>", "-5")],
+        "a.reverse_bits()",
+        "signed<8>",
+        "{}",
+        "-33",
+    ),
+    (
+        &[("a", "unsigned<65>", "4")],
+        "a.trailing_zeros() + a.leading_zeros()",
+        "integer",
+        "{}",
+        "64",
+    ),
+    (
+        &[("a", "unsigned<8>", "200")],
+        "a.reverse_bits().count_ones()",
+        "integer",
+        "{}",
+        "3",
+    ),
+    (
+        &[("a", "unsigned<8>", "200")],
+        "a.pow(3)",
+        "unsigned<8>",
+        "{}",
+        "0",
+    ),
+    (
+        &[("a", "unsigned<8>", "200"), ("b", "unsigned<8>", "13")],
+        "a xor b",
+        "unsigned<8>",
+        "{}",
+        "197",
+    ),
+    (
+        &[("a", "signed<8>", "-5"), ("n", "integer", "5")],
+        "a nand n",
+        "signed<8>",
+        "{}",
+        "-2",
+    ),
+    // A negative count shifts everything out.
+    (
+        &[("a", "unsigned<8>", "200"), ("n", "integer", "-1")],
+        "a >> n",
+        "unsigned<8>",
+        "{}",
+        "0",
+    ),
+    (
+        &[("a", "signed<8>", "-5"), ("n", "integer", "-1")],
+        "a >> n",
+        "signed<8>",
+        "{}",
+        "-1",
+    ),
+    (
+        &[
+            ("a", "integer", "-9223372036854775807 - 1"),
+            ("n", "integer", "-1"),
+        ],
+        "a % n",
+        "integer",
+        "{}",
+        "0",
+    ),
+];
+
+/// Rows that a constant is not computed for: read where they are used.
+const RUN: &[Row] = &[
+    // `{:x}` has the number, not the bits its range takes.
+    (
+        &[("a", "integer<-3..4>", "-3")],
+        "a",
+        "integer<-3..4>",
+        "{:x}",
+        "fffffffffffffffd",
+    ),
+    (
+        &[("a", "integer<-3..4>", "-3")],
+        "unsigned<8>(a)",
+        "unsigned<8>",
+        "{}",
+        "253",
+    ),
+    // So does what a number of a range is converted to.
+    (
+        &[("a", "integer<0..15>", "15")],
+        "float<32, 23>(a)",
+        "float<32, 23>",
+        "{:?}",
+        "01000001011100000000000000000000",
+    ),
+    (
+        &[("a", "integer<0..15>", "15")],
+        "Num(a) == Num(15)",
+        "Bool",
+        "{}",
+        "true",
+    ),
+    (
+        &[("a", "integer<-3..4>", "-3")],
+        "Byt(a) == Byt(253)",
+        "Bool",
+        "{}",
+        "true",
+    ),
+    // A shifted number keeps its sign in a comparison: a format saturates.
+    (
+        &[("n", "integer", "-1")],
+        "ufixed<8, 0>(n)",
+        "ufixed<8, 0>",
+        "{:?}",
+        "00000000",
+    ),
+    (
+        &[("n", "integer", "-1"), ("k", "integer", "1")],
+        "(n << k) < 5",
+        "Bool",
+        "{}",
+        "true",
+    ),
+    (
+        &[("n", "integer", "4")],
+        "integer<0..15>(n)",
+        "integer<0..15>",
+        "{}",
+        "4",
+    ),
+    (
+        &[("a", "unsigned<8>", "4")],
+        "integer<-3..4>(a) + 200",
+        "integer",
+        "{}",
+        "204",
+    ),
+    // A format wider than an `integer` holds what one does.
+    (
+        &[("a", "float<32, 23>", "float<32, 23>(1.5)")],
+        "sfixed<70, 3>(a)",
+        "sfixed<70, 3>",
+        "{}",
+        "1.5",
+    ),
+    (
+        &[("a", "float<32, 23>", "float<32, 23>(-1.5)")],
+        "sfixed<64, 3>(a)",
+        "sfixed<64, 3>",
+        "{}",
+        "-1.5",
+    ),
+    // A called function reads the metavalues it is given.
+    (
+        &[("a", "unsigned<8>", "\"1X0Z01HL\"")],
+        "number(a)",
+        "integer",
+        "{}",
+        "0",
+    ),
+    (
+        &[
+            ("a", "ufixed<8, 3>", "\"11001000\""),
+            ("b", "ufixed<8, 3>", "\"1X0Z01HL\""),
+        ],
+        "a / b",
+        "ufixed<8, 3>",
+        "{:?}",
+        "00000000",
+    ),
+    (
+        &[("a", "signed<8>", "\"X1111111\"")],
+        "sfixed<8, 4>(a)",
+        "sfixed<8, 4>",
+        "{:?}",
+        "00000000",
+    ),
+    // A comparison with a metavalue is the same in std's body, inlined or not.
+    (
+        &[
+            ("a", "unsigned<8>", "\"1X0Z01HL\""),
+            ("b", "unsigned<8>", "0"),
+        ],
+        "a.checked_mul(b)",
+        "Option<unsigned<8>>",
+        "{}",
+        "None",
+    ),
+    (
+        &[("a", "unsigned<8>", "5")],
+        "\"11111011\" xor a",
+        "unsigned<8>",
+        "{}",
+        "254",
+    ),
+];
+
+/// Where a row is computed.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Constant,
+    ConstantFunction,
+    Initial,
+    Process,
+    Continuous,
+    Clocked,
+    Function,
+}
+
+/// The source of row `at` in `place`: what prints it is the test `T<at>`.
+fn written(at: usize, row: &Row, place: Place) -> String {
+    let (operands, expression, ty, format, _) = row;
+    let each = |separator: &str, one: &dyn Fn(&str, &str, &str) -> String| {
+        let parts: Vec<_> = (operands.iter())
+            .map(|(name, ty, value)| one(name, ty, value))
+            .collect();
+        parts.join(separator)
+    };
+    let constants = each(" ", &|name, ty, value| {
+        format!("const K{at}{name}: {ty} = {value};")
+    });
+    let signals = each(" ", &|name, ty, value| {
+        format!("let {name}: {ty} = {value};")
+    });
+    let inputs = each(", ", &|name, ty, _| format!("{name}: {ty}"));
+    let ports = each(", ", &|name, ty, _| format!("{name}: {ty} in"));
+    let names = each(", ", &|name, _, _| name.to_string());
+    let ends = each(", ", &|name, _, _| format!(".{name} = {name}"));
+    let known = each(", ", &|name, _, _| format!("K{at}{name}"));
+    let function = format!("fn f{at}({inputs}) -> {ty} {{ return {expression}; }}");
+    let test = |signals: &str, value: &str| {
+        format!(
+            "#[test] entity T{at} {{}} impl T{at} {{ {signals}
+             process {{ await 1ns; ck = '1'; await 1ns; print!(\"{format}\", {value}); }} }}"
+        )
+    };
+    let clock = "let ck: Bit = '0';";
+    let hardware = |body: &str| {
+        format!(
+            "entity E{at} {{ {ports}, ck: Bit in, y: {ty} out }} impl E{at} {{ {body} }} {}",
+            test(
+                &format!(
+                    "{signals} {clock} let y: {ty}; let e: E{at} = {{ {ends}, .ck = ck, .y = y }};"
+                ),
+                "y"
+            )
+        )
+    };
+    match place {
+        Place::Constant => format!(
+            "{constants} const R{at}: {ty} = f{at}({known}); {function} {}",
+            test(clock, &format!("R{at}"))
+        ),
+        Place::ConstantFunction => format!(
+            "{constants} {function} entity E{at} {{ y: {ty} out }}
+             impl E{at} {{ y = f{at}({known}); }} {}",
+            test(
+                &format!("{clock} let y: {ty}; let e: E{at} = {{ .y = y }};"),
+                "y"
+            )
+        ),
+        Place::Initial => format!(
+            "{constants} {function} entity E{at} {{ y: {ty} out }}
+             impl E{at} {{ let c: {ty} = f{at}({known}); y = c; }} {}",
+            test(
+                &format!("{clock} let y: {ty}; let e: E{at} = {{ .y = y }};"),
+                "y"
+            )
+        ),
+        Place::Process => test(&format!("{signals} {clock}"), expression),
+        Place::Continuous => hardware(&format!("y = {expression};")),
+        Place::Clocked => hardware(&format!(
+            "let q: {ty}; process {{ if ck.rising() {{ q = {expression}; }} }} y = q;"
+        )),
+        Place::Function => format!("{function} {}", hardware(&format!("y = f{at}({names});"))),
+    }
+}
+
+/// Check that each of `rows` prints what it says in `place`.
+fn agrees(rows: &[Row], place: Place, debug: bool) {
+    let name = format!("siox_one_meaning_{place:?}_{debug}_{}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rows_written: String = (rows.iter().enumerate())
+        .map(|(at, row)| written(at, row, place))
+        .collect();
+    let source = format!("{PRELUDE}{rows_written}");
+    let request = CompileRequest::new(
+        SourceInput::memory(dir.join("m.siox"), source),
+        Emit::TestExecutable,
+    )
+    .with_output(dir.join("m"))
+    .with_debug(debug);
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(request);
+    assert!(
+        compilation.succeeded(),
+        "{place:?}: {}{:?}",
+        compilation.render_diagnostics(),
+        compilation.failure
+    );
+    let output = Command::new(dir.join("m")).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let printed: Vec<&str> = (text.lines().skip(2))
+        .filter(|line| !line.is_empty() && !line.starts_with("test "))
+        .collect();
+    let wrong: Vec<_> = (rows.iter().zip(&printed))
+        .filter(|(row, printed)| row.4 != **printed)
+        .map(|(row, printed)| format!("{:?} |- {} = {}, not {printed}", row.0, row.1, row.4))
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success() && printed.len() == rows.len() && wrong.is_empty(),
+        "{place:?}, debug {debug}: {wrong:#?}\n{text}"
+    );
+}
+
+#[test]
+fn a_process_and_hardware_agree() {
+    let rows: Vec<Row> = FOLDED.iter().chain(RUN).copied().collect();
+    for place in [
+        Place::Process,
+        Place::Continuous,
+        Place::Clocked,
+        Place::Function,
+        Place::ConstantFunction,
+    ] {
+        agrees(&rows, place, false);
+    }
+}
+
+#[test]
+fn a_debug_build_agrees() {
+    let rows: Vec<Row> = FOLDED.iter().chain(RUN).copied().collect();
+    agrees(&rows, Place::Process, true);
+    agrees(&rows, Place::Function, true);
+}
+
+#[test]
+fn what_the_build_computes_agrees() {
+    agrees(FOLDED, Place::Constant, false);
+    agrees(FOLDED, Place::Initial, false);
+}

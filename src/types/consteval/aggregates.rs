@@ -2170,6 +2170,14 @@ impl<'a> Interpreter<'a> {
                     left,
                     descending,
                 };
+                let number = matches!(elements, Elements::Number);
+                let mut whole = self.rejoin_elements(elements, whole, expr_span(base))?;
+                if let (true, Some(ty)) = (number, self.declared_type(base)) {
+                    let word = self.word_of(&ty, depth + 1, expr_span(base))?;
+                    if let Some((number, word)) = whole.exact().zip(word) {
+                        whole = Value::from_exact(wrap_word(&number, word));
+                    }
+                }
                 self.write_part(base, whole, depth + 1)
             }
             Expr::Field { base, field, .. } => {
@@ -2189,14 +2197,6 @@ impl<'a> Interpreter<'a> {
                     owner,
                     fields: fields.into(),
                 };
-                let number = matches!(elements, Elements::Number);
-                let mut whole = self.rejoin_elements(elements, whole, expr_span(base))?;
-                if let (true, Some(ty)) = (number, self.declared_type(base)) {
-                    let word = self.word_of(&ty, depth + 1, expr_span(base))?;
-                    if let Some((number, word)) = whole.exact().zip(word) {
-                        whole = Value::from_exact(wrap_word(&number, word));
-                    }
-                }
                 self.write_part(base, whole, depth + 1)
             }
             _ => Err(fail()),

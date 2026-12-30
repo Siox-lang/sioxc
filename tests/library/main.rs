@@ -182,6 +182,7 @@ mod newtype_reads;
 mod newtype_signal_writes;
 mod object_output_lowering_guard;
 mod one_constant_folder;
+mod one_meaning;
 mod operand_owner_identity;
 mod operator_literals;
 mod operator_operands;
