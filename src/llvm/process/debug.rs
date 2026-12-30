@@ -963,6 +963,33 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         }
     }
 
+    /// The scope of `function`, which runs processes one after the other: a
+    /// step out of one of them stops at the next.
+    pub(super) fn together(
+        &self,
+        first: &ProcessCfg,
+        function: FunctionValue<'ctx>,
+    ) -> DISubprogram<'ctx> {
+        let file = self.file(first.span.file);
+        let line = (self.sources).line_col(first.span.file, first.span.start).0;
+        let status = self.basic("process status", 8, DW_ATE_UNSIGNED);
+        let scope = self.builder.create_function(
+            self.namespace(""),
+            "<processes that run together>",
+            Some(""),
+            file,
+            line,
+            (self.builder).create_subroutine_type(file, Some(status), &[], DIFlags::ZERO),
+            true,
+            true,
+            line,
+            DIFlags::ARTIFICIAL,
+            false,
+        );
+        function.set_subprogram(scope);
+        scope
+    }
+
     pub fn process(
         &self,
         module: &Module<'ctx>,

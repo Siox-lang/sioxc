@@ -2549,3 +2549,10 @@ syntax.
   cycles without a process being able to tell, what it gains, and in which steps. No code yet.
 - HOUSERULES section 10 (owner): a delta cycle no process can observe may go. A debugger
   keeps a step for each assignment.
+
+## 2026-12-31 - Bob: processes that wake together run together (`perf/clocked-groups`)
+
+- `src/llvm/process/together.rs`: reactive processes of a test with the same sensitivity, that
+  can neither fail nor call C, have one entry, that of the first. The rest have activation
+  4, as wiring has: the scheduler neither starts nor wakes them. The ABI is unchanged.
+- `scripts/test-gdb.sh` steps through two of them.

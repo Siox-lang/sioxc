@@ -1451,7 +1451,7 @@ pub(super) fn latch_emitted() {
 /// Set by a write to a ranged signal, local or testbench storage that left
 /// the range, so its process stops after it; and by an assert that failed in
 /// a body, for what called it.
-const PROCESS_STOP: &str = "process_stop";
+pub(super) const PROCESS_STOP: &str = "process_stop";
 
 pub(in crate::llvm) fn process_stop<'ctx>(module: &Module<'ctx>) -> PointerValue<'ctx> {
     let stop = module.get_global(PROCESS_STOP).unwrap_or_else(|| {

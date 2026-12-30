@@ -109,3 +109,63 @@ for design in fifo wide; do
         echo "$design (debug=$debug): GDB breakpoints/inspection/stepping and VCD parity passed"
     done
 done
+
+# Assignments that run together keep a step each: `next` out of one register
+# stops at the next one, and each shows its value.
+cat > "$work/steps.siox" <<'SIOX'
+module steps;
+use std::logic::Bit;
+use std::bits::unsigned;
+entity E { clk: Bit in, d: unsigned<8> in }
+impl E {
+    let a: unsigned<8> = 1;
+    let b: unsigned<8> = 2;
+    process {
+        if clk.rising() {
+            a = d;
+        }
+    }
+    process {
+        if clk.rising() {
+            b = a;
+        }
+    }
+}
+#[test] entity T {}
+impl T {
+    let clk: Bit = '0';
+    let d: unsigned<8> = 7;
+    let e: E = { .clk = clk, .d = d };
+    process {
+        await 1ns; clk = '1';
+        await 1ns; clk = '0';
+        await 1ns; clk = '1';
+        await 1ns;
+    }
+}
+SIOX
+"$compiler" --std "$root/std" --test --debug "$work/steps.siox" -o "$work/steps"
+read -r -d '' steps <<'PYTHON' || true
+import gdb
+def line():
+    return gdb.selected_frame().find_sal().line
+def signal(name):
+    return int(gdb.parse_and_eval('T::e::' + name))
+first = gdb.Breakpoint('steps.siox:10')
+gdb.execute('run')
+assert line() == 10 and (signal('a'), signal('b')) == (1, 2), line()
+assert 'together' in gdb.execute('backtrace', to_string=True)
+gdb.execute('next')
+assert line() == 13, line()
+second = gdb.Breakpoint('steps.siox:15')
+gdb.execute('continue')
+assert line() == 15, line()
+gdb.execute('continue')
+assert line() == 10 and (signal('a'), signal('b')) == (7, 1), (line(), signal('a'), signal('b'))
+gdb.execute('continue')
+assert line() == 15, line()
+gdb.execute('continue')
+assert int(gdb.parse_and_eval('$_exitcode')) == 0
+PYTHON
+gdb -nx -q --batch "$work/steps" -ex 'set debuginfod enabled off' -ex "python $steps"
+echo "steps: each of two registers that run together has its own"

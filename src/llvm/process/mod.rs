@@ -53,6 +53,7 @@ mod slices;
 mod state;
 mod support;
 mod tables;
+mod together;
 mod value_types;
 mod values;
 mod words;
