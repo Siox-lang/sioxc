@@ -139,6 +139,212 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `unsigned({ v, u })` joins values of one type, as a concatenation that is
+    /// stored does: a part of another is converted first.
+    pub(super) fn check_joined_argument(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) {
+        let [argument @ Expr::Concat { .. }] = args else {
+            return;
+        };
+        let mut head = callee;
+        while let Expr::Index { base, .. } = head {
+            head = base;
+        }
+        let family = matches!(head, Expr::Path(path)
+            if self.resolved.resolved(path.span).is_some_and(|id| self.is_array_family(id)));
+        if !family && self.array_conversion(callee, args, sym).is_none() {
+            return;
+        }
+        let joined = self.type_of(argument, sym);
+        for (part, _) in self.family_conflicts(&joined, argument, sym) {
+            let shown = crate::syntax::pretty::expr_string(part);
+            let ty = self.type_of(part, sym);
+            let message = format!(
+                "a concatenation joins values of one type, and `{shown}` is `{}`",
+                self.ty_display(&ty)
+            );
+            let help = "convert it where it is joined, e.g. `unsigned(v)` or `[Logic](u)`";
+            self.error_with_help(
+                codes::TYPE_MISMATCH,
+                expr_span(part),
+                message,
+                help.to_string(),
+            );
+        }
+    }
+
+    /// The length of `unsigned(v)`: that of `v`. `None` where the argument has
+    /// none, or the family needs a format to say what its bits are.
+    pub(super) fn converted_length(
+        &self,
+        family: DefId,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) -> Option<u32> {
+        let [argument] = args else { return None };
+        if !self.is_array_family(family)
+            || numeric_rung(self.resolved, family).is_some_and(|(rung, _)| rung != 1)
+        {
+            return None;
+        }
+        match self.type_of(argument, sym) {
+            Ty::Array { elem, len, .. } if *elem == self.array_element_ty(family) && len > 0 => {
+                Some(len)
+            }
+            _ => None,
+        }
+    }
+
+    /// The array that `[T; N](x)` or `[T](x)` gives: an unsized one is as long
+    /// as `x`. `None` for any other call.
+    pub(super) fn array_conversion(
+        &self,
+        callee: &Expr,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) -> Option<Ty> {
+        let [argument] = args else { return None };
+        let mut target = match callee {
+            Expr::Index { .. } => self.ast_ty(&self.written_type_base(callee)?),
+            Expr::Array { elems, .. } => {
+                let [element @ Expr::Path(_)] = elems.as_slice() else {
+                    return None;
+                };
+                Ty::Array {
+                    elem: Box::new(self.ast_ty(&self.written_type_base(element)?)),
+                    len: 0,
+                    family: None,
+                    low: 0,
+                }
+            }
+            _ => return None,
+        };
+        let Ty::Array {
+            len, family: None, ..
+        } = &mut target
+        else {
+            return None;
+        };
+        if *len == 0 {
+            if let Ty::Array { len: own, .. } = self.type_of(argument, sym) {
+                *len = own;
+            }
+        }
+        Some(target)
+    }
+
+    /// Check `[T; N](x)` and record the `From` it calls, as a value stored
+    /// through an `Assign` is. Whether the call is one: an array of elements
+    /// that no `From` makes has no constructor.
+    pub(super) fn check_array_conversion(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) -> bool {
+        let Some(target) = self.array_conversion(callee, args, sym) else {
+            return false;
+        };
+        let argument = &args[0];
+        let mut unsized_target = target.clone();
+        if let Ty::Array { len, .. } = &mut unsized_target {
+            *len = 0;
+        }
+        let makes_these = self.array_from_sigs.values().any(|implementation| {
+            Self::assign_type_matches(&self.ast_ty(&implementation.target), &unsized_target)
+        });
+        if !makes_these {
+            return false;
+        }
+        // A literal is read as the array it fills, and an array as itself. A
+        // vector of the same elements is another type, though it may fit.
+        let from = self.type_of(argument, sym);
+        let vector = matches!(
+            from,
+            Ty::Array {
+                family: Some(_),
+                ..
+            }
+        );
+        // Joined bits and text are of no family of their own yet.
+        let open = matches!(argument, Expr::Concat { .. })
+            && self.family_conflicts(&target, argument, sym).is_empty();
+        if (!vector || open) && self.assignable(&target, argument, sym) {
+            self.record_type(argument, target.clone(), sym);
+            self.type_literals(&target, argument, LiteralSite::Typed, sym);
+            return true;
+        }
+        if from.contains_error() {
+            return false;
+        }
+        let mut selected = None;
+        for (function, implementation) in &self.array_from_sigs {
+            let source = implementation
+                .trait_args
+                .first()
+                .and_then(GenericArg::as_type);
+            let Some(source) = source else { continue };
+            if !Self::assign_type_matches(&self.ast_ty(&implementation.target), &unsized_target) {
+                continue;
+            }
+            let fits = self.with_impl_operand_scope(
+                &unsized_target,
+                implementation,
+                Some((&source, &from)),
+                || Self::assign_type_matches(&self.ast_ty(&source), &from),
+            );
+            if fits == Some(true) {
+                selected = Some(*function);
+                break;
+            }
+        }
+        let keys = (self.conversion_key(&target)).zip(self.conversion_key(&from));
+        let (Some(function), Some((target_key, source_key))) = (selected, keys) else {
+            self.error_with_help(
+                codes::TYPE_MISMATCH,
+                expr_span(callee),
+                format!(
+                    "no conversion from `{}` to `{}`",
+                    self.ty_display(&from),
+                    self.ty_display(&target).replace("; 0]", "]")
+                ),
+                "`[T; N](x)` needs an `impl From<S> for [T]`".to_string(),
+            );
+            return true;
+        };
+        if let (Ty::Array { len, .. }, Ty::Array { len: own, .. }) = (&target, &from) {
+            if *len != 0 && *own != 0 && len != own {
+                self.error_with_help(
+                    codes::TYPE_MISMATCH,
+                    expr_span(argument),
+                    format!(
+                        "width mismatch: `{}` has {len} elements but `{}` has {own}",
+                        self.ty_display(&target),
+                        self.ty_display(&from)
+                    ),
+                    "write the array without a length to take the value's, or `resize` the value"
+                        .to_string(),
+                );
+                return true;
+            }
+        }
+        self.conversions.insert(
+            expr_span(argument),
+            Conversion {
+                source: from,
+                target,
+                function,
+                target_key,
+                source_key,
+            },
+        );
+        true
+    }
+
     /// Reject a named conversion unless its exact source/target pair is
     /// provided by `From` or by a total nominal derivation. Hardware lowering
     /// used to perform this check as a side effect, which meant test-only

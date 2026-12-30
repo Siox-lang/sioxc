@@ -324,6 +324,19 @@ impl<'a> Checker<'a> {
                 let len = parts
                     .iter()
                     .try_fold(0u32, |total, part| {
+                        // Text is the elements it spells.
+                        let text = match part {
+                            Expr::CharLit { ch, .. } => Some(ch.to_string()),
+                            _ => crate::types::consteval::literal_bits(part),
+                        };
+                        if let Some(text) = text {
+                            let (_, element) = self.default_packed_word();
+                            let count = u32::try_from(text.chars().count()).ok()?;
+                            return match self.spells(&element, &text) {
+                                true => total.checked_add(count),
+                                false => None,
+                            };
+                        }
                         let ty = self.type_of(part, sym);
                         if !self.concatenable(&ty) {
                             return None;
@@ -336,7 +349,21 @@ impl<'a> Checker<'a> {
                         total.checked_add(width)
                     })
                     .unwrap_or(0);
-                let (family, element) = self.default_packed_word();
+                // It has the type of its parts: joined arrays of bits are one too.
+                let (mut family, element) = self.default_packed_word();
+                let arrays = parts.iter().filter_map(|part| match part {
+                    Expr::StrLit { .. } | Expr::BitStrLit { .. } => None,
+                    part => match self.type_of(part, sym) {
+                        Ty::Array { elem, family, .. } => {
+                            Some(family.is_none() && *elem == element)
+                        }
+                        _ => None,
+                    },
+                });
+                let arrays: Vec<bool> = arrays.collect();
+                if !arrays.is_empty() && arrays.iter().all(|plain| *plain) {
+                    family = None;
+                }
                 Ty::Array {
                     elem: Box::new(element),
                     family,
@@ -512,6 +539,9 @@ impl<'a> Checker<'a> {
                         });
                     }
                 }
+                if let Some(target) = self.array_conversion(callee, args, sym) {
+                    return target;
+                }
                 match callee.as_ref() {
                     Expr::Index { base, index, .. } => {
                         let head = match base.as_ref() {
@@ -530,6 +560,18 @@ impl<'a> Checker<'a> {
                         }
                     }
                     Expr::Path(p) if p.segments.len() == 1 => match self.path_ty(p) {
+                        // `unsigned(v)` is as long as the vector it converts.
+                        Ty::Named(id, _)
+                        | Ty::Array {
+                            family: Some(id),
+                            len: 0,
+                            ..
+                        } if self.converted_length(id, args, sym).is_some() => Ty::Array {
+                            elem: Box::new(self.array_element_ty(id)),
+                            family: Some(id),
+                            len: self.converted_length(id, args, sym).unwrap_or(0),
+                            low: 0,
+                        },
                         // A named struct/enum: a `From` conversion, typed as the
                         // target (fn calls and kernel conversions fall through).
                         target @ Ty::Named(id, _)

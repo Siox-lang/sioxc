@@ -558,20 +558,18 @@ impl Sqrt for float {
 // raw sign, exponent and fraction bits, the leftmost at `'high`.
 impl From<[Logic]> for float {
     static fn from(value: [Logic]) -> float {
-        return integer(unsigned(value));
+        let r: unsigned<value::length> = 0;
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 {
+            r[value::length - 1 - k] = value[value::left + step * k];
+        }
+        return float(Raw<value::length>(r));
     }
 }
 
-// Stored where the other is expected, a `Logic[]` and a float convert
-// implicitly: the raw sign, exponent and fraction bits.
-impl Assign<[Logic]> for float {
-    static fn assign(value: [Logic]) -> float {
-        return float(value);
-    }
-}
-
-impl Assign<float> for [Logic] {
-    static fn assign(value: float) -> [Logic] {
+// `[Logic](f)` of a float: the raw sign, exponent and fraction bits.
+impl From<float> for [Logic] {
+    static fn from(value: float) -> [Logic] {
         return elements(value);
     }
 }

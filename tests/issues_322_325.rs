@@ -240,10 +240,10 @@ impl Top {
     }
 }
 
-/// An array of an enum has no constructor, as an array of `integer` has
-/// none: `[Bit; 4](din)` passed the checker and failed to lower (#324).
+/// An array has the constructors its `From` implementations give, and none for
+/// another value: `[Bit; 4](din)` passed the checker and failed to lower (#324).
 #[test]
-fn an_enum_array_has_no_constructor() {
+fn an_enum_array_needs_a_conversion() {
     let out = run(
         "enum_array_constructor",
         r#"module test;
@@ -261,7 +261,7 @@ impl Top {
 "#,
     );
     assert!(
-        out.contains("`[Bit; 4]` is an array, not a vector family, and has no constructor"),
+        out.contains("no conversion from `unsigned<4>` to `[Bit; 4]`"),
         "{out}"
     );
 }

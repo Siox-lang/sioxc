@@ -12,6 +12,20 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **`[Logic; 8](u)` and `[Logic](u)` convert a value into an array**, as VHDL's
+  `std_logic_vector(u)`. The length is checked, or taken from `u`. Any `impl From<S> for
+  [T]` gives it; std has them from `unsigned`, `signed`, `ufixed`, `sfixed` and `float`, and
+  between `[Bit]` and `[Logic]` (`to_bitvector` and `to_stdlogicvector`). An alias of an
+  array type converts by its name.
+- **A concatenation has the type of its parts**: `{ l, v }` with a `[Logic; 2]` is a
+  `[Logic; 3]`, and is stored in an `unsigned<3>` as `{ l, unsigned(v) }`.
+- **Fixed: `ufixed<8, 4>(v)`, `sfixed` and `float` of a `[Logic; 8]` keep every element**;
+  a `'Z'` became `'0'`, and more than 64 bits were lost.
+- **`x"8F"` fills a plain array of bits**: a `[Bit; 8]`, a part of a joined value beside
+  text (`{ v, "0Z01" }`), and a comparison, where `v == x"80"` on a `[Logic; 8]` was false.
+- **Fixed: an ascending vector was reversed when stored in a `[Logic; N]`**; the leftmost
+  element comes first. An `Assign` whose body loops was skipped and the bits were copied.
+- `unsigned(v)` has the length of `v`, so it prints and compares without a variable.
 - **`[value; count]` repeats a value** in an array, as its type is written:
   `[7; 4]`, `[0xAB; 2..5]` with the labels 2 to 5, `[[0; 4]; 2]`. It is VHDL's
   `(others => value)`. The count is a constant; the value is evaluated once. A
@@ -38,7 +52,7 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
-  95 files with 620 tests agree: waits and time, signals and events, clocked
+  97 files with 626 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
   statements. 18 pairs that do not agree yet wait in
   `tests/mirror/open/`, 23 for differences that are decided are in
@@ -309,8 +323,12 @@ assertions, and VCD export — predates this changelog. See
   an `Assign`**: `ufixed` and `sfixed`, fixed point and an integer vector,
   `float`, and a type declared with `#[vector]`, as `unsigned` and `signed`
   already. Between formats the conversion converts the number; otherwise it
-  rereads the bits and costs nothing. `[Logic; N]` and the numeric vectors are as
-  before.
+  rereads the bits and costs nothing.
+- **A plain array of bits and a vector of numbers convert only where it is written**, as in
+  VHDL: `unsigned(v)` and `[Logic](u)`, also for a port, an argument, a returned value and
+  each part of a joined one. std's ten `Assign` implementations between `[Logic]` and the
+  numeric vectors are gone, and a `[Bit; N]` on a number port is written
+  `unsigned([Logic](b))`.
 - **`Assign` replaces `Into`** (owner, 2026-12-30): the implicit conversion of a
   stored value is written on the type that takes it, beside the operator
   traits in `core::ops`: `impl Assign<S> for T { static fn assign(value: S) -> T }`

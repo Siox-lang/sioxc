@@ -658,11 +658,7 @@ impl<'a> Checker<'a> {
                 false => Some(self.type_of(value, sym)),
             };
             let joined = self.joined_vector(target, sym).or_else(taken);
-            if let Some(Ty::Array {
-                family: of @ Some(_),
-                ..
-            }) = joined
-            {
+            if let Some(Ty::Array { family: of, .. }) = joined {
                 *family = of;
             }
         }

@@ -2479,6 +2479,18 @@ process vectors.
   a net of its own in `ir/lower/collect.rs`, as numbers of another range do. On top of
   `fix/print-unknown`.
 
+## 2026-12-30 - Bob: arrays and number vectors convert only where written (`feat/array-conversion`)
+
+- `[T; N](x)` and `[T](x)` call an `impl From<S> for [T]`: `array_conversion` and
+  `check_array_conversion` in `types/calls.rs`, lowered by the recorded conversion
+  (`process_converted_value`, which now falls back to a call for a body that loops).
+- `families_differ` in `types/operators.rs` is strict: a plain array and a vector family
+  differ too. std's ten `Assign` impls are gone. On top of `fix/bit-port`.
+- `[T]` followed by `(` must keep parsing as a call on an array of one path.
+- With Jeb's batch: a concatenation is a plain array where its array parts are
+  (`infer_type_of`), and constant evaluation reads `unsigned(v)` in one (`reread_bits`).
+- Open: `v or "00001111"` on a `[Logic; 8]` does not lower (it did not before either).
+
 ## 2026-12-31 - Jeb: `[value; count]`; arrays as parts of a concatenation
 
 - `Expr::Repeat` is the fill. The parser tells it from the type `[T; N]` by what

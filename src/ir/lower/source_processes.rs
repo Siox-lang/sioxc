@@ -8664,15 +8664,8 @@ fn process_converted_value(
     let value = value_ref_with_type(expression, process, context, Some(&conversion.source));
     context.widening.remove(&span);
     let convert = |target: &crate::types::Ty, context: &mut LoweringContext<'_>| {
-        inline_process_function(
-            function,
-            span,
-            None,
-            &[value],
-            process,
-            context,
-            Some(target),
-        )
+        let definition = conversion.function;
+        lower_logic_vector_call(function, definition, value, span, target, process, context)
     };
     let first = context.process_ir.values.len();
     let converted = convert(&conversion.target, context)?;
@@ -14642,8 +14635,8 @@ fn lower_process_wide_packed_resize(
     ))
 }
 
-/// A conversion from an anonymous array's elements, typed `target`: inlined
-/// where its body allows, else a call the CFG expands.
+/// A conversion between arrays, typed `target`: inlined where its body
+/// allows, else a call the CFG expands.
 fn lower_logic_vector_call(
     function: &ast::FnDecl,
     definition: crate::resolve::DefId,
@@ -19902,9 +19895,15 @@ fn metavalue_comparison<const N: usize>(
             ) && arena_constant_integer(operand, &context.process_ir.values)
                 .is_none();
             if narrowed && context.process_ir.value_layouts[operand.0 as usize].is_none() {
-                let span = context.process_ir.values[operand.0 as usize].span;
-                context.process_ir.value_layouts[operand.0 as usize] =
-                    process_layout_for_type(left_type, span, context);
+                let node = &context.process_ir.values[operand.0 as usize];
+                // Beside a call that returns a `float` of no written length the
+                // operand has its own (`x.sqrt() == y`).
+                let sized = |ty: &&crate::types::Ty| matches!(ty, crate::types::Ty::Array { len, .. } if *len > 0);
+                let ty = (Some(left_type).filter(sized))
+                    .or(node.ty.as_ref().filter(sized))
+                    .unwrap_or(left_type);
+                let layout = process_layout_for_type(ty, node.span, context);
+                context.process_ir.value_layouts[operand.0 as usize] = layout;
             }
         }
     }
@@ -21260,6 +21259,39 @@ fn value_ref_with_type(
     value_ref_with_type_shared(expression, process, context, contextual_type)
 }
 
+/// The `x` of `[T; N](x)` or `[T](x)` and the array it gives: `x` is converted
+/// where it lowers (`process_converted_value`).
+fn array_conversion<'e>(
+    expression: &'e ast::Expr,
+    context: &LoweringContext<'_>,
+) -> Option<(&'e ast::Expr, Option<crate::types::Ty>)> {
+    let ast::Expr::Call {
+        callee,
+        args,
+        qualifier: None,
+        bang: false,
+        span,
+        ..
+    } = expression
+    else {
+        return None;
+    };
+    let [argument] = args.as_slice() else {
+        return None;
+    };
+    let array = |ty: &&crate::types::Ty| matches!(ty, crate::types::Ty::Array { family: None, .. });
+    let target = context.typed.expr_type(*span).filter(array);
+    let conversion = (context.typed.conversion(ast::expr_span(argument)))
+        .map(|conversion| &conversion.target)
+        .filter(array);
+    match callee.as_ref() {
+        ast::Expr::Array { .. } => {}
+        ast::Expr::Index { .. } if target.or(conversion).is_some() => {}
+        _ => return None,
+    }
+    Some((argument, target.or(conversion).cloned()))
+}
+
 fn value_ref_with_type_shared(
     expression: &ast::Expr,
     process: &ProcessCfg,
@@ -21268,6 +21300,10 @@ fn value_ref_with_type_shared(
 ) -> crate::ir::ProcessValueId {
     if let Some(value) = process_converted_value(expression, process, context) {
         return value;
+    }
+    if let Some((argument, target)) = array_conversion(expression, context) {
+        let target = target.or_else(|| contextual_type.cloned());
+        return value_ref_with_type(argument, process, context, target.as_ref());
     }
     if let Some(value) = stored_number(expression, process, context, contextual_type) {
         return value;
@@ -21916,6 +21952,16 @@ fn value_ref_with_type_inner(
                     number: parse_number(text, ty.as_ref()),
                     suffix: suffix.text.clone(),
                 },
+            }
+        }
+        // `x"80"` for a `[Logic; 8]` holds an element per bit, as `"10000000"`.
+        ast::Expr::BitStrLit { .. }
+            if matches!(ty, Some(crate::types::Ty::Array { family: None, .. })) =>
+        {
+            let bits = crate::types::consteval::literal_bits(expression).unwrap_or_default();
+            match contextual_string_bits(&bits, ty.as_ref(), process, context) {
+                Some((width, words)) => ProcessValueKind::BitString { width, words },
+                None => ProcessValueKind::String(bits),
             }
         }
         ast::Expr::BitStrLit { base, digits, .. } => {

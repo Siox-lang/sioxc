@@ -164,7 +164,7 @@ impl Bits {{ y = if l[7] == '1' and b[7] == '1' {{ n }} else {{ 0 }}; }}
 entity Top {{ y: unsigned<8> out }}
 impl Top {{
     let l: [Logic; 8] = \"00000001\"; let b: [Bit; 8] = \"00000101\";
-    let e: Bits = {{ .l = b, .b = l, .n = b, .y = y }};
+    let e: Bits = {{ .l = b, .b = l, .n = unsigned([Logic](b)), .y = y }};
 }}
 #[test] entity Tb {{}}
 impl Tb {{
