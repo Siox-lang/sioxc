@@ -1,0 +1,17 @@
+== Signals
+UUUU UUUU UUUU UUUU
+1001 1101 1001 1010 '1' '1'
+1X0Z LH-W 1X0Z 1010
+-> ok
+== Variables
+10ZX '1' 'X'
+10ZX '1' 'X'
+1010
+-> ok
+== Literals
+10001111 1010 10100Z011
+00111010 true false
+0110 true
+1100
+0010
+-> ok

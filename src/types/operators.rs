@@ -47,6 +47,17 @@ impl<'a> Checker<'a> {
     /// itself.
     pub(super) fn type_chosen_operands(&self, lhs: &Expr, rhs: &Expr, sym: &HashMap<String, Ty>) {
         for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
+            // `x"80"` beside a `[Logic; 8]` is the elements it spells.
+            if let (Expr::BitStrLit { .. }, Some(bits)) =
+                (operand, consteval::literal_bits(operand))
+            {
+                let ty = self.type_of(other, sym);
+                let spelled = matches!(&ty, Ty::Array { elem, len, family: None, .. }
+                    if *len as usize == bits.len() && self.spells(elem, &bits));
+                if spelled {
+                    self.record_type(operand, ty, sym);
+                }
+            }
             if !Self::chooses_text(operand) {
                 continue;
             }
@@ -959,6 +970,7 @@ impl<'a> Checker<'a> {
         let contextual = matches!(
             value,
             Expr::StrLit { .. }
+                | Expr::BitStrLit { .. }
                 | Expr::Array { .. }
                 | Expr::Tuple { .. }
                 | Expr::Construct { .. }
@@ -979,14 +991,7 @@ impl<'a> Checker<'a> {
             }
         }
         let rhs = self.type_of(value, sym);
-        let crosses = matches!(
-            (lhs, &rhs),
-            (
-                Ty::Array { family: a, elem: ea, .. },
-                Ty::Array { family: b, elem: eb, .. },
-            ) if a.is_some() != b.is_some() && ea == eb
-        );
-        if !crosses && self.assignable(lhs, value, sym) {
+        if self.assignable(lhs, value, sym) {
             return true;
         }
         let same_length = match (lhs, &rhs) {
@@ -1253,6 +1258,10 @@ impl<'a> Checker<'a> {
                         (Expr::CharLit { ch, .. }, Ty::Named(id, _)) => {
                             self.enum_has_char_variant(*id, *ch)
                         }
+                        (Expr::StrLit { .. } | Expr::BitStrLit { .. }, _) => {
+                            consteval::literal_bits(part)
+                                .is_some_and(|text| self.spells(elem, &text))
+                        }
                         _ => match self.type_of(part, sym) {
                             Ty::Array {
                                 elem: part_elem,
@@ -1312,19 +1321,47 @@ impl<'a> Checker<'a> {
                 false
             }
             // `x"F6"` is the bits it spells, of either sign.
-            Expr::BitStrLit { .. } => {
-                compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec"))
-            }
+            Expr::BitStrLit { .. } => match (lhs, consteval::literal_bits(value)) {
+                (
+                    Ty::Array {
+                        elem,
+                        len,
+                        family: None,
+                        ..
+                    },
+                    Some(bits),
+                ) => (*len == 0 || bits.len() as u32 == *len) && self.spells(elem, &bits),
+                _ => compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec")),
+            },
             _ => {
-                let own = self.type_of(value, sym);
-                compatible(lhs, &own, self.resolved.lang("vec"))
-                    && !Self::families_differ(lhs, &own)
+                compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec"))
+                    && !self.of_another_family(lhs, value, sym)
             }
         }
     }
 
-    /// Whether two types are vectors of different families, also in an array or
-    /// a tuple: they become one another only by a conversion that is written
+    /// Whether every character of `text` is a value of the element type.
+    fn spells(&self, element: &Ty, text: &str) -> bool {
+        matches!(element, Ty::Named(id, _)
+            if text.chars().all(|ch| self.enum_has_char_variant(*id, ch)))
+    }
+
+    /// Whether a `value` is of another vector type than the `lhs` that takes it.
+    /// A resized number (`resize(n, 8)`) is of none yet, as `n` itself.
+    fn of_another_family(&self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) -> bool {
+        let resized = matches!(value, Expr::Call { callee, args, .. }
+        if matches!(callee.as_ref(), Expr::Path(path)
+            if path.segments.last().is_some_and(|name| name.text == "resize")
+                && self.function_id(path).is_none())
+            && args.first().is_some_and(|resized| {
+                !matches!(self.type_of(resized, sym), Ty::Array { .. } | Ty::Error)
+            }));
+        !resized && Self::families_differ(lhs, &self.type_of(value, sym))
+    }
+
+    /// Whether two types are vectors of different families, or one is a plain
+    /// array of the bits the other is a vector of, also in an array or a
+    /// tuple: they become one another only by a conversion that is written
     /// (owner, 2026-12-26), or by an `Assign`, which permits it everywhere.
     pub(super) fn families_differ(one: &Ty, other: &Ty) -> bool {
         match (one, other) {
@@ -1340,12 +1377,7 @@ impl<'a> Checker<'a> {
                     ..
                 },
             ) => Self::families_differ(one, other),
-            (Ty::Array { family: one, .. }, Ty::Array { family: other, .. }) => {
-                match (one, other) {
-                    (Some(one), Some(other)) => one != other,
-                    _ => false,
-                }
-            }
+            (Ty::Array { family: one, .. }, Ty::Array { family: other, .. }) => one != other,
             (Ty::Tuple(one), Ty::Tuple(other)) => {
                 (one.iter().zip(other)).any(|(one, other)| Self::families_differ(one, other))
             }
@@ -1398,7 +1430,7 @@ impl<'a> Checker<'a> {
                     self.family_conflicts(&part_type, part, sym)
                 })
                 .collect(),
-            _ if Self::families_differ(lhs, &self.type_of(value, sym)) => {
+            _ if self.of_another_family(lhs, value, sym) => {
                 vec![(value, lhs.clone())]
             }
             _ => Vec::new(),
@@ -1476,12 +1508,26 @@ impl<'a> Checker<'a> {
                     } => self.family_name(*family).to_string(),
                     ty => self.ty_display(ty),
                 };
+                let mut written = crate::syntax::pretty::expr_string(part);
+                // `Bit` and `Logic` meet as arrays: `unsigned<8>([Logic](b))`.
+                if let (
+                    Ty::Array { elem, .. },
+                    Ty::Array {
+                        elem: own,
+                        family: None,
+                        ..
+                    },
+                ) = (to, from)
+                {
+                    if elem != own {
+                        written = format!("[{}]({written})", self.ty_display(elem));
+                    }
+                }
                 error = error.help(format!(
-                    "`{}` and `{}` convert only where it is written: `{}({})`",
+                    "`{}` and `{}` convert only where it is written: `{}({written})`",
                     family(to),
                     family(from),
                     self.applied_display(to),
-                    crate::syntax::pretty::expr_string(part)
                 ));
                 let known = |(_, to, from): &(&Expr, Ty, Ty)| {
                     bits(to) == bits(from) && bits(from) != Some(0)

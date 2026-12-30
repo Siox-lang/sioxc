@@ -185,10 +185,10 @@ impl T { process { let old: Pair = Pair::new(); } }
     );
 }
 
-/// `[Logic]` and the vector families over it convert implicitly where a
-/// value is stored, both ways, through std's `impl Assign` (#298, #301).
+/// `[Logic]` and the vector families over it convert both ways where the
+/// conversion is written, through std's `impl From` (#298, #301).
 #[test]
-fn into_converts_between_logic_arrays_and_vector_families() {
+fn logic_arrays_and_vector_families_convert_where_written() {
     let out = run(
         "into",
         r#"module into;
@@ -197,17 +197,17 @@ use std::float::float;
 #[test] entity T {}
 impl T { process {
     let arr: [Logic; 8] = "00011000";
-    let u: unsigned<8> = arr;
-    let s: signed<8> = arr;
-    let f: ufixed<8, 4> = arr;
-    let g: sfixed<8, 4> = arr;
-    let b1: [Logic; 8] = u;
-    let b2: [Logic; 8] = f;
+    let u: unsigned<8> = unsigned(arr);
+    let s: signed<8> = signed(arr);
+    let f: ufixed<8, 4> = ufixed<8, 4>(arr);
+    let g: sfixed<8, 4> = sfixed<8, 4>(arr);
+    let b1: [Logic; 8] = [Logic](u);
+    let b2: [Logic; 8] = [Logic; 8](f);
     let w: [Logic; 32] = "00111111110000000000000000000000";
-    let x: float<32, 23> = w;
-    let b3: [Logic; 32] = x;
+    let x: float<32, 23> = float<32, 23>(w);
+    let b3: [Logic; 32] = [Logic](x);
     let n: [Logic; 8] = "11101000";
-    let ns: sfixed<8, 4> = n;
+    let ns: sfixed<8, 4> = sfixed<8, 4>(n);
     let bs: [Logic; 8] = x"80";
     print!("{} {} {} {} {} {} {} {} {} {}\n", u, s, real(f), real(g), b1, b2, real(x), b3, real(ns), bs);
     assert!(u == 24 and real(f) == 1.5 and real(g) == 1.5 and real(x) == 1.5 and real(ns) == -1.5);
@@ -227,7 +227,7 @@ impl T { process {
 /// The same conversions in a design: run under a test, and built as an
 /// object (#298 did neither).
 #[test]
-fn into_converts_in_hardware() {
+fn logic_arrays_convert_in_hardware() {
     let out = run(
         "hardware",
         r#"module hw;
@@ -244,14 +244,14 @@ entity Top {
 }
 impl Top {
     let arr: [Logic; 8];
-    arr = u;
+    arr = [Logic](u);
     y1 = arr[0];
     let u_out: unsigned<8>;
-    u_out = arr_in;
+    u_out = unsigned(arr_in);
     y2 = u_out;
-    y3 = u[7..4];
-    y4 = f;
-    y5 = arr_in;
+    y3 = [Logic](u[7..4]);
+    y4 = [Logic; 8](f);
+    y5 = ufixed<8, 4>(arr_in);
 }
 #[test] entity T {}
 impl T {
@@ -284,14 +284,14 @@ entity Top {
 }
 impl Top {
     let arr: [Logic; 8];
-    arr = u;
+    arr = [Logic](u);
     y1 = arr[0];
     let u_out: unsigned<8>;
-    u_out = arr_in;
+    u_out = unsigned(arr_in);
     y2 = u_out;
-    y3 = u[7..4];
-    y4 = f;
-    y5 = arr_in;
+    y3 = [Logic](u[7..4]);
+    y4 = [Logic; 8](f);
+    y5 = ufixed<8, 4>(arr_in);
 }
 #[test] entity T {}
 impl T {
@@ -346,11 +346,10 @@ impl T { process {
     assert!(out.contains("write `unsigned<8>(arr)`"), "{out}");
 }
 
-/// A struct-literal field is a store site: `Pkt { .data = u }` with
-/// `data: [Logic; 8]` and `u: unsigned<8>` converts through std's `Assign`, in a
-/// combinational assignment, a process local and a testbench.
+/// `Pkt { .data = [Logic](u) }` in a combinational assignment, a process local
+/// and a testbench.
 #[test]
-fn into_converts_into_struct_fields() {
+fn logic_arrays_convert_into_struct_fields() {
     let out = run(
         "struct_fields",
         r#"module p;
@@ -359,8 +358,8 @@ struct Pkt { pub data: [Logic; 8], pub id: unsigned<4> }
 entity Top { u: unsigned<8> in, pd: [Logic; 8] out, pr: [Logic; 8] out }
 impl Top {
     let p: Pkt;
-    p = Pkt { .data = u, .id = 3 };
-    q: process { let r: Pkt = Pkt { .data = u, .id = 2 }; pr = r.data; }
+    p = Pkt { .data = [Logic](u), .id = 3 };
+    q: process { let r: Pkt = Pkt { .data = [Logic](u), .id = 2 }; pr = r.data; }
     pd = p.data;
 }
 #[test] entity T {}
@@ -369,7 +368,7 @@ impl T {
     let t: Top = { .u = u, .pd = pd, .pr = pr };
     process {
         await 1ns;
-        let q: Pkt = Pkt { .data = u, .id = 1 };
+        let q: Pkt = Pkt { .data = [Logic](u), .id = 1 };
         print!("{} {} {}\n", pd, pr, q.data);
         assert!(pd == "10100101" and pr == "10100101" and q.data == "10100101");
     }

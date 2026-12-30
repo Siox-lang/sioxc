@@ -562,16 +562,9 @@ impl From<[Logic]> for float {
     }
 }
 
-// Stored where the other is expected, a `Logic[]` and a float convert
-// implicitly: the raw sign, exponent and fraction bits.
-impl Assign<[Logic]> for float {
-    static fn assign(value: [Logic]) -> float {
-        return float(value);
-    }
-}
-
-impl Assign<float> for [Logic] {
-    static fn assign(value: float) -> [Logic] {
+// `[Logic](f)` of a float: the raw sign, exponent and fraction bits.
+impl From<float> for [Logic] {
+    static fn from(value: float) -> [Logic] {
         return elements(value);
     }
 }

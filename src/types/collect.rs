@@ -148,6 +148,7 @@ impl<'a> Checker<'a> {
             oversized_literals: HashMap::new(),
             promotions: Recorded::from_parts(base.promotions, own.promotions),
             assign_sigs: HashMap::new(),
+            array_from_sigs: HashMap::new(),
             conversions: Recorded::from_parts(base.conversions, own.conversions),
             array_from_calls: Recorded::from_parts(base.array_from_calls, own.array_from_calls),
             specialized_calls: Recorded::from_parts(base.specialized_calls, own.specialized_calls),
@@ -284,23 +285,21 @@ impl<'a> Checker<'a> {
             let Item::Impl(implementation) = item else {
                 continue;
             };
-            if implementation
-                .trait_
-                .as_ref()
-                .and_then(|path| self.trait_key(path))
-                .as_deref()
-                != Some("Assign")
-            {
-                continue;
-            }
+            let of = (implementation.trait_.as_ref()).and_then(|path| self.trait_key(path));
+            let array = matches!(implementation.target, Type::Indexed { vector: false, .. });
+            let (named, signatures) = match of.as_deref() {
+                Some("Assign") => ("assign", &mut self.assign_sigs),
+                Some("From") if array => ("from", &mut self.array_from_sigs),
+                _ => continue,
+            };
             let function = implementation.items.iter().find_map(|item| match item {
-                ImplItem::Fn(function) if function.name.text == "assign" => {
+                ImplItem::Fn(function) if function.name.text == named => {
                     self.resolved.declared(function.name.span)
                 }
                 _ => None,
             });
             if let Some(function) = function {
-                self.assign_sigs.insert(function, implementation);
+                signatures.insert(function, implementation);
             }
         }
         for m in modules {

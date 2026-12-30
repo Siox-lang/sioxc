@@ -289,28 +289,15 @@ impl From<[Logic]> for sfixed {
     }
 }
 
-// Stored where the other is expected, a `Logic[]` and a fixed-point format
-// convert implicitly, element for element; the format places the point.
-impl Assign<[Logic]> for ufixed {
-    static fn assign(value: [Logic]) -> ufixed {
-        return ufixed(value);
-    }
-}
-
-impl Assign<[Logic]> for sfixed {
-    static fn assign(value: [Logic]) -> sfixed {
-        return sfixed(value);
-    }
-}
-
-impl Assign<ufixed> for [Logic] {
-    static fn assign(value: ufixed) -> [Logic] {
+// `[Logic](f)` of a fixed-point format, element for element.
+impl From<ufixed> for [Logic] {
+    static fn from(value: ufixed) -> [Logic] {
         return elements(value);
     }
 }
 
-impl Assign<sfixed> for [Logic] {
-    static fn assign(value: sfixed) -> [Logic] {
+impl From<sfixed> for [Logic] {
+    static fn from(value: sfixed) -> [Logic] {
         return elements(value);
     }
 }

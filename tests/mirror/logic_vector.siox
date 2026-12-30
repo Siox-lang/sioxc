@@ -1,0 +1,62 @@
+module logic_vector;
+
+// `[Logic](u)` is VHDL's `std_logic_vector(u)` and `unsigned(v)` is VHDL's:
+// the elements from the leftmost on, whichever way either side counts.
+
+use std::logic::{Bit, Logic};
+use std::bits::{unsigned, signed};
+
+entity Bits {
+    k: Bit in, u: unsigned<4> in, s: signed<4> in,
+    up: [Logic; 4] out, down: [Logic; 3..0] out, n: unsigned<4> out, r: [Logic; 4] out
+}
+impl Bits {
+    up = [Logic](u);
+    down = [Logic; 4](s);
+    n = unsigned(up);
+    if k.rising() { r = [Logic](u + 1); }
+}
+
+#[test]
+entity Signals {}
+impl Signals {
+    let k: Bit = '0'; let u: unsigned<4>; let s: signed<4>;
+    let up: [Logic; 4]; let down: [Logic; 3..0]; let n: unsigned<4>; let r: [Logic; 4];
+    let b: Bits = { .k = k, .u = u, .s = s, .up = up, .down = down, .n = n, .r = r };
+    await 1ns;
+    print!("{} {} {:b} {}", up, down, n, r);
+    u = 9; s = -3; k = '1';
+    await 1ns;
+    print!("{} {} {:b} {} {} {}", up, down, n, r, up[0], down[0]);
+    u = "1X0Z"; s = "LH-W"; k = '0';
+    await 1ns;
+    print!("{} {} {:b} {}", up, down, n, r);
+}
+
+#[test]
+entity Variables {}
+impl Variables {
+    p: process {
+        let u: unsigned<0..3> = "10ZX"; let v: [Logic; 3..0] = [Logic](u); let w: [Logic; 4];
+        print!("{} {} {}", v, v[3], v[0]);
+        w = [Logic](unsigned(v)); print!("{} {} {}", w, w[0], w[3]);
+        w = [Logic](signed<4>(-6)); print!("{}", w);
+    }
+}
+
+// `x"8F"` is its bits in an array too, alone, joined and compared.
+#[test]
+entity Literals {}
+impl Literals {
+    let s: [Logic; 8] = x"8F"; let b: [Bit; 4] = x"6";
+    p: process {
+        let v: [Logic; 4] = x"A"; let w: [Logic; 9];
+        w = { v, "0Z01", '1' }; print!("{} {} {}", s, v, w);
+        s = { x"3", v }; await 1ns;
+        print!("{} {} {}", s, s == x"3A", s == x"3B");
+        // `to_stdlogicvector` and `to_bitvector`.
+        v = [Logic](b); print!("{} {}", v, v == x"6");
+        v = "1HXZ"; b = [Bit](v); await 1ns; print!("{}", b);
+        v = "0L1W"; b = [Bit](v); await 1ns; print!("{}", b);
+    }
+}

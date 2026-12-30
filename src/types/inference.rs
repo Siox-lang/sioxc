@@ -503,6 +503,9 @@ impl<'a> Checker<'a> {
                         });
                     }
                 }
+                if let Some(target) = self.array_conversion(callee, args, sym) {
+                    return target;
+                }
                 match callee.as_ref() {
                     Expr::Index { base, index, .. } => {
                         let head = match base.as_ref() {
@@ -521,6 +524,18 @@ impl<'a> Checker<'a> {
                         }
                     }
                     Expr::Path(p) if p.segments.len() == 1 => match self.path_ty(p) {
+                        // `unsigned(v)` is as long as the vector it converts.
+                        Ty::Named(id, _)
+                        | Ty::Array {
+                            family: Some(id),
+                            len: 0,
+                            ..
+                        } if self.converted_length(id, args, sym).is_some() => Ty::Array {
+                            elem: Box::new(self.array_element_ty(id)),
+                            family: Some(id),
+                            len: self.converted_length(id, args, sym).unwrap_or(0),
+                            low: 0,
+                        },
                         // A named struct/enum: a `From` conversion, typed as the
                         // target (fn calls and kernel conversions fall through).
                         target @ Ty::Named(id, _)

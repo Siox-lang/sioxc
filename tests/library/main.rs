@@ -12,6 +12,7 @@ mod alloc_api;
 mod aot_object;
 mod applied_method_contexts;
 mod applied_type_contexts;
+mod array_conversion;
 mod array_elements_in_processes;
 mod array_family_identity;
 mod array_methods;

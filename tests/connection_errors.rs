@@ -147,7 +147,7 @@ fn a_generic_port_has_the_type_of_its_instance() {
 }
 
 /// What connected stays connected: a struct to its view, an array to a
-/// newtype of it, bits and vectors of them to one another.
+/// newtype of it, `Bit` and `Logic` and arrays of them to one another.
 #[test]
 fn what_may_differ_still_connects() {
     for (name, port, own) in [
@@ -157,8 +157,8 @@ fn what_may_differ_still_connects() {
         ("newtype", "Vector<integer, 3> in", "[integer; 3]"),
         ("bit", "Bit in", "Logic"),
         ("logic", "Logic in", "Bit"),
-        ("bits", "unsigned<8> in", "[Bit; 8]"),
-        ("rows", "[unsigned<8>; 2] in", "[[Bit; 8]; 2]"),
+        ("bits", "[Logic; 8] in", "[Bit; 8]"),
+        ("rows", "[[Logic; 8]; 2] in", "[[Bit; 8]; 2]"),
         ("labels", "unsigned<8> in", "unsigned<15..8>"),
         ("range", "F<integer<0..7>> in", "F<integer>"),
     ] {
