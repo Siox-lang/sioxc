@@ -2432,3 +2432,9 @@ against the numeric vectors still assign to one another.
 - `tests/vhdl_mirror.rs` runs `open/` and `decided/` as well; their records hold both sides.
   Pairs that both sides refuse are in `refused/`. When a fix makes a pair agree, the suite says
   to move it to `tests/mirror/`. Nothing in `src/` changes.
+
+## 2026-12-30 - Bob: printing a vector shows its unknown elements (`fix/print-unknown`)
+
+- `sx_runtime_format_elements` in `runtime/process.c` gets the elements before the number is
+  written, from `emit_format_elements` in `llvm/process/instructions.rs`. `ufixed`, `sfixed` and
+  `float` print through their `Display` and still show a number.

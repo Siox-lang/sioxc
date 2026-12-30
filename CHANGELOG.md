@@ -12,6 +12,11 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **An unknown bit shows when a vector is printed.** `{}` printed `"1X0Z"` as `8` and an
+  unset vector as `0`. It prints the elements (`1X0Z`, `UUUU`) when one is unknown, and
+  the number otherwise; `{:b}` prints the elements as VHDL's `to_string`, `{:x}` and `{:o}`
+  the digits of `to_hstring` and `to_ostring`: `Z` where all bits are, `X` where another
+  is unknown.
 - **The VHDL mirror suite.** `tests/mirror/NAME.siox` holds small tests and
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
