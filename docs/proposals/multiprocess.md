@@ -3,7 +3,8 @@
 Status: **proposal**, not implemented (2026-12-30). Nothing of it is in the
 compiler or the runtime; the numbers come from a prototype outside the
 repository. It replaces the text of 2026-10-06, which was older than most of
-today's runtime.
+today's runtime. Verilator was read and measured beside it (2026-12-30): see
+"How Verilator does it".
 
 ## Decision
 
@@ -24,9 +25,12 @@ What the measurements below say about it:
 - No program of the corpus comes near. The most processes any of them has ready
   is 39, the average is 2.
 - With a waveform file open, 72 to 97% of the time is spent writing it, and no
-  thread here helps with that.
+  thread here helps with that. Verilator writes VCD on several threads and gains
+  1.0 to 1.4 times by it; its writer on one thread is what is fast.
+- Verilator on one thread is 10 to 70 times as fast as today's kernel on these
+  designs. No number of threads makes up for that.
 
-So the order proposed is: the cheap work that helps one thread first, then the
+So the order proposed is: the work that helps one thread first, then the
 state of a run behind a pointer, which has other uses, and the threads when a
 design asks for them.
 
@@ -48,7 +52,7 @@ Hardware and tests both run as processes, on this one path.
 
 ### The entry
 
-Process ABI 27 (`SX_PROCESS_ABI`):
+Process ABI 28 (`SX_PROCESS_ABI`):
 
 ```c
 uint8_t entry(uint32_t resume_block, const uint32_t *signals);
@@ -357,6 +361,108 @@ and on eight not much more than the 2.3 to 3.1 measured on six.
 - A run that writes a waveform.
 - A run of many short tests. See "One thread for each test" below.
 
+## How Verilator does it
+
+Read in its source and in its `docs/internals.rst` ("Multithreaded Mode") at
+`ad15018`, version 5.055, and measured.
+
+### What it runs in parallel
+
+Not processes, and not what happens to be ready. Verilator takes the whole
+design apart when it compiles it, and one evaluation is one pass over it:
+
+1. **One order.** All statements go into one graph of who writes what who reads.
+   Clocked logic runs first, then the logic behind it in the order of the data,
+   each once. The delta cycles of the language are gone; only derived clocks and
+   loops of logic make it go round again.
+2. **Macro tasks.** Pairs of nodes joined by an edge are merged, each time the
+   pair that makes the longest path through the graph grow least, until some
+   tens of tasks are left. A register and the logic behind it so end up in one
+   task. The cost of a node is an estimate from its number of instructions.
+3. **A fixed plan.** Each task gets its thread and its place in that thread's row
+   when the design is compiled, with 30% added to the time of a task seen from
+   another thread, as the estimates are off. An attempt to hand out tasks at
+   run time was slower, their documentation says.
+4. **Waiting for one another, not for all.** A thread has one word, on a cache line
+   of its own: the place of the last task it finished. Who needs a task reads
+   that word until it is far enough. A dependency costs one line moved between
+   two cores, and no atomic addition. All threads meet once, at the end.
+5. **Data beside its user.** Variables are laid out by the set of tasks that touch
+   them, and each group starts a cache line.
+6. **Too little work is not shared out.** The estimated cost of what the clocks
+   that fired guard is added up first. Below a limit the calling thread does it alone.
+
+Everything else stays on the calling thread: the testbench, VPI, the files. A
+C function (DPI) runs on any thread only if it is declared `pure`. `$display`,
+`$stop` and `$finish` wait for the end of the evaluation, so code after a `$stop`
+may still run. The number of threads is fixed when the model is compiled.
+
+### What it gains
+
+On a Ryzen 7 9700X (8 cores), best of 5, each design with every instance
+different and all of them seen at the output. Nanoseconds a clock cycle:
+
+| Design | 1 thread | 2 | 4 | 8 | Gain of the threads alone, 2 / 4 / 8 |
+| --- | --: | --: | --: | --: | --- |
+| 100 counters | 56 | 223 | 473 | 640 | 0.3 / 0.9 / 0.9 |
+| 1,000 counters | 393 | 733 | 762 | 925 | 0.6 / 0.6 / 0.4 |
+| Pipeline, 1,000 stages | 325 | 288 | 433 | 705 | 0.4 / 0.3 / 0.2 |
+| Pipeline, 5,000 stages | 1,322 | 877 | 627 | 765 | 1.3 / 1.5 / 1.2 |
+| 1,000 mixers | 12,133 | 5,466 | 2,489 | 1,806 | 1.9 / 2.7 / 3.3 |
+
+The threads were forced on here (`VL_THREADS_SERIAL_COST=0`), but for the mixers.
+Left alone, Verilator runs every design but the mixers on one thread, whatever
+`--threads` says. For the three smallest that is right; the pipeline of 5,000
+would have gained. The last column compares with the same generated code on one
+thread, since `--threads` also changes the code: that alone makes the mixers
+1.2 to 2.1 times as fast.
+
+So sharing out pays from about a microsecond of work on, and the gain on four
+threads, where there is one, is 1.5 to 2.7. Our prototype had 1.7 to 2.7 on
+designs of the same shape, on another machine. Verilator does not scale better
+here; it starts from less.
+
+| One thread, nanoseconds a clock cycle | Verilator | Siox |
+| --- | --: | --: |
+| 1,000 counters | 393 | 6,300 |
+| Pipeline, 1,000 stages | 325 | 22,100 |
+| 1,000 mixers | 12,133 | 125,500 |
+
+The two do not do the same work. Verilator has two values a bit where Siox has
+nine, no delta cycles, and was compiled for this very processor. Still, eight
+times faster on eight cores would leave Siox behind one thread of it.
+
+With a VCD, 2,000 clock cycles:
+
+| Verilator, microseconds a clock cycle | 1 | 2 | 4 | 8 |
+| --- | --: | --: | --: | --: |
+| 1,000 counters | 6.0 | 6.3 | 5.6 | 5.8 |
+| Pipeline, 1,000 stages | 10.1 | 10.3 | 9.1 | 9.3 |
+| Pipeline, 5,000 stages | 53.7 | 51.7 | 44.1 | 39.0 |
+
+It cuts the signals into a piece for each thread, which formats into a buffer of
+its own; the buffers are written in order. (The file has the changes of a time in
+another order than with one thread; their documentation says it is the same.)
+All cores are busy for a gain of 1.4 at most. On one thread it writes 1,000
+counters, 20 kB a cycle, in 6 µs. Siox needs about 65 µs for 24 kB: more than
+half of its time is in `fprintf` and `fputc`, a call for each bit.
+
+### What follows for Siox
+
+| Verilator | Here |
+| --- | --- |
+| One order for the whole design, no delta cycles | **No.** A process sees the values of the last delta cycle, as in VHDL. HOUSERULES section 10. |
+| Tasks fixed when compiled, by who talks to whom | **Yes, as clusters**: 64 processes that share signals, a word of the ready set. Step (c). |
+| Data laid out by user, on cache lines | **Yes.** The signals a cluster writes lie together. Step (c). |
+| The limit is a cost, not a number of tasks | **Yes.** A cost for each cluster, from its instructions. Step (c). |
+| A word of progress for each thread | **Yes**, in place of a counter all threads add to. Step (c). |
+| Waiting only for the tasks one needs | **Not at first.** A lane could publish once the lanes that read its signals have run, without the first join. It changes no result, but it needs the lists of those lanes, and nothing measured it. |
+| The number of threads fixed when compiled | **No.** Clusters are dealt out when the test starts, so one executable takes any `--threads`. |
+| `$display` at the end, code running on after `$stop` | **No.** The same bytes with any number of threads. |
+| `pure` C functions on any thread | Only what the compiler knows to be pure. Verilator believes the declaration; a wrong one is a race. |
+| Testbench on one thread | As here. |
+| VCD formatted on all threads | **No**, not for 1.4 times at most. Its way of formatting on one thread: **yes**, first of all. |
+
 ## The design
 
 ```mermaid
@@ -412,7 +518,7 @@ the passes for the whole module in `split.rs`, which drop state nobody reads:
 | | |
 | --- | --- |
 | Files | new `src/llvm/run_state.rs`; its call in `src/llvm/aot.rs` before the split; `split.rs` (one external name in place of each exported global); `runtime/process.c`, `process.h`, `wave.c` |
-| ABI | 28: `sx_run`, `sx_run_size`, `sx_run_initial`; the change list is found through the run. The entry keeps its two parameters. |
+| ABI | 29: `sx_run`, `sx_run_size`, `sx_run_initial`; the change list is found through the run. The entry keeps its two parameters. |
 | Accepted when | corpus output and waveforms are the same bytes, two runs of one object in one process do not see each other, and the cost is as below |
 | Risk | Speed of short cycles. State that LLVM saw whole in one unit is now a field it must assume others write. `-g` names globals by address: such a build keeps them, and one run. |
 
@@ -461,7 +567,7 @@ later: they read committed signals. Three rules keep it exact:
 | | |
 | --- | --- |
 | Files | `src/llvm/emit.rs` (lists), `src/llvm/process/state.rs` and `checks.rs` (latches), `metadata.rs` (the table of serial processes and groups), `runtime/process.c` |
-| ABI | 29: a lane pointer beside the run, the table, the lane's layout |
+| ABI | 30: a lane pointer beside the run, the table, the lane's layout |
 | Accepted when | with one thread and the ready set cut into 1, 2, 3 and 7 lanes that run one after the other, in both directions, everything is the same bytes |
 | Risk | An effect missed in the table above. The run in reverse is what finds it, with no thread involved. |
 
@@ -470,19 +576,37 @@ Cost on one thread, measured with the lists and latches thread-local: 0 to 3%,
 
 ### Step (c): the pool
 
-*What.* `--threads N` starts N - 1 threads. The free processes of a ready set of
-at least a certain size are cut by number into N pieces, groups kept whole. The
-same process mostly gets the same thread, since the cut only depends on the
-set, and finds its signals in that core's cache. Workers wait spinning for a
+*What.* `--threads N` starts N - 1 threads. Three things are taken from Verilator:
+
+- **Clusters.** When the design is compiled, the hardware processes are numbered so
+  that those which share signals are neighbours: a register, the logic behind it,
+  the next register. 64 of them are a word of the ready set, and that word is
+  what a thread is given. Groups stay within a cluster, or make a larger one. When
+  a test starts the clusters are dealt out, neighbours together and about the
+  same cost each, and stay where they are: a process finds its signals in its
+  core's cache in every cycle. Cutting the ready set anew each time, as the
+  prototype did, moves them about.
+- **Layout.** The signals a cluster writes lie together in `sx.state`, and those of
+  two threads never on one cache line.
+- **Cost.** A table has the estimated cost of each cluster. The sum over the words
+  of the ready set that are not empty decides whether the cycle is shared out,
+  and only between the threads that have something to do.
+
+Each thread has a word of progress on a cache line of its own, which it alone
+writes; the main thread waits for each in turn. Workers wait spinning for a
 short time and then sleep. They never advance time, select tests, or touch a
 file.
 
+The new numbers change which of two failures of one delta cycle is reported, and
+the order in which hardware calls `extern "C"`; VHDL leaves both open. They are
+the same for every number of threads, one included, so the output is too.
+
 | | |
 | --- | --- |
-| Files | `runtime/process.c`, `runtime/main.c` (the option), `src/driver/build.rs` and `build.rs` (`-lpthread`) |
+| Files | the numbering and the costs in `src/llvm/process/metadata.rs`, the layout in `src/llvm/emit.rs`; `runtime/process.c`, `runtime/main.c` (the option), `src/driver/build.rs` and `build.rs` (`-lpthread`) |
 | ABI | none |
-| Accepted when | the mirror suite and the corpus are the same bytes under 1, 2, 4 and 8 threads; the thread sanitizer is silent; 100 counters are not slower with `--threads 4` than without |
-| Risk | On its own it gains 1.1 to 1.35 times and is slower for small sets. It should not be released without (d). |
+| Accepted when | the mirror suite and the corpus are the same bytes under 1, 2, 4 and 8 threads; the thread sanitizer is silent; 100 counters are not slower with `--threads 4` than without; the numbering and layout make no design slower on one thread |
+| Risk | On its own it gains 1.1 to 1.35 times and is slower for small sets. It should not be released without (d). What the clusters add to the prototype's gain is not measured: that is the first thing to try. |
 
 ### Step (d): commit and wake-up in the lanes
 
@@ -496,7 +620,7 @@ next commit, also when that cycle is too small to be shared out.
 | | |
 | --- | --- |
 | Files | `src/llvm/emit.rs` and `emit/wiring.rs` (a commit in two parts: the signals of a lane, then the rest), `runtime/process.c` |
-| ABI | 30: `sx_process_commit` becomes `sx_process_publish(lane)` and `sx_process_carry()` |
+| ABI | 31: `sx_process_commit` becomes `sx_process_publish(lane)` and `sx_process_carry()` |
 | Accepted when | as (c); 1,000 mixers are at least twice as fast on four cores |
 | Risk | A design with much wiring gains less: its part stays serial. How much that is in a large design is not measured. |
 
@@ -607,15 +731,16 @@ filter each.
 
 **Regions with a lookahead.** Cut the design into regions, one for each thread,
 which run on their own and exchange signals only where they touch. This is how
-parallel discrete event simulators work, and Verilator's `--threads` partitions
-a design at compile time. It gets rid of most joins, and signals stay with their
-core, which is where the time goes in the measurements. But the lookahead is
-how far a region can run without hearing from the others, and between two
-regions on one clock with VHDL's delta cycles it is one delta cycle: they would
-join as often as here. Verilator does not have that problem because it has no
-delta cycles to keep; a levelized schedule is ruled out (HOUSERULES section
-10). What is left of the idea is to choose the lanes by who talks to whom in
-place of by number, which is a refinement of (c) that changes no result.
+parallel discrete event simulators work. It gets rid of most joins. But the
+lookahead is how far a region can run without hearing from the others, and
+between two regions on one clock with VHDL's delta cycles it is one delta cycle:
+they would join as often as here. What is left of it is in step (c): the lanes
+are chosen by who talks to whom.
+
+**Verilator's plan of tasks.** It meets once in an evaluation because the order of
+the whole evaluation is fixed beforehand, which takes the delta cycles away.
+That is ruled out (HOUSERULES section 10), and with it a plan longer than one
+delta cycle. The parts that do not depend on it are taken over, above.
 
 **Doing nothing.** Reasonable. The corpus has no design that would gain, the
 kernel is still getting faster on one thread, and a waveform costs more than
@@ -624,9 +749,12 @@ libraries and co-simulation need for reasons of their own.
 
 ## Order of work
 
-1. Step (a), when compiled machine code or co-simulation starts, whichever is first.
-2. `--jobs N` with `fork`.
-3. Steps (b), (c) and (d) when there is a real design with a thousand processes
+1. Outside this proposal, and worth more than any thread: format the waveform a
+   word at a time into a buffer, as Verilator does. Then what one thread does in
+   a delta cycle ([simulation-loop.md](simulation-loop.md)).
+2. Step (a), when compiled machine code or co-simulation starts, whichever is first.
+3. `--jobs N` with `fork`.
+4. Steps (b), (c) and (d) when there is a real design with a thousand processes
    ready in a delta cycle and a run without a waveform that is too slow. (b)
    lands by itself; (c) and (d) are released together.
 
@@ -639,10 +767,10 @@ Each is a pull request with the measurements above repeated.
 2. **Hardware that calls `extern "C"`: always serial?** Recommended: yes, with
    no annotation to promise that a function is pure. Ten of the corpus's
    1,408 reactive processes call C at all, five of them only the math library,
-   which the compiler can list as safe.
+   which the compiler can list as safe. Verilator trusts a `pure` in the source.
 3. **`--jobs` and a waveform file?** Recommended: an error at first. One file
    for each test is the better answer, but it is a new behaviour of `-o`.
-5. **Is one thread for `-g` and `bitpack` all right?** Recommended: yes.
-6. **May the processes of a test run in lanes one day?** Recommended: not
+4. **Is one thread for `-g` and `bitpack` all right?** Recommended: yes.
+5. **May the processes of a test run in lanes one day?** Recommended: not
    planned. The wide test spends 45% of its runs in them, but each may print,
    wait or fail, and the channel is simpler without it.
