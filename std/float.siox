@@ -28,6 +28,11 @@ pub struct float<W: integer, M: integer>([Logic; W - M - 1 .. 0 - M]);
 // The top rung below `real` of the numeric promotion ladder (spec 3.17).
 attr lang for float = "floating_point";
 
+// The word of a format, to be read as one: `float(Raw<32>(word))` keeps the
+// bits, where `float<32, 23>(word)` converts the number.
+#[vector]
+struct Raw([Logic]);
+
 // --- word helpers --------------------------------------------------------------
 
 // The low `n` bits of `x`.
@@ -206,7 +211,7 @@ impl Mul<float, float> for float {
         let e: integer = self::high;
         let f: integer = 0 - self::low;
         if self::high - self::low + 1 > 64 {
-            return unsigned<self::length>(wmul(unsigned<256>(self), unsigned<256>(rhs), e, f));
+            return float(Raw<self::length>(unsigned<self::length>(wmul(unsigned<256>(self), unsigned<256>(rhs), e, f))));
         }
         let a: integer = integer(self);
         let b: integer = integer(rhs);
@@ -247,7 +252,7 @@ impl Add<float, float> for float {
         let e: integer = self::high;
         let f: integer = 0 - self::low;
         if self::high - self::low + 1 > 64 {
-            return unsigned<self::length>(wadd(unsigned<256>(self), unsigned<256>(rhs), e, f));
+            return float(Raw<self::length>(unsigned<self::length>(wadd(unsigned<256>(self), unsigned<256>(rhs), e, f))));
         }
         return add_words(integer(self), integer(rhs), e, f);
     }
@@ -258,9 +263,9 @@ impl Sub<float, float> for float {
         let e: integer = self::high;
         let f: integer = 0 - self::low;
         if self::high - self::low + 1 > 64 {
-            return unsigned<self::length>(
+            return float(Raw<self::length>(unsigned<self::length>(
                 wadd(unsigned<256>(self), unsigned<256>(wneg(unsigned<256>(rhs), e, f)), e, f)
-            );
+            )));
         }
         let b: integer = integer(rhs);
         // a - b is a + (-b): flip the sign bit.
@@ -284,7 +289,7 @@ impl Div<float, float> for float {
         let e: integer = self::high;
         let f: integer = 0 - self::low;
         if self::high - self::low + 1 > 64 {
-            return unsigned<self::length>(wdiv(unsigned<256>(self), unsigned<256>(rhs), e, f));
+            return float(Raw<self::length>(unsigned<self::length>(wdiv(unsigned<256>(self), unsigned<256>(rhs), e, f))));
         }
         let a: integer = integer(self);
         let b: integer = integer(rhs);
@@ -453,7 +458,7 @@ impl Ord<float> for float {
 impl Neg<float> for float {
     fn neg() -> float {
         if self::high - self::low + 1 > 64 {
-            return unsigned<self::length>(wneg(unsigned<256>(self), self::high, 0 - self::low));
+            return float(Raw<self::length>(unsigned<self::length>(wneg(unsigned<256>(self), self::high, 0 - self::low))));
         }
         let w: integer = self::high - self::low;
         let a: integer = integer(self);
@@ -514,7 +519,7 @@ impl Sqrt for float {
         let e: integer = self::high;
         let f: integer = 0 - self::low;
         if self::high - self::low + 1 > 64 {
-            return unsigned<self::length>(wsqrt(unsigned<256>(self), e, f, self));
+            return float(Raw<self::length>(unsigned<self::length>(wsqrt(unsigned<256>(self), e, f, self))));
         }
         let a: integer = integer(self);
         let sign: integer = low_bits(a >> (e + f), 1);
@@ -615,7 +620,7 @@ impl From<float> for real {
 impl From<real> for float {
     static fn from(value: real) -> float {
         if Self::high + (0 - Self::low) + 1 > 64 {
-            return unsigned<Self::length>(wide_float_word(value, Self::high, 0 - Self::low));
+            return float(Raw<Self::length>(unsigned<Self::length>(wide_float_word(value, Self::high, 0 - Self::low))));
         }
         return float_word(value, Self::high, 0 - Self::low);
     }
@@ -633,9 +638,9 @@ impl From<integer> for float {
             } else {
                 unsigned<256>(value)
             };
-            return unsigned<Self::length>(
+            return float(Raw<Self::length>(unsigned<Self::length>(
                 wencode_number(sign, magnitude, 0, Self::high, 0 - Self::low)
-            );
+            )));
         }
         return fixed_to_float(value, 0, Self::high, 0 - Self::low);
     }
@@ -644,9 +649,9 @@ impl From<integer> for float {
 impl From<unsigned> for float {
     static fn from(value: unsigned) -> float {
         if Self::high - Self::low + 1 > 64 or value::length > 63 {
-            return unsigned<Self::length>(
+            return float(Raw<Self::length>(unsigned<Self::length>(
                 wfixed_to_float(value, false, 0, Self::high, 0 - Self::low)
-            );
+            )));
         }
         return fixed_to_float(fixed_word(value, false), 0, Self::high, 0 - Self::low);
     }
@@ -655,9 +660,9 @@ impl From<unsigned> for float {
 impl From<signed> for float {
     static fn from(value: signed) -> float {
         if Self::high - Self::low + 1 > 64 or value::length > 63 {
-            return unsigned<Self::length>(
+            return float(Raw<Self::length>(unsigned<Self::length>(
                 wfixed_to_float(value, true, 0, Self::high, 0 - Self::low)
-            );
+            )));
         }
         return fixed_to_float(fixed_word(value, true), 0, Self::high, 0 - Self::low);
     }
@@ -668,9 +673,9 @@ impl From<signed> for float {
 impl From<float> for float {
     static fn from(value: float) -> float {
         if value::high - value::low + 1 > 64 or Self::high - Self::low + 1 > 64 {
-            return unsigned<Self::length>(
+            return float(Raw<Self::length>(unsigned<Self::length>(
                 wrefloat(unsigned<256>(value), value::high, 0 - value::low, Self::high, 0 - Self::low, 0)
-            );
+            )));
         }
         return refloat(integer(value), value::high, 0 - value::low, Self::high, 0 - Self::low, 0);
     }
@@ -683,10 +688,10 @@ impl From<float> for float {
 impl float {
     pub static fn resize(value: float, rounding: Rounding) -> float {
         if value::high - value::low + 1 > 64 or Self::high - Self::low + 1 > 64 {
-            return unsigned<Self::length>(wrefloat(
+            return float(Raw<Self::length>(unsigned<Self::length>(wrefloat(
                 unsigned<256>(value), value::high, 0 - value::low, Self::high, 0 - Self::low,
                 rounding_mode(rounding)
-            ));
+            ))));
         }
         return refloat(
             integer(value), value::high, 0 - value::low, Self::high, 0 - Self::low,
@@ -716,9 +721,9 @@ fn refloat(a: integer, ea: integer, fa: integer, e: integer, f: integer, mode: i
 impl From<ufixed> for float {
     static fn from(value: ufixed) -> float {
         if Self::high - Self::low + 1 > 64 or value::length > 63 {
-            return unsigned<Self::length>(
+            return float(Raw<Self::length>(unsigned<Self::length>(
                 wfixed_to_float(value, false, 0 - value::low, Self::high, 0 - Self::low)
-            );
+            )));
         }
         return fixed_to_float(fixed_word(value, false), 0 - value::low, Self::high, 0 - Self::low);
     }
@@ -727,9 +732,9 @@ impl From<ufixed> for float {
 impl From<sfixed> for float {
     static fn from(value: sfixed) -> float {
         if Self::high - Self::low + 1 > 64 or value::length > 63 {
-            return unsigned<Self::length>(
+            return float(Raw<Self::length>(unsigned<Self::length>(
                 wfixed_to_float(value, true, 0 - value::low, Self::high, 0 - Self::low)
-            );
+            )));
         }
         return fixed_to_float(fixed_word(value, true), 0 - value::low, Self::high, 0 - Self::low);
     }

@@ -36,6 +36,12 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/refused/`. These are run too: a record has what both sides
   report, so a difference that changes or goes away fails the suite.
   House rule 10 names the suite and lists what is decided.
+- **Whole designs are compared with VHDL by waveform.** `vhdl/` in siox-tests has
+  VHDL twins of 15 corpus designs (a FIFO, a register file, a UART, SPI, a RISC-V
+  ALU and decoder, two clock domains, shared buses, registered structs and more),
+  and `scripts/compare-vhdl.py` compares every signal of the design, internal ones
+  too, at every time with what NVC gave. `scripts/test-corpus.sh` runs it. All
+  agree.
 - **`#[derive]` writes operators** for a newtype: `Add`, `Sub`, `Mul`, `Div`,
   `Rem`, `Neg`, `Not`, `And`, `Or`, `Xor`, `Shl`, `Shr`, beside `Eq` and `Ord`;
   generic newtypes and newtypes of newtypes included. A failure in one is
@@ -289,6 +295,12 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A vector is stored in one of another type only with a written conversion or
+  an `Assign`**: `ufixed` and `sfixed`, fixed point and an integer vector,
+  `float`, and a type declared with `#[vector]`, as `unsigned` and `signed`
+  already. Between formats the conversion converts the number; otherwise it
+  rereads the bits and costs nothing. `[Logic; N]` and the numeric vectors are as
+  before.
 - **`Assign` replaces `Into`** (owner, 2026-12-30): the implicit conversion of a
   stored value is written on the type that takes it, beside the operator
   traits in `core::ops`: `impl Assign<S> for T { static fn assign(value: S) -> T }`
@@ -569,6 +581,14 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- Character and bit-string parts of a concatenation count as bits:
+  `let a: unsigned<4> = { '1', '1', '1', '0' };` was 0.
+- A `[Bit; N]` on a `[Logic; N]` port of a design arrived as garbage, and a process
+  local of a user vector with a parameter (`g: Gray<8>`) read wrong elements.
+- `ufixed<8, 0>(u)` and `sfixed<8, 0>(s)` keep metavalues and the bits above 64.
+- A written conversion may be a signal's initial value in a design
+  (`let i: signed<4> = signed<4>(U);` was E-P021).
+- A user's `Assign` between two vector types runs; the bits were copied.
 - **`let l: [Logic] = u;` with a vector `u`** ended the test with "invalid runtime
   string handle". The array is as long as the vector.
 - **An `inout` port that nothing drives, as a wire's only source,** ended the

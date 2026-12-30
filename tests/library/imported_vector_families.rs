@@ -53,8 +53,8 @@ use std::logic::Logic;
 pub const K: integer = 4;
 #[vector]
 pub struct word([Logic]);
-impl From<integer> for word { static fn from(n: integer) -> word { return std::bits::unsigned<Self::length>(n); } }
-impl From<word> for word { static fn from(n: word) -> word { return std::bits::unsigned<Self::length>(std::bits::unsigned<n::length>(n)); } }
+impl From<integer> for word { static fn from(n: integer) -> word { return word(std::bits::unsigned<Self::length>(n)); } }
+impl From<word> for word { static fn from(n: word) -> word { return word(std::bits::unsigned<Self::length>(std::bits::unsigned<n::length>(n))); } }
 "##;
     assert_eq!(
         printed(

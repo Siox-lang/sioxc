@@ -260,6 +260,7 @@ mod vec_phase5;
 mod vec_poc;
 mod vector_bounds;
 mod vector_division_by_zero;
+mod vector_families;
 mod vector_family_constants;
 mod vector_opt_in;
 mod waits;
