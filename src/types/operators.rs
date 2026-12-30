@@ -98,18 +98,13 @@ impl<'a> Checker<'a> {
         let plain = family.is_none() && other_family.is_none();
         let bits = elem == other && self.implements_role(&elem, "logic_encoding");
         let refused = match bitwise {
-            true => literal || plain,
+            true => literal || family == other_family,
             false => literal && plain && is_comparison(op),
         };
         if !bits || !refused || left == 0 || right == 0 || left == right {
             return false;
         }
-        self.error_with_help(
-            codes::TYPE_MISMATCH,
-            span,
-            format!("`{symbol}` takes bits of one length, found {left} and {right}"),
-            "write every bit of the literal, or slice the longer side".to_string(),
-        );
+        self.sink.emit(unequal_bits(symbol, left, right, span));
         true
     }
 
@@ -2024,4 +2019,15 @@ pub(super) fn comparison_symbol(op: &BinOp) -> &'static str {
     } else {
         "<"
     }
+}
+
+/// `a and b` of two lengths, found by the checker or, where a generic body
+/// leaves them open, when it is built.
+pub(crate) fn unequal_bits(symbol: &str, left: u32, right: u32, span: Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "`{symbol}` takes bits of one length, found {left} and {right}"
+    ))
+    .with_code(codes::TYPE_MISMATCH)
+    .at(span)
+    .help("write every bit of a literal, slice the longer side, or `resize` the shorter one")
 }

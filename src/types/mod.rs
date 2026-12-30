@@ -50,6 +50,7 @@ pub(crate) use library::Elsewhere;
 mod literals;
 mod members;
 mod operators;
+pub(crate) use operators::unequal_bits;
 mod persistent;
 pub use persistent::{
     PersistentConstant, PersistentTy, PersistentTypeArgument, TypeIdentityError, TypeImportContext,

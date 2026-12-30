@@ -498,3 +498,37 @@ fn a_constant_outside_its_range() {
         &["E-P003 3:65 value 11 is outside the range 0..9"],
     )]);
 }
+
+/// Bits combined one by one are as many on both sides, of vectors as of plain
+/// arrays, also where a generic body leaves the lengths open.
+#[test]
+fn bitwise_operands_of_two_lengths() {
+    for operator in ["and", "or", "xor", "nand", "nor", "xnor"] {
+        for (name, ty) in [("unsigned", "unsigned<{}>"), ("signed", "signed<{}>"), ("plain", "[Bit; {}]")] {
+            let of = |length: &str| ty.replace("{}", length);
+            let said = format!("`{operator}` takes bits of one length, found 5 and 3");
+            let known = format!(
+                "module m; use std::bits::*; use std::logic::*;\nentity E {{ a: {} in, b: {} in, y: {} out }} \
+                 impl E {{ y = a {operator} b; }}\n",
+                of("5"),
+                of("3"),
+                of("5")
+            );
+            let open = format!(
+                "module m; use std::bits::*; use std::logic::*;\nfn f<N: integer, M: integer>(a: {}, b: {}) -> {} \
+                 {{ return a {operator} b; }}\n#[test] entity T {{}}\nimpl T {{ process {{ let a: {}; let b: {}; \
+                 print!(\"{{:?}}\", f(a, b)); }} }}\n",
+                of("N"),
+                of("M"),
+                of("N"),
+                of("5"),
+                of("3")
+            );
+            for (at, source) in [known, open].iter().enumerate() {
+                let found = errors(&format!("{operator}_{name}_{at}"), source);
+                assert_eq!(found.len(), 1, "{found:?}:\n{source}");
+                assert!(found[0].starts_with("E-P003 2:") && found[0].ends_with(&said), "{found:?}:\n{source}");
+            }
+        }
+    }
+}

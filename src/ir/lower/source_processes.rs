@@ -19251,6 +19251,29 @@ fn inline_process_binary_operator(
         right_type
     };
     let symbol = crate::syntax::pretty::bin_op(operator);
+    // Lengths a generic body leaves open are known here.
+    if let (
+        "and" | "or" | "xor" | "nand" | "nor" | "xnor",
+        crate::types::Ty::Array {
+            elem, len: 1.., ..
+        },
+        Some(crate::types::Ty::Array {
+            elem: other,
+            len: right @ 1..,
+            ..
+        }),
+    ) = (symbol, &left_type, &right_type)
+    {
+        let left = match &left_type {
+            crate::types::Ty::Array { len, .. } => *len,
+            _ => *right,
+        };
+        if left != *right && elem == other {
+            let unequal = crate::types::unequal_bits(symbol, left, *right, at);
+            reject_failure(unequal, at, context);
+            return Some(value_ref(lhs, process, context));
+        }
+    }
     if let Some(value) = inline_process_comparison(
         (operator, at),
         lhs,
