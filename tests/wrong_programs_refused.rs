@@ -275,3 +275,27 @@ fn arguments_of_one_length() {
         &["E-P003 3:98 `N` is 4 from an argument before, and 3 here"],
     )]);
 }
+
+/// What the backend cannot build is an error with a code at its place, not a
+/// message about a process and a block.
+#[test]
+fn what_cannot_be_built_yet() {
+    refused(&[
+        (
+            "print_vector",
+            "struct P { pub a: integer }
+             #[test] entity T {} impl T { process { let v: Vec<P>; print!(\"{:?}\", v); } }",
+            &["E-P017 3:81 this value cannot be printed yet"],
+        ),
+        (
+            "print_constructor",
+            "#[test] entity T {} impl T { process { print!(\"{:?}\", Some(5)); } }",
+            &["E-P017 2:55 this value cannot be printed yet"],
+        ),
+        (
+            "read_early",
+            "#[test] entity T {} impl T { process { print!(\"{}\", k); static let k: integer = 3; } }",
+            &["E-P017 2:40 the compiler has no native code for something here yet"],
+        ),
+    ]);
+}

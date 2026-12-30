@@ -5346,7 +5346,6 @@ fn lower_equality_assertion(
         let operation = ProcessRuntimeOp::Print;
         let Some(text) = lower_process_format(&operation, message, &lowered, process, context)
         else {
-            reject_unprintable(&message[0], "an argument of this message", context);
             return Some(resume);
         };
         format.extend(text);
@@ -5375,6 +5374,28 @@ fn lower_equality_assertion(
             span,
         });
     Some(resume)
+}
+
+/// `print!` was given a value nothing can print: a growable array of more
+/// than numbers, or `Some(3)`, whose type is not known where it stands.
+fn reject_print(written: &ast::Expr, value: ProcessValueId, context: &LoweringContext<'_>) {
+    let growable = matches!(
+        process_value_type(value, context),
+        Some(crate::types::Ty::Array {
+            len: 0,
+            family: None,
+            ..
+        })
+    );
+    context.rejected.borrow_mut().push(
+        crate::diag::Diagnostic::error("this value cannot be printed yet")
+            .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
+            .at(ast::expr_span(written))
+            .help(match growable {
+                true => "print its elements in a `for` loop",
+                false => "give it a `let` with its type, and print that",
+            }),
+    );
 }
 
 /// `assert_eq!` was given a value nothing can print.
@@ -6703,14 +6724,13 @@ fn lower_process_format(
             }
             crate::syntax::format::FormatPart::Placeholder(spec) => {
                 let (expression, value) = values.next()?;
-                lower_format_value(
-                    Some(expression),
-                    *value,
-                    &spec,
-                    &mut parts,
-                    process,
-                    context,
-                )?;
+                let expression = Some(expression);
+                if lower_format_value(expression, *value, &spec, &mut parts, process, context)
+                    .is_none()
+                {
+                    reject_print(expression?, *value, context);
+                    return None;
+                }
             }
         }
     }

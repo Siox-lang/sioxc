@@ -252,6 +252,22 @@ pub(in crate::llvm) fn reject_unsupported_blocks(
     sources: Option<&siox::diag::SourceMap>,
     facts: &HardwareValueFacts,
 ) -> Result<(), String> {
+    match first_unsupported(design, facts) {
+        Some((process, block, span)) => Err(unlowered(process, block, span, sources)),
+        None => Ok(()),
+    }
+}
+
+/// Where the first process code is that has no native lowering, for a design
+/// whose emission failed.
+pub fn unsupported_code(design: &Design) -> Option<siox::diag::Span> {
+    first_unsupported(design, &HardwareValueFacts::new(design)).map(|(_, _, span)| span)
+}
+
+fn first_unsupported<'d>(
+    design: &'d Design,
+    facts: &HardwareValueFacts,
+) -> Option<(&'d ProcessCfg, u32, siox::diag::Span)> {
     let values = &facts.supported;
     for process in &design.process_ir.processes {
         let mut reachable = vec![false; process.blocks.len()];
@@ -287,10 +303,10 @@ pub(in crate::llvm) fn reject_unsupported_blocks(
                     !block_is_supported(design, process, &alone(instruction), values)
                 })
                 .map_or(process.span, instruction_span);
-            return Err(unlowered(process, block.id.0, span, sources));
+            return Some((process, block.id.0, span));
         }
     }
-    Ok(())
+    None
 }
 
 fn instruction_span(instruction: &ProcessInstruction) -> siox::diag::Span {

@@ -14,7 +14,7 @@ use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
+use crate::diag::{codes, Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::elab::Hierarchy;
 use crate::ir::logic_tables::LogicTables;
 use crate::ir::Design;
@@ -1421,6 +1421,28 @@ impl Compiler {
     }
 
     #[cfg(feature = "llvm")]
+    /// Report an emission that failed. Code the backend cannot build yet is an
+    /// error at the user's line, like any other.
+    fn backend_failed(result: &mut Compilation, error: String) {
+        let design = result.design.as_ref().expect("validated design");
+        let place = crate::llvm::unsupported_code(design)
+            .filter(|span| result.sources.location(*span).is_some());
+        let Some(place) = place else {
+            result.failure = Some(CompileFailure::new(FailureKind::Backend, error));
+            return;
+        };
+        result.diagnostics.emit(
+            Diagnostic::error("the compiler has no native code for something here yet")
+                .with_code(codes::UNSUPPORTED_EXPR)
+                .at(place)
+                .help(
+                    "split it: give each value a `let` with its type, and the message moves to \
+                     the part it is about",
+                ),
+        );
+    }
+
+    #[cfg(feature = "llvm")]
     /// Emit textual LLVM IR for the validated design: the module a test
     /// executable links when `tests` is set.
     fn emit_llvm_ir(&self, result: &mut Compilation, debug: bool, tests: bool) {
@@ -1443,7 +1465,7 @@ impl Compiler {
         match emitted {
             Ok(text) => result.artifact = Some(Artifact::Text(text)),
             Err(error) => {
-                result.failure = Some(CompileFailure::new(FailureKind::Backend, error));
+                Self::backend_failed(result, error);
             }
         }
     }
@@ -1499,7 +1521,7 @@ impl Compiler {
                 });
             }
             Err(error) => {
-                result.failure = Some(CompileFailure::new(FailureKind::Backend, error));
+                Self::backend_failed(result, error);
             }
         }
     }
@@ -1542,7 +1564,7 @@ impl Compiler {
                 });
             }
             Err(error) => {
-                result.failure = Some(CompileFailure::new(FailureKind::Backend, error));
+                Self::backend_failed(result, error);
             }
         }
     }
