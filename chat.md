@@ -2444,3 +2444,9 @@ against the numeric vectors still assign to one another.
   leftmost on, for any target. Two tests had the reversed order written down and are corrected.
   Left for after Jeb's batch: an unset `Logic` on a `Bit` port, and a `[Logic; N]` part of a
   concatenation into a vector.
+
+## 2026-12-30 - Bob: a number pattern does not take an unknown vector (`fix/match-unknown`)
+
+- `match_scrutinee_unknown` in `llvm/process/loops.rs` for `match` blocks and values, and
+  `known_match` in `ir/lower/source_processes.rs` for functions put in place. On top of
+  `fix/print-unknown`.
