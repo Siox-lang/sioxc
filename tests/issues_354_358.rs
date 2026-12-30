@@ -36,7 +36,7 @@ impl T {
     process {
         clk = '1'; await 1ns;
         print!("{} {} {} | {} {} {}\n", s0, s1, l1, mem[2][0], mem[2][1], mem[0][0]);
-        assert!(s0 == 20 and s1 == 30 and l1 == 7 and mem[2][0] == 10 and mem[2][1] == 40 and mem[0][0] == 0);
+        assert!(s0 == 20 and s1 == 30 and l1 == 7 and mem[2][0] == 10 and mem[2][1] == 40 and mem[0][0][0] == 'U');
     }
 }
 "#,

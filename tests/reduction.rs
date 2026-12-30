@@ -409,14 +409,15 @@ impl T {{
 fn an_index_whose_range_is_known_is_not_checked() {
     // Left: `x[j]`, since nothing before it bounds `n`; `y[j]` then needs
     // none. `r` holds a value of `0..7` once written, or its write stopped
-    // the process.
-    assert_eq!(index_checks("ranges_ll", &ranges(3), 1, false), 1);
+    // the process. Process 0 gives `x` and `y` their start value, and 2 is
+    // `check`.
+    assert_eq!(index_checks("ranges_ll", &ranges(3), 2, false), 1);
 }
 
 #[cfg(feature = "llvm")]
 #[test]
 fn a_debug_build_keeps_every_check() {
-    assert_eq!(index_checks("ranges_debug_ll", &ranges(3), 1, true), 6);
+    assert_eq!(index_checks("ranges_debug_ll", &ranges(3), 2, true), 6);
 }
 
 #[test]

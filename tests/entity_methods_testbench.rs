@@ -43,9 +43,9 @@ entity Fifo { clk: Bit in }
 
 impl Fifo {
     let buf: [unsigned<8>; 4];
-    let wp: unsigned<2>;
-    let rp: unsigned<2>;
-    let count: unsigned<3>;
+    let wp: unsigned<2> = 0;
+    let rp: unsigned<2> = 0;
+    let count: unsigned<3> = 0;
     let wr_en: Bit;
     let din: unsigned<8>;
     let rd_en: Bit;

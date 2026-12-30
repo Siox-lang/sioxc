@@ -324,9 +324,9 @@ impl T {
 }
 ",
         &[
-            "0 x1a 0000 x1b ZZ x0a 0000 x0b 00",
-            "1 x1a 0101 x1b 01 x0a 1001 x0b 00",
-            "2 x1a 0101 x1b ZZ x0a 1001 x0b 00",
+            "0 x1a UUUU x1b ZZ x0a UUUU x0b UU",
+            "1 x1a 0101 x1b 01 x0a 1001 x0b UU",
+            "2 x1a 0101 x1b ZZ x0a 1001 x0b UU",
             "3 x1a 0101 x1b 10 x0a 1001 x0b 11",
             "4 x1a 0101 x1b ZZ x0a 1001 x0b 11",
             "5 x1a 0101 x1b XX x0a 1001 x0b 11",
@@ -415,7 +415,7 @@ impl T {
     print!(\"third {} {} {} {} {} {}\", any[0], any[1], any[2], arms, rows[0], rows[1]);
 }
 ",
-        &["first '1' 5 7 '0'", "second '1' '1' 7", "third '1' '1' '0' 7 7 3"],
+        &["first '1' 5 7 'U'", "second '1' '1' 7", "third '1' '1' '0' 7 7 3"],
     );
 }
 
@@ -462,9 +462,11 @@ fn an_elements_event_and_old_are_its_own() {
 use std::bits::unsigned;
 entity Watch { xs: [unsigned<8>; 2] in, changed: unsigned<8> out, before: unsigned<8> out }
 impl Watch {
+    let count: unsigned<8> = 0;
     watch: process {
-        if xs[1]::event { changed = changed + 1; before = xs[1]::old; }
+        if xs[1]::event { count = count + 1; before = xs[1]::old; }
     }
+    changed = count;
 }
 #[test]
 entity T {}

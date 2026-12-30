@@ -93,9 +93,10 @@ impl Tb {
     let dut: Top = { .clk = clk, .q = q };
 
     run: process {
-        // At time 0, clk is '0' and has never risen.
+        // clk is '0' and has never risen.
         // Expected: q == 0.
         // Actual: q == 42.
+        await 1ns;
         assert!(q == 0);
     }
 }

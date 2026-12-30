@@ -235,8 +235,10 @@ fn an_untaken_guard_suppresses_a_dynamic_index_check() {
                entity Lookup { index: integer in, value: unsigned<8> out }\n\
                impl Lookup {\n\
                \x20   let values: [unsigned<8>; 4..2] = [10, 20, 30];\n\
-               \x20   value = 0;\n\
-               \x20   if index >= 2 { if index <= 4 { value = values[index]; } }\n\
+               \x20   process {\n\
+               \x20       value = 0;\n\
+               \x20       if index >= 2 { if index <= 4 { value = values[index]; } }\n\
+               \x20   }\n\
                }\n\
                #[test] entity T {}\n\
                impl T {\n\
