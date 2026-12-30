@@ -36,6 +36,7 @@ use siox::ir::{
 pub(crate) fn choose_calls(design: &mut Design, calls: Calls, debug: bool) {
     settle_given(design);
     bodies::choose_bodies(design, calls);
+    design.layouts_by_type = Default::default();
     // A debugger shows each copy with the names and types of its call.
     if !debug {
         merge::merge_equal_functions(design);

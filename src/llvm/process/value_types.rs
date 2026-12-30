@@ -156,8 +156,8 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             source_location: None,
             parameters: FastMap::default(),
             debug_arguments: None,
-            source_results: HashMap::new(),
-            failing_arguments: HashMap::new(),
+            source_results: Default::default(),
+            failing_arguments: Default::default(),
             inherited: None,
             exact_widths: FastMap::default(),
             given: Vec::new(),
@@ -1162,28 +1162,7 @@ pub(super) fn layout_for_type<'a>(
     design: &'a Design,
     ty: &siox::types::Ty,
 ) -> Option<&'a SourceLayout> {
-    let mut candidates = design
-        .process_ir
-        .storages
-        .iter()
-        .filter(|storage| storage.ty.as_ref() == Some(ty))
-        .filter_map(|storage| storage.layout.as_ref())
-        .chain(
-            design
-                .process_ir
-                .processes
-                .iter()
-                .flat_map(|process| &process.locals)
-                .filter(|local| local.ty.as_ref() == Some(ty))
-                .filter_map(|local| local.layout.as_ref()),
-        );
-    let first = candidates.next()?;
-    // Same shape, declared in different places (`v: unsigned<8>` and a
-    // function's `-> unsigned<8>`), is one layout: spans only anchor
-    // diagnostics (#483).
-    candidates
-        .all(|candidate| candidate.kind == first.kind)
-        .then_some(first)
+    design.layout_for_type(ty)
 }
 
 pub(super) fn signal_layout<'a>(
@@ -1191,59 +1170,35 @@ pub(super) fn signal_layout<'a>(
     signals: &[SignalId],
 ) -> Option<&'a SourceLayout> {
     let first = design.signals.get(signals.first()?.0 as usize)?;
-    let mut candidates = design
-        .source_layouts
-        .iter()
-        .filter(|(path, _)| {
-            first.path == **path
-                || first
-                    .path
-                    .strip_prefix(path.as_str())
-                    .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
+    // The names above it, itself first.
+    let roots = (first.path.char_indices().rev())
+        .filter(|(_, character)| matches!(character, '.' | '['))
+        .map(|(at, _)| &first.path[..at]);
+    std::iter::once(first.path.as_str())
+        .chain(roots)
+        .find_map(|root| {
+            let layout = design.source_layouts.get(root)?;
+            let suffix = first.path.strip_prefix(root)?;
+            let mut prefixes = vec![""];
+            let mut offset = 0usize;
+            while offset < suffix.len() {
+                let rest = &suffix[offset..];
+                let consumed = if let Some(field) = rest.strip_prefix('.') {
+                    1 + field.find(['.', '[']).unwrap_or(field.len())
+                } else if let Some(index) = rest.strip_prefix('[') {
+                    1 + index.find(']')? + 1
+                } else {
+                    return None;
+                };
+                offset = offset.checked_add(consumed)?;
+                prefixes.push(&suffix[..offset]);
+            }
+            prefixes.into_iter().rev().find_map(|projection| {
+                (design.signals_of(&format!("{root}{projection}")) == signals)
+                    .then(|| projection_slice(layout, projection).map(|slice| slice.layout))
+                    .flatten()
+            })
         })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
-    candidates.into_iter().find_map(|(root, layout)| {
-        let suffix = first.path.strip_prefix(root)?;
-        let mut prefixes = vec![""];
-        let mut offset = 0usize;
-        while offset < suffix.len() {
-            let rest = &suffix[offset..];
-            let consumed = if let Some(field) = rest.strip_prefix('.') {
-                1 + field.find(['.', '[']).unwrap_or(field.len())
-            } else if let Some(index) = rest.strip_prefix('[') {
-                1 + index.find(']')? + 1
-            } else {
-                return None;
-            };
-            offset = offset.checked_add(consumed)?;
-            prefixes.push(&suffix[..offset]);
-        }
-        prefixes.into_iter().rev().find_map(|projection| {
-            let path = format!("{root}{projection}");
-            let field = format!("{path}.");
-            let element = format!("{path}[");
-            let leaves = design
-                .signals
-                .iter()
-                .enumerate()
-                .filter(|(_, signal)| {
-                    signal.path == path
-                        || signal.path.starts_with(&field)
-                        || signal.path.starts_with(&element)
-                })
-                .filter_map(|(index, _)| u32::try_from(index).ok())
-                .filter(|index| {
-                    !design.meta_of.values().any(|companion| companion == index)
-                        && !design.metavalue_temps.contains(index)
-                })
-                .map(SignalId)
-                .collect::<Vec<_>>();
-            (leaves == signals)
-                .then(|| projection_slice(layout, projection).map(|slice| slice.layout))
-                .flatten()
-        })
-    })
 }
 
 /// Recursive layout carried by one arena value. This is intentionally based

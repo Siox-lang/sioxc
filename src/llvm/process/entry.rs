@@ -53,7 +53,6 @@ pub(super) fn shared_pure_values(
 ) -> Vec<ProcessValueId> {
     #[derive(Clone, Copy, PartialEq)]
     enum Reach {
-        Unseen,
         Root(usize),
         Shared,
     }
@@ -79,22 +78,22 @@ pub(super) fn shared_pure_values(
             roots.push(condition);
         }
     }
-    let mut reach = vec![Reach::Unseen; design.process_ir.values.len()];
+    // Of what this process reads: a design has thousands of processes.
+    let mut reach = siox::diag::FastMap::<u32, Reach>::default();
     for (root_index, root) in roots.into_iter().enumerate() {
         let mut pending = vec![(root, false)];
         while let Some((value, shared)) = pending.pop() {
             if !pure(value) {
                 continue;
             }
-            let slot = &mut reach[value.0 as usize];
-            let next = match (*slot, shared) {
-                (Reach::Shared, _) => continue,
+            let next = match (reach.get(&value.0), shared) {
+                (Some(Reach::Shared), _) => continue,
                 (_, true) => Reach::Shared,
-                (Reach::Unseen, false) => Reach::Root(root_index),
-                (Reach::Root(owner), false) if owner == root_index => continue,
-                (Reach::Root(_), false) => Reach::Shared,
+                (None, false) => Reach::Root(root_index),
+                (Some(Reach::Root(owner)), false) if *owner == root_index => continue,
+                (Some(Reach::Root(_)), false) => Reach::Shared,
             };
-            *slot = next;
+            reach.insert(value.0, next);
             let shared = next == Reach::Shared;
             siox::ir::for_each_process_value_dependency(
                 &design.process_ir.values[value.0 as usize].kind,
@@ -102,11 +101,12 @@ pub(super) fn shared_pure_values(
             );
         }
     }
-    (0..reach.len())
-        .rev()
-        .filter(|index| reach[*index] == Reach::Shared)
-        .map(|index| ProcessValueId(index as u32))
-        .collect()
+    let mut shared: Vec<_> = (reach.into_iter())
+        .filter(|(_, reach)| *reach == Reach::Shared)
+        .map(|(value, _)| ProcessValueId(value))
+        .collect();
+    shared.sort_by_key(|value| std::cmp::Reverse(value.0));
+    shared
 }
 
 /// Whether `header` dominates `block` in `idom` (unreachable blocks are
