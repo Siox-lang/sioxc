@@ -32,7 +32,7 @@ fn binary32_has_subnormals() {
         "subnormals",
         r#"module m;
 use std::float::float;
-fn f(bits: [Logic; 32]) -> float<32, 23> { return bits; }
+fn f(bits: [Logic; 32]) -> float<32, 23> { return float<32, 23>(bits); }
 #[test] entity Tb {}
 impl Tb { process {
     // 2^-149, 3 * 2^-149, 2^-126 and 1.5 * 2^-126.
@@ -69,7 +69,7 @@ use std::float::float;
 use std::fixed::{ufixed, sfixed};
 use std::numeric::{Rounding, Overflow};
 fn h(x: float<32, 23>, r: Rounding, bits: [Logic; 16]) -> Bool {
-    let expected: float<16, 10> = bits;
+    let expected: float<16, 10> = float<16, 10>(bits);
     return float<16, 10>::resize(x, r) == expected;
 }
 #[test] entity Tb {}

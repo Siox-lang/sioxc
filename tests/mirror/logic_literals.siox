@@ -1,0 +1,53 @@
+module logic_literals;
+
+// A literal has the type of the place it stands in, as in VHDL: beside an
+// operator, in a comparison and in a `case`.
+
+use std::logic::{Bit, Logic};
+use std::bits::{unsigned, signed};
+
+entity Uses { v: [Logic; 8] in, a: [Logic; 8] out, b: Logic out }
+impl Uses {
+    a = v or "00001111";
+    b = match v { "10000001" => '1', x"8F" => 'Z', _ => '0' };
+}
+
+#[test]
+entity Hardware {}
+impl Hardware {
+    let v: [Logic; 8] = "10000001"; let a: [Logic; 8]; let b: Logic;
+    let d: Uses = { .v = v, .a = a, .b = b };
+    await 1ns; print!("{} {}", a, b);
+    v = x"8F"; await 1ns; print!("{} {}", a, b);
+    v = "1000000X"; await 1ns; print!("{} {}", a, b);
+}
+
+#[test]
+entity Arrays {}
+impl Arrays {
+    p: process {
+        let v: [Logic; 8] = "10000001"; let b: [Bit; 8] = "10000001";
+        print!("{}", v or "00001111"); print!("{}", "00001111" or v);
+        print!("{}", v and x"0F"); print!("{}", v xor "0Z01LH-X");
+        print!("{}", b or "00001111");
+        print!("{} {} {}", v == "10000001", v == x"81", v != "10000000");
+        v[0..3] = v[0..3] or "0110"; print!("{}", v);
+        match v { "10000001" => print!("old"), "11100001" => print!("new"), _ => print!("other") }
+        match b { x"18" => print!("no"), x"81" => print!("yes"), _ => print!("other") }
+    }
+}
+
+#[test]
+entity Numbers {}
+impl Numbers {
+    p: process {
+        let u: unsigned<8> = "10000001"; let s: signed<8> = "10000001";
+        print!("{} {}", integer(u + "0001"), integer(s + "0001"));
+        print!("{} {} {} {}", u == "10000001", u == "010000001", u > "0001", "0001" < u);
+        print!("{} {}", s < "0001", s == "110000001");
+        print!("{:08b} {:08b}", u or "00001111", "00001111" and u);
+        // `unsigned'("0101")`.
+        print!("{} {}", integer(unsigned("0101")), integer(signed("1101")));
+        print!("{:b}", unsigned("1X0Z"));
+    }
+}

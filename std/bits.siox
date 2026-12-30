@@ -1,6 +1,6 @@
 module std::bits;
 
-use std::logic::Logic;
+use std::logic::{Bit, Logic};
 use std::numeric::clog2;
 use core::num::{IntErrorKind, ParseIntError, TryFromIntError};
 
@@ -1095,40 +1095,47 @@ impl From<[Logic]> for signed {
     }
 }
 
-// A `Logic[]` and an `unsigned` or `signed` are different types holding the
-// same elements, so storing one where the other is expected converts
-// implicitly (conversions proposal): the elements in order, the leftmost the
-// most significant, metavalues kept.
-impl Assign<[Logic]> for unsigned {
-    static fn assign(value: [Logic]) -> unsigned {
-        return unsigned(value);
-    }
-}
-
-impl Assign<[Logic]> for signed {
-    static fn assign(value: [Logic]) -> signed {
-        return signed(value);
-    }
-}
-
-impl Assign<unsigned> for [Logic] {
-    static fn assign(value: unsigned) -> [Logic] {
+// `[Logic](u)` and `[Logic; 8](u)` (VHDL's `std_logic_vector(u)`): the
+// elements in order, the leftmost the most significant, metavalues kept.
+impl From<unsigned> for [Logic] {
+    static fn from(value: unsigned) -> [Logic] {
         return elements(value);
     }
 }
 
-impl Assign<signed> for [Logic] {
-    static fn assign(value: signed) -> [Logic] {
+impl From<signed> for [Logic] {
+    static fn from(value: signed) -> [Logic] {
         return elements(value);
     }
 }
 
-// A vector's elements as a `Logic[]`, the most significant first.
+// `[Logic](b)` and `[Bit](l)`, as VHDL's `to_stdlogicvector` and
+// `to_bitvector`: element for element, each as `Logic(b)` and `Bit(l)` do.
+impl From<[Bit]> for [Logic] {
+    static fn from(value: [Bit]) -> [Logic] {
+        let r: [Logic; value::length];
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 { r[k] = Logic(value[value::left + step * k]); }
+        return r;
+    }
+}
+
+impl From<[Logic]> for [Bit] {
+    static fn from(value: [Logic]) -> [Bit] {
+        let r: [Bit; value::length];
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 { r[k] = Bit(value[value::left + step * k]); }
+        return r;
+    }
+}
+
+// A vector's elements as a `Logic[]`, the leftmost first.
 fn elements<T>(value: T) -> [Logic] {
     let r: [Logic; value::length];
-    // By label from the highest: a slice keeps its own (`u[7..4]` is 7..4).
+    // By its own labels: `u[7..4]` counts from 7 down, an `unsigned<0..3>` up.
+    let step: integer = if value::ascending { 1 } else { 0 - 1 };
     for k in 0..value::length - 1 {
-        r[k] = value[value::high - k];
+        r[k] = value[value::left + step * k];
     }
     return r;
 }

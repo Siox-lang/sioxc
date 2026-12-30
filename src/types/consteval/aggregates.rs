@@ -493,6 +493,9 @@ impl<'a> Interpreter<'a> {
         let source = self.environment.source()?;
         let (family, _) = source.vector_family_index(ty)?;
         let argument = source.constructor_argument(expression, family)?;
+        if let Some(bits) = source.array_bits(argument) {
+            return Some(bits);
+        }
         let from = self.declared_type(argument)?;
         source.keeps_bits(ty, &from).then_some(argument)
     }
@@ -507,8 +510,8 @@ impl<'a> Interpreter<'a> {
             let (family, index) = source.vector_family_index(ty)?;
             crate::types::numeric_rung(source.resolved(), family).map(|_| index)
         };
-        let from = self.declared_type(argument)?;
-        if let (Some(to), Some(from)) = (numeric(ty), numeric(&from)) {
+        let from = self.declared_type(argument);
+        if let (Some(to), Some(from)) = (numeric(ty), from.as_ref().and_then(numeric)) {
             for index in [to, from] {
                 let (width, left, _) =
                     (self.array_bounds(Some(&index), None, true, depth + 1, span)).ok()?;
@@ -621,6 +624,11 @@ impl<'a> Interpreter<'a> {
                 self.concat_part(part, element, values, depth + 1)?;
             }
             return Ok(());
+        }
+        if let Some(bits) = (environment.source())
+            .and_then(|source| source.reread_bits(part, &|value| self.declared_type(value)))
+        {
+            return self.concat_part(bits, element, values, depth + 1);
         }
         if let Expr::Repeat { value, count, .. } = part {
             let (count, ..) = self.array_bounds(Some(count), None, false, depth + 1, span)?;

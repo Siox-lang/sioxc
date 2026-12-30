@@ -852,6 +852,8 @@ struct Checker<'a> {
     promotions: Recorded<Ty>,
     /// Original conversion implementations by their `into` declaration ID.
     assign_sigs: HashMap<DefId, &'a ImplDecl>,
+    /// `impl From<S> for [T]` by its `from`: what `[T; N](x)` calls.
+    array_from_sigs: HashMap<DefId, &'a ImplDecl>,
     /// Values converted by an `impl Assign` where stored; handed on in [`Typed`].
     conversions: Recorded<Conversion>,
     array_from_calls: Recorded<ArrayFromCall>,

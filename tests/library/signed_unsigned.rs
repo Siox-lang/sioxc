@@ -108,7 +108,7 @@ fn literals_and_other_vectors_are_not_affected() {
 use std::bits::*; use std::logic::*;
 const C: signed<8> = x\"F6\";
 entity E { u: unsigned<8> in, s: signed<8> in, y: signed<8> out, z: unsigned<8> out }
-impl E { let l: [Logic; 8]; l = u; y = l; z = unsigned<8>(s); }
+impl E { let l: [Logic; 8]; l = [Logic](u); y = signed(l); z = unsigned<8>(s); }
 #[test] entity Tb {}
 impl Tb {
     let u: unsigned<8> = 200; let s: signed<8> = -3; let y: signed<8>; let z: unsigned<8>;

@@ -279,38 +279,35 @@ impl From<ufixed> for sfixed {
 // elements by position, the leftmost at `'high`; the format places the point.
 impl From<[Logic]> for ufixed {
     static fn from(value: [Logic]) -> ufixed {
-        return integer(unsigned(value));
+        let r: unsigned<value::length> = 0;
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 {
+            r[value::length - 1 - k] = value[value::left + step * k];
+        }
+        return ufixed(Raw<value::length>(r));
     }
 }
 
 impl From<[Logic]> for sfixed {
     static fn from(value: [Logic]) -> sfixed {
-        return integer(unsigned(value));
+        let r: unsigned<value::length> = 0;
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 {
+            r[value::length - 1 - k] = value[value::left + step * k];
+        }
+        return sfixed(Raw<value::length>(r));
     }
 }
 
-// Stored where the other is expected, a `Logic[]` and a fixed-point format
-// convert implicitly, element for element; the format places the point.
-impl Assign<[Logic]> for ufixed {
-    static fn assign(value: [Logic]) -> ufixed {
-        return ufixed(value);
-    }
-}
-
-impl Assign<[Logic]> for sfixed {
-    static fn assign(value: [Logic]) -> sfixed {
-        return sfixed(value);
-    }
-}
-
-impl Assign<ufixed> for [Logic] {
-    static fn assign(value: ufixed) -> [Logic] {
+// `[Logic](f)` of a fixed-point format, element for element.
+impl From<ufixed> for [Logic] {
+    static fn from(value: ufixed) -> [Logic] {
         return elements(value);
     }
 }
 
-impl Assign<sfixed> for [Logic] {
-    static fn assign(value: sfixed) -> [Logic] {
+impl From<sfixed> for [Logic] {
+    static fn from(value: sfixed) -> [Logic] {
         return elements(value);
     }
 }

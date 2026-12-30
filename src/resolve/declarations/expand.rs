@@ -244,6 +244,26 @@ fn constructor(ty: Type) -> Option<Expr> {
             index,
             span,
         }),
+        // `Bus(u)` of `type Bus = [Logic; 8]`, and of `[Logic]`.
+        Type::Indexed {
+            base,
+            index,
+            vector: false,
+            span,
+        } => {
+            let element = constructor(*base)?;
+            Some(match index {
+                Some(index) => Expr::Index {
+                    base: Box::new(element),
+                    index,
+                    span,
+                },
+                None => Expr::Array {
+                    elems: vec![element],
+                    span,
+                },
+            })
+        }
         Type::Tuple { elems, span } => Some(Expr::Tuple {
             elems: elems.into_iter().map(constructor).collect::<Option<_>>()?,
             span,

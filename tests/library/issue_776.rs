@@ -29,14 +29,25 @@ fn mismatched_array_elements_and_field_widths_are_reported() {
 }
 
 #[test]
-fn logic_vectors_and_families_still_interconnect() {
+fn logic_vectors_and_families_connect_where_converted() {
     let text = metadata("bits", BITS);
     assert!(!text.contains("error["), "{text}");
-    // `signed` and `unsigned` do not: that conversion is written.
-    let text = metadata("signs", &BITS.replace("unsigned<8>(s)", "s"));
-    let wanted = "the port is `unsigned<8>` but `s` is `signed<8>`";
-    assert_eq!(text.matches(wanted).count(), 1, "{text}");
-    assert_eq!(text.matches("error[").count(), 1, "{text}");
+    for (written, value, ty, help) in [
+        ("unsigned<8>(l)", "l", "[Logic; 8]", "`unsigned<8>(l)`"),
+        (
+            "unsigned([Logic](b))",
+            "b",
+            "[Bit; 8]",
+            "`unsigned<8>([Logic](b))`",
+        ),
+        ("unsigned<8>(s)", "s", "signed<8>", "`unsigned<8>(s)`"),
+    ] {
+        let text = metadata("signs", &BITS.replace(written, value));
+        let wanted = format!("the port is `unsigned<8>` but `{value}` is `{ty}`");
+        assert_eq!(text.matches(&wanted).count(), 1, "{text}");
+        assert_eq!(text.matches("error[").count(), 1, "{text}");
+        assert!(text.contains(help), "{text}");
+    }
 }
 
 const ISSUE: &str = r#"module test_elab_719_followup;
@@ -108,14 +119,15 @@ impl Hw {
 
 const BITS: &str = r#"module i776a;
 use std::bits::{unsigned, signed};
+use std::logic::{Bit, Logic};
 entity Sub { x: unsigned<8> in, y: unsigned<8> out }
 impl Sub { y = x; }
 #[test] entity Tb {}
 impl Tb {
     let l: [Logic; 8]; let b: [Bit; 8]; let s: signed<8>;
     let y1: unsigned<8>; let y2: unsigned<8>; let y3: unsigned<8>;
-    let a: Sub = { .x = l, .y = y1 };
-    let c: Sub = { .x = b, .y = y2 };
+    let a: Sub = { .x = unsigned<8>(l), .y = y1 };
+    let c: Sub = { .x = unsigned([Logic](b)), .y = y2 };
     let d: Sub = { .x = unsigned<8>(s), .y = y3 };
     process { await 1ns; }
 }
