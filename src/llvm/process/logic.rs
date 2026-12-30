@@ -68,6 +68,14 @@ pub(in crate::llvm) fn meta_free_process_values(design: &Design) -> Vec<bool> {
             ProcessValueKind::Construct { fields, spread, .. } => {
                 spread.is_none_or(free) && fields.iter().all(|field| field.value.is_none_or(free))
             }
+            ProcessValueKind::Concat(values)
+                if !concat_joins_codes(design, ProcessValueId(facts.len() as u32)) =>
+            {
+                values.iter().all(|value| {
+                    let encoding = process_scalar_logic_encoding(design, *value);
+                    siox::ir::known_part(design, &facts, encoding, *value)
+                })
+            }
             ProcessValueKind::Array(values) | ProcessValueKind::Concat(values) => {
                 values.iter().all(|value| free(*value))
             }

@@ -22942,7 +22942,13 @@ fn value_ref_with_type_inner(
         // was rewritten to a struct literal before lowering.
         ast::Expr::Tuple { .. } => ProcessValueKind::Invalid,
         ast::Expr::Concat { parts, .. } => {
+            let parts = &flat_parts(parts, ty.as_ref(), context);
             match element_array_concat(parts, ty.as_ref(), process, context) {
+                Some(elements)
+                    if (ty.as_ref()).is_some_and(|ty| is_packed_array(ty, span, context)) =>
+                {
+                    ProcessValueKind::Concat(elements)
+                }
                 Some(elements) => ProcessValueKind::Array(elements),
                 None => {
                     // A character is an element of the vector being built, and a
@@ -22951,9 +22957,10 @@ fn value_ref_with_type_inner(
                         matches!(ty, crate::types::Ty::Array { family: Some(_), .. })
                             || is_packed_array(ty, span, context)
                     });
+                    let codes = matches!(ty.as_ref(), Some(crate::types::Ty::Array { family: Some(_), .. }));
                     let parts = parts
                         .iter()
-                        .map(|part| {
+                        .flat_map(|part| {
                             let written = match packed.clone() {
                                 Some(crate::types::Ty::Array {
                                     elem, family, low, ..
@@ -22977,9 +22984,13 @@ fn value_ref_with_type_inner(
                                     let known = &mut context.process_ir.value_layouts;
                                     known.resize(known.len().max(id.0 as usize + 1), None);
                                     known[id.0 as usize] = known[id.0 as usize].take().or(layout);
-                                    id
+                                    vec![id]
                                 }
-                                None => value_ref(part, process, context),
+                                None => {
+                                    let id = value_ref(part, process, context);
+                                    let elements = codes.then(|| coded_elements(id, context));
+                                    elements.flatten().unwrap_or_else(|| vec![id])
+                                }
                             }
                         })
                         .collect();
@@ -23064,21 +23075,23 @@ fn value_ref_with_type_inner(
         // Concatenation evaluates its parts at their own widths, then the
         // consumer resizes the result; its target cannot enlarge a part.
         // A plain array keeps its elements whole; a vector's are one bit each.
-        let field = match ty.as_ref() {
+        let (field, composite) = match ty.as_ref() {
             Some(array @ crate::types::Ty::Array { family: None, .. }) => {
                 process_layout_for_type(array, span, context).and_then(|layout| match layout.kind {
-                    LayoutKind::Packed { field, .. } => Some(field),
+                    LayoutKind::Packed { field, element, .. } => Some((field, element.is_some())),
                     _ => None,
                 })
             }
             _ => None,
-        };
+        }
+        .map_or((None, false), |(field, composite)| (Some(field), composite));
         let natural = parts.iter().try_fold(0u32, |width, part| {
             let logic = process_value_type(*part, context)
                 .filter(|ty| matches!(ty, crate::types::Ty::Named(_, _)))
                 .and_then(|ty| process_type_key(&ty, context))
                 .is_some_and(|key| context.design.logic_encodings.contains_key(&key));
-            width.checked_add(if logic {
+            // A vector or struct is stored in a field wider than it is.
+            width.checked_add(if logic || composite {
                 field.unwrap_or(1)
             } else {
                 context.process_ir.values.get(part.0 as usize)?.bit_width?
@@ -23091,7 +23104,7 @@ fn value_ref_with_type_inner(
             }
             let value = push_value(span, ty, Some(natural), kind, context);
             return match (target, width) {
-                (Some(target), Some(width)) if width != natural => push_converted(
+                (Some(target), Some(width)) if width != natural && !composite => push_converted(
                     span,
                     target,
                     width,
@@ -23481,9 +23494,72 @@ fn is_packed_array(
         .is_some_and(|layout| matches!(layout.kind, LayoutKind::Packed { .. }))
 }
 
+/// The parts of a concatenation into a `ty`, those of one inside it in its
+/// place: `{ { a, b }, c }` is `{ a, b, c }`. An element that is a struct, an
+/// array or a vector is written with braces of its own.
+fn flat_parts(
+    parts: &[ast::Expr],
+    ty: Option<&crate::types::Ty>,
+    context: &LoweringContext<'_>,
+) -> Vec<ast::Expr> {
+    let whole = match ty {
+        Some(crate::types::Ty::Array { elem, .. }) => match elem.as_ref() {
+            crate::types::Ty::Named(id, _) => {
+                context.resolved.kind_of(*id) == Some(crate::resolve::DefKind::Struct)
+            }
+            crate::types::Ty::Array { .. } => true,
+            _ => false,
+        },
+        _ => true,
+    };
+    (parts.iter())
+        .flat_map(|part| match part {
+            ast::Expr::Concat { parts, .. } if !whole => flat_parts(parts, ty, context),
+            part => vec![part.clone()],
+        })
+        .collect()
+}
+
+/// The elements of `value`, the leftmost first, where it is an array of a
+/// logic enum that stores their codes: a vector takes each as one bit and its
+/// companion, not the bits of the codes. `None` for any other value.
+fn coded_elements(
+    value: ProcessValueId,
+    context: &mut LoweringContext<'_>,
+) -> Option<Vec<ProcessValueId>> {
+    let layout = process_value_source_layout(value, context.process_ir)?;
+    let LayoutKind::Packed {
+        field: field @ 2..,
+        range: Some(range),
+        element_owner: Some(element),
+        ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    if !is_plain_packed(layout) {
+        return None;
+    }
+    let (field, range, ty) = (*field, *range, crate::types::Ty::named(*element));
+    let span = context.process_ir.values[value.0 as usize].span;
+    let layout = process_layout_for_type(&ty, span, context)?;
+    let elements = crate::ir::loop_range(range.left, range.right)
+        .into_iter()
+        .map(|label| {
+            let number = ProcessValueKind::Number(ProcessNumber::Integer(vec![label as u64]));
+            let shape = (Some(crate::types::Ty::Integer), None, Some(64));
+            let index = push_laid_out(context.process_ir, span, number, shape);
+            let kind = ProcessValueKind::Index { base: value, index };
+            let shape = (Some(ty.clone()), Some(&layout), Some(field));
+            push_laid_out(context.process_ir, span, kind, shape)
+        });
+    Some(elements.collect())
+}
+
 /// `{ v[3..0], '1' }` into a `[Bit; N]`/`[Logic; N]`: the parts' elements in
 /// order (a slice as written, a whole array from `'left`), as the elements
-/// of an array value. `None` for a packed (numeric) target.
+/// of an array value. `None` for a target whose parts join as they are stored:
+/// a vector, or an array of codes or numbers.
 fn element_array_concat(
     parts: &[ast::Expr],
     ty: Option<&crate::types::Ty>,
@@ -23499,7 +23575,12 @@ fn element_array_concat(
     // Any element with a packed form: a nominal one (`Bit`), a kernel one
     // (`integer[4]`, #158) or a vector (`unsigned<8>[4]`).
     let element_layout = process_layout_for_type(elem, ast::expr_span(&parts[0]), context);
-    if is_packed_array(ty?, ast::expr_span(&parts[0]), context) {
+    // One of vectors or structs is packed too, and joined by the element;
+    // codes and numbers are joined as they are stored.
+    let whole = process_layout_for_type(ty?, ast::expr_span(&parts[0]), context);
+    if is_packed_array(ty?, ast::expr_span(&parts[0]), context)
+        && whole.is_none_or(|layout| layout.composite_element().is_none())
+    {
         return None;
     }
     // A struct or array element too (`[Pair; 4]`, `[[unsigned<8>; 4]; 4]`, #182):
@@ -23517,6 +23598,11 @@ fn element_array_concat(
         match operand_source_layout(value, process, context)?.kind {
             LayoutKind::Array {
                 range: Some(range), ..
+            }
+            | LayoutKind::Packed {
+                range: Some(range),
+                element: Some(_),
+                ..
             } => Some((range.left, range.right)),
             _ => None,
         }
@@ -23524,12 +23610,24 @@ fn element_array_concat(
     let mut elements = Vec::new();
     for part in parts {
         let span = ast::expr_span(part);
+        // An array of the elements joins as them, and an element, which may be
+        // an array too, as itself.
+        let joins = match context.typed.expr_type(span) {
+            Some(crate::types::Ty::Array {
+                elem: one,
+                family: None,
+                ..
+            }) => one == elem,
+            Some(_) => false,
+            None => true,
+        };
         let (base, labels) = match part {
             ast::Expr::Index { base, index, .. }
-                if matches!(
-                    index.as_ref(),
-                    ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
-                ) =>
+                if joins
+                    && matches!(
+                        index.as_ref(),
+                        ast::Expr::Range { .. } | ast::Expr::PartialRange { .. }
+                    ) =>
             {
                 let base = value_ref(base, process, context);
                 let (declared_left, declared_right) = range_of(base, context)?;
@@ -23547,8 +23645,9 @@ fn element_array_concat(
                 (base, crate::ir::loop_range(left, right))
             }
             _ => {
-                let value = value_ref_with_type(part, process, context, Some(elem));
-                match range_of(value, context) {
+                let one = (!joins).then_some(elem.as_ref());
+                let value = value_ref_with_type(part, process, context, one);
+                match range_of(value, context).filter(|_| joins) {
                     Some((left, right)) => (value, crate::ir::loop_range(left, right)),
                     None => {
                         elements.push(value);

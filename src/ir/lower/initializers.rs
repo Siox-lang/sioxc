@@ -471,7 +471,16 @@ impl<'a> Lowering<'a> {
     /// type decides how to read the braces") is applied in one way rather than
     /// re-derived per site.
     pub(super) fn as_struct_literal(&self, ty: Option<&ast::Type>, value: &ast::Expr) -> ast::Expr {
+        // Braces for an array or a vector join its elements: a literal of the
+        // struct its elements are, or it is declared as, is none of its own.
+        let joined = |ty: &&ast::Type| {
+            matches!(
+                self.free_fns.normalize_type(ty).as_deref(),
+                Some(ast::Type::Indexed { .. })
+            )
+        };
         let Some(args) = ty
+            .filter(|ty| !joined(ty))
             .and_then(|ty| self.free_fns.impl_owner(ty))
             .and_then(|head| self.positional_struct_args(head, value))
         else {

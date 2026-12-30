@@ -36,6 +36,7 @@ mod compiled_libraries;
 mod compiler_api;
 mod complex;
 mod concat_and_call_element_constants;
+mod concatenation_parts;
 mod conditional_compilation;
 mod connections;
 mod const_index_family_patterns;

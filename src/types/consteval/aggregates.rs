@@ -435,7 +435,7 @@ impl<'a> Interpreter<'a> {
             return Ok(None);
         };
         let Some((family, index)) = source.vector_family_index(ty) else {
-            return Ok(None);
+            return self.array_concatenation(parts, ty, depth, span);
         };
         let element = source.family_element(family).ok_or_else(fail)?;
         let mut values = Vec::new();
@@ -508,6 +508,71 @@ impl<'a> Interpreter<'a> {
         (self.concatenation(std::slice::from_ref(argument), ty, depth + 1, span)).ok()?
     }
 
+    /// A concatenation into a plain array (`[Logic; 4] = { l, "0Z" }`): its
+    /// parts' elements, the leftmost first. `None` for any other type.
+    fn array_concatenation(
+        &mut self,
+        parts: &[Expr],
+        ty: &Type,
+        depth: u32,
+        span: Span,
+    ) -> Result<Option<Value>, NotConstant> {
+        let source = self.environment.source();
+        let normalized = source.and_then(|source| source.normalized_type(ty));
+        let Some(Type::Indexed {
+            base,
+            index,
+            vector: false,
+            ..
+        }) = normalized.as_deref()
+        else {
+            return Ok(None);
+        };
+        let mut values = Vec::new();
+        let bits = source
+            .and_then(|source| source.enum_type(base, None))
+            .filter(|element| {
+                source.is_some_and(|source| source.enum_literal('0', *element).is_some())
+            });
+        let element = self.contract(base, None, depth + 1)?;
+        for part in parts {
+            if let Some(element) = bits {
+                self.concat_part(part, element, &mut values, depth + 1)?;
+                continue;
+            }
+            // An array of the elements joins as them.
+            let whole = match part {
+                Expr::Array { .. }
+                | Expr::StrLit { .. }
+                | Expr::Int { .. }
+                | Expr::Concat { .. } => None,
+                _ => self.expression(part, None, depth + 1).ok(),
+            };
+            match whole {
+                Some(Value::Array {
+                    element: one,
+                    values: elements,
+                    ..
+                }) if *one == element => values.extend(elements.iter().cloned()),
+                _ => values.push(self.declared_expression(part, base, None, depth + 1)?),
+            }
+        }
+        let (len, left, descending) =
+            self.array_bounds(index.as_deref(), Some(values.len()), false, depth + 1, span)?;
+        if len as usize != values.len() {
+            return Err(NotConstant {
+                span,
+                reason: Reason::Unsupported,
+            });
+        }
+        Ok(Some(Value::Array {
+            element: Arc::new(element),
+            values: values.into(),
+            left,
+            descending,
+        }))
+    }
+
     /// One part's elements of `element`, MSB first, onto `values`: a literal
     /// as written, a character one element, a nested concatenation its
     /// parts, an element of a pattern one element, and any other value its
@@ -551,6 +616,15 @@ impl<'a> Interpreter<'a> {
             }
             return Ok(());
         }
+        // A `Bit` joins a vector of `Logic` as the character it is.
+        let joined = |value: Value| match value.enum_owner() {
+            Some(owner) if owner == element => Ok(value),
+            _ => environment
+                .source()
+                .and_then(|source| source.element_character(&value))
+                .and_then(|character| environment.enum_literal(character, element))
+                .ok_or_else(fail),
+        };
         let array = match part {
             // A slice's elements, whatever its base's form (`U[3..2]` of a
             // packed word is no word of its own).
@@ -571,8 +645,8 @@ impl<'a> Interpreter<'a> {
                     Some(value) => value,
                     None => self.expression(part, Some(element), depth + 1)?,
                 };
-                if value.enum_owner() == Some(element) {
-                    values.push(value);
+                if value.enum_owner().is_some() {
+                    values.push(joined(value)?);
                     return Ok(());
                 }
                 self.elements(part, value, depth + 1)?.0
@@ -584,13 +658,9 @@ impl<'a> Interpreter<'a> {
         else {
             return Err(fail());
         };
-        if elements
-            .iter()
-            .any(|value| value.enum_owner() != Some(element))
-        {
-            return Err(fail());
+        for value in elements.iter() {
+            values.push(joined(value.clone())?);
         }
-        values.extend(elements.iter().cloned());
         Ok(())
     }
 

@@ -1244,14 +1244,42 @@ impl<'a> Checker<'a> {
             Expr::Concat { parts, .. } => match lhs {
                 Ty::Named(id, _) => self.struct_field_count(*id) == Some(parts.len()),
                 Ty::Error => true,
+                Ty::Array { len, .. } if self.joined_element(lhs).is_some() => {
+                    let elem = self.joined_element(lhs).expect("just matched");
+                    let counts = (parts.iter())
+                        .map(|part| self.joined_count(elem, part, sym))
+                        .collect::<Option<Vec<_>>>();
+                    counts.is_some_and(|counts| {
+                        *len == 0 || counts.contains(&0) || counts.iter().sum::<u32>() == *len
+                    })
+                }
                 // Bits concatenate into a plain bit vector too (`[Bit; 8] =
                 // { v[3..0], v[7..4] }`) when every part holds its element.
                 Ty::Array {
-                    elem, family: None, ..
+                    elem,
+                    len,
+                    family: None,
+                    ..
                 } if matches!(elem.as_ref(), Ty::Named(_, _)) => {
-                    parts.iter().all(|part| match (part, elem.as_ref()) {
+                    let bits = self.joined_bits(value, sym);
+                    let fits = *len == 0 || bits.is_none_or(|bits| bits == *len);
+                    fits && parts.iter().all(|part| match (part, elem.as_ref()) {
                         (Expr::CharLit { ch, .. }, Ty::Named(id, _)) => {
                             self.enum_has_char_variant(*id, *ch)
+                        }
+                        (Expr::StrLit { .. } | Expr::BitStrLit { .. }, Ty::Named(id, _)) => {
+                            consteval::literal_bits(part).is_some_and(|bits| {
+                                bits.chars().all(|ch| self.enum_has_char_variant(*id, ch))
+                            })
+                        }
+                        (Expr::Concat { .. }, _) => {
+                            let open = Ty::Array {
+                                elem: elem.clone(),
+                                len: 0,
+                                family: None,
+                                low: 0,
+                            };
+                            self.assignable(&open, part, sym)
                         }
                         _ => match self.type_of(part, sym) {
                             Ty::Array {
@@ -1264,7 +1292,13 @@ impl<'a> Checker<'a> {
                     })
                 }
                 _ => {
-                    compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec"))
+                    // Its bits have no labels: those of `lhs` place the point
+                    // of a format (`ufixed<4, 2> = { a, b }`).
+                    let mut own = self.type_of(value, sym);
+                    if let (Ty::Array { low, .. }, Ty::Array { low: of, .. }) = (&mut own, lhs) {
+                        *low = *of;
+                    }
+                    compatible(lhs, &own, self.resolved.lang("vec"))
                         && self.family_conflicts(lhs, value, sym).is_empty()
                 }
             },
@@ -1408,7 +1442,34 @@ impl<'a> Checker<'a> {
     /// The type `value` is reported to have where `lhs` does not take it: a
     /// concatenation of another family is one, though it is typed as the bits.
     pub(super) fn stored_type(&self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) -> Ty {
+        if let (Expr::Concat { parts, .. }, Some(elem)) = (value, self.joined_element(lhs)) {
+            let counts = parts.iter().map(|part| self.joined_count(elem, part, sym));
+            if let Some(counts) = counts.collect::<Option<Vec<_>>>() {
+                return Ty::Array {
+                    elem: Box::new(elem.clone()),
+                    len: counts.iter().sum(),
+                    family: None,
+                    low: 0,
+                };
+            }
+        }
         let mut own = self.type_of(value, sym);
+        if let (
+            Expr::Concat { .. },
+            Ty::Array {
+                elem, family: None, ..
+            },
+        ) = (value, lhs)
+        {
+            if let Some(len) = self.joined_bits(value, sym) {
+                return Ty::Array {
+                    elem: elem.clone(),
+                    len,
+                    family: None,
+                    low: 0,
+                };
+            }
+        }
         if let (Expr::Concat { .. }, Ty::Array { family, .. }) = (value, &mut own) {
             if let Some((part, _)) = self.family_conflicts(lhs, value, sym).first() {
                 if let Ty::Array { family: of, .. } = self.type_of(part, sym) {

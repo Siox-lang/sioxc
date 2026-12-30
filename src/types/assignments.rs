@@ -1069,6 +1069,73 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The element of an array that a concatenation joins whole elements into
+    /// (`[integer; 4]`). `None` for vectors and arrays of single bits, which
+    /// are joined by the bit, and for everything else.
+    pub(super) fn joined_element<'t>(&self, ty: &'t Ty) -> Option<&'t Ty> {
+        match ty {
+            Ty::Array {
+                elem, family: None, ..
+            } if !matches!(**elem, Ty::Error | Ty::Char)
+                && !self.implements_role(elem, "logic_encoding") =>
+            {
+                Some(elem)
+            }
+            _ => None,
+        }
+    }
+
+    /// How many elements of the type `elem` a `part` of a concatenation is: one,
+    /// or those of an array of them, 0 where its length is not known. `None`
+    /// where it is neither.
+    pub(super) fn joined_count(
+        &self,
+        elem: &Ty,
+        part: &Expr,
+        sym: &HashMap<String, Ty>,
+    ) -> Option<u32> {
+        if !Self::is_contextual_literal(part) {
+            if let Ty::Array {
+                elem: one,
+                family: None,
+                len,
+                ..
+            } = self.type_of(part, sym)
+            {
+                if *one == *elem {
+                    return Some(len);
+                }
+            }
+        }
+        // Braces of its own are those of a struct or a vector; others group.
+        if let (Expr::Concat { parts, .. }, false) = (
+            part,
+            matches!(elem, Ty::Array { .. }) || self.is_struct_ty(elem),
+        ) {
+            let counts = parts.iter().map(|part| self.joined_count(elem, part, sym));
+            return Some(counts.collect::<Option<Vec<_>>>()?.iter().sum());
+        }
+        self.assignable(elem, part, sym).then_some(1)
+    }
+
+    /// How many bits a part of a concatenation of them is, where it is known.
+    pub(super) fn joined_bits(&self, part: &Expr, sym: &HashMap<String, Ty>) -> Option<u32> {
+        match part {
+            Expr::Concat { parts, .. } => {
+                (parts.iter()).map(|part| self.joined_bits(part, sym)).sum()
+            }
+            Expr::CharLit { .. } => Some(1),
+            Expr::StrLit { .. } | Expr::BitStrLit { .. } => {
+                u32::try_from(consteval::literal_bits(part)?.chars().count()).ok()
+            }
+            _ => match self.type_of(part, sym) {
+                Ty::Array { len, .. } if len > 0 => Some(len),
+                Ty::Named(..) => Some(1),
+                _ => None,
+            },
+        }
+    }
+
     /// A concatenation into a vector joins bits: `{ 1.5, 2.5 }` and
     /// `{ points, points }` were sized by element counts and did not lower
     /// (#197, #215). Reports each part with no bits; true when one was.
@@ -1082,6 +1149,26 @@ impl<'a> Checker<'a> {
             return false;
         };
         let mut reported = false;
+        if let Some(elem) = self.joined_element(lhs) {
+            for part in parts {
+                if self.joined_count(elem, part, sym).is_none() {
+                    let ty = self.type_of(part, sym);
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        expr_span(part),
+                        format!(
+                            "a concatenation into {} joins elements of {}, and `{}` is a `{}`",
+                            self.ty_display(lhs),
+                            self.ty_display(elem),
+                            crate::syntax::pretty::expr_string(part),
+                            self.ty_display(&ty)
+                        ),
+                    );
+                    reported = true;
+                }
+            }
+            return reported;
+        }
         for part in parts {
             // A literal takes its bits from context.
             if Self::is_literal(part) {

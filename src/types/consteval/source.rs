@@ -1126,6 +1126,11 @@ impl<'i, 'a> Source<'i, 'a> {
             return false;
         };
         match (normalized.as_ref(), expression) {
+            // A character for each element: `[Logic; 4] = "1X0Z"`.
+            (
+                Type::Indexed { vector: false, .. },
+                Expr::StrLit { .. } | Expr::BitStrLit { .. } | Expr::Concat { .. },
+            ) => true,
             (
                 Type::Indexed {
                     base,
