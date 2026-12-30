@@ -1056,11 +1056,14 @@ impl<'a> Checker<'a> {
             return;
         }
         self.enter_instantiation();
+        // What is wrong for every argument is said once.
+        let start = self.sink.diagnostics().len();
         let saved = self.type_bindings.replace(bindings);
         let literals = self.checked_struct_literals.replace(HashSet::new());
         self.instantiating.borrow_mut().push(function);
         self.check_function_block(declaration, body, None, false);
         self.instantiating.borrow_mut().pop();
+        self.sink.dedup_from(start);
         self.type_bindings.replace(saved);
         self.checked_struct_literals.replace(literals);
         self.leave_instantiation(true);

@@ -130,7 +130,11 @@ impl<'a> Checker<'a> {
                 // not checked at all.
                 if let Some(body) = &f.body {
                     let saved = self.push_generic_scope(&f.generics);
+                    let start = self.sink.diagnostics().len();
                     self.check_function_block(f, body, None, true);
+                    if !f.generics.params.is_empty() {
+                        self.sink.dedup_from(start);
+                    }
                     self.in_generic_scope.set(saved);
                 }
             }
