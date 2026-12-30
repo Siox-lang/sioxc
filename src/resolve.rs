@@ -2319,10 +2319,10 @@ impl<'a> Resolver<'a> {
                         "this list" => format!("duplicate {what} `{name}`"),
                         owner => format!("duplicate {what} `{name}` in `{owner}`"),
                     })
-                        .with_code(codes::DUPLICATE_ITEM)
-                        .at(span)
-                        .label(prev, format!("`{name}` first declared here"))
-                        .help("rename or remove one of them"),
+                    .with_code(codes::DUPLICATE_ITEM)
+                    .at(span)
+                    .label(prev, format!("`{name}` first declared here"))
+                    .help("rename or remove one of them"),
                 );
             }
         }
@@ -2495,7 +2495,7 @@ impl<'a> Resolver<'a> {
                     self.resolve_type(base);
                 }
                 for f in &s.fields {
-                    self.resolve_type(&f.ty);
+                    self.resolve_value_type(&f.ty, false);
                 }
                 self.exit();
             }
@@ -2522,7 +2522,7 @@ impl<'a> Resolver<'a> {
                     self.resolve_attr(a);
                 }
                 for p in &e.ports {
-                    self.resolve_type(&p.ty);
+                    self.resolve_value_type(&p.ty, false);
                     for a in &p.attrs {
                         self.resolve_attr(a);
                     }
@@ -2883,7 +2883,7 @@ impl<'a> Resolver<'a> {
                     self.resolve_attr(attr);
                 }
                 if let Some(t) = &l.ty {
-                    self.resolve_type(t);
+                    self.resolve_value_type(t, true);
                 }
                 if let Some(v) = &l.value {
                     self.resolve_expr(v);
@@ -2959,7 +2959,7 @@ impl<'a> Resolver<'a> {
                 self.bind_value_parameter(&name.text, Some(name.span), index);
             }
             if let Some(t) = &p.ty {
-                self.resolve_type(t);
+                self.resolve_value_type(t, false);
             }
         }
         if let Some(index) = f.params.iter().position(|parameter| parameter.is_self) {
@@ -2969,7 +2969,7 @@ impl<'a> Resolver<'a> {
             }
         }
         if let Some(r) = &f.ret {
-            self.resolve_type(r);
+            self.resolve_value_type(r, false);
         }
         if let Some(body) = &f.body {
             self.resolve_block(body);
@@ -3015,7 +3015,7 @@ impl<'a> Resolver<'a> {
             }
             Stmt::Let(l) => {
                 if let Some(t) = &l.ty {
-                    self.resolve_type(t);
+                    self.resolve_value_type(t, true);
                 }
                 if let Some(v) = &l.value {
                     self.resolve_expr(v);
@@ -3215,6 +3215,57 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+    }
+
+    /// Resolve the type of a value, which is no trait, function or constant;
+    /// an entity only where `instance` allows one.
+    fn resolve_value_type(&mut self, ty: &Type, instance: bool) {
+        self.resolve_type(ty);
+        self.check_value_type(ty, instance, true);
+    }
+
+    /// `head` is false for a type argument, where a name may be a value's.
+    fn check_value_type(&mut self, ty: &Type, instance: bool, head: bool) {
+        let path = match ty {
+            Type::Path(path) => path,
+            Type::Indexed { base, .. } => return self.check_value_type(base, instance, head),
+            Type::Tuple { elems, .. } => {
+                return (elems.iter()).for_each(|elem| self.check_value_type(elem, false, head));
+            }
+            Type::Generic { base, args, .. } => {
+                for argument in args {
+                    if let GenericArg::PositionalType(ty) | GenericArg::NamedType { ty, .. } =
+                        argument
+                    {
+                        self.check_value_type(ty, false, false);
+                    }
+                }
+                return self.check_value_type(base, instance, head);
+            }
+            Type::View { .. } => return,
+        };
+        let kind = (self.out.resolved(path.span)).and_then(|id| self.out.kind_of(id));
+        let (what, help) = match kind {
+            Some(DefKind::Trait) => (
+                "a trait",
+                "a value has a type: take any that implements the trait with a parameter, \
+                 `fn f<T: Trait>(value: T)`",
+            ),
+            Some(DefKind::Entity) if !instance => (
+                "an entity",
+                "an entity is hardware, not a value; `let` an instance in an implementation",
+            ),
+            Some(DefKind::Fn) if head => ("a function", "write the type the function returns"),
+            Some(DefKind::Const) if head => ("a constant", "write the constant's type"),
+            Some(DefKind::EnumVariant) if head => ("a variant", "write its enum"),
+            _ => return,
+        };
+        self.sink.emit(
+            Diagnostic::error(format!("`{}` is {what}, not a type", path_text(path)))
+                .with_code(codes::TYPE_MISMATCH)
+                .at(path.span)
+                .help(help),
+        );
     }
 
     /// Resolve a type path, reporting an unknown name with a close-spelling

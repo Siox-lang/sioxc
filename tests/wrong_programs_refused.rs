@@ -230,3 +230,29 @@ fn a_patterns_names() {
         assert_eq!(errors(name, &source)[0], expected, "{source}");
     }
 }
+
+#[test]
+fn a_name_that_is_no_type() {
+    refused(&[
+        (
+            "type_trait",
+            "trait Sh { fn a() -> integer; } fn f(x: Sh) -> integer { return 1; }",
+            &["E-P003 2:41 `Sh` is a trait, not a type"],
+        ),
+        (
+            "type_entity",
+            "entity E { a: Bit in } struct P { pub e: E }",
+            &["E-P003 2:42 `E` is an entity, not a type"],
+        ),
+        (
+            "type_function",
+            "fn f() {} #[test] entity T {} impl T { process { let x: f; } }",
+            &["E-P003 2:57 `f` is a function, not a type"],
+        ),
+        (
+            "type_constant",
+            "const K: integer = 3; #[test] entity T {} impl T { process { let x: [K; 2]; } }",
+            &["E-P003 2:70 `K` is a constant, not a type"],
+        ),
+    ]);
+}
