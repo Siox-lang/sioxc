@@ -4,5 +4,5 @@ module std::ops;
 // implementations of these hooks live with the type (`Bit`'s in `std::logic`).
 pub use core::ops::{
     Add, Sub, Mul, Div, Rem, Shl, Shr, And, Or, Not, Neg, BinaryOperator, UnaryOperator,
-    Prefix, Suffix, Range, Index, IndexAssign, Boolean, Resolve, LogicEncoding
+    Prefix, Suffix, Range, Index, IndexAssign, Assign, Boolean, Resolve, LogicEncoding
 };

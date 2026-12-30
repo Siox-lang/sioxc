@@ -7,26 +7,14 @@ use core::num::{IntErrorKind, TryFromIntError};
 
 // Explicit conversion for named types (spec 3.17): `T(x)` on a struct/enum
 // dispatches to `impl From<Source> for T` (the trait argument names the
-// source, like `Add<Rhs, Out>`). Conversions NEVER fire implicitly — only at a
-// conversion expression. Kernel numeric conversions (`unsigned<16>(x)`,
+// source, like `Add<Rhs, Out>`). A `From` NEVER fires implicitly — only at a
+// conversion expression; `core::ops::Assign` is the implicit one. Kernel numeric conversions (`unsigned<16>(x)`,
 // `integer(x)`, `resize`) stay width-driven builtins.
 pub trait From<Source> {
     static fn from(v: Source) -> Self;
 }
 
 attr lang for From = "from";
-
-// Implicit conversion (language.md 3.17): `impl Into<T> for S`
-// converts an `S` wherever a `T` is expected — a `let` initializer, an
-// assignment, an argument, a returned value — through its own `into` body.
-// Never an operator's operand: `a + b` dispatches on the operands' types, so a
-// conversion there is written `T(x)`. Unlike Rust's, it is not implied by
-// `From`.
-pub trait Into<Target> {
-    fn into() -> Target;
-}
-
-attr lang for Into = "into";
 
 // A conversion that can fail: `T::try_from(x)` is `Ok` of the value, or an
 // `Err` where `T` has none for `x`.

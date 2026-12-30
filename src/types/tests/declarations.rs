@@ -3,15 +3,15 @@
 use super::*;
 
 #[test]
-fn into_conversions_preserve_nominal_owner_identity() {
+fn assign_conversions_preserve_nominal_owner_identity() {
     let provider = "module left;
-        use core::convert::Into;
+        use core::convert::Assign;
         pub struct Token { pub value: integer }
         pub struct Target { pub value: integer }
         pub type Input = Token;
         pub type Output = Target;
-        impl Into<Target> for Token {
-            fn into() -> Target { return Target { .value = self.value + 11 }; }
+        impl Assign<Token> for Target {
+            static fn assign(value: Token) -> Target { return Target { .value = value.value + 11 }; }
         }";
     let other = "module right;
         pub struct Token { pub value: integer }
@@ -59,11 +59,11 @@ fn into_conversions_preserve_nominal_owner_identity() {
 }
 
 #[test]
-fn into_array_contracts_keep_element_identity_and_declared_widths() {
+fn assign_array_contracts_keep_element_identity_and_declared_widths() {
     let provider = "module left;
-        use core::convert::Into;
-        impl Into<Word> for [Cell] { fn into() -> Word { return 0; } }
-        impl Into<Fixed<8>> for Token { fn into() -> Fixed<8> { return 0; } }
+        use core::convert::Assign;
+        impl Assign<[Cell]> for Word { static fn assign(value: [Cell]) -> Word { return 0; } }
+        impl Assign<Token> for Fixed<8> { static fn assign(value: Token) -> Fixed<8> { return 0; } }
         pub enum Cell { Low, High }
         pub struct Token { pub value: integer }
         #[vector] pub struct Word([Cell]);

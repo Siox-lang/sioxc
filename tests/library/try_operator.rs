@@ -122,7 +122,7 @@ fn g(o: Option<integer>, b: Bool) -> Option<integer> {
 
 #[test]
 fn errors_convert_and_shared_functions_return_results() {
-    // `?`'s error converts through an `Into`; `pass` is big enough to be a
+    // `?`'s error converts through an `Assign`; `pass` is big enough to be a
     // shared (not inlined) function, whose payload-enum result is built in
     // its layout.
     let out = run(
@@ -130,7 +130,7 @@ fn errors_convert_and_shared_functions_return_results() {
         r#"module m;
 enum Small { Bad }
 enum Big { Wrapped, Other }
-impl Into<Big> for Small { fn into() -> Big { return Big::Wrapped; } }
+impl Assign<Small> for Big { static fn assign(value: Small) -> Big { return Big::Wrapped; } }
 fn low(x: integer) -> Result<integer, Small> { if x < 0 { return Err(Small::Bad); } return Ok(x); }
 fn high(x: integer) -> Result<integer, Big> { return Ok(low(x)? + 1); }
 fn same(x: integer) -> Result<integer, integer> { if x < 0 { return Err(1); } return Ok(x); }

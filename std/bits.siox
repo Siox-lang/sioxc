@@ -1101,27 +1101,27 @@ impl From<[Logic]> for signed {
 // same elements, so storing one where the other is expected converts
 // implicitly (conversions proposal): the elements in order, the leftmost the
 // most significant, metavalues kept.
-impl Into<unsigned> for [Logic] {
-    fn into() -> unsigned {
-        return unsigned(self);
+impl Assign<[Logic]> for unsigned {
+    static fn assign(value: [Logic]) -> unsigned {
+        return unsigned(value);
     }
 }
 
-impl Into<signed> for [Logic] {
-    fn into() -> signed {
-        return signed(self);
+impl Assign<[Logic]> for signed {
+    static fn assign(value: [Logic]) -> signed {
+        return signed(value);
     }
 }
 
-impl Into<[Logic]> for unsigned {
-    fn into() -> [Logic] {
-        return elements(self);
+impl Assign<unsigned> for [Logic] {
+    static fn assign(value: unsigned) -> [Logic] {
+        return elements(value);
     }
 }
 
-impl Into<[Logic]> for signed {
-    fn into() -> [Logic] {
-        return elements(self);
+impl Assign<signed> for [Logic] {
+    static fn assign(value: signed) -> [Logic] {
+        return elements(value);
     }
 }
 

@@ -656,7 +656,7 @@ fn explicit_from_bodies_take_precedence_over_automatic_derivation() {
                         0
                     )
                     .is_err(),
-                    "From supplies explicit constructors, not implicit Into conversions"
+                    "From supplies explicit constructors, not implicit Assign conversions"
                 );
             }
         });

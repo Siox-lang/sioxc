@@ -1044,7 +1044,7 @@ impl<'a> Checker<'a> {
                                 .is_some_and(|structure| !structure.fields.is_empty());
                             // `[Bit; 4](x)`, `[Logic; 4](x)`: an array of an enum
                             // has no constructor either (#324). A `[Logic]`
-                            // takes a vector family implicitly, by `Into`.
+                            // takes a vector family implicitly, by `Assign`.
                             let enumeration = self.is_enum_ty(&self.path_ty(path));
                             if !default && (kernel || record || enumeration) {
                                 let help = if enumeration && path.segments[0].text == "Logic" {

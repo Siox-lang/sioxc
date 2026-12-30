@@ -407,9 +407,9 @@ fn arrays_meet_vectors() {
         impl Meet {
           let a: [Logic; 4]; let b: [Logic; 4]; let c: [Logic; 2]; let d: [Logic; 4];
           let e: [Logic; 4];
-          a = u; b = u.into(); o = a; z = unsigned(b);
+          a = u; b = u; o = a; z = unsigned(b);
           c[0] = a[0]; c[1] = a[1]; { x, y } = c;
-          process { if clk.rising() { { p, q } = c; d = u.into(); e = d; } }
+          process { if clk.rising() { { p, q } = c; d = u; e = d; } }
           a0 = a[0]; b3 = b[3]; e1 = d[1];
         }
         #[test] entity Tb {}

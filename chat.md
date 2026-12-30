@@ -2418,3 +2418,11 @@ against the numeric vectors still assign to one another.
   all 'U', as in VHDL. This branch adapts the tests, `scripts/check-vcd.py` and the mirror;
   the compiler side (`src/`) is on `fix/vector-unset`. The corpus and siox-paper have a branch
   `fix/vector-unset` each. A register needs a start value or a reset, else it stays unknown.
+
+## 2026-12-30 - Bob: `Assign` replaces `Into` (`feat/assign-trait`)
+
+- Owner's go. `impl Assign<S> for T { static fn assign(value: S) -> T }` in `core::ops` is the
+  implicit conversion of a stored value; `From` stays `T(x)`. Touches the checker's site
+  conversion (`src/types/operators.rs`, `applications/methods.rs`), its lowering, `core`, `std`
+  and the tests; the corpus and siox-paper have a branch `feat/assign-trait` each. A library with
+  an `impl Into` turns it round (the error shows how).

@@ -114,7 +114,7 @@ impl<'a> Checker<'a> {
     pub(in crate::types) fn contextual_impl_source(
         &self,
         implementation: &ImplDecl,
-        result: &Type,
+        source: &Type,
         expected: &Ty,
     ) -> Option<(Ty, Ty)> {
         let seed = application_arguments(
@@ -127,10 +127,15 @@ impl<'a> Checker<'a> {
         )?;
         self.with_arguments(Some(&seed), || {
             let mut inferred = seed.to_vec();
-            self.method_pattern_arguments(result, expected, &implementation.params, &mut inferred)?;
+            self.method_pattern_arguments(
+                &implementation.target,
+                expected,
+                &implementation.params,
+                &mut inferred,
+            )?;
             self.with_arguments(Some(&inferred), || {
-                let source = self.ast_ty(&implementation.target);
-                let target = self.ast_ty(result);
+                let source = self.ast_ty(source);
+                let target = self.ast_ty(&implementation.target);
                 (!source.contains_error() && !target.contains_error()).then_some((source, target))
             })
         })

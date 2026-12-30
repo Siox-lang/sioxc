@@ -1,7 +1,7 @@
-//! Regression for sioxc #491: an `Into` impl converts only the type
-//! arguments it declares. Keyed by bare names, `impl<T> Into<Target<T>> for
-//! Source<T>` took `Source<real>` into `Target<integer>`, and `impl
-//! Into<Target<integer>> for Source<integer>` took `Source<real>` into
+//! Regression for sioxc #491: an `Assign` impl converts only the type
+//! arguments it declares. Keyed by bare names, `impl<T> Assign<Source<T>> for
+//! Target<T>` took `Source<real>` into `Target<integer>`, and `impl
+//! Assign<Source<integer>> for Target<integer>` took `Source<real>` into
 //! `Target<[Char]>`.
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
@@ -35,9 +35,9 @@ struct Source<T> { pub val: T }
 struct Target<T> { pub val: T }
 
 // Only meant for matching T:
-impl<T> Into<Target<T>> for Source<T> {
-    fn into() -> Target<T> {
-        return Target<T> { .val = self.val };
+impl<T> Assign<Source<T>> for Target<T> {
+    static fn assign(value: Source<T>) -> Target<T> {
+        return Target<T> { .val = value.val };
     }
 }
 
@@ -59,9 +59,9 @@ struct Source<T> { pub val: T }
 struct Target<T> { pub val: T }
 
 // Only implemented for integer -> integer!
-impl Into<Target<integer>> for Source<integer> {
-    fn into() -> Target<integer> {
-        return Target<integer> { .val = self.val };
+impl Assign<Source<integer>> for Target<integer> {
+    static fn assign(value: Source<integer>) -> Target<integer> {
+        return Target<integer> { .val = value.val };
     }
 }
 
@@ -85,9 +85,9 @@ const MATCHING: &str = r#"module p491;
 struct Source<T> { pub val: T }
 struct Target<T> { pub val: T }
 
-impl<T> Into<Target<T>> for Source<T> {
-    fn into() -> Target<T> {
-        return Target<T> { .val = self.val };
+impl<T> Assign<Source<T>> for Target<T> {
+    static fn assign(value: Source<T>) -> Target<T> {
+        return Target<T> { .val = value.val };
     }
 }
 

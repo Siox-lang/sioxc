@@ -275,6 +275,13 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **`Assign` replaces `Into`** (owner, 2026-12-30): the implicit conversion of a
+  stored value is written on the type that takes it, beside the operator
+  traits in `core::ops`: `impl Assign<S> for T { static fn assign(value: S) -> T }`
+  for `impl Into<T> for S { fn into() -> T }`. `T(x)` is `From`, `a = b` is
+  `Assign`. It gives the value and nothing else: when a signal changes and who
+  drives it do not depend on it. `x.into()` is gone with it: store `x`. An old
+  `impl Into` is an error that shows the new form.
 - **A vector of `Logic` starts at `'U'`, as in VHDL.** An `unsigned`, a
   `signed` and a newtype over one that is declared without a value has `'U'` in
   every element, as a signal, a variable, a port, a field or an element of an
@@ -548,6 +555,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **`let l: [Logic] = u;` with a vector `u`** ended the test with "invalid runtime
+  string handle". The array is as long as the vector.
 - **An `inout` port that nothing drives, as a wire's only source,** ended the
   compiler with an internal error.
 - **A port of an instance picked at run time** (`c[sel].q`) could not be compiled

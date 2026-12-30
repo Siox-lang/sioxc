@@ -559,15 +559,15 @@ impl From<[Logic]> for float {
 
 // Stored where the other is expected, a `Logic[]` and a float convert
 // implicitly: the raw sign, exponent and fraction bits.
-impl Into<float> for [Logic] {
-    fn into() -> float {
-        return float(self);
+impl Assign<[Logic]> for float {
+    static fn assign(value: [Logic]) -> float {
+        return float(value);
     }
 }
 
-impl Into<[Logic]> for float {
-    fn into() -> [Logic] {
-        return elements(self);
+impl Assign<float> for [Logic] {
+    static fn assign(value: float) -> [Logic] {
+        return elements(value);
     }
 }
 

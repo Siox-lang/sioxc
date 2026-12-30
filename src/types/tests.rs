@@ -27,13 +27,19 @@ const CORE_OPS: &str = include_str!("../../core/ops.siox");
 /// What `core::ops` takes from `core::option`.
 const CORE_OPTION: &str = "module core::option; pub enum Option<T> { None, Some(T) } \
                            attr lang for Option = \"option\";";
-/// `From` and `Into` as `core::convert` declares them, without the fallible
-/// conversions after them, which name other modules.
+/// `From` as `core::convert` declares it, without the fallible conversions
+/// after it, which name other modules, and `Assign` of `core::ops`.
 fn core_convert() -> String {
     let source = include_str!("../../core/convert.siox");
     let start = source.find("// Explicit conversion").unwrap();
     let end = source.find("// A conversion that can fail").unwrap();
-    format!("module core::convert;\n{}", &source[start..end])
+    let ops = include_str!("../../core/ops.siox");
+    let assign = &ops[ops.find("pub trait Assign").unwrap()..];
+    let assign = &assign[..assign.find("// `and`").unwrap()];
+    format!(
+        "module core::convert;\n{}{assign}attr lang for Assign = \"assign\";\n",
+        &source[start..end]
+    )
 }
 
 const VEC: &str = "\n\

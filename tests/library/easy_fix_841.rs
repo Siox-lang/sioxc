@@ -119,9 +119,9 @@ fn result_try_invokes_into_and_call_args_and_type_aliases_work() {
 struct ErrA { pub code: integer }
 struct ErrB { pub code: integer, pub extra: integer }
 
-impl Into<ErrB> for ErrA {
-    fn into() -> ErrB {
-        return ErrB { .code = self.code + 100, .extra = 999 };
+impl Assign<ErrA> for ErrB {
+    static fn assign(value: ErrA) -> ErrB {
+        return ErrB { .code = value.code + 100, .extra = 999 };
     }
 }
 

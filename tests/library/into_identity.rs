@@ -18,8 +18,8 @@ fn same_named_conversions_keep_the_selected_body_in_hardware_and_processes() {
                      pub struct Token {{ pub value: integer }}
                      pub struct Target {{ pub value: integer }}
                      pub type Input = Token; pub type Output = Target;
-                     impl Into<Target> for Token {{
-                         fn into() -> Target {{ return Target {{ .value = self.value + {amount} }}; }}
+                     impl Assign<Token> for Target {{
+                         static fn assign(value: Token) -> Target {{ return Target {{ .value = value.value + {amount} }}; }}
                      }}"
                 )).unwrap();
             }

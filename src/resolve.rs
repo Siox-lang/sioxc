@@ -72,7 +72,7 @@ const COMPILER_TRAITS: &[&str] = &[
     "Resolve",
     "Default",
     "From",
-    "Into",
+    "Assign",
     "LogicEncoding",
     "Eq",
     "Ord",
@@ -102,7 +102,7 @@ fn trait_role(name: &str) -> Option<&'static str> {
         "Resolve" => "resolve",
         "Default" => "default",
         "From" => "from",
-        "Into" => "into",
+        "Assign" => "assign",
         "LogicEncoding" => "logic_encoding",
         "Eq" => "eq",
         "Ord" => "ord",
@@ -2164,7 +2164,7 @@ impl<'a> Resolver<'a> {
                 {
                     0
                 }
-                // A compiler hook (`From<real>`, `Into<T>`) takes its
+                // A compiler hook (`From<real>`, `Assign<S>`) takes its
                 // argument without declaring it; any other trait takes none.
                 None if self.out.kind_of(owner) == Some(DefKind::Trait)
                     && self.out.lang_of(owner).is_none() =>
@@ -3227,6 +3227,10 @@ impl<'a> Resolver<'a> {
                     _ if name == "string" => "`string` was split: fixed text is `[Char; N]` \
                         (a literal `\"abc\"` is a `[Char; 3]`), and growable testbench text \
                         is `String`"
+                        .to_string(),
+                    // Replaced by the trait of the type that is stored into.
+                    _ if name == "Into" => "`impl Into<T> for S` is written \
+                        `impl Assign<S> for T { static fn assign(value: S) -> T { .. } }`"
                         .to_string(),
                     _ if name == "CustomOperator" => "`CustomOperator` was renamed \
                         `BinaryOperator<\"op\", Rhs, Out>`"

@@ -55,7 +55,7 @@ impl Lowering<'_> {
     }
 
     /// A value wrapped into a newtype port (`a: Vector<integer, 3>`), by
-    /// the implicit `Into` (`.a = arr`) or the newtype's constructor
+    /// the implicit `Assign` (`.a = arr`) or the newtype's constructor
     /// (`.a = Vector<integer, 3>(arr)`): the wrapped value. It is the
     /// newtype's field `0`, so the port's leaf `a.0[i]` reads its `[i]`.
     pub(super) fn newtype_connection<'a>(&self, value: &'a ast::Expr) -> Option<&'a ast::Expr> {

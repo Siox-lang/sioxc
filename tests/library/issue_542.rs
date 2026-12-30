@@ -50,9 +50,9 @@ use std::bits::{unsigned, signed};
 #[test] entity Tb {}
 impl Tb { process {
     let u: unsigned<8> = 42;
-    let l: [Logic] = u.into();
+    let l: [Logic] = u;
     let s: signed<8> = -1;
-    let ls: [Logic] = s.into();
+    let ls: [Logic] = s;
     print!("<{} {}|{} {}>", l::length, l, ls::length, ls);
 } }
 "#;
@@ -88,7 +88,7 @@ fn unsigned_into_logic_in_hardware_continuous_assignment() {
 use std::logic::Logic;
 use std::bits::unsigned;
 entity Dut { u: unsigned<8> in, l: [Logic; 8] out }
-impl Dut { l = u.into(); }
+impl Dut { l = u; }
 #[test] entity Tb {}
 impl Tb {
     let u: unsigned<8> = 42;

@@ -174,7 +174,7 @@ impl<'a> Checker<'a> {
 
     /// An instance's connection to a newtype port (`a: Vector<integer, 3>`)
     /// is a store site, as a `let` is: `.a = [1, 2, 3]` or `.a = arr`
-    /// converts through an `Into`, recorded for lowering, and a value with
+    /// converts through an `Assign`, recorded for lowering, and a value with
     /// no conversion is an error. Unchecked, the port read zero in silence.
     pub(super) fn check_port_connections(&mut self, l: &LetDecl, sym: &HashMap<String, Ty>) {
         let instance = l.ty.as_ref().map_or(Ty::Error, |ty| self.ast_ty(ty));
@@ -287,7 +287,7 @@ impl<'a> Checker<'a> {
         } else {
             (&declared, &own)
         };
-        // An array on a port of a newtype converts through an `Into`.
+        // An array on a port of a newtype converts through an `Assign`.
         let newtype = matches!((to, from), (Ty::Named(..), Ty::Array { .. }))
             && self.site_assignable(to, value, sym);
         let vec = self.resolved.lang("vec");
@@ -696,7 +696,7 @@ impl<'a> Checker<'a> {
             return;
         }
 
-        // A field is a store site: an `impl Into` converts into it, as into a
+        // A field is a store site: an `impl Assign` converts into it, as into a
         // `let` (conversions proposal).
         if !matches!(expected, Ty::Error) && !self.site_assignable(&expected, value, sym) {
             let Some(owner) = self.definition_key(owner) else {

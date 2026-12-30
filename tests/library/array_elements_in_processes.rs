@@ -317,7 +317,7 @@ fn logic_goes_between_arrays_and_vectors() {
         "use std::bits::unsigned;",
         "let l: [Logic; 6] = \"01X1Z0\"; let u: unsigned<6> = unsigned<6>(l);
         print!(\"| {} {} {} {} {} {}\", u[5], u[4], u[3], u[2], u[1], u[0]);
-        u[3] = l[4]; l[0] = u[1]; let b: [Logic; 6] = u.into();
+        u[3] = l[4]; l[0] = u[1]; let b: [Logic; 6] = u;
         print!(\"| {} {}\", b, l);
         l = { l[3..5], b[0..1], 'H' };
         print!(\"| {}\", l);",

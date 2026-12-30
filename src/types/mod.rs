@@ -282,7 +282,7 @@ pub struct Typed {
     /// Each operand of a mixed numeric operation that widens, keyed by its
     /// span, to the type it widens to (spec 3.17, ``From``).
     promotions: HashMap<Span, Ty>,
-    /// Each value an `impl Into` converts where it is stored, keyed by its
+    /// Each value an `impl Assign` converts where it is stored, keyed by its
     /// span (conversions proposal).
     conversions: HashMap<Span, Conversion>,
     /// Explicit applied `From` calls selected with a concrete array operand.
@@ -348,14 +348,14 @@ struct Outside {
     packed_slices: HashMap<Span, Option<()>>,
 }
 
-/// A value converted where it is stored, through `impl Into<T> for S`.
+/// A value converted where it is stored, through `impl Assign<S> for T`.
 #[derive(Clone, Debug)]
 pub struct Conversion {
     /// The checked source representation, including an array literal's context.
     pub source: Ty,
     /// The type stored into, `T` at its declared width.
     pub target: Ty,
-    /// The exact `into` declaration selected by semantic checking.
+    /// The exact `assign` declaration selected by semantic checking.
     pub function: DefId,
     /// `T`'s layout name, not a conversion lookup key.
     pub target_key: String,
@@ -441,7 +441,7 @@ impl Typed {
         self.promotions.get(&span)
     }
 
-    /// The `impl Into` a stored value converts through.
+    /// The `impl Assign` a stored value converts through.
     pub fn conversion(&self, span: Span) -> Option<&Conversion> {
         self.conversions.get(&span)
     }
@@ -851,8 +851,8 @@ struct Checker<'a> {
     /// Operand promotions of mixed numeric operations; handed on in [`Typed`].
     promotions: Recorded<Ty>,
     /// Original conversion implementations by their `into` declaration ID.
-    into_sigs: HashMap<DefId, &'a ImplDecl>,
-    /// Values converted by an `impl Into` where stored; handed on in [`Typed`].
+    assign_sigs: HashMap<DefId, &'a ImplDecl>,
+    /// Values converted by an `impl Assign` where stored; handed on in [`Typed`].
     conversions: Recorded<Conversion>,
     array_from_calls: Recorded<ArrayFromCall>,
     specialized_calls: Recorded<DefId>,

@@ -87,7 +87,7 @@ impl<'a> Checker<'a> {
                     implementation,
                     Some((&source, &actual)),
                     || {
-                        Self::into_type_matches(&self.ast_ty(&source), &actual)
+                        Self::assign_type_matches(&self.ast_ty(&source), &actual)
                             .then_some(actual.clone())
                     },
                 )
