@@ -1404,18 +1404,20 @@ impl<'a> Checker<'a> {
                 // Enum variants may be used unqualified (`return Equal;`).
                 // Resolution intentionally leaves those to type context, so
                 // they are known values even without a span -> DefId entry.
-                let unqualified_variant = path.segments.first().is_some_and(|name| {
-                    path.segments.len() == 1
-                        && self.enum_values.owners().any(|owner| {
-                            self.enum_member_names(owner).is_some_and(|mut variants| {
-                                variants.any(|variant| variant == name.text)
+                let unqualified_variant = || {
+                    path.segments.first().is_some_and(|name| {
+                        path.segments.len() == 1
+                            && self.enum_values.owners().any(|owner| {
+                                self.enum_member_names(owner).is_some_and(|mut variants| {
+                                    variants.any(|variant| variant == name.text)
+                                })
                             })
-                        })
-                });
+                    })
+                };
                 if !local
-                    && !unqualified_variant
                     && self.resolved.resolved(path.span).is_none()
                     && self.declarations.enum_owner(path).is_none()
+                    && !unqualified_variant()
                 {
                     self.error(
                         codes::UNKNOWN_NAME,
