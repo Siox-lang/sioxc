@@ -338,9 +338,31 @@ int main(void) {{
     assert!(run.status.success(), "exit {:?}", run.status.code());
 }
 
-/// Signal ids are assigned in declaration order, which `--emit ir` prints:
-/// `Counter.clk`, `Counter.rst`, `Counter.n`, the codes of `n` (a port of
-/// `Logic` elements starts at 'U') and `Counter.v`.
+/// `-D` options for clang that name the ids of `signals` of a fixture: the
+/// order in which `--emit ir` prints its signals. Where the companion of a
+/// vector, `$meta`, stands among them is the compiler's choice.
+fn signal_ids(fixture: &str, signals: &[(&str, &str)]) -> Vec<String> {
+    let printed = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([fixture, "--emit", "ir"])
+        .output()
+        .unwrap();
+    let ir = String::from_utf8_lossy(&printed.stdout).into_owned();
+    let paths: Vec<&str> = (ir.lines())
+        .filter_map(|line| line.strip_prefix("signal ")?.split(" : ").next())
+        .collect();
+    (signals.iter())
+        .map(|(name, path)| {
+            let id = paths.iter().position(|found| found == path);
+            format!(
+                "-D{name}={}",
+                id.unwrap_or_else(|| panic!("no {path} in {paths:?}"))
+            )
+        })
+        .collect()
+}
+
+/// `CLK`, `RST`, `N` and `V` are given by `signal_ids`.
 const HARNESS: &str = r#"
 #include <stdint.h>
 extern void     sx_reset(void);
@@ -356,8 +378,6 @@ typedef uint8_t (*sx_process_entry)(uint32_t resume_block, const uint32_t *signa
 extern sx_process_entry const sx_process_entries[];
 extern const uint32_t *const sx_process_contexts[];
 extern const uint32_t sx_process_initial_blocks[];
-
-enum { CLK = 0, RST = 1, N = 2, V = 4 };
 
 static void tick(void) {
     sx_set(CLK, 0); sx_settle();
@@ -432,6 +452,15 @@ fn a_compiled_object_simulates_through_its_abi() {
 
     std::fs::write(&harness, HARNESS).unwrap();
     let link = Command::new("clang")
+        .args(signal_ids(
+            "tests/fixtures/aot_counter.siox",
+            &[
+                ("CLK", "Counter.clk"),
+                ("RST", "Counter.rst"),
+                ("N", "Counter.n"),
+                ("V", "Counter.v"),
+            ],
+        ))
         .arg(&harness)
         .arg(&object)
         .arg("-o")
@@ -496,9 +525,6 @@ extern sx_process_entry const sx_process_entries[];
 extern const uint32_t *const sx_process_contexts[];
 extern const uint32_t sx_process_initial_blocks[];
 
-/* Each vector is followed by its codes, which start at 'U'. */
-enum { INDEX = 0, INDEX_META = 1, WORD = 2, WORD_META = 3, VALUE = 4 };
-
 int main(void) {
     sx_reset();
     /* The failed index stops the process (#903). */
@@ -506,6 +532,7 @@ int main(void) {
     if (sx_index_error() == 0 || sx_index_value() != 0) return 2;
 
     sx_reset();
+    /* The codes of an input start at 'U'. */
     sx_set(INDEX, 8);
     sx_set(INDEX_META, 0);
     sx_set(WORD, 1);
@@ -519,6 +546,16 @@ int main(void) {
     )
     .unwrap();
     let link = Command::new("clang")
+        .args(signal_ids(
+            "tests/fixtures/aot_checked_index.siox",
+            &[
+                ("INDEX", "DynamicRead.index"),
+                ("INDEX_META", "DynamicRead.index$meta"),
+                ("WORD", "DynamicRead.word"),
+                ("WORD_META", "DynamicRead.word$meta"),
+                ("VALUE", "DynamicRead.value"),
+            ],
+        ))
         .arg(&harness)
         .arg(&object)
         .arg("-o")
