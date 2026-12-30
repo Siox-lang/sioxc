@@ -924,9 +924,11 @@ fn largest(design: &Design, id: ProcessValueId) -> Option<u64> {
             [word, rest @ ..] => rest.iter().all(|word| *word == 0).then_some(*word),
         },
         // Resized from its operand as that is, cut or zero-extended; a
-        // vector of an integer may be sign-extended instead.
+        // vector of an integer, and a number that may be negative, may be
+        // sign-extended instead.
         ProcessValueKind::RawResize { operand }
-            if !matches!(value.ty, Some(siox::types::Ty::Array { .. })) =>
+            if !matches!(value.ty, Some(siox::types::Ty::Array { .. }))
+                && !declared_negative_integer(design, *operand) =>
         {
             let operand_width = design
                 .process_ir

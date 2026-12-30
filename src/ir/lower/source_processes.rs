@@ -20066,6 +20066,11 @@ fn inherit_receiver_layout(
     let Some(layout) = process_value_source_layout(receiver, context.process_ir).cloned() else {
         return result;
     };
+    // A number's range is its own: -23 is no `integer<0..15>` for being
+    // returned where one was given.
+    if ranges::declared_range(&layout).is_some() {
+        return result;
+    }
     // A result the operator declares at a width of its own (`-> unsigned<12>`)
     // has that one, not its receiver's.
     let own_width = match context.process_ir.values[result.0 as usize].ty {

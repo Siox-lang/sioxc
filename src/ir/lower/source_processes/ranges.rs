@@ -713,9 +713,30 @@ pub(super) fn declared(
         declared_layout(declared, span, context)
     });
     match layout {
-        Some(layout) => laid_out(value, &layout, process, context),
+        Some(layout) => whole_number(laid_out(value, &layout, process, context), &layout, context),
         None => value,
     }
+}
+
+/// A number of a range held in fewer bits, as a place of an `integer` or a
+/// `natural` without one takes it: in whole words. `float(a)` of an
+/// `integer<0..15>` computed its exponent in four bits.
+fn whole_number(
+    value: ProcessValueId,
+    layout: &SourceLayout,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let node = &context.process_ir.values[value.0 as usize];
+    let narrow = node.bit_width.is_some_and(|width| width < 64)
+        && process_value_source_layout(value, context.process_ir)
+            .and_then(declared_range)
+            .is_some();
+    if !narrow || !holds_numbers(layout) || declared_range(layout).is_some() {
+        return value;
+    }
+    let (span, ty) = (node.span, node.ty.clone());
+    let kind = ProcessValueKind::RawResize { operand: value };
+    push_value(span, ty, Some(64), kind, context)
 }
 
 /// `value` as an element of the runtime array `handle` holds.

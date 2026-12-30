@@ -14,6 +14,13 @@ pub(super) fn emit_format_integer<'ctx>(
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<()> {
     let width = design.process_ir.values.get(value.0 as usize)?.bit_width?;
+    // A number has 64 bits, though a signal of a range holds fewer: `{:x}` of
+    // -3 in an `integer<-3..4>` was `d`.
+    let number = signed && process_value_packed_width(design, value).is_none();
+    let width = match number {
+        true => width.max(super::super::ABI_WORD_BITS),
+        false => width,
+    };
     let emitted = process_value_at(
         context,
         module,
@@ -21,7 +28,7 @@ pub(super) fn emit_format_integer<'ctx>(
         design,
         value,
         width,
-        false,
+        number,
         None,
         index_sites,
         cache,
