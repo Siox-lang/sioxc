@@ -2445,6 +2445,13 @@ against the numeric vectors still assign to one another.
   Left for after Jeb's batch: an unset `Logic` on a `Bit` port, and a `[Logic; N]` part of a
   concatenation into a vector.
 
+## 2026-12-30 - Bob: waveforms of whole designs against VHDL (`test/vhdl-waves`)
+
+- `scripts/compare-vhdl.py` compares 15 corpus designs with their twins in `vhdl/` of siox-tests
+  (branch `test/vhdl-designs`, which must land first); `scripts/test-corpus.sh` runs it, with the
+  records where NVC is not installed. A change to one of those designs needs its twin changed
+  too, and `--bless`. Nothing in `src/` changes.
+
 ## 2026-12-30 - Jeb: vector families convert only where written
 
 - The storing rule of #1091 covers any two different vector types; an `Assign`

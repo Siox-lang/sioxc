@@ -33,6 +33,12 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/refused/`. These are run too: a record has what both sides
   report, so a difference that changes or goes away fails the suite.
   House rule 10 names the suite and lists what is decided.
+- **Whole designs are compared with VHDL by waveform.** `vhdl/` in siox-tests has
+  VHDL twins of 15 corpus designs (a FIFO, a register file, a UART, SPI, a RISC-V
+  ALU and decoder, two clock domains, shared buses, registered structs and more),
+  and `scripts/compare-vhdl.py` compares every signal of the design, internal ones
+  too, at every time with what NVC gave. `scripts/test-corpus.sh` runs it. All
+  agree.
 - **`#[derive]` writes operators** for a newtype: `Add`, `Sub`, `Mul`, `Div`,
   `Rem`, `Neg`, `Not`, `And`, `Or`, `Xor`, `Shl`, `Shr`, beside `Eq` and `Ord`;
   generic newtypes and newtypes of newtypes included. A failure in one is

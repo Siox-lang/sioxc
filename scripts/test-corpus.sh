@@ -90,5 +90,11 @@ for source in "${sources[@]}"; do
     fi
 done
 
+# The designs with a VHDL twin: their waveforms against NVC's.
+if ! python3 "$root/scripts/compare-vhdl.py" "$sioxc" "$root/std" "$corpus"; then
+    echo "FAILED: waveforms of the VHDL twins" >&2
+    failed=$((failed + 1))
+fi
+
 echo "$passed passed; $failed failed"
 test "$failed" -eq 0
