@@ -4326,6 +4326,7 @@ mod demand_tests {
             never_inline: false,
             recursive: false,
             fails: false,
+            numbers: false,
         });
         assert!(!joint_aggregate_demand(&design, &fields));
         design.process_ir.functions.clear();

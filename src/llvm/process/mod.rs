@@ -75,7 +75,7 @@ use flags::*;
 pub(super) use flags::{declare_changes, record_change};
 use frames::*;
 use functions::*;
-pub(super) use functions::{body_ignores_parameter_metadata, failing_call};
+pub(super) use functions::{failing_call, parameter_metadata, ParameterMetadata};
 pub(super) use hardware::HardwareValueFacts;
 use instructions::*;
 pub(super) use logic::meta_free_process_values;

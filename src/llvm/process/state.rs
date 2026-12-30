@@ -1282,7 +1282,9 @@ pub(super) fn meta_operand_unknown<'ctx>(
         index_sites,
         cache,
     )
-    .filter(|unknown| !unknown.is_const())
+    // Known where it is built: a constant without metavalues has none, but
+    // `integer(K)` of one that holds an `X` is 0 too.
+    .filter(|unknown| unknown.get_zero_extended_constant() != Some(0))
 }
 
 pub(super) fn state_value<'ctx>(

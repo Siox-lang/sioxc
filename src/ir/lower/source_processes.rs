@@ -17555,6 +17555,7 @@ fn shared_process_function(
                     never_inline: matches!(function.inline, ast::Inline::Never),
                     recursive: false,
                     fails: false,
+                    numbers: false,
                     tracked: caller.is_some(),
                 });
             Some(id)
@@ -19826,18 +19827,17 @@ fn metavalue_comparison<const N: usize>(
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> Option<ProcessValueId> {
-    // Not inside an inlined body: an operator impl compares kernel words
-    // (`signed`'s sign test), whose wrapped form had no lowering.
-    // ponytail: user functions don't get the rule either; marking only
-    // operator bodies needs to know which inline frame is an impl's.
-    // Only comparisons in the file of the statement being lowered, the
-    // design's or that of the function expanded here: std's operator bodies
-    // inlined into it (a sign test, a float's fields) compare kernel words.
-    // A body called instead has the function's file as its process's.
+    // Not inside the inlined body of another file's operator: std's compare
+    // kernel words (`signed`'s sign test, a float's fields), whose wrapped
+    // form had no lowering. A body called instead has the function's file as
+    // its process's, and is written as any other: `a.checked_mul(b)` gave
+    // `None` there and `Some` inlined.
     let written = context.inline_scope.map_or(process.span, |scope| {
         process.inline_calls[scope as usize].function
     });
-    let own = lhs.file == written.file;
+    let own = lhs.file == written.file
+        || !(context.inline_functions.last())
+            .is_some_and(|active| context.functions.is_operator_body(active.declaration));
     // ponytail: an operand holding a call with an unsized result (`s.
     // saturating_sub(100)`, `-> signed`) keeps the plain comparison: the
     // CFG expands that call once, for the inner comparison, and the rule's
