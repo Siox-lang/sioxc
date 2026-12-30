@@ -599,7 +599,11 @@ impl<'a> Checker<'a> {
                 len,
                 family: Some(family),
                 low,
-            } if *low < 0 => format!("{}<{len}, {}>", self.family_name(*family), -low),
+            } if *low < 0
+                || numeric_rung(self.resolved, *family).is_some_and(|(rung, _)| rung > 1) =>
+            {
+                format!("{}<{len}, {}>", self.family_name(*family), -low)
+            }
             Ty::Array {
                 elem: _,
                 len,
