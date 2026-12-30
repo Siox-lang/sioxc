@@ -17,6 +17,10 @@ assertions, and VCD export — predates this changelog. See
   the number otherwise; `{:b}` prints the elements as VHDL's `to_string`, `{:x}` and `{:o}`
   the digits of `to_hstring` and `to_ostring`: `Z` where all bits are, `X` where another
   is unknown.
+- **Fixed: `{ x, y } = c` took a vector that counts up from the wrong end.** With
+  `c: [Logic; 2] = "10"`, `x` was `'0'` in a design. The parts take the elements from
+  the leftmost on, as VHDL's `(x, y) <= c`. A split also works into variables, in a
+  test, and from a joined value: `{ a, b } = { b, a }` swaps.
 - **The VHDL mirror suite.** `tests/mirror/NAME.siox` holds small tests and
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1

@@ -9370,12 +9370,11 @@ enum AssignedValue<'e> {
     Lowered(ProcessValueId),
 }
 
-/// `{x, y} = v` where every part is a signal: each part takes its elements
-/// of `v`, from the top of its bits (the highest label) down, as a write of
-/// its own, as a concatenation is read. The writes are staged, so
-/// no part sees another's. `None` where a part is not a signal, or the
-/// elements do not divide by label.
-fn assign_signal_parts(
+/// `{x, y} = v`: each part takes its elements of `v`, from the leftmost on, as
+/// VHDL's `(x, y) <= v` does and as `v = {x, y}` puts them there. Every part
+/// is a write of its own, and none sees another's: `{a, b} = {b, a}` swaps.
+/// `None` where the elements do not divide by label.
+fn assign_parts(
     target: &ast::Expr,
     parts: &[ast::Expr],
     value: &AssignedValue<'_>,
@@ -9384,16 +9383,17 @@ fn assign_signal_parts(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> Option<Option<ProcessBlockId>> {
-    if parts.is_empty()
-        || parts.iter().any(|part| {
-            !matches!(
-                assignment_semantics(part, process, context),
-                ProcessAssignment::StagedSignal
-            )
-        })
-    {
+    if parts.is_empty() {
         return None;
     }
+    // A signal is written when the process waits; any other part at once,
+    // where a later one could read it.
+    let staged = parts.iter().all(|part| {
+        matches!(
+            assignment_semantics(part, process, context),
+            ProcessAssignment::StagedSignal
+        )
+    });
     let counts = (parts.iter())
         .map(
             |part| match context.typed.expr_type(ast::expr_span(part))? {
@@ -9403,10 +9403,8 @@ fn assign_signal_parts(
             },
         )
         .collect::<Option<Vec<u32>>>()?;
-    // A place is read as it is stored, its bits split from the top, as the
-    // evaluator splits it: converted to the concatenation's type, an array's
-    // leftmost element would be the top instead. Any other value is worked
-    // out as the concatenation's type.
+    // A place is read as it is stored, with its own labels. Any other value is
+    // worked out as the concatenation's type.
     let whole = context.typed.expr_type(ast::expr_span(target)).cloned();
     let assigned = match value {
         AssignedValue::Source(value) if process_connection_is_place(value) => {
@@ -9442,19 +9440,26 @@ fn assign_signal_parts(
     if u32::try_from(range.len()?).ok()? != counts.iter().sum::<u32>() {
         return None;
     }
-    let step = |label: i64, by: u32| label - i64::from(by);
-    let mut label = range.left.max(range.right);
+    // Elements are read from a place: `{a, b} = {b, a}` is put together first.
+    let joined = matches!(value, AssignedValue::Source(ast::Expr::Concat { .. }));
+    let assigned = match staged && !joined {
+        true => assigned,
+        false => {
+            context.process_ir.value_layouts[assigned.0 as usize].get_or_insert(whole_layout?);
+            cfg_calls::frame_copy(assigned, process, context, block)
+        }
+    };
+    let step = |label: i64, by: u32| match range.ascending() {
+        true => label + i64::from(by),
+        false => label - i64::from(by),
+    };
+    let mut label = range.left;
     let mut slices = Vec::with_capacity(parts.len());
     for (part, count) in parts.iter().zip(&counts) {
         let ty = context.typed.expr_type(ast::expr_span(part)).cloned();
         let place = value_ref(part, process, context);
         let width = context.process_ir.values[place.0 as usize].bit_width;
         let last = step(label, count - 1);
-        // A slice is written in the direction its value is declared.
-        let (left, right) = match range.ascending() {
-            true => (last, label),
-            false => (label, last),
-        };
         let kind = match count {
             1 => ProcessValueKind::Index {
                 base: assigned,
@@ -9468,8 +9473,8 @@ fn assign_signal_parts(
             },
             _ => ProcessValueKind::PackedSlice {
                 base: assigned,
-                left,
-                right,
+                left: label,
+                right: last,
             },
         };
         slices.push(push_value(span, ty, width, kind, context));
@@ -9506,9 +9511,7 @@ fn assign_process_value(
     block: ProcessBlockId,
 ) -> Option<ProcessBlockId> {
     if let (ast::Expr::Concat { parts, .. }, None) = (target, after) {
-        if let Some(next) =
-            assign_signal_parts(target, parts, &value, span, context, process, block)
-        {
+        if let Some(next) = assign_parts(target, parts, &value, span, context, process, block) {
             return next;
         }
     }

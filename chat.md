@@ -2438,3 +2438,9 @@ against the numeric vectors still assign to one another.
 - `sx_runtime_format_elements` in `runtime/process.c` gets the elements before the number is
   written, from `emit_format_elements` in `llvm/process/instructions.rs`. `ufixed`, `sfixed` and
   `float` print through their `Display` and still show a number.
+## 2026-12-30 - Bob: a split takes its value from the left (`fix/split-order`)
+
+- `assign_parts` (was `assign_signal_parts`) in `ir/lower/source_processes.rs`: elements from the
+  leftmost on, for any target. Two tests had the reversed order written down and are corrected.
+  Left for after Jeb's batch: an unset `Logic` on a `Bit` port, and a `[Logic; N]` part of a
+  concatenation into a vector.
