@@ -96,3 +96,16 @@ impl T { process {
 ";
     assert_eq!(printed("once", source), ["g1", "g2", "2", "4", "n4", "5 6"]);
 }
+
+/// `Some(7)` has its type from its value where nothing around it says one.
+#[test]
+fn a_constructor_with_no_type_around_it() {
+    let source = "module m; use std::logic::*;
+#[test] entity T {}
+impl T { process {
+    match Some(7) { Some(x) => { print!(\"> {}\", x); } None => {} }
+    print!(\"> {:?}\", Some((1, Some('a'))));
+} }
+";
+    assert_eq!(printed("open", source), ["7", "Some((1, Some('a')))"]);
+}

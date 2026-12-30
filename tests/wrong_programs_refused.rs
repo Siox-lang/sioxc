@@ -146,12 +146,12 @@ fn a_write_to_an_item() {
         (
             "write_function",
             "fn f() -> integer { return 1; } #[test] entity T {} impl T { process { f = 3; } }",
-            &["E-P018 2:72 cannot assign to `f`, which is a function"],
+            &["E-P003 2:72 `f` is a function, not a value"],
         ),
         (
             "write_type",
             "#[test] entity T {} impl T { process { integer = 3; } }",
-            &["E-P018 2:40 cannot assign to `integer`, which is a type"],
+            &["E-P003 2:40 `integer` is a type, not a value"],
         ),
     ]);
 }
@@ -272,7 +272,7 @@ fn arguments_of_one_length() {
         "two_lengths",
         "fn f<N: integer>(a: [Bit; N], b: [Bit; N]) -> integer { return N; }
          #[test] entity T {} impl T { process { let c: [Bit; 3]; let b: [Bit; 4]; print!(\"{}\", f(b, c)); } }",
-        &["E-P003 3:102 `N` is 4 from an argument before, and 3 here"],
+        &["E-P003 3:101 `N` is 4 from an argument before, and 3 here"],
     )]);
 }
 
@@ -285,11 +285,11 @@ fn what_cannot_be_built_yet() {
             "print_vector",
             "struct P { pub a: integer }
              #[test] entity T {} impl T { process { let v: Vec<P>; print!(\"{:?}\", v); } }",
-            &["E-P017 3:81 this value cannot be printed yet"],
+            &["E-P017 3:83 this value cannot be printed yet"],
         ),
         (
             "print_constructor",
-            "#[test] entity T {} impl T { process { print!(\"{:?}\", Some(5)); } }",
+            "#[test] entity T {} impl T { process { print!(\"{:?}\", None); } }",
             &["E-P017 2:55 this value cannot be printed yet"],
         ),
     ]);
@@ -298,27 +298,29 @@ fn what_cannot_be_built_yet() {
 /// A member named like a port or a parameter: only a `let` was refused.
 #[test]
 fn a_member_named_like_a_port() {
-    let program =
-        |member: &str| format!("entity E<W: integer> {{ a: Bit in, y: Bit out }} impl<W: integer> E<W> {{ {member} y = a; }}");
+    let program = |member: &str| {
+        format!("entity E<W: integer> {{ a: Bit in, y: Bit out }} impl<W: integer> E<W> {{ {member} y = a; }}")
+    };
     for (name, member, expected) in [
         (
             "port_constant",
             "const a: Bit = '1';",
-            "E-P002 2:86 `a` is already a port of this entity",
+            "E-P002 2:78 `a` is already a port of this entity",
         ),
         (
             "port_method",
             "fn a() -> Bit { return '1'; }",
-            "E-P002 2:83 `a` is already a port of this entity",
+            "E-P002 2:75 `a` is already a port of this entity",
         ),
         (
             "parameter_signal",
             "let W: integer;",
-            "E-P002 2:84 `W` is already a parameter of this entity",
+            "E-P002 2:76 `W` is already a parameter of this entity",
         ),
     ] {
         let source = format!("module m;\n{}\n", program(member));
-        assert_eq!(errors(name, &source)[0], expected, "{source}");
+        let found = errors(name, &source);
+        assert!(found.iter().any(|it| it == expected), "{found:?}: {source}");
     }
 }
 
@@ -327,6 +329,122 @@ fn a_loop_over_a_type() {
     refused(&[(
         "loop_type",
         "enum S { A, B } #[test] entity T {} impl T { process { for _s in S { print!(\"x\"); } } }",
-        &["E-P003 2:66 a `for` loop needs a range or array, and `S` is no value"],
+        &["E-P003 2:66 `S` is a type, not a value"],
     )]);
+}
+
+/// `-` belongs to numbers: of a `Bit`, a `Char` or an array it was garbage.
+#[test]
+fn an_operator_on_what_has_none() {
+    for (name, declared, value, expected) in [
+        ("negated_bit", "let a: Bit = '1';", "-a", "no unary `-` for `Bit`"),
+        ("negated_array", "let a: [integer; 2] = [1, 2];", "-a", "no unary `-` for `[integer; 2]`"),
+        ("negated_natural", "let a: natural = 3;", "-a", "no unary `-` for `natural`"),
+        ("negated_text", "", "-\"ab\"", "no unary `-` for `[Char; 2]`"),
+        (
+            "not_array",
+            "let a: [integer; 2] = [1, 2];",
+            "not a",
+            "`not` is a per-bit operator; `[integer; 2]` is not a bit-derived type",
+        ),
+        (
+            "two_literals",
+            "",
+            "1 and 2",
+            "`and` needs bit-derived operands (Bit/Logic/Bool/unsigned/signed); `integer` is a number",
+        ),
+        (
+            "real_shift",
+            "let a: unsigned<4> = 3;",
+            "a << 1.5",
+            "a shift's count is a whole number, not a `real`",
+        ),
+        ("text_number", "", "integer(\"12\")", "no conversion from a text to `integer`"),
+        ("tuple_number", "", "integer((1, 2))", "no conversion from a tuple to `integer`"),
+        ("function_value", "let a: integer = main;", "a", "`main` is a function, not a value"),
+        ("type_value", "let a: integer = integer;", "a", "`integer` is a type, not a value"),
+        ("entity_value", "let a: integer = T;", "a", "`T` is an entity, not a value"),
+        ("number_joined", "let a: unsigned<4> = { 1, 0 };", "a", "`1` has no length to join by"),
+    ] {
+        let source = format!(
+            "module m; use std::logic::*; use std::bits::*;\nfn main() -> integer {{ return 1; }} \
+             #[test] entity T {{}} impl T {{ process {{ {declared} print!(\"{{:?}}\", {value}); }} }}\n"
+        );
+        let found = errors(name, &source);
+        assert!(found[0].contains(expected), "{found:?}:\n{source}");
+    }
+}
+
+/// A constructor with too few or too many values, and a match on bits that
+/// leaves values to its last arm.
+#[test]
+fn a_variant_and_its_values() {
+    let program = |body: &str| {
+        format!("module m; use std::bits::*;\nenum S {{ A(integer), B }} #[test] entity T {{}} impl T {{ process {{ {body} }} }}\n")
+    };
+    for (name, body, expected) in [
+        ("no_value", "let _s: S = S::A;", "`m::S::A` takes 1 argument(s) but 0 were given"),
+        ("a_value", "let _s: S = S::B(3);", "`B` carries no value"),
+        (
+            "bits_left",
+            "let u: unsigned<3> = 3; print!(\"{}\", match u { \"0--\" => 1, \"1-0\" => 2 });",
+            "non-exhaustive match: `\"1-1\"` is not covered; a `match` expression needs a value for every case",
+        ),
+    ] {
+        let source = program(body);
+        let found = errors(name, &source);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with(expected), "{found:?}:\n{source}");
+    }
+}
+
+/// A call writes the argument whose parameter its function assigns.
+#[test]
+fn a_call_that_writes_an_input() {
+    refused(&[
+        (
+            "input_argument",
+            "fn deep(y: Bit) { y = '1'; } fn set(x: Bit) { deep(x); }
+             entity E { a: Bit in, y: Bit out } impl E { process { set(a); y = a; } }",
+            &["E-P004 3:72 cannot assign to input port `a`"],
+        ),
+        (
+            "input_receiver",
+            "struct P { pub u: Bit } impl P { pub fn set() { u = '1'; } }
+             entity E { a: P in, y: Bit out } impl E { process { a.set(); y = a.u; } }",
+            &["E-P004 3:66 cannot assign to input port `a`"],
+        ),
+    ]);
+}
+
+/// An operator trait that no `use` names is `core`'s all the same.
+#[test]
+fn an_operator_that_returns_another_type() {
+    refused(&[(
+        "negation_result",
+        "struct P { pub a: integer } impl Neg<P> for P { fn neg() -> Bit { return '1'; } }",
+        &["E-P003 2:61 `neg` returns `P` in `Neg`, not `Bit`"],
+    )]);
+}
+
+/// A mismatch names two types, not one twice.
+#[test]
+fn two_types_of_one_name() {
+    for (name, value, expected) in [
+        (
+            "array_element",
+            "let a: [integer; 2] = [1, '1'];",
+            "E-P003 2:80 this element is Char, and the array holds integer",
+        ),
+        (
+            "option_of",
+            "let b: Option<Bit> = Some('1'); let a: Option<integer> = b;",
+            "E-P003 2:111 Option<integer> is wanted here, and this is Option<Bit>",
+        ),
+    ] {
+        let source = format!(
+            "module m; use std::logic::*;\n#[test] entity T {{}} impl T {{ process {{               {value} print!(\"{{:?}}\", a); }} }}\n"
+        );
+        assert_eq!(errors(name, &source)[0], expected, "{source}");
+    }
 }

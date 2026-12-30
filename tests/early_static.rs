@@ -14,11 +14,22 @@ impl T { process { print!(\"{} {} {}\", k, count(), count()); static let k: inte
 ";
     std::fs::write(directory.join("m.siox"), source).unwrap();
     let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
-        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std"), "--test", "m.siox", "-o", "m"])
+        .args([
+            "--std",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/std"),
+            "--test",
+            "m.siox",
+            "-o",
+            "m",
+        ])
         .current_dir(&directory)
         .output()
         .unwrap();
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
     let output = Command::new(directory.join("m")).output().unwrap();
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(said.contains("3 6 7\n"), "{said}");
