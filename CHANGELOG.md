@@ -12,13 +12,22 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **An unknown bit shows when a vector is printed.** `{}` printed `"1X0Z"` as `8` and an
+  unset vector as `0`. It prints the elements (`1X0Z`, `UUUU`) when one is unknown, and
+  the number otherwise; `{:b}` prints the elements as VHDL's `to_string`, `{:x}` and `{:o}`
+  the digits of `to_hstring` and `to_ostring`: `Z` where all bits are, `X` where another
+  is unknown.
+- **Fixed: `{ x, y } = c` took a vector that counts up from the wrong end.** With
+  `c: [Logic; 2] = "10"`, `x` was `'0'` in a design. The parts take the elements from
+  the leftmost on, as VHDL's `(x, y) <= c`. A split also works into variables, in a
+  test, and from a joined value: `{ a, b } = { b, a }` swaps.
 - **The VHDL mirror suite.** `tests/mirror/NAME.siox` holds small tests and
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
   91 files with 612 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
-  statements. 18 pairs that do not agree yet wait in
+  statements. 19 pairs that do not agree yet wait in
   `tests/mirror/open/`, 23 for differences that are decided are in
   `tests/mirror/decided/`, and 9 programs that both sides refuse in
   `tests/mirror/refused/`. These are run too: a record has what both sides

@@ -105,9 +105,9 @@ fn unsigned_tristate_outputs_resolve() {
         String::from_utf8_lossy(&Command::new(&binary).output().unwrap().stdout).into_owned();
     for line in [
         "|10 '1' '0' '1' '0'",
-        "|0 'Z' 'Z' 'Z' 'Z'",
+        "|ZZZZ 'Z' 'Z' 'Z' 'Z'",
         "|6 '0' '1' '1' '0'",
-        "|2 'X' 'X' '1' '0'",
+        "|XX10 'X' 'X' '1' '0'",
     ] {
         assert!(report.contains(line), "{line}: {report}");
     }

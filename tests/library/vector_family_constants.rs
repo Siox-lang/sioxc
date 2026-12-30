@@ -138,9 +138,8 @@ impl Probe {
 
 /// Metavalue constants keep their discriminants: hardware drives them, the
 /// testbench prints the port, the constant and a local assigned the same
-/// literal alike. A user `Logic` family prints its elements; `unsigned`
-/// prints its value plane as a number, as any `unsigned` holding
-/// metavalues does, and its elements show `X` and `Z`.
+/// literal alike. A user `Logic` family prints its elements, and so does an
+/// `unsigned` holding metavalues.
 #[test]
 fn metavalue_constants_keep_their_metavalues() {
     let source = r#"module vfc_meta;
@@ -185,13 +184,13 @@ impl Probe {
 }
 "#;
     let lines = run("meta", source);
-    assert_line(&lines, "u", &["8", "8", "8"]);
+    assert_line(&lines, "u", &["10XZ", "10XZ", "10XZ"]);
     assert_line(&lines, "ub", &["'1'", "'0'", "'X'", "'Z'", "'X'", "'X'"]);
     assert_line(&lines, "m", &["10XZ", "10XZ", "10XZ"]);
     assert_line(&lines, "m0", &["'Z'", "'Z'"]);
     assert_line(&lines, "r", &["000010XZ", "000010XZ", "000010XZ"]);
     assert_line(&lines, "n", &["XZ", "XZ"]);
-    assert_line(&lines, "ux", &["8", "8", "8"]);
+    assert_line(&lines, "ux", &["000010XZ", "000010XZ", "000010XZ"]);
     assert_line(&lines, "uxb", &["'X'", "'Z'"]);
 }
 

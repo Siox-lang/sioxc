@@ -39,7 +39,7 @@ fn runs(name: &str, source: &str, expect: &str) {
 #[cfg(feature = "llvm")]
 #[test]
 fn clocked_assignments_match_combinational_ones() {
-    runs("concat", CONCAT, "clocked: '0' '1' '1' '0'");
+    runs("concat", CONCAT, "clocked: '1' '0' '1' '0'");
     runs("coerce", COERCE, "clocked: col=true ch=1 rng=10..25");
 }
 
@@ -99,7 +99,7 @@ impl T {
         await 1ns;
         print!("comb:    {} {} {} {}\n", x1, y1, p1, q1);
         print!("clocked: {} {} {} {}\n", x2, y2, p2, q2);
-        assert!(x2 == '0' and y2 == '1' and p2 == '1' and q2 == '0');
+        assert!(x2 == '1' and y2 == '0' and p2 == '1' and q2 == '0');
     }
 }
 "#;

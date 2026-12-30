@@ -1,0 +1,77 @@
+module logic_split;
+
+// `{ x, y } = c` is VHDL's `(x, y) <= c`: the parts take the elements of `c`
+// from the leftmost on, whichever way `c` counts.
+
+use std::logic::Logic;
+use std::bits::unsigned;
+
+entity Split {
+    k: Bit in,
+    up: [Logic; 4] in,
+    down: [Logic; 3..0] in,
+    a: Logic out, b: [Logic; 3] out,
+    c: Logic out, d: [Logic; 2..0] out,
+    e: [Logic; 1..0] out, f: [Logic; 2] out,
+    g: Logic out, h: [Logic; 3] out
+}
+impl Split {
+    { a, b } = up;
+    { c, d } = down;
+    { e, f } = up;
+    if k.rising() { { g, h } = up; }
+}
+
+#[test]
+entity Signals {}
+impl Signals {
+    let k: Bit = '0';
+    let up: [Logic; 4] = "10ZX";
+    let down: [Logic; 3..0] = "10ZX";
+    let a: Logic; let b: [Logic; 3]; let c: Logic; let d: [Logic; 2..0];
+    let e: [Logic; 1..0]; let f: [Logic; 2]; let g: Logic; let h: [Logic; 3];
+    let s: Split = { .k = k, .up = up, .down = down, .a = a, .b = b, .c = c, .d = d,
+                     .e = e, .f = f, .g = g, .h = h };
+    await 1ns;
+    print!("up {} {} down {} {}", a, b, c, d);
+    print!("two {} {} clocked {} {}", e, f, g, h);
+    k = '1';
+    await 1ns;
+    print!("clocked {} {}", g, h);
+    up = "LH-W";
+    await 1ns;
+    print!("up {} {} two {} {} clocked {} {}", a, b, e, f, g, h);
+}
+
+entity Numbers { up: unsigned<0..3> in, down: unsigned<4> in, a: Logic out, b: Logic out }
+impl Numbers {
+    let r: unsigned<3>; let s: unsigned<3>;
+    { a, r } = up;
+    { b, s } = down;
+}
+
+#[test]
+entity Vectors {}
+impl Vectors {
+    let up: unsigned<0..3> = "1000"; let down: unsigned<4> = "1000";
+    let a: Logic; let b: Logic;
+    let n: Numbers = { .up = up, .down = down, .a = a, .b = b };
+    await 1ns;
+    print!("{} {}", a, b);
+    up = "0111"; down = "0111";
+    await 1ns;
+    print!("{} {}", a, b);
+}
+
+#[test]
+entity Variables {}
+impl Variables {
+    p: process {
+        let up: [Logic; 4] = "10ZX";
+        let a: Logic; let b: Logic; let c: [Logic; 2];
+        { a, b, c } = up;
+        print!("{} {} {}", a, b, c);
+        { a, b } = { b, a };
+        print!("{} {}", a, b);
+    }
+}

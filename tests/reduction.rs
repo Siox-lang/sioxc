@@ -228,7 +228,7 @@ fn a_local_is_not_read_past_a_write_or_an_await() {
     }
     let text = run("stale", STALE);
     assert!(text.contains("a=3 x=240"), "{text}");
-    assert!(text.contains("b=0 y=85"), "{text}");
+    assert!(text.contains("b=UUUUUUUU y=85"), "{text}");
     assert!(text.contains("1 passed"), "{text}");
 }
 

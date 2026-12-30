@@ -232,7 +232,12 @@ fn an_array_of_structs_on_a_port_is_connected_by_field() {
     assert_eq!(width(&ir, "T.t.w1"), None, "{ir}");
     assert_eq!(wiring(&ir), 0, "{ir}");
     let (printed, _) = run("structs_run", STRUCTS);
-    for line in ["9 1 '1' 0", "11 2 '1' 8", "15 4 '1' 10", "codes true true"] {
+    for line in [
+        "9 1 '1' UUUUUUUU",
+        "11 2 '1' 8",
+        "15 4 '1' 10",
+        "codes true true",
+    ] {
         assert!(printed.contains(line), "no `{line}` in\n{printed}");
     }
     assert!(printed.contains("test result: ok"), "{printed}");

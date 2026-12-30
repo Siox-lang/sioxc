@@ -165,8 +165,8 @@ fn a_bundle_carries_what_the_array_did() {
     let printed = String::from_utf8_lossy(&output.stdout);
     for line in [
         "chain 7 7",
-        "step 1 0 11",
-        "step 2 0 12",
+        "step 1 UUUUUUUU 11",
+        "step 2 UUUUUUUU 12",
         "step 3 11 13",
         "codes true true true",
         "clean 9 9",

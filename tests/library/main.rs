@@ -197,6 +197,7 @@ mod port_type_namesake_view;
 mod post_connections;
 mod prefix_contracts;
 mod print_format;
+mod print_unknown;
 mod process_constant_sources;
 mod process_overhead;
 mod process_wakeup;

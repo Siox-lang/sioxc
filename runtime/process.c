@@ -1216,7 +1216,11 @@ static uint32_t sx_notation_form;
 static int32_t sx_notation_precision = -1;
 static uint32_t sx_notation_flags;
 
+/* The next number was written by its elements already. */
+static uint8_t sx_format_elements_written;
+
 static void sx_notation_reset(void) {
+    sx_format_elements_written = 0;
     sx_notation_form = SX_FORM_DISPLAY;
     sx_notation_precision = -1;
     sx_notation_flags = 0;
@@ -1408,14 +1412,76 @@ static void sx_format_scientific(const char *digits, size_t length, int negative
     free(mantissa);
 }
 
+/* The code of `element`: its lowest bit in `value`, the others in `rest`. */
+static uint32_t sx_element_code(const uint64_t *value, const uint64_t *rest,
+                                uint32_t width, uint32_t groups, uint32_t element) {
+    uint32_t code = (uint32_t)(value[element / 64u] >> (element % 64u)) & 1u;
+    for (uint32_t group = 0; group < groups; ++group) {
+        uint64_t bit = (uint64_t)group * width + element;
+        code |= ((uint32_t)(rest[bit / 64u] >> (bit % 64u)) & 1u) << (group + 1u);
+    }
+    return code;
+}
+
+void sx_runtime_format_elements(const uint64_t *value, const uint64_t *rest,
+                                uint32_t width, uint32_t groups, const char *symbols,
+                                uint64_t unknown, uint64_t impedance) {
+    uint8_t plain = 1;
+    for (uint64_t bit = 0; bit < (uint64_t)groups * width && plain; bit += 64u)
+        plain = rest[bit / 64u] == 0;
+    if (plain || sx_error) return;
+    uint32_t bits = 1;
+    const char *prefix = "";
+    if (sx_notation_form == SX_FORM_BINARY) prefix = "0b";
+    if (sx_notation_form == SX_FORM_OCTAL) bits = 3, prefix = "0o";
+    if (sx_notation_form == SX_FORM_LOWER_HEX || sx_notation_form == SX_FORM_UPPER_HEX)
+        bits = 4, prefix = "0x";
+    uint8_t known = 1;
+    for (uint32_t element = 0; element < width && known; ++element)
+        known = !((unknown >> sx_element_code(value, rest, width, groups, element)) & 1u);
+    /* A weak level is a number; only `{:b}` shows which level it is. */
+    if (known && sx_notation_form != SX_FORM_BINARY) return;
+    if (*prefix == 0 && sx_format_depth && sx_format_depth <= SX_FORMAT_FRAMES &&
+        sx_format_frames[sx_format_depth - 1u].zero) {
+        /* No number to put zeros before: spaces, as NaN has. */
+        sx_format_frames[sx_format_depth - 1u].zero = 0;
+        sx_format_frames[sx_format_depth - 1u].fill = ' ';
+        sx_format_frames[sx_format_depth - 1u].align = 2;
+    }
+    if (sx_notation_flags & SX_NOTATION_ALTERNATE) sx_runtime_format_text(prefix);
+    const char *digits =
+        sx_notation_form == SX_FORM_UPPER_HEX ? "0123456789ABCDEF" : "0123456789abcdef";
+    /* As VHDL's to_hstring: a digit is Z when all of its elements are, and X
+     * when any other is unknown. */
+    for (uint32_t digit = (width - 1u) / bits + 1u; digit-- > 0;) {
+        uint32_t number = 0, open = 0, lost = 0, count = 0, code = 0;
+        for (uint32_t at = 0; at < bits && digit * bits + at < width; ++at, ++count) {
+            code = sx_element_code(value, rest, width, groups, digit * bits + at);
+            number |= (code & 1u) << at;
+            open += (uint32_t)(impedance >> code) & 1u;
+            lost += (uint32_t)(unknown >> code) & 1u;
+        }
+        char text = digits[number];
+        if (bits == 1u)
+            text = symbols[code];
+        else if (open == count)
+            text = 'Z';
+        else if (lost)
+            text = 'X';
+        sx_runtime_format_bytes(&text, 1);
+    }
+    sx_format_elements_written = 1;
+}
+
 static void sx_runtime_format_integer(const uint64_t *words,
                                       uint32_t word_count, uint32_t width,
                                       uint8_t is_signed) {
+    uint8_t written = sx_format_elements_written;
     uint32_t form = sx_notation_form;
     int32_t precision = sx_notation_precision;
     uint32_t flags = sx_notation_flags;
     sx_notation_reset();
-    if (sx_error) return;
+    if (sx_error || written) return;
     if (!words || !word_count || !width ||
         word_count != (width - 1u) / 64u + 1u) {
         sx_fail("invalid runtime integer format value");

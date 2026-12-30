@@ -43,10 +43,10 @@ fn drivers_of_parts_structs_arrays_and_ports_resolve() {
     assert_eq!(
         lines,
         [
-            "|0 0 '0''0''0''W' '0''0' Weak 0 Off 9 Strong 0",
-            "|1 42 'X''1''0''W' 'X''X' Strong 5 Off 9 Strong 3",
-            "|2 248 'X''0''1''W' 'X''X' Weak 3 Weak 9 Strong 9",
-            "|3 234 '1''1''1''W' '1''1' Strong 5 Weak 9 Strong 1",
+            "|0 ZZZZZZZZ '0''0''0''W' '0''0' Weak ZZZZ Off 9 Strong ZZZZ",
+            "|1 ZZ101010 'X''1''0''W' 'X''X' Strong 5 Off 9 Strong 3",
+            "|2 11111ZZZ 'X''0''1''W' 'X''X' Weak ZZ11 Weak 9 Strong 9",
+            "|3 111X1010 '1''1''1''W' '1''1' Strong 01X1 Weak 9 Strong X0X1",
         ]
     );
 }
