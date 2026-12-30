@@ -12,6 +12,10 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Fixed: an unset `Logic` arrived as `'1'` on a `Bit` port** of an instance inside a
+  design. A connection between `Logic` and `Bit` gives what `Bit(l)` does, for one bit,
+  an element (`v[1]`, which was a width error or `'1'`), a slice, an array and an
+  output. A test can write a `[Logic; N]` that is on a `[Bit; N]` port.
 - **An unknown bit shows when a vector is printed.** `{}` printed `"1X0Z"` as `8` and an
   unset vector as `0`. It prints the elements (`1X0Z`, `UUUU`) when one is unknown, and
   the number otherwise; `{:b}` prints the elements as VHDL's `to_string`, `{:x}` and `{:o}`

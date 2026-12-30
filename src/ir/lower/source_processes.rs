@@ -30,7 +30,7 @@ mod constants;
 mod drivers;
 mod elements;
 mod ranges;
-pub(super) use ranges::{holds_numbers, same_ranges};
+pub(super) use ranges::converts;
 mod wiring;
 
 #[derive(Clone, Copy)]
@@ -1804,6 +1804,9 @@ impl<'a> Procedures<'a> {
                     statements,
                     &mut context,
                 );
+                if matches!(item.body, ItemBody::Connection { .. }) {
+                    wiring::convert_connection(&mut process, &mut context);
+                }
                 split_group_index_writes(&mut process, &mut context);
                 process
             };
@@ -1993,6 +1996,8 @@ impl<'a> Procedures<'a> {
                     continue;
                 };
                 let id = ProcessId(process_ir.processes.len() as u32);
+                let context =
+                    &mut self.context(design, &mut process_ir, &root_path, &item.parameters);
                 let mut process = lower_process(
                     id,
                     test.root,
@@ -2002,8 +2007,9 @@ impl<'a> Procedures<'a> {
                         sensitivity: Vec::new(),
                     },
                     std::slice::from_ref(connection),
-                    &mut self.context(design, &mut process_ir, &root_path, &item.parameters),
+                    context,
                 );
+                wiring::convert_connection(&mut process, context);
                 process.activation = ProcessActivation::Reactive {
                     sensitivity: crate::ir::sensitivity::of_blocks(
                         &process.blocks,

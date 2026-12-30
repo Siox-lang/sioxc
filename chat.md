@@ -2465,3 +2465,10 @@ Open on main: `[Byte; 2]` of a `#[vector]` type "needs their width"; `Gray<4>`
 takes no initial value in a design; an unknown `Logic` on a `Bit` port gives an
 arbitrary bit; `{ x, y } = c` orders elements differently for signals and
 process vectors.
+
+## 2026-12-30 - Bob: `Logic` on a `Bit` port converts (`fix/bit-port`)
+
+- `convert_connection`, `converted` and `elements_differ` in
+  `ir/lower/source_processes/wiring.rs`; a test's array on a port of another kind of bit gets
+  a net of its own in `ir/lower/collect.rs`, as numbers of another range do. On top of
+  `fix/print-unknown`.

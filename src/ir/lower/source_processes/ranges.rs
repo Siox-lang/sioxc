@@ -24,7 +24,7 @@ pub(super) fn declared_range(layout: &SourceLayout) -> Option<(i64, i64)> {
 
 /// Whether a signal of `layout` holds numbers that may have a range: one of
 /// them, or an array of structs.
-pub(crate) fn holds_numbers(layout: &SourceLayout) -> bool {
+pub(super) fn holds_numbers(layout: &SourceLayout) -> bool {
     layout.composite_element().is_some()
         || matches!(
             layout.kind,
@@ -35,8 +35,14 @@ pub(crate) fn holds_numbers(layout: &SourceLayout) -> bool {
         )
 }
 
+/// Whether a connection between `own` and `port` converts: numbers of another
+/// range, or an array whose elements are another enum's.
+pub(crate) fn converts(own: &SourceLayout, port: &SourceLayout) -> bool {
+    holds_numbers(own) && !same_ranges(own, port) || wiring::elements_differ(own, port)
+}
+
 /// Whether two layouts of one type have the same ranges.
-pub(crate) fn same_ranges(one: &SourceLayout, other: &SourceLayout) -> bool {
+fn same_ranges(one: &SourceLayout, other: &SourceLayout) -> bool {
     in_ranges(one, other) && in_ranges(other, one)
 }
 

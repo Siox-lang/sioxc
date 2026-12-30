@@ -96,6 +96,172 @@ fn enclosing_instance<'p>(
     }
 }
 
+/// The element of `base`, an array laid out as `layout`, at `position` from
+/// its right.
+fn element(
+    base: Place,
+    layout: &SourceLayout,
+    position: u32,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> Option<Place> {
+    let LayoutKind::Packed {
+        range: Some(range),
+        element_owner: Some(element),
+        ..
+    } = &layout.kind
+    else {
+        return None;
+    };
+    let ty = crate::types::Ty::named(*element);
+    let layout = process_layout_for_type(&ty, span, context)?;
+    let label = range.label_of_bit(position) as u64;
+    let number = ProcessValueKind::Number(ProcessNumber::Integer(vec![label]));
+    let shape = (Some(crate::types::Ty::Integer), None, Some(64));
+    let index = push_laid_out(context.process_ir, span, number, shape);
+    let kind = ProcessValueKind::Index { base, index };
+    // A vector keeps one bit of each element and the rest of its code apart.
+    let width = layout.field_width();
+    let shape = (Some(ty), Some(&layout), width);
+    Some(push_laid_out(context.process_ir, span, kind, shape))
+}
+
+/// Whether two arrays hold elements of different enums, as a `[Bit; N]` and
+/// the `[Logic; N]` it is connected to do, or store them differently: each
+/// element is given on its own.
+pub(crate) fn elements_differ(one: &SourceLayout, other: &SourceLayout) -> bool {
+    let element = |layout: &SourceLayout| match layout.kind {
+        LayoutKind::Packed {
+            field,
+            element_owner: Some(owner),
+            ..
+        } => Some((field, owner)),
+        _ => None,
+    };
+    (element(one).zip(element(other))).is_some_and(|(one, other)| one != other)
+}
+
+/// `value` as `target`, connected to it, holds it: of another enum, a `Logic`
+/// on a `Bit` port, by the `From` that `Bit(l)` calls. Its bits alone read a
+/// `'U'` as a `'1'`.
+fn converted(
+    value: ProcessValueId,
+    target: Place,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let ty = |id| process_value_type(id, context);
+    let (Some(from @ crate::types::Ty::Named(..)), Some(to @ crate::types::Ty::Named(..))) =
+        (ty(value), ty(target))
+    else {
+        return value;
+    };
+    if from == to {
+        return value;
+    }
+    let Some(function) = context.functions.get_conversion(&to, &from) else {
+        return value;
+    };
+    let span = context.process_ir.values[value.0 as usize].span;
+    let result = Some(&to);
+    inline_process_function(function, span, None, &[value], process, context, result)
+        .unwrap_or(value)
+}
+
+/// The place `value` names, as it is declared. A connection is lowered with
+/// the type of what it is given to, so an element of a `Logic` vector on a
+/// `Bit` port is called a `Bit`.
+fn as_declared(value: ProcessValueId, context: &mut LoweringContext<'_>) -> ProcessValueId {
+    let node = context.process_ir.values[value.0 as usize].clone();
+    let declared = match &node.kind {
+        ProcessValueKind::Index { base, .. } => match process_value_type(*base, context) {
+            Some(crate::types::Ty::Array { elem, .. }) => Some(*elem),
+            _ => None,
+        },
+        ProcessValueKind::Field { base, field } => {
+            let layout = process_value_source_layout(*base, context.process_ir);
+            let member = layout.and_then(|layout| match &layout.kind {
+                LayoutKind::Struct { fields, .. } => {
+                    fields.iter().find(|member| member.name == *field)
+                }
+                _ => None,
+            });
+            member.and_then(|member| process_type_from_layout(&member.layout, context.functions))
+        }
+        ProcessValueKind::Signal { signals, .. } => match signals.as_slice() {
+            [signal] => {
+                let path = &context.design.signals[signal.0 as usize].path;
+                let layout = context.design.source_layouts.get(path);
+                layout.and_then(|layout| process_type_from_layout(layout, context.functions))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(declared @ crate::types::Ty::Named(..)) = declared else {
+        return value;
+    };
+    if node.ty.as_ref() == Some(&declared) {
+        return value;
+    }
+    let Some(layout) = process_layout_for_type(&declared, node.span, context) else {
+        return value;
+    };
+    let shape = (Some(declared), Some(&layout), layout.field_width());
+    push_laid_out(context.process_ir, node.span, node.kind, shape)
+}
+
+/// Convert what the connection `process` gives a port, or an output its
+/// place, where the two are of different enums or arrays of them.
+pub(super) fn convert_connection(process: &mut ProcessCfg, context: &mut LoweringContext<'_>) {
+    for block in 0..process.blocks.len() {
+        let mut instructions = Vec::new();
+        for instruction in std::mem::take(&mut process.blocks[block].instructions) {
+            let ProcessInstruction::Assign {
+                semantics,
+                driver_context,
+                target,
+                value,
+                span,
+            } = instruction
+            else {
+                instructions.push(instruction);
+                continue;
+            };
+            let value = as_declared(value, context);
+            let layout = |id, context: &LoweringContext<'_>| {
+                process_value_source_layout(id, context.process_ir).cloned()
+            };
+            let parts = match (layout(target, context), layout(value, context)) {
+                (Some(written), Some(read)) if elements_differ(&written, &read) => {
+                    let elements = written.length().filter(|own| read.length() == Some(*own));
+                    elements.and_then(|elements| {
+                        (0..elements as u32)
+                            .map(|position| {
+                                Some((
+                                    element(target, &written, position, span, context)?,
+                                    element(value, &read, position, span, context)?,
+                                ))
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    })
+                }
+                _ => None,
+            };
+            for (target, value) in parts.unwrap_or_else(|| vec![(target, value)]) {
+                instructions.push(ProcessInstruction::Assign {
+                    semantics,
+                    driver_context,
+                    target,
+                    value: converted(value, target, process, context),
+                    span,
+                });
+            }
+        }
+        process.blocks[block].instructions = instructions;
+    }
+}
+
 impl Resolving<'_, '_, '_> {
     /// `signal` as a whole, laid out as `like` is declared.
     fn whole(&mut self, signal: SignalId, like: SignalId) -> Place {
@@ -139,32 +305,19 @@ impl Resolving<'_, '_, '_> {
             (self.context.design.source_layouts.get(&target.path)).cloned(),
             layout.cloned(),
         ) {
-            if let (
-                LayoutKind::Packed {
-                    width,
-                    field,
-                    element_owner: Some(_),
-                    ..
-                },
-                LayoutKind::Packed {
-                    field: other,
-                    element_owner: Some(_),
-                    ..
-                },
-            ) = (&written.kind, &read.kind)
-            {
-                if field != other {
-                    let (target, value) = (self.whole(to, to), self.whole(from, from));
-                    for position in 0..width / field {
-                        let target = self.element(target, &written, position)?;
-                        let value = self.element(value, &read, position)?;
-                        self.assign(target, value);
-                    }
-                    return Some(());
+            if elements_differ(&written, &read) {
+                let (target, value) = (self.whole(to, to), self.whole(from, from));
+                for position in 0..written.length()? as u32 {
+                    let target = self.element(target, &written, position)?;
+                    let value = self.element(value, &read, position)?;
+                    let value = converted(value, target, &self.process, self.context);
+                    self.assign(target, value);
                 }
+                return Some(());
             }
         }
         let (target, mut value) = (self.whole(to, to), self.whole(from, like));
+        value = converted(value, target, &self.process, self.context);
         if let Some((low, _)) = checked {
             value = self.where_active(value, to, from, low);
         }
@@ -303,32 +456,9 @@ impl Resolving<'_, '_, '_> {
         Some(())
     }
 
-    /// The element of `base`, an array laid out as `layout`, at `position`
-    /// from its right.
+    /// [`element`] of what is connected here.
     fn element(&mut self, base: Place, layout: &SourceLayout, position: u32) -> Option<Place> {
-        let LayoutKind::Packed {
-            field,
-            range: Some(range),
-            element_owner: Some(element),
-            ..
-        } = &layout.kind
-        else {
-            return None;
-        };
-        let ty = crate::types::Ty::named(*element);
-        let layout = process_layout_for_type(&ty, self.span, self.context)?;
-        let label = range.label_of_bit(position) as u64;
-        let number = ProcessValueKind::Number(ProcessNumber::Integer(vec![label]));
-        let shape = (Some(crate::types::Ty::Integer), None, Some(64));
-        let index = push_laid_out(self.context.process_ir, self.span, number, shape);
-        let kind = ProcessValueKind::Index { base, index };
-        let shape = (Some(ty), Some(&layout), Some(*field));
-        Some(push_laid_out(
-            self.context.process_ir,
-            self.span,
-            kind,
-            shape,
-        ))
+        element(base, layout, position, self.span, self.context)
     }
 
     /// Drive `target` from `values`, folded through the `Resolve` of its type:
