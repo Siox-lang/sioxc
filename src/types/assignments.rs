@@ -625,6 +625,17 @@ impl<'a> Checker<'a> {
             && !self.implements_role(elem, "logic_encoding"))
     }
 
+    /// The type of the first vector that `expression`, or a concatenation it
+    /// is, joins. `None` where it joins single bits only.
+    fn joined_vector(&self, expression: &Expr, sym: &HashMap<String, Ty>) -> Option<Ty> {
+        match expression {
+            Expr::Concat { parts, .. } => {
+                (parts.iter()).find_map(|part| self.joined_vector(part, sym))
+            }
+            _ => Some(self.type_of(expression, sym)).filter(|ty| matches!(ty, Ty::Array { .. })),
+        }
+    }
+
     /// Spec 3.17: the right-hand side of `target = value` must be assignable to
     /// the target's type. Only fires when the target type is known.
     pub(super) fn check_assignment(
@@ -633,7 +644,22 @@ impl<'a> Checker<'a> {
         value: &Expr,
         sym: &HashMap<String, Ty>,
     ) {
-        let lhs = self.type_of(target, sym);
+        let mut lhs = self.type_of(target, sym);
+        // `{ a, b } = v`: single bits are of any vector, so of the one they take.
+        if let (Expr::Concat { .. }, Ty::Array { family, .. }) = (target, &mut lhs) {
+            let taken = || match Self::is_contextual_literal(value) {
+                true => None,
+                false => Some(self.type_of(value, sym)),
+            };
+            let joined = self.joined_vector(target, sym).or_else(taken);
+            if let Some(Ty::Array {
+                family: of @ Some(_),
+                ..
+            }) = joined
+            {
+                *family = of;
+            }
+        }
         self.type_literals(&lhs, value, LiteralSite::Typed, sym);
         if self.check_struct_literal_for_ty(&lhs, value, sym) {
             return;
