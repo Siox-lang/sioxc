@@ -2444,3 +2444,17 @@ against the numeric vectors still assign to one another.
   leftmost on, for any target. Two tests had the reversed order written down and are corrected.
   Left for after Jeb's batch: an unset `Logic` on a `Bit` port, and a `[Logic; N]` part of a
   concatenation into a vector.
+
+## 2026-12-30 - Jeb: vector families convert only where written
+
+- The storing rule of #1091 covers any two different vector types; an `Assign`
+  impl is the written permission and now runs between vector types too.
+- std's `bits`, `fixed` and `float` each have a private `Raw([Logic])` with no
+  `From`: its constructor rereads the bits.
+- `[Logic; N]` against the numeric vectors is unchanged (std's ten `Assign`
+  impls); the owner has been asked. A version without them is parked locally.
+
+Open on main: `[Byte; 2]` of a `#[vector]` type "needs their width"; `Gray<4>`
+takes no initial value in a design; an unknown `Logic` on a `Bit` port gives an
+arbitrary bit; `{ x, y } = c` orders elements differently for signals and
+process vectors.

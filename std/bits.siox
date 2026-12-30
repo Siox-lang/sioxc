@@ -389,16 +389,14 @@ impl From<signed> for signed {
     }
 }
 
-// The bits of a word of either sign, which each of them reads its own way:
-// `unsigned` and `signed` become one another only by a written conversion.
+// The bits of a word of either sign, to be read as the other: two families
+// have no store in common, and a constructor without a `From` keeps the bits.
 #[vector]
-struct Raw<W: integer>([Logic; W]);
+struct Raw([Logic]);
 
 impl From<unsigned> for signed {
     static fn from(value: unsigned) -> signed {
-        let bits: Raw<Self::length> = { value };
-        let result: signed<Self::length> = { bits };
-        return result;
+        return signed<Self::length>(Raw<Self::length>(value));
     }
 }
 

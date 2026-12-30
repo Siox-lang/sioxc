@@ -1024,6 +1024,9 @@ impl<'i, 'a> Source<'i, 'a> {
                 matches!(part, Expr::CharLit { .. })
                     || self.bits_literal(part, active)
                     || self.closed_word(part, true, active)
+                    || matches!(part, Expr::Call { callee, type_args, .. }
+                        if (self.family_constructor(callee, type_args))
+                            .is_some_and(|ty| self.written_bits_in(&ty, part, active)))
             }),
             // A part of a constant whose patterns are all written: `T[1]`
             // of a table, `W[2..1]`, `T[1][2..1]`, a struct's field at any
@@ -1086,6 +1089,18 @@ impl<'i, 'a> Source<'i, 'a> {
         }
         if self.vector_family_index(ty).is_some() {
             // A packed word's exact number stays its number, no pattern.
+            let mut reread = || {
+                let (family, _) = self.vector_family_index(ty)?;
+                let argument = self.constructor_argument(expression, family)?;
+                let from = self.declared_type(argument)?;
+                // The elements of a plain array are values already.
+                let written = self.vector_family_index(from).is_none()
+                    || self.written_bits_in(from, argument, active);
+                Some(self.keeps_bits(ty, from) && written)
+            };
+            if reread() == Some(true) {
+                return true;
+            }
             return self.bits_literal(expression, active)
                 || (self.packed_word_index(ty).is_some()
                     && self.closed_word(expression, true, active));
@@ -1527,6 +1542,39 @@ impl<'i, 'a> Source<'i, 'a> {
                     parameter.is_self
                         || parameter.ty.as_ref().and_then(type_id) == self.value_type(value)
                 })
+    }
+
+    /// Whether the conversion of a `from` to a `ty`, two vector types, keeps
+    /// its bits: it converts no number and runs no `From` of the program's own.
+    /// A fixed-point format is taken to have no fraction beside a whole number.
+    pub(super) fn keeps_bits(&self, ty: &Type, from: &Type) -> bool {
+        let family = |ty: &Type| self.vector_family_index(ty).map(|(family, _)| family);
+        let numeric = |family| crate::types::numeric_rung(self.resolved(), family);
+        match (family(ty), family(from)) {
+            (Some(to), Some(from)) => match (numeric(to), numeric(from)) {
+                (Some((1, _)), Some((1, _))) => true,
+                (Some((to, one)), Some((from, other))) => to + from == 3 && one == other,
+                _ => to != from && !self.converts_family(to, from),
+            },
+            (Some(to), None) => numeric(to).is_some(),
+            (None, _) => false,
+        }
+    }
+
+    /// Whether a `From` makes a `target` of a value of the family `from`.
+    fn converts_family(&self, target: DefId, from: DefId) -> bool {
+        let functions = self.functions.into_iter();
+        (self.declarations.implementations_for(target))
+            .chain(functions.flat_map(|index| index.implementations_for(target)))
+            .any(|implementation| {
+                let conversion = (implementation.trait_.as_ref())
+                    .and_then(|path| self.resolved().resolved(path.span))
+                    .and_then(|id| self.resolved().lang_of(id));
+                conversion == Some("from")
+                    && (implementation.trait_args.first())
+                        .and_then(|argument| argument.as_type())
+                        .is_some_and(|ty| self.type_id(&ty, Some(target)) == Some(from))
+            })
     }
 
     pub(super) fn conversion_function(

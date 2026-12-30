@@ -277,7 +277,7 @@ impl<'a> Checker<'a> {
         let declared = self.behind_view(declared);
         let output = port.dir == Some(Direction::Out);
         // Typed alone, a literal would keep that type, not its port's.
-        if !typed && (output || self.sign_conflicts(&declared, value, sym).is_empty()) {
+        if !typed && (output || self.family_conflicts(&declared, value, sym).is_empty()) {
             return false;
         }
         let own = self.stored_type(&declared, value, sym);
@@ -298,14 +298,14 @@ impl<'a> Checker<'a> {
             (bit(one) && bit(other)).then(|| with_scalar(from, one))
         };
         let from = bits(self).unwrap_or_else(|| from.clone());
-        let signs_differ = match place {
-            true => self.signs_differ(to, &from),
-            false => !self.sign_conflicts(to, value, sym).is_empty(),
+        let apart = match place {
+            true => Self::families_differ(to, &from),
+            false => !self.family_conflicts(to, value, sym).is_empty(),
         };
         // What is computed there is assigned to the port, and widens as such.
         let computed = !place && self.assignable(to, value, sym);
         let fits = !typed || newtype || computed || compatible(to, &from, vec);
-        if fits && !signs_differ {
+        if fits && !apart {
             return false;
         }
         let place = crate::syntax::pretty::expr_string(value);
@@ -316,7 +316,7 @@ impl<'a> Checker<'a> {
                 checker.applied_display(&own)
             )
         };
-        if !signs_differ
+        if !apart
             && lengths(to) != lengths(&from)
             && compatible(&without_lengths(to), &without_lengths(&from), vec)
         {
@@ -376,7 +376,7 @@ impl<'a> Checker<'a> {
     }
 
     /// `ty` with its type arguments, by which two types of one name differ.
-    fn applied_display(&self, ty: &Ty) -> String {
+    pub(super) fn applied_display(&self, ty: &Ty) -> String {
         match ty {
             Ty::Named(id, Some(arguments)) if !arguments.is_empty() => {
                 let arguments = (arguments.iter())
