@@ -239,6 +239,7 @@ impl BlkMatchDut {
 
 entity BlkGenRegDut {
     clk: Bit in,
+    rst: Bit in,
     y: [unsigned<8>; 2] out,
 }
 
@@ -248,7 +249,7 @@ impl BlkGenRegDut {
             let r: unsigned<8>;
             process {
                 if clk::event and clk == '1' {
-                    r = r + unsigned<8>(k + 1);
+                    if rst == '1' { r = 0; } else { r = r + unsigned<8>(k + 1); }
                 }
             }
             y[k] = r;
@@ -264,8 +265,9 @@ impl Tb {
     let d1: BlkMatchDut = BlkMatchDut { .a = ma, .y = my };
 
     let clk: Bit = '0';
+    let rst: Bit = '1';
     let reg_y: [unsigned<8>; 2] = [0, 0];
-    let d2: BlkGenRegDut = BlkGenRegDut { .clk = clk, .y = reg_y };
+    let d2: BlkGenRegDut = BlkGenRegDut { .clk = clk, .rst = rst, .y = reg_y };
 
     process {
         let base: integer = 5;
@@ -274,6 +276,9 @@ impl Tb {
         assert!(base.run(some10).unwrap() == 15);
         assert!(base.run(none_i).is_none());
 
+        clk = '0'; await 1ns;
+        clk = '1'; await 1ns;
+        rst = '0';
         clk = '0'; await 1ns;
         clk = '1'; await 1ns;
         clk = '0'; await 1ns;

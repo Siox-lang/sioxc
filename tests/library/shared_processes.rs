@@ -265,7 +265,7 @@ fn a_failure_is_that_of_its_instance() {
 fn processes_that_differ_keep_their_own_code() {
     let source = "module m;\nuse std::logic::Bit;\nuse std::bits::unsigned;\n\
          entity Add<K: integer, W: integer> { clk: Bit in, q: unsigned<W> out }\n\
-         impl<K: integer, W: integer> Add<K, W> { process { if clk.rising() { q = q + K; } } }\n\
+         impl<K: integer, W: integer> Add<K, W> { let n: unsigned<W> = 0; process { if clk.rising() { n = n + K; q = n + K; } } }\n\
          #[test] entity T {}\nimpl T {\n\
          let clk: Bit = '0'; let x: unsigned<8>; let y: unsigned<8>; let z: unsigned<9>;\n\
          let a: Add<1, 8> = { .clk = clk, .q = x };\n\

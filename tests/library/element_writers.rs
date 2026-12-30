@@ -175,7 +175,7 @@ impl E {
 #[test]
 entity T {}
 impl T {
-    let c: VEC; let d: VEC; let q: VEC; let r: VEC; let w: VEC; let n: integer;
+    let c: VEC = "00000000"; let d: VEC; let q: VEC; let r: VEC; let w: VEC; let n: integer;
     let e: E = { .c = c, .d = d, .q = q, .r = r, .w = w, .n = n };
     run: process {
         for i in 0..7 { c[i] = '1'; d[i] = '0'; } await 1ns;

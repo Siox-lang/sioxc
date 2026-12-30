@@ -172,7 +172,8 @@ impl T {{
     // Element `m` of each, lowest first.
     let a: Vec<char> = "1X0ZUW-H".chars().rev().collect();
     let la: Vec<char> = "1XZLU".chars().collect();
-    let mut r = vec!['0'; 8];
+    // Nothing resets the register: an element nothing has written yet is 'U'.
+    let mut r = vec!['U'; 8];
     let mut expected = Vec::new();
     for k in 0..8 {
         for v in VALUES.chars() {

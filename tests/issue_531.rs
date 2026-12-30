@@ -45,9 +45,11 @@ entity Counter {
     count: unsigned<4> out,
 }
 impl Counter {
+    let n: unsigned<4> = 0;
     tick: process {
-        if clk.rising() { count = count + 1; }
+        if clk.rising() { n = n + 1; }
     }
+    count = n;
 }
 
 #[test]

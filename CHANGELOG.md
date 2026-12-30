@@ -16,9 +16,9 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
-  90 files with 611 tests agree: waits and time, signals and events, clocked
+  91 files with 612 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
-  statements. 28 pairs that do not agree yet, or that one side refuses, wait
+  statements. 27 pairs that do not agree yet, or that one side refuses, wait
   in `tests/mirror/open/`, each with what both sides report at its top, and 23
   pairs for differences that are decided in `tests/mirror/decided/`; neither
   is run. House rule 10 names the suite and lists what is decided.
@@ -275,6 +275,16 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A vector of `Logic` starts at `'U'`, as in VHDL.** An `unsigned`, a
+  `signed` and a newtype over one that is declared without a value has `'U'` in
+  every element, as a signal, a variable, a port, a field or an element of an
+  array; it started at 0. A register or counter without a start value or a
+  reset stays unknown: arithmetic on it gives `'X'`, and `==` with it is not
+  true. Give it a value where it is declared (`let n: unsigned<8> = 0;`) or
+  reset it. An output port has no start value, so keep the count in a signal
+  and drive the port from it. `Bit` still starts at `'0'`, `integer` at 0 and
+  `Bool` at `false`. NVC reports the same for the twin in
+  `tests/mirror/logic_vector_initial`.
 - **`unsigned` and `signed` convert only where it is written** (owner,
   2026-12-26): `let s: signed<8> = u;` reread the bits, so 200 became -56. It is
   a type mismatch in assignments, initial values, arguments, returns, fields,

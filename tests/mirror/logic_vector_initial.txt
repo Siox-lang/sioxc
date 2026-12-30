@@ -1,0 +1,7 @@
+== UninitialisedVector
+unsigned 'U' 'U' 'U' 'U'
+signed 'U' 'U' 'U'
+variable 'U' 'U'
+after an element was written 'U' 'U' '1' 'U'
+next 'X' 'X' 'X' 'X'
+-> ok

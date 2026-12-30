@@ -370,9 +370,11 @@ entity Sub {
 }
 
 impl Sub {
+    let sum: unsigned<8> = 0;
+    q = sum;
     pub fn bump(v: unsigned<8>) {
         if clk.rising() {
-            q = q + v;
+            sum = sum + v;
         }
     }
 }

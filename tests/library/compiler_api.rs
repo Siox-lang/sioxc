@@ -50,7 +50,8 @@ impl Pass {
     assert!(compilation.hierarchy.is_some());
     assert!(compilation.design.is_some());
     assert!(compilation.stats.modules > 1, "the prelude was not loaded");
-    assert_eq!(compilation.stats.signals, Some(1));
+    // The port and its companion: a vector of `Logic` starts at 'U'.
+    assert_eq!(compilation.stats.signals, Some(2));
 }
 
 #[test]

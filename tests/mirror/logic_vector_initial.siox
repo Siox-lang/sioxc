@@ -1,0 +1,23 @@
+// What a vector of `Logic` that nothing initialises starts with: every element is 'U', of a signal
+// and of a variable, and what is computed from it is 'X'. The scalars are in logic_init.
+module m;
+use std::bits::unsigned;
+use std::bits::signed;
+
+// Every element of an uninitialised vector is 'U', and a sum with it is all 'X'.
+#[test] entity UninitialisedVector {}
+impl UninitialisedVector {
+    let u: unsigned<4>;
+    let g: signed<3>;
+    reader: process {
+        let v: unsigned<2>;
+        print!("unsigned {} {} {} {}", u[3], u[2], u[1], u[0]);
+        print!("signed {} {} {}", g[2], g[1], g[0]);
+        print!("variable {} {}", v[1], v[0]);
+        await 1ns; await 0fs;
+        print!("after an element was written {} {} {} {}", u[3], u[2], u[1], u[0]);
+        let n: unsigned<4> = u + 1;
+        print!("next {} {} {} {}", n[3], n[2], n[1], n[0]);
+    }
+    writer: process { await 1ns; u[1] = '1'; }
+}
