@@ -1,6 +1,6 @@
 // The integer value of a vector that holds a metavalue: numeric_std `to_integer` warns and
 // gives 0 for the whole number, whatever the other elements are; 'L' and 'H' count as '0'
-// and '1'. A memory read at such an address reads word 0.
+// and '1'. A memory read at such an address reads word 0, also with the vector itself as the index.
 module m;
 use std::logic::Logic;
 use std::bits::unsigned;
@@ -64,5 +64,32 @@ impl LongVector {
         print!("known: {} {}", integer(w), integer(g));
         w[69] = 'X'; g[3] = 'U';
         print!("with a metavalue: {} {}", integer(w), integer(g));
+    }
+}
+
+// The vector itself as the index is its number, as through `integer`: word 0 with a metavalue
+// in it, for a read and for a write, of a variable and of a signal, in a test and in a design.
+entity Direct { addr: unsigned<2> in, data: integer out }
+impl Direct {
+    let mem: [integer; 4] = [10, 11, 12, 13];
+    data = mem[addr];
+}
+
+#[test] entity VectorAsIndex {}
+impl VectorAsIndex {
+    let addr: unsigned<2> = "X1"; let data: integer = 0;
+    let table: [integer; 4] = [20, 21, 22, 23];
+    let u: Direct = { .addr = addr, .data = data };
+    process {
+        let mem: [integer; 4] = [10, 11, 12, 13];
+        let v: unsigned<2> = "1X";
+        print!("variable \"1X\" reads {}, signal \"X1\" reads {}", mem[v], table[addr]);
+        mem[v] = 99;
+        print!("written at \"1X\": {} {} {} {}", mem[0], mem[1], mem[2], mem[3]);
+        v = "H0";
+        print!("variable \"H0\" reads {}", mem[v]);
+        await 1ns; print!("design at \"X1\" gives {}", data);
+        addr = "ZZ"; await 1ns; print!("design at \"ZZ\" gives {}, the test reads {}", data, table[addr]);
+        addr = "1H"; await 1ns; print!("design at \"1H\" gives {}, the test reads {}", data, table[addr]);
     }
 }

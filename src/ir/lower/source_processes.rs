@@ -2017,14 +2017,10 @@ impl<'a> Procedures<'a> {
                             .label
                             .as_ref()
                             .map(|label| format!("{root_path}::{}", label.text));
-                        let activation = process_activation(
-                            &process.body.stmts,
-                            &root_path,
-                            design,
-                            resolved,
-                            test.root,
-                            &process_ir,
-                        );
+                        // A process runs its statements once, from time zero,
+                        // whatever they are: `process { clk = not clk after
+                        // 5ns; }` is one delayed write, as in VHDL. Only the
+                        // statement outside a process runs free (below).
                         let mut lowered = {
                             let mut context =
                                 self.context(design, &mut process_ir, &root_path, &parameters);
@@ -2033,7 +2029,7 @@ impl<'a> Procedures<'a> {
                                 test.root,
                                 label,
                                 process.span,
-                                activation,
+                                ProcessActivation::TimeZero,
                                 &process.body.stmts,
                                 &mut context,
                             )
@@ -2058,8 +2054,8 @@ impl<'a> Procedures<'a> {
                         // Give it an ordinary reactive CFG now.
                         let id = ProcessId(process_ir.processes.len() as u32);
                         let statements = std::slice::from_ref(statement);
-                        let activation = process_activation(
-                            statements,
+                        let activation = clock_activation(
+                            statement,
                             &root_path,
                             design,
                             resolved,
@@ -3206,21 +3202,19 @@ fn projected_old(
     projected.then(|| old(value, context.process_ir)).flatten()
 }
 
-/// How a test process is activated: a canonical clock process becomes
-/// reactive on the signal it toggles, everything else starts at time zero.
-fn process_activation(
-    statements: &[Stmt],
+/// How the concurrent clock statement (`clk = not clk after 5ns;` outside a
+/// process) is activated: as VHDL's `clk <= not clk after 5 ns;`, a process
+/// sensitive to the signal it toggles.
+fn clock_activation(
+    statement: &Stmt,
     root_path: &str,
     design: &Design,
     resolved: &Resolved,
     owner: crate::elab::InstanceId,
     process_ir: &ProcessIr,
 ) -> ProcessActivation {
-    if !crate::testbench::is_clock_process(statements) {
-        return ProcessActivation::TimeZero;
-    }
-    let Stmt::Assign { target, .. } = &statements[0] else {
-        unreachable!("is_clock_process accepted a non-assignment")
+    let Stmt::Assign { target, .. } = statement else {
+        unreachable!("is_clock_statement accepted a non-assignment")
     };
     if let Some(storage) = assignment_base(target)
         .and_then(|path| resolved.resolved(path.span))
@@ -7687,6 +7681,45 @@ fn checked_process_index(
         return index;
     }
     checked_range(index, span, range, false, context)
+}
+
+/// The number a vector used as an index stands for, as `integer(v)` gives
+/// it and VHDL's `to_integer`: 0 where an element is a metavalue. Its value
+/// bits alone read `"X1"` as 1. Any other index is itself.
+fn vector_index_number(
+    index: ProcessValueId,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let Some(crate::types::Ty::Array {
+        len,
+        family: Some(family),
+        ..
+    }) = process_value_type(index, context)
+    else {
+        return index;
+    };
+    let Some((1, signed)) = crate::types::numeric_rung(context.resolved, family) else {
+        return index;
+    };
+    if len == 0 {
+        return index;
+    }
+    let kind = if signed || len >= 64 {
+        ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::WordToNumber { width: len, signed },
+            operand: index,
+        }
+    } else {
+        ProcessValueKind::RawResize { operand: index }
+    };
+    push_value(
+        span,
+        Some(crate::types::Ty::Integer),
+        Some(64),
+        kind,
+        context,
+    )
 }
 
 /// `index`, stopping the run where it lies outside `range`. `value`: it is a
@@ -22178,7 +22211,8 @@ fn value_ref_with_type_inner(
                     );
                     return push_value(span, ty, None, ProcessValueKind::Invalid, context);
                 }
-                let index = value_ref(index, process, context);
+                let written = value_ref(index, process, context);
+                let index = vector_index_number(written, index_span, context);
                 let range = base_layout
                     .as_ref()
                     .and_then(crate::ir::SourceLayout::index_range);
@@ -22188,6 +22222,18 @@ fn value_ref_with_type_inner(
                     && (base_layout.as_ref())
                         .is_some_and(|layout| layout.composite_element().is_none());
                 let index = range.map_or(index, |range| {
+                    // The number of a vector is one of the values its bits
+                    // hold, so a vector too short to leave the range needs
+                    // no check as a number either.
+                    if index != written {
+                        let first = context.process_ir.values.len();
+                        if checked_process_index(written, index_span, range, bit, context)
+                            == written
+                        {
+                            return index;
+                        }
+                        truncate_process_values(context, first);
+                    }
                     checked_process_index(index, index_span, range, bit, context)
                 });
                 let kind = ProcessValueKind::Index { base, index };
@@ -25681,7 +25727,7 @@ mod tests {
                let flipped: [Cell; 2] = not cells;\n\
                let dut: Device = { .input = flag, .output = observed };\n\
                let tick: Bool = true;\n\
-               clock: process { tick = not tick after 1ns; }\n\
+               tick = not tick after 1ns;\n\
                stimulus: process {\n\
                  let seen: Bool = flag;\n\
                  let mode: Mode = Mode::On;\n\
@@ -25802,7 +25848,7 @@ mod tests {
             .iter()
             .any(|block| !block.instructions.is_empty()));
         let clock = &design.process_ir.processes[1];
-        assert_eq!(clock.label.as_deref(), Some("Smoke::clock"));
+        assert_eq!(clock.label.as_deref(), Some("Smoke::<clock:1>"));
         assert_eq!(clock.region, ProcessRegion::Procedural);
         // The clock toggles a name of its own: a second process that wrote
         // `flag` would be a second driver of it, which a `Bool` has not.
@@ -25815,7 +25861,7 @@ mod tests {
             ProcessActivation::Reactive {
                 sensitivity: vec![ProcessSensitivity::Storage(tick_storage)]
             },
-            "a self-toggle clock wakes on its persistent testbench storage"
+            "the concurrent self-toggle wakes on its persistent testbench storage"
         );
         assert!(clock
             .blocks

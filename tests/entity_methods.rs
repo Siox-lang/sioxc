@@ -137,7 +137,7 @@ impl MethodsTest {
     let pipe: Pipe = { .clk = clk, .valid = valid, .data = data, .take = take,
                        .q = q, .empty = empty };
 
-    clock: process { clk = not clk after 5ns; }
+    clk = not clk after 5ns;
 
     check: process {
         await 1ns;

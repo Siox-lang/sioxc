@@ -222,7 +222,7 @@ fn direct_process_runtime_links_without_generated_design_c() {
                    .signed_widened = signed_widened,
                    .signed_shifted = signed_shifted
                };
-               clock_source: process { clock = not clock after 1ns; }
+               clock = not clock after 1ns;
                run: process {
                    await 100ps;
                    assert!(widened == 200 and signed_widened == 0 - 16,
@@ -275,8 +275,8 @@ fn direct_process_runtime_links_without_generated_design_c() {
                            "type construction uses recursive retained defaults");
                    assert!(unsigned<8>(wrapped) == 201,
                            "nominal newtype construction preserves its value");
-                   assert!(integer(real_source) == 3,
-                           "kernel real conversion truncates toward zero");
+                   assert!(integer(real_source) == 4,
+                           "kernel real conversion rounds to the nearest integer");
                    assert!(pattern[3] == '1' and pattern[2] == '0' and
                                pattern[1] == '1' and pattern[0] == '0',
                            "context turns a string token into a digital array literal");
@@ -724,7 +724,7 @@ fn native_waveforms_are_reproducible_across_builds() {
                let clk: Bit = '0';
                let count: unsigned<4>;
                let counter: Counter = { .clk = clk, .count = count };
-               clock_source: process { clk = not clk after 5ns; }
+               clk = not clk after 5ns;
                await 27ns;
                assert!(count == 3, "counter observes three rising edges");
            }"#,
@@ -890,7 +890,7 @@ fn direct_legacy_initializers_keep_source_order() {
                let source: real;
                source = 0.0 - 2.9;
                let converted: integer = integer(source);
-               assert!(converted == -2,
+               assert!(converted == -3,
                        "a later initializer observes the earlier statement");
            }"#,
     )
@@ -1328,9 +1328,7 @@ fn process_local_keeps_its_declared_index_range() {
                    assert!(observed == '1',
                            "a later-declared clock starts concurrently at time zero");
                }
-               clock: process {
-                   clk = not clk after 1ns;
-               }
+               clk = not clk after 1ns;
            }"#,
     )
     .unwrap();

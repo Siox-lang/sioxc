@@ -1019,7 +1019,8 @@ pub enum ProcessUnaryOp {
     Neg,
     /// Logical or per-element complement.
     Not,
-    /// Convert an IEEE-754 real to the signed kernel integer.
+    /// Convert an IEEE-754 real to the signed kernel integer: the nearest
+    /// one, a half away from zero, as VHDL's `integer(r)`.
     RealToInteger,
     /// Convert a signed kernel integer to the IEEE-754 real of its value.
     IntegerToReal,
@@ -1027,7 +1028,8 @@ pub enum ProcessUnaryOp {
     IntegerToNatural,
     /// `integer(n)`: the same number, which must be below 2^63.
     NaturalToInteger,
-    /// `natural(r)`: an IEEE-754 real in [0, 2^64), truncated toward zero.
+    /// `natural(r)`: an IEEE-754 real rounded as `integer(r)` is, which must
+    /// then lie in [0, 2^64).
     RealToNatural,
     /// `real(n)`: the IEEE-754 real of an unsigned kernel natural.
     NaturalToReal,

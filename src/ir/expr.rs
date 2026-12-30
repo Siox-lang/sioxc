@@ -367,8 +367,8 @@ pub enum UnOp {
     Not,
     /// Arithmetic negation.
     Neg,
-    /// `integer(x)` on a `real`: the f64 *value* truncated toward zero, not
-    /// its bit pattern. Every other conversion is a raw resize, and a real
+    /// `integer(x)` on a `real`: the f64 *value* rounded to the nearest
+    /// integer (a half away from zero, as in VHDL), not its bit pattern. Every other conversion is a raw resize, and a real
     /// reaching that path reinterpreted its bits — `integer(3.5)` gave the low
     /// word of `0x400C000000000000`, i.e. 0.
     RealToInt,
@@ -379,7 +379,7 @@ pub enum UnOp {
     IntToNatural,
     /// `integer(n)`: the same word (checked only on the Process IR path).
     NaturalToInt,
-    /// `natural(r)`: the f64's value, truncated toward zero, unsigned.
+    /// `natural(r)`: the f64's value, rounded as `integer(r)`, unsigned.
     RealToNatural,
     /// `real(n)`: an unsigned natural's value as an f64.
     NaturalToReal,

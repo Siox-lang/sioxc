@@ -2394,3 +2394,14 @@ against the numeric vectors still assign to one another.
   that is a struct or an array of signals, or that is written in part, is not a driver yet,
   and a wire of a test between `inout` ports is still E-P008 (`open/logic_inout_in_test`).
   The suite counts in CHANGELOG.md are not recounted.
+
+## 2026-12-27 - Bob (mirror, small differences): `fix/mirror-small`
+
+- Open pairs with a small cause, one commit each: `process { clk = not clk after 5ns; }`
+  toggles once (only the statement outside a process runs free; tests, README and the
+  corpus programs `counter_test`, `slice_write_test` now write the concurrent form, the
+  corpus on its branch `fix/mirror-small`), `integer(r)` rounds, a slice against the
+  vector's direction, an unconnected input, the start value of `unsigned`/`signed`, and
+  `mem[addr]` with a metavalue in `addr`. Touches `src/ir/lower/source_processes.rs`,
+  `src/testbench.rs`, `src/types`, `std/bits.siox`. The driver model (resolution, held
+  drivers, `inout`) is another agent's, in its own worktree.

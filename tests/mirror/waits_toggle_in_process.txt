@@ -1,0 +1,12 @@
+== ToggleAlone
+0 at 5000000 clk '1'
+1 at 25000000 clk '1'
+2 at 45000000 clk '1'
+3 at 65000000 clk '1'
+-> ok
+== AfterAWait
+0 at 6000000 clk '1'
+1 at 26000000 clk '1'
+2 at 46000000 clk '1'
+3 at 66000000 clk '1'
+-> ok

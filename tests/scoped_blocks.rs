@@ -133,7 +133,7 @@ impl T {
     let deep: unsigned<8>;
     let flag: Bit;
     let cpu: Cpu = { .clk = clk, .count = count, .overflow = overflow, .deep = deep, .flag = flag };
-    clock: process { clk = not clk after 5ns; }
+    clk = not clk after 5ns;
     check: process {
         for _ in 0..4 { await clk.rising(); }
         await 1ns;

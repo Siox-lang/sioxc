@@ -242,6 +242,12 @@ Decided so far:
 - A range follows the direction of its bounds, for there is no keyword for it:
   `0..2` is 0, 1, 2 and `2..0` is 2, 1, 0, so `0..n` with `n` below 0 counts
   down where VHDL's `0 to n` is a null range.
+  A slice follows its bounds as well: `w[4..7]` of a vector declared `7..0`
+  is those bits the other way round, which VHDL rejects.
+- An input port that nothing connects acts as unset (owner, 2026-12-30): it
+  reads the value a signal of its type starts with, and the build says so
+  with a warning (`W-P012`). VHDL allows that only for a port with a default
+  expression; Siox has no port defaults.
 - `integer` has 64 bits, as in VHDL-2019; in VHDL-2008 it has 32.
 - An `unsigned` and a `signed` meet in one operation without a conversion;
   `numeric_std` has no such operator. The result is a `signed` one bit wider

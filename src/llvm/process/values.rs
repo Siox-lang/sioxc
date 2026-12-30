@@ -1828,6 +1828,9 @@ fn process_value_built<'ctx>(
                     .build_bit_cast(operand, context.f64_type(), "pv.real.bits")
                     .ok()?
                     .into_float_value();
+                // The nearest integer, a half away from zero, as VHDL's
+                // `integer(r)` in NVC and GHDL: 2.5 is 3 and -2.5 is -3.
+                let real = real_intrinsic(context, module, builder, "llvm.round.f64", &[real])?;
                 // Only a `real` in [-2^63, 2^63) has an `integer`; LLVM's
                 // conversion of anything else (NaN included) is poison.
                 let span = design.process_ir.values.get(id.0 as usize)?.span;
@@ -2115,6 +2118,9 @@ fn process_value_built<'ctx>(
                     .build_bit_cast(operand, float, "pv.real.bits")
                     .ok()?
                     .into_float_value();
+                // Rounded as `integer(r)` is, then in range: -0.4 is 0, a
+                // natural, and -0.5 is -1, none.
+                let real = real_intrinsic(context, module, builder, "llvm.round.f64", &[real])?;
                 let low = builder
                     .build_float_compare(
                         inkwell::FloatPredicate::OGE,

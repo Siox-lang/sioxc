@@ -49,7 +49,7 @@ fn natural_is_an_unsigned_64_bit_number() {
     );
     assert!(
         out.contains("18446744073709551610 11 3689348814741910323 0")
-            && out.contains("2 7 12")
+            && out.contains("2 7 13")
             && out.contains("1 passed"),
         "{out}"
     );

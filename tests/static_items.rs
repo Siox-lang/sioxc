@@ -127,7 +127,7 @@ impl Hw {
     let t2: unsigned<8>;
     let a: Counter = { .clk = clk, .rst = rst, .q = q, .twice = twice };
     let b: Counter = { .clk = clk, .rst = rst, .q = q2, .twice = t2 };
-    clock: process { clk = not clk after 5ns; }
+    clk = not clk after 5ns;
     check: process {
         await clk.rising();
         await 1ns;

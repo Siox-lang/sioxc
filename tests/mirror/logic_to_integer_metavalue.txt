@@ -23,3 +23,11 @@ address "UU" gives 10, level "0000" is 0
 known: 5 -5
 with a metavalue: 0 0
 -> ok
+== VectorAsIndex
+variable "1X" reads 10, signal "X1" reads 20
+written at "1X": 99 11 12 13
+variable "H0" reads 12
+design at "X1" gives 10
+design at "ZZ" gives 10, the test reads 20
+design at "1H" gives 13, the test reads 23
+-> ok

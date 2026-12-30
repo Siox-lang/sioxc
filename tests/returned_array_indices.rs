@@ -130,7 +130,8 @@ fn nonnegative_array_selectors_keep_their_constrained_word_width() {
         compilation.render_diagnostics()
     );
     let design = compilation.design.unwrap();
-    // Three bits cannot leave eight elements: read at their width, unchecked.
+    // Three bits cannot leave eight elements: read unchecked, by the number
+    // of the three bits (0 where one is a metavalue).
     let mut read = 0;
     for value in &design.process_ir.values {
         assert!(
@@ -138,8 +139,13 @@ fn nonnegative_array_selectors_keep_their_constrained_word_width() {
             "{value:?}"
         );
         if let siox::ir::ProcessValueKind::Index { index, .. } = value.kind {
+            let siox::ir::ProcessValueKind::RawResize { operand } =
+                design.process_ir.values[index.0 as usize].kind
+            else {
+                panic!("the index is the number of its vector");
+            };
             assert_eq!(
-                design.process_ir.values[index.0 as usize].bit_width,
+                design.process_ir.values[operand.0 as usize].bit_width,
                 Some(3)
             );
             read += 1;

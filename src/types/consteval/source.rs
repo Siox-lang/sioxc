@@ -1457,10 +1457,12 @@ impl<'i, 'a> Source<'i, 'a> {
             ("integer", Value::Natural(value)) => i64::try_from(value)
                 .ok()
                 .map(|value| Value::Integer(i128::from(value))),
+            // The nearest integer, a half away from zero, as VHDL's
+            // `integer(r)` and as the compiled conversion.
             ("integer", Value::Real(value))
-                if (i64::MIN as f64..-(i64::MIN as f64)).contains(&value) =>
+                if (i64::MIN as f64..-(i64::MIN as f64)).contains(&value.round()) =>
             {
-                Some(Value::Integer(i128::from(value as i64)))
+                Some(Value::Integer(i128::from(value.round() as i64)))
             }
             ("integer", Value::Character(ch)) => Some(Value::Integer(i128::from(ch as u32))),
             ("integer", Value::Enum { discriminant, .. }) => {
@@ -1480,8 +1482,8 @@ impl<'i, 'a> Source<'i, 'a> {
                 .ok()
                 .and_then(|value| u64::try_from(value).ok())
                 .map(Value::Natural),
-            ("natural", Value::Real(value)) if (0.0..u64::MAX as f64).contains(&value) => {
-                Some(Value::Natural(value as u64))
+            ("natural", Value::Real(value)) if (0.0..u64::MAX as f64).contains(&value.round()) => {
+                Some(Value::Natural(value.round() as u64))
             }
             ("real", Value::Integer(value)) => i64::try_from(value)
                 .ok()
