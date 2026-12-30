@@ -2439,3 +2439,17 @@ against the numeric vectors still assign to one another.
   (branch `test/vhdl-designs`, which must land first); `scripts/test-corpus.sh` runs it, with the
   records where NVC is not installed. A change to one of those designs needs its twin changed
   too, and `--bless`. Nothing in `src/` changes.
+
+## 2026-12-30 - Jeb: vector families convert only where written
+
+- The storing rule of #1091 covers any two different vector types; an `Assign`
+  impl is the written permission and now runs between vector types too.
+- std's `bits`, `fixed` and `float` each have a private `Raw([Logic])` with no
+  `From`: its constructor rereads the bits.
+- `[Logic; N]` against the numeric vectors is unchanged (std's ten `Assign`
+  impls); the owner has been asked. A version without them is parked locally.
+
+Open on main: `[Byte; 2]` of a `#[vector]` type "needs their width"; `Gray<4>`
+takes no initial value in a design; an unknown `Logic` on a `Bit` port gives an
+arbitrary bit; `{ x, y } = c` orders elements differently for signals and
+process vectors.

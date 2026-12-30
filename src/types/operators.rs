@@ -1265,7 +1265,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => {
                     compatible(lhs, &self.type_of(value, sym), self.resolved.lang("vec"))
-                        && self.sign_conflicts(lhs, value, sym).is_empty()
+                        && self.family_conflicts(lhs, value, sym).is_empty()
                 }
             },
             // A string is a sequence of characters: assigned to a vector or an
@@ -1317,19 +1317,16 @@ impl<'a> Checker<'a> {
             }
             _ => {
                 let own = self.type_of(value, sym);
-                compatible(lhs, &own, self.resolved.lang("vec")) && !self.signs_differ(lhs, &own)
+                compatible(lhs, &own, self.resolved.lang("vec"))
+                    && !Self::families_differ(lhs, &own)
             }
         }
     }
 
-    /// Whether one of two types is `signed` where the other is `unsigned`,
-    /// also in an array or a tuple: they become one another only by a
-    /// conversion that is written (owner, 2026-12-26).
-    pub(super) fn signs_differ(&self, one: &Ty, other: &Ty) -> bool {
-        let sign = |family: &Option<DefId>| match numeric_rung(self.resolved, (*family)?) {
-            Some((1, signed)) => Some(signed),
-            _ => None,
-        };
+    /// Whether two types are vectors of different families, also in an array or
+    /// a tuple: they become one another only by a conversion that is written
+    /// (owner, 2026-12-26), or by an `Assign`, which permits it everywhere.
+    pub(super) fn families_differ(one: &Ty, other: &Ty) -> bool {
         match (one, other) {
             (
                 Ty::Array {
@@ -1342,21 +1339,24 @@ impl<'a> Checker<'a> {
                     family: None,
                     ..
                 },
-            ) => self.signs_differ(one, other),
+            ) => Self::families_differ(one, other),
             (Ty::Array { family: one, .. }, Ty::Array { family: other, .. }) => {
-                (sign(one).zip(sign(other))).is_some_and(|(one, other)| one != other)
+                match (one, other) {
+                    (Some(one), Some(other)) => one != other,
+                    _ => false,
+                }
             }
             (Ty::Tuple(one), Ty::Tuple(other)) => {
-                (one.iter().zip(other)).any(|(one, other)| self.signs_differ(one, other))
+                (one.iter().zip(other)).any(|(one, other)| Self::families_differ(one, other))
             }
             _ => false,
         }
     }
 
-    /// The expressions `value` is made of whose sign is not that of the `lhs`
-    /// that takes them, each with the type it has to be converted to. A
-    /// concatenation has the sign of its parts.
-    pub(super) fn sign_conflicts<'e>(
+    /// The expressions `value` is made of whose family is not that of the
+    /// `lhs` that takes them, each with the type it has to be converted to. A
+    /// concatenation has the family of its parts.
+    pub(super) fn family_conflicts<'e>(
         &self,
         lhs: &Ty,
         value: &'e Expr,
@@ -1364,7 +1364,7 @@ impl<'a> Checker<'a> {
     ) -> Vec<(&'e Expr, Ty)> {
         let each = |parts: Vec<(&Ty, &'e Expr)>| {
             (parts.into_iter())
-                .flat_map(|(ty, part)| self.sign_conflicts(ty, part, sym))
+                .flat_map(|(ty, part)| self.family_conflicts(ty, part, sym))
                 .collect()
         };
         match (value, lhs) {
@@ -1395,30 +1395,52 @@ impl<'a> Checker<'a> {
                         family: *family,
                         low: 0,
                     };
-                    self.sign_conflicts(&part_type, part, sym)
+                    self.family_conflicts(&part_type, part, sym)
                 })
                 .collect(),
-            _ if self.signs_differ(lhs, &self.type_of(value, sym)) => vec![(value, lhs.clone())],
+            _ if Self::families_differ(lhs, &self.type_of(value, sym)) => {
+                vec![(value, lhs.clone())]
+            }
             _ => Vec::new(),
         }
     }
 
     /// The type `value` is reported to have where `lhs` does not take it: a
-    /// concatenation of the other sign is one, though it is typed as the bits.
+    /// concatenation of another family is one, though it is typed as the bits.
     pub(super) fn stored_type(&self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) -> Ty {
         let mut own = self.type_of(value, sym);
         if let (Expr::Concat { .. }, Ty::Array { family, .. }) = (value, &mut own) {
-            if let Some((part, _)) = self.sign_conflicts(lhs, value, sym).first() {
-                if let Ty::Array { family: sign, .. } = self.type_of(part, sym) {
-                    *family = sign;
+            if let Some((part, _)) = self.family_conflicts(lhs, value, sym).first() {
+                if let Ty::Array { family: of, .. } = self.type_of(part, sym) {
+                    *family = of;
                 }
             }
         }
         own
     }
 
+    /// Whether a vector of the type `from` is sure to keep its bits when it is
+    /// converted to the type `to`. A fixed-point format converts the number,
+    /// which may be another word, or out of its reach.
+    fn conversion_keeps(&self, to: &Ty, from: &Ty) -> bool {
+        let number = |ty: &Ty| match ty {
+            Ty::Array {
+                family: Some(family),
+                low,
+                ..
+            } => numeric_rung(self.resolved, *family).map(|(rung, signed)| (rung, signed, *low)),
+            _ => None,
+        };
+        match (number(to), number(from)) {
+            (Some((1, ..)), Some((1, ..))) => true,
+            (Some((_, one, 0)), Some((_, other, 0))) => one == other,
+            (Some(_), Some(_)) => false,
+            _ => true,
+        }
+    }
+
     /// Report that `value` does not go into a `target` as it is: with `help`,
-    /// or, between `signed` and `unsigned`, with the conversion to write.
+    /// or, between vector families, with the conversion to write.
     pub(super) fn report_store_mismatch(
         &mut self,
         message: String,
@@ -1430,48 +1452,56 @@ impl<'a> Checker<'a> {
         let mut error = Diagnostic::error(message)
             .with_code(codes::TYPE_MISMATCH)
             .at(expr_span(value));
-        let conflicts = self.sign_conflicts(target, value, sym);
-        // Of another width too, a conversion would cut or fill it.
-        let width = |ty: &Ty| match ty {
-            Ty::Array {
-                len,
-                family: Some(_),
-                ..
-            } => Some(*len),
+        let conflicts: Vec<_> = (self.family_conflicts(target, value, sym).into_iter())
+            .map(|(part, to)| (part, to, self.type_of(part, sym)))
+            .collect();
+        // Of another width too, a conversion would cut or fill it. An array
+        // of them, or a tuple, is built from converted parts.
+        let bits = |ty: &Ty| match ty {
+            Ty::Array { len, elem, .. } if self.implements_role(elem, "logic_encoding") => {
+                Some(*len)
+            }
             _ => None,
         };
-        let of = |part: &Expr| width(&self.type_of(part, sym));
-        let alike = (conflicts.iter()).all(|(part, to)| match (of(part), width(to)) {
-            (Some(own), Some(to)) => own == to || own == 0 || to == 0,
+        let alike = (conflicts.iter()).all(|(_, to, from)| match (bits(to), bits(from)) {
+            (Some(to), Some(from)) => to == from || to == 0 || from == 0,
             _ => false,
         });
         match conflicts.first() {
-            Some((part, to)) if alike => {
+            Some((part, to, from)) if alike => {
+                let family = |ty: &Ty| match ty {
+                    Ty::Array {
+                        family: Some(family),
+                        ..
+                    } => self.family_name(*family).to_string(),
+                    ty => self.ty_display(ty),
+                };
                 error = error.help(format!(
-                    "`signed` and `unsigned` convert only where it is written: `{}({})`",
-                    self.ty_display(to),
+                    "`{}` and `{}` convert only where it is written: `{}({})`",
+                    family(to),
+                    family(from),
+                    self.applied_display(to),
                     crate::syntax::pretty::expr_string(part)
                 ));
-                if (conflicts.iter()).all(|(part, to)| width(to) == of(part) && of(part) != Some(0))
-                {
-                    let edits = (conflicts.iter())
-                        .flat_map(|(part, to)| {
-                            let span = expr_span(part);
-                            let at = |start, end| Span { start, end, ..span };
-                            [
-                                (
-                                    at(span.start, span.start),
-                                    format!("{}(", self.ty_display(to)),
-                                ),
-                                (at(span.end, span.end), ")".to_string()),
-                            ]
-                        })
-                        .map(|(span, replacement)| crate::diag::SuggestionEdit {
-                            span,
-                            replacement,
-                        })
-                        .collect();
-                    let sure = crate::diag::Applicability::MachineApplicable;
+                let known = |(_, to, from): &(&Expr, Ty, Ty)| {
+                    bits(to) == bits(from) && bits(from) != Some(0)
+                };
+                if conflicts.iter().all(known) {
+                    let (mut edits, mut keeps) = (Vec::new(), true);
+                    for (part, to, from) in &conflicts {
+                        let span = expr_span(part);
+                        let before = format!("{}(", self.applied_display(to));
+                        keeps &= self.conversion_keeps(to, from);
+                        for (at, replacement) in [(span.start, before), (span.end, ")".into())] {
+                            let (start, end) = (at, at);
+                            let span = Span { start, end, ..span };
+                            edits.push(crate::diag::SuggestionEdit { span, replacement });
+                        }
+                    }
+                    let sure = match keeps {
+                        true => crate::diag::Applicability::MachineApplicable,
+                        false => crate::diag::Applicability::MaybeIncorrect,
+                    };
                     error = error.suggest_edits(edits, sure);
                 }
             }

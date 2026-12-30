@@ -79,9 +79,9 @@ const W: Word<4> = "01XZ";
 const CC: unsigned<8> = { U, U };
 const CS: signed<8> = signed<8>({ U, U });
 const CX: unsigned<8> = { x"F", U[3..2], "01" };
-const CW: Word<8> = { W, U };
-const CM: Word<8> = { U, M };
-const CN: Word<8> = { { '1', W[2..1] }, '0', M };
+const CW: Word<8> = { W, Word<4>(U) };
+const CM: Word<8> = Word<8>({ U, M });
+const CN: Word<8> = { { '1', W[2..1] }, '0', Word<4>(M) };
 const CL: Word<6> = { "1X", W };
 
 fn wd() -> unsigned<4> { return 6; }
@@ -92,7 +92,7 @@ entity Top { a: unsigned<8> out, b: signed<8> out, c: unsigned<8> out,
              g: integer out, h: integer out }
 impl Top {
     let li: unsigned<8> = { U, wd() };
-    let lj: Word<8> = { M, W };
+    let lj: Word<8> = { Word<4>(M), W };
     let lm: unsigned<8> = { U, M };
     a = CC; b = CS; c = CX; w = CW; m = CM; n = CN; l = CL;
     i = li; j = lj; um = lm[2];

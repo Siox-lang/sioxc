@@ -133,6 +133,37 @@ impl Resolving<'_, '_, '_> {
             false => from,
         };
         let checked = (target.range).filter(|range| source.range != Some(*range));
+        // The elements of a `[Bit; N]` are not as wide as those of the
+        // `[Logic; N]` it is connected to: each is given on its own.
+        if let (Some(written), Some(read)) = (
+            (self.context.design.source_layouts.get(&target.path)).cloned(),
+            layout.cloned(),
+        ) {
+            if let (
+                LayoutKind::Packed {
+                    width,
+                    field,
+                    element_owner: Some(_),
+                    ..
+                },
+                LayoutKind::Packed {
+                    field: other,
+                    element_owner: Some(_),
+                    ..
+                },
+            ) = (&written.kind, &read.kind)
+            {
+                if field != other {
+                    let (target, value) = (self.whole(to, to), self.whole(from, from));
+                    for position in 0..width / field {
+                        let target = self.element(target, &written, position)?;
+                        let value = self.element(value, &read, position)?;
+                        self.assign(target, value);
+                    }
+                    return Some(());
+                }
+            }
+        }
         let (target, mut value) = (self.whole(to, to), self.whole(from, like));
         if let Some((low, _)) = checked {
             value = self.where_active(value, to, from, low);
@@ -272,6 +303,34 @@ impl Resolving<'_, '_, '_> {
         Some(())
     }
 
+    /// The element of `base`, an array laid out as `layout`, at `position`
+    /// from its right.
+    fn element(&mut self, base: Place, layout: &SourceLayout, position: u32) -> Option<Place> {
+        let LayoutKind::Packed {
+            field,
+            range: Some(range),
+            element_owner: Some(element),
+            ..
+        } = &layout.kind
+        else {
+            return None;
+        };
+        let ty = crate::types::Ty::named(*element);
+        let layout = process_layout_for_type(&ty, self.span, self.context)?;
+        let label = range.label_of_bit(position) as u64;
+        let number = ProcessValueKind::Number(ProcessNumber::Integer(vec![label]));
+        let shape = (Some(crate::types::Ty::Integer), None, Some(64));
+        let index = push_laid_out(self.context.process_ir, self.span, number, shape);
+        let kind = ProcessValueKind::Index { base, index };
+        let shape = (Some(ty), Some(&layout), Some(*field));
+        Some(push_laid_out(
+            self.context.process_ir,
+            self.span,
+            kind,
+            shape,
+        ))
+    }
+
     /// Drive `target` from `values`, folded through the `Resolve` of its type:
     /// at once where a table has it, and else an element at a time.
     fn drive(&mut self, target: Place, values: Vec<Place>) -> Option<()> {
@@ -300,24 +359,15 @@ impl Resolving<'_, '_, '_> {
             LayoutKind::Packed {
                 width,
                 field,
-                range: Some(range),
-                element_owner: Some(element),
+                range: Some(_),
+                element_owner: Some(_),
                 ..
             } => {
-                let ty = crate::types::Ty::named(*element);
-                let layout = process_layout_for_type(&ty, self.span, self.context)?;
                 for position in 0..width / field {
-                    let label = range.label_of_bit(position) as u64;
-                    let number = ProcessValueKind::Number(ProcessNumber::Integer(vec![label]));
-                    let shape = (Some(crate::types::Ty::Integer), None, Some(64));
-                    let index = push_laid_out(self.context.process_ir, self.span, number, shape);
-                    let mut element = |base: Place| {
-                        let kind = ProcessValueKind::Index { base, index };
-                        let shape = (Some(ty.clone()), Some(&layout), Some(*field));
-                        push_laid_out(self.context.process_ir, self.span, kind, shape)
-                    };
-                    let place = element(target);
-                    let values = values.iter().map(|&value| element(value)).collect();
+                    let place = self.element(target, &layout, position)?;
+                    let values = (values.iter())
+                        .map(|&value| self.element(value, &layout, position))
+                        .collect::<Option<_>>()?;
                     self.drive(place, values)?;
                 }
                 Some(())

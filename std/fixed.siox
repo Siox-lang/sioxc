@@ -328,8 +328,17 @@ fn elements<T>(value: T) -> [Logic] {
     return r;
 }
 
+// The word of an integer, to be read as a format of the same width without a
+// fraction: a constructor without a `From` keeps the bits.
+#[vector]
+struct Raw([Logic]);
+
 impl From<unsigned> for ufixed {
     static fn from(value: unsigned) -> ufixed {
+        // The same word: its bits, metavalues too, however wide.
+        if Self::low == 0 and Self::length == value::length {
+            return ufixed(Raw<Self::length>(value));
+        }
         if Self::low <= 0 and Self::high >= value::length - 1 {
             return word(value) << (0 - Self::low);
         }
@@ -348,6 +357,10 @@ impl From<unsigned> for sfixed {
 
 impl From<signed> for sfixed {
     static fn from(value: signed) -> sfixed {
+        // The same word: its bits, metavalues too, however wide.
+        if Self::low == 0 and Self::length == value::length {
+            return sfixed(Raw<Self::length>(value));
+        }
         let n: integer = sext_word(word(value), value::length);
         if Self::low <= 0 and Self::high >= value::length - 1 {
             return n << (0 - Self::low);
