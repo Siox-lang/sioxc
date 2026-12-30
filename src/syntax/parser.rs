@@ -957,7 +957,7 @@ impl<'a> Parser<'a> {
             TokenKind::Ident | TokenKind::Super if self.at_macro_call() => {
                 let path = self.parse_path();
                 self.bump(); // `!`
-                let args = self.capture_macro_args(false);
+                let args = self.capture_macro_args();
                 let span = self.cover_span(path.span, self.prev_span());
                 if args.delim != MacroDelim::Brace {
                     self.expect(TokenKind::Semi, "after a macro invocation");
@@ -4220,9 +4220,14 @@ impl<'a> Parser<'a> {
     fn macro_call(&mut self, e: Expr, start: Span) -> Expr {
         self.bump(); // `!`
         let open = self.pos;
-        let mut margs = self.capture_macro_args(true);
-        let args = if margs.parsed {
-            self.expression_args(&margs.tokens)
+        let mut margs = self.capture_macro_args();
+        let read = match margs.delim {
+            MacroDelim::Paren => self.expression_args(&margs.tokens),
+            _ => None,
+        };
+        let args = if let Some(args) = read {
+            margs.parsed = true;
+            args
         } else if margs.delim == MacroDelim::Paren && Self::is_builtin_macro(&e) {
             // A built-in macro's arguments are expressions: say
             // what is wrong with them where they are.
@@ -4274,46 +4279,42 @@ impl<'a> Parser<'a> {
     }
 
     /// Read a macro call's delimited arguments, from the opening delimiter
-    /// through the closing one, as tokens. With `try_exprs`, a `(…)` list is
-    /// also checked to read as comma-separated expressions.
-    fn capture_macro_args(&mut self, try_exprs: bool) -> MacroArgs {
+    /// through the closing one, as tokens.
+    fn capture_macro_args(&mut self) -> MacroArgs {
         let delim = match self.kind() {
             TokenKind::LParen => MacroDelim::Paren,
             TokenKind::LBracket => MacroDelim::Bracket,
             _ => MacroDelim::Brace,
         };
-        let open = self.span();
-        let tokens = self.capture_delimited();
-        let parsed = try_exprs && delim == MacroDelim::Paren && {
-            let mut scratch = DiagnosticSink::new();
-            let mut sub = Parser::from_macro_tokens(
-                &tokens,
-                &mut scratch,
-                self.custom_operators,
-                false,
-                open,
-            );
-            sub.parse_comma_exprs();
-            sub.at(TokenKind::Eof) && !scratch.has_errors()
-        };
         MacroArgs {
             delim,
-            tokens,
-            parsed,
+            tokens: self.capture_delimited(),
+            parsed: false,
         }
     }
 
-    /// Re-read tokens known to be comma-separated expressions.
-    fn expression_args(&mut self, tokens: &[MacroToken]) -> Vec<Expr> {
+    /// The tokens as comma-separated expressions, if they are that. Read once:
+    /// a call nested in another is read with it, and twice at each level was
+    /// 2^n times.
+    fn expression_args(&mut self, tokens: &[MacroToken]) -> Option<Vec<Expr>> {
         let at = self.prev_span();
         let cfg = Rc::clone(&self.cfg);
+        let mut scratch = DiagnosticSink::new();
         let mut sub =
-            Parser::from_macro_tokens(tokens, &mut *self.sink, self.custom_operators, false, at);
+            Parser::from_macro_tokens(tokens, &mut scratch, self.custom_operators, false, at);
         sub.share_cfg(&cfg);
+        sub.depth = self.depth;
         let args = sub.parse_comma_exprs();
+        let whole = sub.at(TokenKind::Eof);
         let nested = sub.take_macro_args();
+        if !whole || scratch.has_errors() {
+            return None;
+        }
         merge_macro_args(&mut self.macro_args, nested);
-        args
+        for diagnostic in scratch.diagnostics() {
+            self.sink.emit(diagnostic.clone());
+        }
+        Some(args)
     }
 
     /// Comma-separated expressions up to the end of the stream.
