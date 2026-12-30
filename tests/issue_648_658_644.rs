@@ -40,7 +40,8 @@ fn each_module_and_impl_reads_its_own_constants() {
     assert!(ok, "{text}");
     let run = Command::new(binary).output().unwrap();
     let stdout = String::from_utf8_lossy(&run.stdout);
-    assert!(stdout.contains("count=7 width=8"), "{stdout}");
+    // Bits 0 to 2 are driven, by `m1`'s own `N`.
+    assert!(stdout.contains("count=U111 width=8"), "{stdout}");
 }
 
 #[test]

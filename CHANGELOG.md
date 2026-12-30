@@ -12,11 +12,27 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Fixed: an unset `Logic` arrived as `'1'` on a `Bit` port** of an instance inside a
+  design. A connection between `Logic` and `Bit` gives what `Bit(l)` does, for one bit,
+  an element (`v[1]`, which was a width error or `'1'`), a slice, an array and an
+  output. A test can write a `[Logic; N]` that is on a `[Bit; N]` port.
+- **Fixed: a number pattern of a `match` took an unknown bit for 0.** `match u { 0 => .. }`
+  took the `0` arm for an unset vector, and `8` took `"1X0Z"`. Only `_` takes a vector
+  with an unknown element, as `when others` in VHDL and as `u == 0` already was.
+- **An unknown bit shows when a vector is printed.** `{}` printed `"1X0Z"` as `8` and an
+  unset vector as `0`. It prints the elements (`1X0Z`, `UUUU`) when one is unknown, and
+  the number otherwise; `{:b}` prints the elements as VHDL's `to_string`, `{:x}` and `{:o}`
+  the digits of `to_hstring` and `to_ostring`: `Z` where all bits are, `X` where another
+  is unknown.
+- **Fixed: `{ x, y } = c` took a vector that counts up from the wrong end.** With
+  `c: [Logic; 2] = "10"`, `x` was `'0'` in a design. The parts take the elements from
+  the leftmost on, as VHDL's `(x, y) <= c`. A split also works into variables, in a
+  test, and from a joined value: `{ a, b } = { b, a }` swaps.
 - **The VHDL mirror suite.** `tests/mirror/NAME.siox` holds small tests and
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
-  91 files with 612 tests agree: waits and time, signals and events, clocked
+  95 files with 620 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
   statements. 18 pairs that do not agree yet wait in
   `tests/mirror/open/`, 23 for differences that are decided are in
@@ -24,6 +40,12 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/refused/`. These are run too: a record has what both sides
   report, so a difference that changes or goes away fails the suite.
   House rule 10 names the suite and lists what is decided.
+- **Whole designs are compared with VHDL by waveform.** `vhdl/` in siox-tests has
+  VHDL twins of 15 corpus designs (a FIFO, a register file, a UART, SPI, a RISC-V
+  ALU and decoder, two clock domains, shared buses, registered structs and more),
+  and `scripts/compare-vhdl.py` compares every signal of the design, internal ones
+  too, at every time with what NVC gave. `scripts/test-corpus.sh` runs it. All
+  agree.
 - **`#[derive]` writes operators** for a newtype: `Add`, `Sub`, `Mul`, `Div`,
   `Rem`, `Neg`, `Not`, `And`, `Or`, `Xor`, `Shl`, `Shr`, beside `Eq` and `Ord`;
   generic newtypes and newtypes of newtypes included. A failure in one is

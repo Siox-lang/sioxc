@@ -104,6 +104,14 @@ void sx_runtime_format_signed(const uint64_t *words, uint32_t word_count,
                               uint32_t width);
 void sx_runtime_format_unsigned_word(uint64_t word, uint32_t width);
 void sx_runtime_format_signed_word(uint64_t word, uint32_t width);
+/* The elements of the vector the next number is read from: `value` has the
+ * lowest bit of each element's code and `rest` the higher ones, `groups` runs
+ * of `width` bits. `symbols` has the character of each code, and the masks
+ * tell which codes are no number and which are high impedance. A number with
+ * such an element is written by its elements, not its value. */
+void sx_runtime_format_elements(const uint64_t *value, const uint64_t *rest,
+                                uint32_t width, uint32_t groups, const char *symbols,
+                                uint64_t unknown, uint64_t impedance);
 void sx_runtime_format_real(uint64_t bits);
 void sx_runtime_format_char(uint32_t value);
 /* How the next number is written: form 0 decimal, 1/2 scientific (e/E),

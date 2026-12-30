@@ -103,7 +103,11 @@ fn a_user_ulogic_does_not_become_the_default_logic_type() {
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
-    assert_eq!(values(&plain), ["idle 0", "driven 8", "local 2"], "{plain}");
+    assert_eq!(
+        values(&plain),
+        ["idle ZZZZ", "driven 1X0Z", "local Z01X"],
+        "{plain}"
+    );
     assert_eq!(values(&plain), values(&shadowed), "{shadowed}");
     assert!(shadowed.contains("probe::Own ... ok"), "{shadowed}");
 }

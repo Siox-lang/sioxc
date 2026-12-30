@@ -2433,6 +2433,31 @@ against the numeric vectors still assign to one another.
   Pairs that both sides refuse are in `refused/`. When a fix makes a pair agree, the suite says
   to move it to `tests/mirror/`. Nothing in `src/` changes.
 
+## 2026-12-30 - Bob: printing a vector shows its unknown elements (`fix/print-unknown`)
+
+- `sx_runtime_format_elements` in `runtime/process.c` gets the elements before the number is
+  written, from `emit_format_elements` in `llvm/process/instructions.rs`. `ufixed`, `sfixed` and
+  `float` print through their `Display` and still show a number.
+## 2026-12-30 - Bob: a split takes its value from the left (`fix/split-order`)
+
+- `assign_parts` (was `assign_signal_parts`) in `ir/lower/source_processes.rs`: elements from the
+  leftmost on, for any target. Two tests had the reversed order written down and are corrected.
+  Left for after Jeb's batch: an unset `Logic` on a `Bit` port, and a `[Logic; N]` part of a
+  concatenation into a vector.
+
+## 2026-12-30 - Bob: a number pattern does not take an unknown vector (`fix/match-unknown`)
+
+- `match_scrutinee_unknown` in `llvm/process/loops.rs` for `match` blocks and values, and
+  `known_match` in `ir/lower/source_processes.rs` for functions put in place. On top of
+  `fix/print-unknown`.
+
+## 2026-12-30 - Bob: waveforms of whole designs against VHDL (`test/vhdl-waves`)
+
+- `scripts/compare-vhdl.py` compares 15 corpus designs with their twins in `vhdl/` of siox-tests
+  (branch `test/vhdl-designs`, which must land first); `scripts/test-corpus.sh` runs it, with the
+  records where NVC is not installed. A change to one of those designs needs its twin changed
+  too, and `--bless`. Nothing in `src/` changes.
+
 ## 2026-12-30 - Jeb: vector families convert only where written
 
 - The storing rule of #1091 covers any two different vector types; an `Assign`
@@ -2446,3 +2471,10 @@ Open on main: `[Byte; 2]` of a `#[vector]` type "needs their width"; `Gray<4>`
 takes no initial value in a design; an unknown `Logic` on a `Bit` port gives an
 arbitrary bit; `{ x, y } = c` orders elements differently for signals and
 process vectors.
+
+## 2026-12-30 - Bob: `Logic` on a `Bit` port converts (`fix/bit-port`)
+
+- `convert_connection`, `converted` and `elements_differ` in
+  `ir/lower/source_processes/wiring.rs`; a test's array on a port of another kind of bit gets
+  a net of its own in `ir/lower/collect.rs`, as numbers of another range do. On top of
+  `fix/print-unknown`.

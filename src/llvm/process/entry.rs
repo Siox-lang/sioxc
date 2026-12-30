@@ -970,6 +970,22 @@ pub(super) fn process_entry<'ctx>(
             ),
             _ => None,
         };
+        let match_unknown = match &block.terminator {
+            ProcessTerminator::Match {
+                scrutinee, arms, ..
+            } => match_scrutinee_unknown(
+                context,
+                module,
+                &builder,
+                design,
+                *scrutinee,
+                arms.iter().map(|arm| &arm.pattern),
+                None,
+                index_sites,
+                &mut cache,
+            ),
+            _ => None,
+        };
         // A loop test that faulted (`while 10 / z == 0`) leaves, not loops.
         let failed =
             failed || stop_on_failure(context, module, &builder, design, &mut cache).is_none();
@@ -1272,7 +1288,7 @@ pub(super) fn process_entry<'ctx>(
                 scrutinee,
                 arms,
                 fallback,
-                ..
+                covered,
             } => {
                 if emit_process_match(
                     context,
@@ -1281,8 +1297,9 @@ pub(super) fn process_entry<'ctx>(
                     design,
                     *scrutinee,
                     match_scrutinee.expect("supported match scrutinee was emitted"),
+                    match_unknown,
                     arms,
-                    *fallback,
+                    (*fallback, *covered),
                     &blocks,
                     invalid,
                 )

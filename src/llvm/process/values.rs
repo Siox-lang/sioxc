@@ -837,12 +837,24 @@ fn process_value_in_layout_built<'ctx>(
                 index_sites,
                 cache,
             )?;
+            let unknown = match_scrutinee_unknown(
+                context,
+                module,
+                builder,
+                design,
+                *scrutinee,
+                arms.iter().map(|arm| &arm.pattern),
+                active,
+                index_sites,
+                cache,
+            );
             let eligible = process_match_eligibility(
                 context,
                 builder,
                 design,
                 *scrutinee,
                 scrutinee_value,
+                unknown,
                 arms,
             )?;
             let mut result = None;
@@ -2493,12 +2505,24 @@ fn process_value_built<'ctx>(
                 index_sites,
                 cache,
             )?;
+            let unknown = match_scrutinee_unknown(
+                context,
+                module,
+                builder,
+                design,
+                *scrutinee,
+                arms.iter().map(|arm| &arm.pattern),
+                active,
+                index_sites,
+                cache,
+            );
             let eligible = process_match_eligibility(
                 context,
                 builder,
                 design,
                 *scrutinee,
                 scrutinee_value,
+                unknown,
                 arms,
             )?;
             let mut result = None;

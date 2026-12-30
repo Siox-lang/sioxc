@@ -1423,7 +1423,7 @@ impl T {
         printed,
         [
             "S { k: Idle, ks: [Stop, Run], w: [5, 3] } S { k: Stop, ks: [Run, Idle], w: [6, 7] }",
-            "S { k: Idle, ks: [Idle, Stop], w: [3, 1] } S { k: Idle, ks: [Idle, Idle], w: [0, 2] }",
+            "S { k: Idle, ks: [Idle, Stop], w: [3, 1] } S { k: Idle, ks: [Idle, Idle], w: [UUUU, 2] }",
             "S { k: Idle, ks: [Idle, Stop], w: [3, 8] } S { k: Idle, ks: [Stop, Idle], w: [10, 2] }",
         ]
     );

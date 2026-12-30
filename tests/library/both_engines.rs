@@ -246,9 +246,8 @@ impl T {
 }
 "#,
     );
-    // "1X01": the value plane reads 9, the `'X'` kept as an element.
     for engine in ["TB", "HW"] {
-        let expected = format!("|{engine} 9 1 'X' '0'\n");
+        let expected = format!("|{engine} 00001X01 1 'X' '0'\n");
         assert!(report.contains(&expected), "{engine}: {report}");
     }
 }

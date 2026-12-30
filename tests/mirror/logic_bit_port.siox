@@ -1,0 +1,55 @@
+module logic_bit_port;
+
+// A `Logic` on a `Bit` port arrives as `Bit(l)` gives it, `to_bit` in VHDL:
+// '1' and 'H' are '1', and all else, an unset one too, is '0'.
+
+use std::logic::{Bit, Logic};
+
+entity Leaf { b: Bit in, y: Bit out }
+impl Leaf { y = b; }
+
+entity Pair { w: [Bit; 2] in, left: Bit out, right: Bit out }
+impl Pair { left = w[0]; right = w[1]; }
+
+entity Source { l: Logic in, v: [Logic; 2] in, y: Logic out, w: [Logic; 2] out }
+impl Source { y = l; w = v; }
+
+entity Middle {
+    l: Logic in, v: [Logic; 2] in,
+    whole: Bit out, element: Bit out, left: Bit out, right: Bit out,
+    back: Bit out, both: [Bit; 2] out,
+}
+impl Middle {
+    let a: Leaf = { .b = l, .y = whole };
+    let b: Leaf = { .b = v[1], .y = element };
+    let c: Pair = { .w = v, .left = left, .right = right };
+    let d: Source = { .l = l, .v = v, .y = back, .w = both };
+}
+
+#[test]
+entity Ports {}
+impl Ports {
+    let l: Logic;
+    let v: [Logic; 2];
+    let whole: Bit; let element: Bit; let left: Bit; let right: Bit;
+    let back: Bit; let both: [Bit; 2];
+    let top: Bit; let first: Bit; let second: Bit;
+    let m: Middle = {
+        .l = l, .v = v, .whole = whole, .element = element,
+        .left = left, .right = right, .back = back, .both = both,
+    };
+    let n: Leaf = { .b = l, .y = top };
+    let o: Pair = { .w = v, .left = first, .right = second };
+    p: process {
+        await 1ns;
+        print!("U {} {} {} {} {} {} {} {} {} {}", whole, element, left, right, back, both[0], both[1], top, first, second);
+        l = 'X'; v = "ZX"; await 1ns;
+        print!("X {} {} {} {} {} {} {} {} {} {}", whole, element, left, right, back, both[0], both[1], top, first, second);
+        l = 'H'; v = "LH"; await 1ns;
+        print!("H {} {} {} {} {} {} {} {} {} {}", whole, element, left, right, back, both[0], both[1], top, first, second);
+        l = '1'; v = "W-"; await 1ns;
+        print!("1 {} {} {} {} {} {} {} {} {} {}", whole, element, left, right, back, both[0], both[1], top, first, second);
+        l = '0'; v = "10"; await 1ns;
+        print!("0 {} {} {} {} {} {} {} {} {} {}", whole, element, left, right, back, both[0], both[1], top, first, second);
+    }
+}

@@ -459,16 +459,17 @@ impl<'a> Lowering<'a> {
     }
 
     /// Whether a port of `ports`, bound to the name `bound` of `test`, holds
-    /// numbers of another range than the name: its connection converts.
+    /// numbers of another range than the name, or bits of another kind: its
+    /// connection converts.
     fn converts(&self, test: &str, bound: &str, ports: &[TestPort]) -> bool {
         let own = self.out.place_layout(&format!("{test}.{bound}"));
-        let Some(own) = own.filter(|own| source_processes::holds_numbers(own)) else {
+        let Some(own) = own else {
             return false;
         };
         ports.iter().any(|(port, ..)| {
             let port = &self.out.signals[port.0 as usize].path;
             (self.out.source_layouts.get(port))
-                .is_some_and(|port| !source_processes::same_ranges(own, port))
+                .is_some_and(|port| source_processes::converts(own, port))
         })
     }
 

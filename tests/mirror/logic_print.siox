@@ -1,0 +1,43 @@
+module logic_print;
+
+// An unknown bit shows: `{:b}` prints the elements as VHDL's `to_string`
+// does, `{:X}` and `{:o}` the digits of `to_hstring` and `to_ostring`. A
+// number without one prints without leading zeros, so none is printed here.
+
+use std::bits::{unsigned, signed};
+
+#[test]
+entity Digits {}
+impl Digits {
+    let u: unsigned<8>;
+    await 1ns;
+    u = "UUUUUUUU"; await 1ns; print!("{:b} {:X} {:o}", u, u, u);
+    u = "1X0Z0011"; await 1ns; print!("{:b} {:X} {:o}", u, u, u);
+    u = "ZZZZ0101"; await 1ns; print!("{:b} {:X} {:o}", u, u, u);
+    u = "ZZZZZZZZ"; await 1ns; print!("{:b} {:X} {:o}", u, u, u);
+    u = "LHLHUUUU"; await 1ns; print!("{:b} {:X} {:o}", u, u, u);
+    u = "----0001"; await 1ns; print!("{:b} {:X} {:o}", u, u, u);
+    u = "W1100HL0"; await 1ns; print!("{:b} {:X} {:o}", u, u, u);
+    u = "0000000X"; await 1ns; print!("{:b} {:X} {:o}", u, u, u);
+}
+
+#[test]
+entity Unset {}
+impl Unset {
+    let u: unsigned<4>;
+    let w: signed<70>;
+    await 1ns;
+    print!("{:b} {:X}", u, u);
+    print!("{:b} {:X}", w, w);
+}
+
+#[test]
+entity Partial {}
+impl Partial {
+    p: process {
+        let a: unsigned<2> = "ZZ"; let b: unsigned<5> = "ZZZZZ"; let c: unsigned<5> = "X1010";
+        let d: signed<3> = "1Z0";
+        print!("{:X} {:X} {:X} {:X}", a, b, c, d);
+        print!("{:o} {:o} {:o} {:o}", a, b, c, d);
+    }
+}

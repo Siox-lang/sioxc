@@ -26,6 +26,7 @@ pub(super) fn emit_format_integer<'ctx>(
         index_sites,
         cache,
     )?;
+    emit_format_elements(context, module, builder, design, value, index_sites, cache)?;
     let i32 = context.i32_type();
     let i64 = context.i64_type();
     // One word goes by value.
@@ -56,36 +57,7 @@ pub(super) fn emit_format_integer<'ctx>(
     }
     let pointer = context.ptr_type(AddressSpace::default());
     let word_count = super::super::words_for(width);
-    let array = i64.array_type(word_count);
-    let words = entry_words(context, builder, word_count, "process.format.words")?;
-    for word in 0..word_count {
-        let offset = word.checked_mul(super::super::ABI_WORD_BITS)?;
-        let part = if offset == 0 {
-            emitted
-        } else {
-            builder
-                .build_right_shift(
-                    emitted,
-                    emitted.get_type().const_int(u64::from(offset), false),
-                    false,
-                    "process.format.word.shift",
-                )
-                .ok()?
-        };
-        let destination = unsafe {
-            builder
-                .build_in_bounds_gep(
-                    array,
-                    words,
-                    &[i32.const_zero(), i32.const_int(u64::from(word), false)],
-                    "process.format.word.pointer",
-                )
-                .ok()?
-        };
-        builder
-            .build_store(destination, fit(builder, part, 64)?)
-            .ok()?;
-    }
+    let words = format_words(context, builder, emitted, width)?;
     let name = if signed {
         "sx_runtime_format_signed"
     } else {
@@ -111,6 +83,152 @@ pub(super) fn emit_format_integer<'ctx>(
             "",
         )
         .ok()?;
+    Some(())
+}
+
+/// Put the `width` bits of `value` in memory as words, the lowest first.
+fn format_words<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    value: IntValue<'ctx>,
+    width: u32,
+) -> Option<PointerValue<'ctx>> {
+    let i32 = context.i32_type();
+    let word_count = super::super::words_for(width);
+    let array = context.i64_type().array_type(word_count);
+    let words = entry_words(context, builder, word_count, "process.format.words")?;
+    for word in 0..word_count {
+        let offset = word.checked_mul(super::super::ABI_WORD_BITS)?;
+        let part = if offset == 0 {
+            value
+        } else {
+            builder
+                .build_right_shift(
+                    value,
+                    value.get_type().const_int(u64::from(offset), false),
+                    false,
+                    "process.format.word.shift",
+                )
+                .ok()?
+        };
+        let destination = unsafe {
+            builder
+                .build_in_bounds_gep(
+                    array,
+                    words,
+                    &[i32.const_zero(), i32.const_int(u64::from(word), false)],
+                    "process.format.word.pointer",
+                )
+                .ok()?
+        };
+        builder
+            .build_store(destination, fit(builder, part, 64)?)
+            .ok()?;
+    }
+    Some(words)
+}
+
+/// Give the runtime the elements of the vector `value` before it writes it as
+/// a number: one with an unknown element is written by its elements. Nothing
+/// for a value that is known here.
+#[allow(clippy::too_many_arguments)]
+fn emit_format_elements<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    value: ProcessValueId,
+    index_sites: &HashMap<IndexSite, u32>,
+    cache: &mut ProcessValueCache<'ctx, '_>,
+) -> Option<()> {
+    let Some(layout) = process_value_layout(design, value)
+        .filter(|layout| layout_has_packed_metadata(design, layout))
+    else {
+        return Some(());
+    };
+    let Some((width, encoding)) = packed_logic_layout(design, layout) else {
+        return Some(());
+    };
+    let LayoutKind::Packed {
+        element_enum: Some(element),
+        ..
+    } = &layout.kind
+    else {
+        return Some(());
+    };
+    let meta = process_packed_meta_in_layout(
+        context,
+        module,
+        builder,
+        design,
+        value,
+        layout,
+        None,
+        index_sites,
+        cache,
+    )?;
+    if meta.is_const() && meta.is_null() {
+        return Some(());
+    }
+    // The elements as they are stored: read as a number, an unknown one is 0.
+    let elements = process_value_in_layout(
+        context,
+        module,
+        builder,
+        design,
+        value,
+        layout,
+        None,
+        index_sites,
+        cache,
+    )?;
+    let groups = meta.get_type().get_bit_width() / width;
+    // One character for each code the bits can hold.
+    let names = design.enum_syms.get(element)?;
+    let symbols: String = (0..2u64 << groups)
+        .map(|code| {
+            let symbol = names.get(&code).map(|name| name.trim_matches('\''));
+            symbol.and_then(|name| name.chars().next()).unwrap_or('?')
+        })
+        .collect();
+    let mask = |codes: &std::collections::HashSet<u64>| {
+        codes.iter().fold(0u64, |mask, code| mask | 1 << code)
+    };
+    let pointer = context.ptr_type(AddressSpace::default());
+    let (i32, i64) = (context.i32_type(), context.i64_type());
+    let name = "sx_runtime_format_elements";
+    let runtime = module.get_function(name).unwrap_or_else(|| {
+        let parameters = [
+            pointer.into(),
+            pointer.into(),
+            i32.into(),
+            i32.into(),
+            pointer.into(),
+            i64.into(),
+            i64.into(),
+        ];
+        module.add_function(
+            name,
+            context.void_type().fn_type(&parameters, false),
+            Some(Linkage::External),
+        )
+    });
+    let arguments = [
+        format_words(context, builder, elements, width)?.into(),
+        format_words(context, builder, meta, groups * width)?.into(),
+        i32.const_int(u64::from(width), false).into(),
+        i32.const_int(u64::from(groups), false).into(),
+        private_string(
+            context,
+            module,
+            &format!("sx.process.format.symbols.{element}"),
+            &symbols,
+        )
+        .into(),
+        i64.const_int(mask(&encoding.unknown), false).into(),
+        i64.const_int(mask(&encoding.high_impedance), false).into(),
+    ];
+    builder.build_call(runtime, &arguments, "").ok()?;
     Some(())
 }
 

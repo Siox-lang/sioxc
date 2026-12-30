@@ -190,7 +190,7 @@ impl T {
 }",
     );
     for line in [
-        "0 0 0 false 99",
+        "XXXXXXXX XXXXXXXX 0 false XXXXXXXX",
         "3 3 2 true 2 3",
         "0 0 0 false 99 255",
         "k 1",

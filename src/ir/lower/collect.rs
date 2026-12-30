@@ -746,9 +746,9 @@ impl<'a> Lowering<'a> {
             // A number whose range is not the port's changes on the way as in
             // any assignment (§3.26): the name is a net of its own type, and
             // the connection copies one to the other and checks the range.
-            // So does an array of structs that is one signal.
-            let layout = self.out.place_layout(&format!("{name}.{tbname}"));
-            let numbers = (layout.cloned()).filter(source_processes::holds_numbers);
+            // So does an array of structs that is one signal, and an array of
+            // `Logic` on a port of `Bit`s.
+            let layout = self.out.place_layout(&format!("{name}.{tbname}")).cloned();
             let kernels = ports.iter().map(|&(port, _, span)| (port, span));
             for (port, span) in kernels.collect::<Vec<_>>() {
                 self.check_kernels(port, &format!("{name}.{tbname}"), tbname, span);
@@ -756,14 +756,14 @@ impl<'a> Lowering<'a> {
             let converts = |signal: &&SignalId| {
                 let port = &self.out.signals[signal.0 as usize].path;
                 let port = self.out.source_layouts.get(port);
-                (numbers.as_ref().zip(port))
-                    .is_some_and(|(own, port)| !source_processes::same_ranges(own, port))
+                (layout.as_ref().zip(port))
+                    .is_some_and(|(own, port)| source_processes::converts(own, port))
             };
             let other: Vec<SignalId> = (outs.iter().chain(&ins))
                 .filter(converts)
                 .copied()
                 .collect();
-            if let Some(layout) = numbers.filter(|_| !other.is_empty()) {
+            if let Some(layout) = layout.filter(|_| !other.is_empty()) {
                 // The testbench reads the net of an output by its name. It
                 // writes its own storage, which drives the net of an input.
                 let net = match outs.is_empty() {
