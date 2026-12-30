@@ -233,8 +233,8 @@ entity E {
 impl E {}
 #[test] entity Top {}
 impl Top {
-    let d: Outer; let o: Option<unsigned<8>>; let r: Result<unsigned<8>, unsigned<4>>;
-    let p: Pkt; let a: [Option<unsigned<4>>; 2];
+    let d: Outer; let o: Option<unsigned<8>>; let r: Result<unsigned<8>, unsigned<4>> = Ok(0);
+    let p: Pkt = { .id = 0, .m = Outer::Off }; let a: [Option<unsigned<4>>; 2];
     let dut: E = { .d = d, .o = o, .r = r, .p = p, .a = a };
     process {
         await 1ns;

@@ -1275,7 +1275,7 @@ impl T {
             "n 0 2",
             "e U 1 X",
             "q 1UXXUX0X",
-            "r 0W000000",
+            "r UWUUUUUU",
         ]
     );
 }
@@ -1466,9 +1466,9 @@ impl T {
     assert_eq!(
         printed,
         [
-            "0 x1a 0000 x1b ZZ x0a 0000 x0b 00",
-            "1 x1a 0101 x1b 01 x0a 1001 x0b 00",
-            "2 x1a 0101 x1b ZZ x0a 1001 x0b 00",
+            "0 x1a UUUU x1b ZZ x0a UUUU x0b UU",
+            "1 x1a 0101 x1b 01 x0a 1001 x0b UU",
+            "2 x1a 0101 x1b ZZ x0a 1001 x0b UU",
             "3 x1a 0101 x1b 10 x0a 1001 x0b 11",
             "4 x1a 0101 x1b ZZ x0a 1001 x0b 11",
             "5 x1a 0101 x1b XX x0a 1001 x0b 11",
@@ -1555,7 +1555,7 @@ impl T {
         [
             "0 0 a 1001 b 11 c 101",
             "0 1 a 0110 b 01 c 101",
-            "0 2 a 0000 b 10 c 000",
+            "0 2 a UUUU b 10 c UUU",
             "1 0 a 0110 b 11 c 101",
             "1 1 a 0110 b 01 c 101",
             "1 2 a 1001 b 10 c 101",
@@ -1599,7 +1599,7 @@ impl T {
     );
     assert_eq!(
         printed,
-        ["0 0ZZ0 6", "1 1010 6", "2 1ZZ0 6", "3 1011 6", "4 1ZZ1 6", "5 1011 6"]
+        ["0 UZZU 6", "1 101U 6", "2 1ZZU 6", "3 1011 6", "4 1ZZ1 6", "5 1011 6"]
     );
 }
 
@@ -1638,8 +1638,8 @@ impl T {
     assert_eq!(
         printed,
         [
-            "X00010 5 | 1Z00X1 | 10X1Z 010",
-            "X00110 5 | 1Z0XX1 | 10X1Z 110",
+            "XUUU1U 5 | 1Z0UX1 | 10X1Z U1U",
+            "XUU11U 5 | 1Z0XX1 | 10X1Z 11U",
         ]
     );
 }
