@@ -15645,10 +15645,13 @@ fn instance_array_layout(
     };
     let slot = format!("{path}[{}].", range.left);
     let mut fields: Vec<crate::ir::LayoutField> = Vec::new();
-    for signal in &design.signals {
+    for (id, signal) in (0u32..).zip(&design.signals) {
         let Some(rest) = signal.path.strip_prefix(&slot) else {
             continue;
         };
+        if is_representation_signal(design, id) {
+            continue;
+        }
         let port = rest.split(['.', '[']).next().unwrap_or(rest).to_string();
         if fields.iter().any(|field| field.name == port) {
             continue;

@@ -47,6 +47,7 @@ impl<'a> Lowering<'a> {
             impls: HashMap::new(),
             implemented_traits: HashMap::new(),
             entity_params: HashMap::new(),
+            start_codes: Default::default(),
             explicit_defaults: HashMap::new(),
             encoded_enum_owners: Default::default(),
             op_impls: Default::default(),

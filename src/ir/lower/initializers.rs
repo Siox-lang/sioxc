@@ -167,7 +167,7 @@ impl<'a> Lowering<'a> {
         let (value, meta) = encoding.packed(&codes);
         signal.init = value;
         if meta.iter().any(|&word| word != 0) {
-            self.ensure_meta_companion(id, meta);
+            self.start_codes.insert(id.0, meta);
         }
     }
 

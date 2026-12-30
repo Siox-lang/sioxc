@@ -263,6 +263,11 @@ fn lower_hardware(
     for (entity, path) in &roots {
         l.lower_entity(*entity, path);
     }
+    // After every signal of the hierarchy: a run-time index reaches the
+    // instances of an array by the distance between their signals.
+    for (signal, codes) in std::mem::take(&mut l.start_codes) {
+        l.ensure_meta_companion(SignalId(signal), codes);
+    }
     let mut item_ir = ProcessIr::default();
     let mut items = procedures.lower_items(&l.out, &mut item_ir);
     l.read_item_facts(&item_ir, &items, procedures);
@@ -325,6 +330,9 @@ struct Lowering<'a> {
     implemented_traits: HashMap<super::ImplOwner, Vec<DefId>>,
     /// Entity name -> its instance's concrete parameter values.
     entity_params: HashMap<DefId, HashMap<String, i64>>,
+    /// The metavalue codes a signal starts with, by the signal, until their
+    /// companions are added.
+    start_codes: std::collections::BTreeMap<u32, Vec<u64>>,
     /// Explicit constant `Default` impls, keyed by their source owner. The
     /// structural first-variant value is already in the shared enum facts.
     explicit_defaults: HashMap<DefId, u64>,
