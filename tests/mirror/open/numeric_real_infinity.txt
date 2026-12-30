@@ -1,0 +1,10 @@
+== Infinity
+before
+quotient inf
+larger than any true true
+negative -inf
+-> ok
+==== VHDL
+== Infinity
+before
+-> failed

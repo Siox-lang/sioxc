@@ -1,0 +1,35 @@
+== StartsHigh
+at start q 0
+after 1ns q 0
+after the fall q 0
+after the rise q 8
+-> ok
+== StartsLow
+at start q 0
+after 1ns q 0
+after the rise q 0
+after the fall q 4
+-> ok
+== ByFunction
+after 1ns q 0
+after the fall q 0
+after the rise q 8
+-> ok
+==== VHDL
+== StartsHigh
+at start q 0
+after 1ns q 8
+after the fall q 8
+after the rise q 8
+-> ok
+== StartsLow
+at start q 0
+after 1ns q 4
+after the rise q 4
+after the fall q 4
+-> ok
+== ByFunction
+after 1ns q 0
+after the fall q 0
+after the rise q 8
+-> ok

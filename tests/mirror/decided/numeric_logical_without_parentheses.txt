@@ -1,0 +1,21 @@
+== OfBool
+t or f and f = true
+t xor t and f = true
+t or t xor t = true
+-> ok
+== OfVector
+a or b and c = 206
+a xor b and c = 198
+a or b xor c = 219
+-> ok
+==== VHDL
+== OfBool
+t or f and f = false
+t xor t and f = false
+t or t xor t = false
+-> ok
+== OfVector
+a or b and c = 14
+a xor b and c = 6
+a or b xor c = 209
+-> ok

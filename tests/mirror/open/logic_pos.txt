@@ -1,0 +1,23 @@
+== PositionNumber
+'U' is 4
+'X' is 3
+'0' is 0
+'1' is 1
+'Z' is 2
+'W' is 5
+'L' is 6
+'H' is 7
+'-' is 8
+-> ok
+==== VHDL
+== PositionNumber
+'U' is 0
+'X' is 1
+'0' is 2
+'1' is 3
+'Z' is 4
+'W' is 5
+'L' is 6
+'H' is 7
+'-' is 8
+-> ok

@@ -1,0 +1,32 @@
+== EndsItself
+at 12000000 clk '0'
+-> ok
+== EndsByFinish
+at start clk '0'
+at 5000000 clk '1' event true
+at 10000000 clk '0' event true
+at 12000000 clk '0' event false
+rise at 15000000
+rise at 25000000
+finish at 25000000 fs
+-> ok
+== EndsByStop
+at 12000000 clk '0'
+-> ok
+==== VHDL
+== EndsItself
+at 12000000 clk '0'
+-> failed
+== EndsByFinish
+at start clk '0'
+at 5000000 clk '1' event true
+at 10000000 clk '0' event true
+at 12000000 clk '0' event false
+rise at 15000000
+rise at 25000000
+FINISH called
+-> ok
+== EndsByStop
+at 12000000 clk '0'
+STOP called
+-> ok

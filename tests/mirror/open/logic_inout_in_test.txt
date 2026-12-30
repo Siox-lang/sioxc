@@ -1,0 +1,8 @@
+does not build: E-P008
+==== VHDL
+== WireInTest
+none drives: 'Z'
+a drives: '1'
+both drive: 'X'
+b drives: '0'
+-> ok

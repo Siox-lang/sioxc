@@ -1,0 +1,9 @@
+does not build: E-P003
+==== VHDL
+== ClockToOutput
+1ns after the edge q 0
+2ns after q 5
+a delta later q 5
+at 6100000 q 5
+at 8100000 q 7
+-> ok

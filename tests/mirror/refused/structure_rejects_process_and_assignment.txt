@@ -1,0 +1,4 @@
+does not build: E-P014
+==== VHDL
+== ProcessAndAssign
+-> failed

@@ -1,0 +1,5 @@
+does not build: E-P003
+==== VHDL
+== WideTarget
+product 2500
+-> ok

@@ -1,0 +1,7 @@
+== Chained
+t nand t nand f = true
+f nor f nor f = false
+f nor f and f = true
+-> ok
+==== VHDL
+is not analysed

@@ -1,0 +1,6 @@
+does not build: E-P003
+==== VHDL
+== EnumOrder
+lt true le true gt false ge false
+first below last true
+-> ok

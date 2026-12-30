@@ -1,0 +1,13 @@
+does not build: E-P003
+==== VHDL
+== OrderOfValues
+'U' below '0' true above '0' false
+'X' below '0' true above '0' false
+'0' below '0' false above '0' false
+'1' below '0' false above '0' true
+'Z' below '0' false above '0' true
+'W' below '0' false above '0' true
+'L' below '0' false above '0' true
+'H' below '0' false above '0' true
+'-' below '0' false above '0' true
+-> ok

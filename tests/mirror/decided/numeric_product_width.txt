@@ -1,0 +1,18 @@
+== InExpression
+8 by 8 196
+8 by 4 196
+lengths 8 8
+-> ok
+== Stored
+before
+stored 196
+-> ok
+==== VHDL
+== InExpression
+8 by 8 2500
+8 by 4 2500
+lengths 16 12
+-> ok
+== Stored
+before
+-> failed

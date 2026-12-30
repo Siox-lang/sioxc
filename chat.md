@@ -2426,3 +2426,9 @@ against the numeric vectors still assign to one another.
   conversion (`src/types/operators.rs`, `applications/methods.rs`), its lowering, `core`, `std`
   and the tests; the corpus and siox-paper have a branch `feat/assign-trait` each. A library with
   an `impl Into` turns it round (the error shows how).
+
+## 2026-12-30 - Bob: the mirror runs the pairs that differ (`test/mirror-differences`)
+
+- `tests/vhdl_mirror.rs` runs `open/` and `decided/` as well; their records hold both sides.
+  Pairs that both sides refuse are in `refused/`. When a fix makes a pair agree, the suite says
+  to move it to `tests/mirror/`. Nothing in `src/` changes.

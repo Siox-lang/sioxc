@@ -1,0 +1,6 @@
+does not build: E-P017
+==== VHDL
+== SliceRuntime
+slice 30 40
+from 5
+-> failed

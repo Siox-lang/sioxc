@@ -1,0 +1,5 @@
+does not build: E-P019
+==== VHDL
+== LoopExit
+n 8
+-> ok

@@ -9,8 +9,12 @@
 //! it is installed, and compares it with the record. With
 //! `SIOX_MIRROR_BLESS=1` NVC writes the records first.
 //!
-//! A pair that does not agree yet is in `tests/mirror/open/`, with the
-//! difference at its top, and is not run.
+//! A pair that does not agree yet is in `tests/mirror/open/`, one that
+//! differs because the owner decided so in `tests/mirror/decided/`, each with
+//! the difference at its top. A pair in `tests/mirror/refused/` is an error on
+//! both sides. Their records hold what both sides report, so that a difference
+//! that changes is noticed, and one that is gone moves the pair to
+//! `tests/mirror/`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,11 +23,15 @@ fn mirror() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mirror")
 }
 
-/// Each `NAME` with a `NAME.siox` and a `NAME.vhd`.
-fn pairs() -> Vec<String> {
-    let mut names: Vec<String> = (std::fs::read_dir(mirror()).unwrap())
+/// The folders of the pairs whose record has both sides.
+const DIFFERENT: [&str; 3] = ["open/", "decided/", "refused/"];
+
+/// Each `NAME` with a `NAME.siox` and a `NAME.vhd` in `folder`.
+fn pairs(folder: &str) -> Vec<String> {
+    let mut names: Vec<String> = (std::fs::read_dir(mirror().join(folder)).unwrap())
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter_map(|file| file.strip_suffix(".siox").map(str::to_string))
+        .map(|name| format!("{folder}{name}"))
         .filter(|name| mirror().join(format!("{name}.vhd")).exists())
         .collect();
     names.sort();
@@ -53,6 +61,7 @@ fn tests_of(source: &str) -> Vec<String> {
 }
 
 fn scratch(name: &str) -> PathBuf {
+    let name = name.replace('/', "_");
     let dir = std::env::temp_dir().join(format!("siox_mirror_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -106,8 +115,9 @@ fn nvc_record(name: &str) -> Result<String, String> {
     let source = mirror().join(format!("{name}.vhd"));
     let dir = scratch(&format!("nvc_{name}"));
     let nvc = || {
-        let mut nvc = Command::new("nvc");
-        nvc.current_dir(&dir).arg("--std=2008");
+        // A clock that nothing stops runs for ever there.
+        let mut nvc = Command::new("timeout");
+        nvc.current_dir(&dir).args(["10", "nvc", "--std=2008"]);
         nvc
     };
     let analysed = nvc().arg("-a").arg(&source).output().unwrap();
@@ -137,8 +147,8 @@ fn nvc_record(name: &str) -> Result<String, String> {
 }
 
 /// Run `check` for each pair, several at a time, and fail with all it found.
-fn for_each_pair(check: impl Fn(&str) -> Result<(), String> + Sync) {
-    let names = pairs();
+fn for_each_pair(folders: &[&str], check: impl Fn(&str) -> Result<(), String> + Sync) {
+    let names: Vec<String> = folders.iter().flat_map(|folder| pairs(folder)).collect();
     assert!(!names.is_empty(), "no pair in tests/mirror");
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failures = std::sync::Mutex::new(Vec::new());
@@ -190,6 +200,40 @@ fn difference(names: [&str; 2], ours: &str, theirs: &str) -> String {
     text
 }
 
+/// What stands between the two sides of the record of a pair that differs.
+const VHDL: &str = "==== VHDL\n";
+
+/// What Siox reports for a pair that differs: its record, or the codes of the
+/// errors it does not build for.
+fn siox_side(name: &str) -> String {
+    siox_record(name).unwrap_or_else(|errors| {
+        // `error[E-P004]: ..`; what does not parse has no code, but a text.
+        let mut codes: Vec<&str> = (errors.lines())
+            .filter_map(|line| line.strip_prefix("error"))
+            .filter_map(|error| match error.strip_prefix('[') {
+                Some(error) => error.split(']').next(),
+                None => error.strip_prefix(": "),
+            })
+            .collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert!(!codes.is_empty(), "{errors}");
+        format!("does not build: {}\n", codes.join(", "))
+    })
+}
+
+fn vhdl_side(name: &str) -> String {
+    nvc_record(name).unwrap_or_else(|_| "is not analysed\n".to_string())
+}
+
+/// Both sides of the record of a pair that differs.
+fn recorded_sides(name: &str) -> Result<(String, String), String> {
+    let recorded = std::fs::read_to_string(mirror().join(format!("{name}.txt")))
+        .map_err(|_| format!("{name}: no {name}.txt; write it with SIOX_MIRROR_BLESS=1 and NVC"))?;
+    let (siox, vhdl) = (recorded.split_once(VHDL)).ok_or(format!("{name}.txt has one side"))?;
+    Ok((siox.to_string(), vhdl.to_string()))
+}
+
 /// With `SIOX_MIRROR_BLESS`, let NVC write each record, once for both tests.
 fn bless() {
     static BLESSED: std::sync::Once = std::sync::Once::new();
@@ -197,9 +241,14 @@ fn bless() {
         return;
     }
     BLESSED.call_once(|| {
-        for_each_pair(|name| {
+        for_each_pair(&[""], |name| {
             let path = mirror().join(format!("{name}.txt"));
             std::fs::write(path, nvc_record(name)?).map_err(|error| error.to_string())
+        });
+        for_each_pair(&DIFFERENT, |name| {
+            let record = format!("{}{VHDL}{}", siox_side(name), vhdl_side(name));
+            let path = mirror().join(format!("{name}.txt"));
+            std::fs::write(path, record).map_err(|error| error.to_string())
         });
     });
 }
@@ -207,7 +256,7 @@ fn bless() {
 #[test]
 fn siox_reports_what_vhdl_reports() {
     bless();
-    for_each_pair(|name| {
+    for_each_pair(&[""], |name| {
         let path = mirror().join(format!("{name}.txt"));
         let recorded = std::fs::read_to_string(&path).map_err(|_| {
             format!("{name}: no {name}.txt; write it with SIOX_MIRROR_BLESS=1 and NVC")
@@ -224,16 +273,53 @@ fn siox_reports_what_vhdl_reports() {
 }
 
 #[test]
+fn a_recorded_difference_is_still_the_difference() {
+    bless();
+    for_each_pair(&DIFFERENT, |name| {
+        let (siox, vhdl) = recorded_sides(name)?;
+        let record = siox_side(name);
+        if name.starts_with("refused/") && (record.contains("-> ") || vhdl.contains("-> ok")) {
+            return Err(format!(
+                "{name} is not refused on both sides:\n{record}{vhdl}"
+            ));
+        }
+        if record == vhdl {
+            return Err(format!(
+                "{name} agrees with VHDL now: move it to tests/mirror"
+            ));
+        }
+        if record == siox {
+            return Ok(());
+        }
+        Err(format!(
+            "{name} differs from VHDL in another way than it did:\n{}",
+            difference(["siox", "recorded"], &record, &siox)
+        ))
+    });
+}
+
+#[test]
 fn nvc_reports_what_is_recorded() {
     if Command::new("nvc").arg("--version").output().is_err() {
         eprintln!("nvc is not installed: the twins are not run");
         return;
     }
     bless();
-    for_each_pair(|name| {
+    for_each_pair(&[""], |name| {
         let path = mirror().join(format!("{name}.txt"));
         let record = nvc_record(name)?;
         let recorded = std::fs::read_to_string(&path).unwrap_or_default();
+        if record == recorded {
+            return Ok(());
+        }
+        Err(format!(
+            "{name}.txt is not what NVC reports:\n{}",
+            difference(["recorded", "nvc"], &recorded, &record)
+        ))
+    });
+    for_each_pair(&DIFFERENT, |name| {
+        let (_, recorded) = recorded_sides(name)?;
+        let record = vhdl_side(name);
         if record == recorded {
             return Ok(());
         }

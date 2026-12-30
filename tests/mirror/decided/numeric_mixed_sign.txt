@@ -1,0 +1,6 @@
+== Mixed
+sum 144 of 9 bits
+greater true
+-> ok
+==== VHDL
+is not analysed

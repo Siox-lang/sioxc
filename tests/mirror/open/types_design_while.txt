@@ -1,0 +1,6 @@
+does not build: E-P008
+==== VHDL
+== DesignWhile
+y 3 z 3
+y 6 z 6
+-> ok

@@ -1,0 +1,5 @@
+does not build: expected `)` to close a parameter list, expected `;` after a method signature, expected an item (use, type, const, fn, struct, view, enum, entity, impl, trait, attr, macro)
+==== VHDL
+== ParamDefault
+scale 6 15
+-> ok

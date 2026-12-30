@@ -1,0 +1,6 @@
+does not build: E-P015
+==== VHDL
+== DesignRecursion
+y 24
+y 120
+-> ok
