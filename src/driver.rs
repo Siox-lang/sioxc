@@ -455,7 +455,8 @@ pub fn run() -> ExitCode {
     if let Some(directory) = cache_directory() {
         compiler = compiler.with_std_cache(directory);
     }
-    let compilation = compiler.compile(request);
+    // The process ends with it: taking apart what it holds is time for nothing.
+    let compilation = std::mem::ManuallyDrop::new(compiler.compile(request));
     if matches!(cli.error_format, ErrorFormat::Json) {
         eprint!("{}", compilation.render_diagnostics_json());
         // Token dumps historically use stderr; JSON mode reserves it for diagnostics.
