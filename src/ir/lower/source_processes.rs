@@ -6013,46 +6013,7 @@ fn capture_process_operand(
 fn function_writes_parameter(function: &ast::FnDecl, parameter: Option<&ast::FnParam>) -> bool {
     parameter
         .and_then(|parameter| parameter.name.as_ref())
-        .is_some_and(|name| function_writes_name(function, &name.text))
-}
-
-/// The name a written place or an argument starts with: `s` of `s.x[0]`.
-fn place_root_name(place: &ast::Expr) -> Option<&str> {
-    match place {
-        ast::Expr::Path(path) => match path.segments.as_slice() {
-            [name] => Some(name.text.as_str()),
-            _ => None,
-        },
-        ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. } => place_root_name(base),
-        _ => None,
-    }
-}
-
-/// Whether `function`'s body assigns `name`, a parameter of it or `self`
-/// (`s = ..`, `s[0] = ..`, `self.n = ..`), anywhere.
-fn function_writes_name(function: &ast::FnDecl, name: &str) -> bool {
-    fn writes(statements: &[Stmt], name: &str) -> bool {
-        statements.iter().any(|statement| match statement {
-            Stmt::Assign { target, .. } => place_root_name(target) == Some(name),
-            Stmt::If(chain) => {
-                let mut link = Some(chain);
-                let mut found = false;
-                while let Some(current) = link.take() {
-                    found |= writes(&current.then.stmts, name);
-                    match current.else_.as_deref() {
-                        Some(ast::ElseBranch::Block(block)) => found |= writes(&block.stmts, name),
-                        Some(ast::ElseBranch::If(nested)) => link = Some(nested),
-                        None => {}
-                    }
-                }
-                found
-            }
-            Stmt::Match(m) => m.arms.iter().any(|arm| writes(&arm.body.stmts, name)),
-            Stmt::For { body, .. } | Stmt::While { body, .. } => writes(&body.stmts, name),
-            _ => false,
-        })
-    }
-    (function.body.as_ref()).is_some_and(|body| writes(&body.stmts, name))
+        .is_some_and(|name| ast::function_writes_name(function, &name.text))
 }
 
 /// Whether `function` needs the caller's place for `name`, a parameter of it
@@ -6068,7 +6029,7 @@ fn function_needs_place(
     depth: u32,
     context: &LoweringContext<'_>,
 ) -> bool {
-    if function_writes_name(function, name) {
+    if ast::function_writes_name(function, name) {
         return true;
     }
     const READING: [&str; 8] = [
@@ -6097,7 +6058,7 @@ fn function_needs_place(
         let (callee, args) = match expression {
             ast::Expr::SysAttr { base, attr, .. } => {
                 given = matches!(attr.text.as_str(), "event" | "old")
-                    && place_root_name(base) == Some(name);
+                    && ast::place_root_name(base) == Some(name);
                 return;
             }
             ast::Expr::Call { callee, args, .. } => (callee, args),
@@ -6112,7 +6073,7 @@ fn function_needs_place(
         }
         let called = match callee.as_ref() {
             ast::Expr::Field { base, .. } => {
-                given = place_root_name(base) == Some(name);
+                given = ast::place_root_name(base) == Some(name);
                 None
             }
             ast::Expr::Path(path) if path.segments.len() == 1 && depth > 0 => (context.resolved)
@@ -6125,7 +6086,7 @@ fn function_needs_place(
             .flat_map(|called| called.params.iter().filter(|parameter| !parameter.is_self))
             .collect();
         for (position, argument) in args.iter().enumerate() {
-            if place_root_name(argument) != Some(name) {
+            if ast::place_root_name(argument) != Some(name) {
                 continue;
             }
             given |= match (

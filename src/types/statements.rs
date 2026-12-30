@@ -372,9 +372,11 @@ impl<'a> Checker<'a> {
         }
 
         self.lint_dead_assignments(stmts.iter());
+        let saved_dirs = self.write_dirs.replace(dirs.clone());
         for statement in stmts {
             self.check_stmt(statement, &dirs, &names, &ranges, expected_return);
         }
+        self.write_dirs.replace(saved_dirs);
         self.array_bounds.replace(saved_index_bounds);
     }
 

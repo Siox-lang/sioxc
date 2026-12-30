@@ -79,6 +79,7 @@ impl<'a> Checker<'a> {
             unselected: std::cell::Cell::new(false),
             growable_arms: std::cell::Cell::new(None),
             in_process: std::cell::Cell::new(false),
+            write_dirs: Default::default(),
             in_generic_scope: std::cell::Cell::new(false),
             sink,
             resolved,

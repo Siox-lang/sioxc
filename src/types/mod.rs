@@ -704,6 +704,8 @@ struct Checker<'a> {
     /// Whether the walk is inside a `process`, which is sequential code and,
     /// like a `match` arm, never had its instances gathered.
     in_process: std::cell::Cell<bool>,
+    /// What the statements being checked may not write.
+    write_dirs: std::cell::RefCell<PortDirs>,
     /// Whether this impl/method scope is generic, for static-state checks.
     in_generic_scope: std::cell::Cell<bool>,
     /// Where type diagnostics are emitted.

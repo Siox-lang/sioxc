@@ -879,6 +879,7 @@ impl<'a> Checker<'a> {
                             if !void && !self.in_testbench.get() && !self.in_fn_body.get() =>
                         {
                             self.hardware_fn_calls.borrow_mut().push((
+                self.check_written_arguments(callee, args, sym);
                                 id,
                                 expr_span(callee),
                                 crate::syntax::pretty::expr_string(callee),

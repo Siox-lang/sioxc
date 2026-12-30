@@ -139,6 +139,81 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
+    /// A call writes the arguments whose parameters its function assigns, and
+    /// its receiver where a method writes `self`: `set(a)` with an `in` port.
+    pub(super) fn check_written_arguments(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) {
+        if self.write_dirs.borrow().illegal.is_empty() {
+            return;
+        }
+        let mut written: Vec<&Expr> = Vec::new();
+        let function = match callee {
+            Expr::Path(path) => (self.resolved.resolved(path.span))
+                .and_then(|id| self.declarations.module_function(id)),
+            Expr::Field { base, field, .. } => {
+                let receiver = self.type_of(base, sym);
+                let method = (self.receiver_method_head(base, &receiver))
+                    .and_then(|owner| self.method(owner, &field.text))
+                    .map(|method| method.function);
+                if method.is_some_and(|function| self.writes_name(function, "self", 0)) {
+                    written.push(base);
+                }
+                method
+            }
+            _ => None,
+        };
+        let Some(function) = function else { return };
+        let parameters = function.params.iter().filter(|it| !it.is_self);
+        for (parameter, argument) in parameters.zip(args) {
+            let name = parameter.name.as_ref();
+            if name.is_some_and(|name| self.writes_name(function, &name.text, 0)) {
+                written.push(argument);
+            }
+        }
+        let dirs = self.write_dirs.borrow().clone();
+        for place in written.into_iter().filter(|place| is_place(place)) {
+            let root = target_root_name(place);
+            let port = |name: &String| dirs.plain_in_roots.contains(name);
+            let leaf = index_free_path(place).is_some_and(|name| dirs.illegal.contains(&name));
+            if leaf || root.as_ref().is_some_and(port) {
+                self.check_write_target(place, &dirs);
+            }
+        }
+    }
+
+    /// Whether `function` assigns `name`, a parameter of it or `self`, itself or
+    /// in a function it hands it to.
+    fn writes_name(&self, function: &FnDecl, name: &str, depth: u8) -> bool {
+        if function_writes_name(function, name) {
+            return true;
+        }
+        let mut found = false;
+        crate::syntax::visit::read::function(function, &mut |_| {}, &mut |expression| {
+            let Expr::Call { callee, args, .. } = expression else {
+                return;
+            };
+            let Expr::Path(path) = callee.as_ref() else {
+                return;
+            };
+            if found || depth > 8 {
+                return;
+            }
+            let called = (self.resolved.resolved(path.span))
+                .and_then(|id| self.declarations.module_function(id));
+            let Some(called) = called else { return };
+            found = (called.params.iter().filter(|it| !it.is_self).zip(args)).any(|(it, given)| {
+                target_root_name(given).as_deref() == Some(name)
+                    && (it.name.as_ref())
+                        .is_some_and(|it| self.writes_name(called, &it.text, depth + 1))
+            });
+        });
+        found
+    }
+
         if let Some(name) = bad {
             self.sink.emit(
                 Diagnostic::error(format!("cannot assign to input port `{name}`"))

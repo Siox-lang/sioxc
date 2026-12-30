@@ -230,6 +230,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.check_port_names(im);
+        self.write_dirs.replace(dirs.clone());
         for item in &im.items {
             match item {
                 ImplItem::Type { .. } => {}
@@ -366,6 +367,7 @@ impl<'a> Checker<'a> {
                 ImplItem::Stmt(s) => self.check_stmt(s, &dirs, &sym, &ranged, None),
             }
         }
+        self.write_dirs.take();
     }
 
     /// A member named like one of the entity's ports or parameters: reads went
