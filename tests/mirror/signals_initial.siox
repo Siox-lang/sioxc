@@ -165,3 +165,20 @@ impl ProcessAtZero {
         await 0fs; print!("written, delta 2 y {}", y);
     }
 }
+
+// An input nothing is connected to reads the start value of its type and never changes
+// (in VHDL an open input must have a default: the same value is written there).
+entity Loose { a: integer in, b: Bit in, k: integer in, y: integer out, z: Bit out }
+impl Loose { y = a + k; z = not b; }
+
+#[test] entity OpenInput {}
+impl OpenInput {
+    let k: integer = 4; let y: integer; let z: Bit;
+    let u: Loose = { .k = k, .y = y, .z = z };
+    process {
+        print!("start y {} z {}", y, z);
+        await 0fs; print!("delta 1 y {} z {}", y, z);
+        await 1ns; k = 9;
+        await 1ns; print!("settled y {} z {}", y, z);
+    }
+}

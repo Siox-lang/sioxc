@@ -1,11 +1,10 @@
 //! A port of an instance-array element wired after the element is created
 //! (`cells[0].a = x;`, `cells[k].a = ..` in a loop) counts as connected, as
-//! `dut.a = x;` does for a single instance. It was reported unconnected. An
-//! element whose input nothing wires is the error E-P005, as any instance's.
+//! `dut.a = x;` does for a single instance. W-P012 warned it unconnected.
 
 use std::process::Command;
 
-fn diagnostics(name: &str, body: &str) -> (bool, String) {
+fn warnings(name: &str, body: &str) -> String {
     let dir = std::env::temp_dir().join(format!("siox_instance_arrays_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{name}.siox"));
@@ -22,30 +21,27 @@ fn diagnostics(name: &str, body: &str) -> (bool, String) {
         .arg(&file)
         .output()
         .unwrap();
-    (
+    assert!(
         output.status.success(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 #[test]
 fn wired_array_elements_are_connected() {
-    let (built, text) = diagnostics(
+    let text = warnings(
         "wired",
         "cells[0].a = x; chain: for k in 1..2 { cells[k].a = cells[k - 1].y; }",
     );
-    assert!(built && !text.contains("E-P005"), "{text}");
+    assert!(!text.contains("W-P012"), "{text}");
 }
 
 #[test]
-fn an_element_with_an_unwired_input_is_an_error() {
-    let (built, text) = diagnostics("unwired", "cells[1].a = x; cells[2].a = x;");
-    assert!(!built, "{text}");
-    assert_eq!(text.matches("E-P005").count(), 1, "{text}");
-    assert!(
-        text.contains("input port `a` of `cells[0]` (`Inc`) is not connected"),
-        "{text}"
-    );
+fn an_unwired_element_still_warns() {
+    let text = warnings("unwired", "cells[1].a = x; cells[2].a = x;");
+    assert_eq!(text.matches("W-P012").count(), 1, "{text}");
 }
 
 /// A slot a generate condition leaves unwired is still built, and reads what

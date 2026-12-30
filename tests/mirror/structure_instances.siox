@@ -134,6 +134,19 @@ impl ReadBack {
     }
 }
 
+// An input nothing connects holds its default for good; the outputs follow it once.
+#[test] entity OpenIn {}
+impl OpenIn {
+    let y: integer = 0; let yb: Bit = '0'; let yc: Logic = 'U';
+    let u: Opt = { .y = y, .yb = yb, .yc = yc };
+    process {
+        print!("start y {} yb {} yc {}", y, yb, yc);
+        await 0fs; print!("d1 y {} yb {} yc {}", y, yb, yc);
+        await 0fs; print!("d2 y {} yb {} yc {}", y, yb, yc);
+        await 1ns; print!("later y {} yb {} yc {}", y, yb, yc);
+    }
+}
+
 // An output nothing connects (open) is driven all the same; the others do not care.
 #[test] entity OpenOut {}
 impl OpenOut {
@@ -153,9 +166,9 @@ impl OpenOut {
 // Ports wired after the instance is declared are connections as well.
 #[test] entity Later {}
 impl Later {
-    let a: integer = 3; let b: Bit = '0'; let c: Logic = 'U'; let y: integer = 0;
+    let a: integer = 3; let y: integer = 0;
     let u: Opt = {};
-    u.a = a; u.b = b; u.c = c;
+    u.a = a;
     y = u.y;
     process {
         print!("start y {}", y);
