@@ -1,0 +1,27 @@
+== Rounded
+1.5 2 2.5 3 -1.5 -2
+2.4 2 2.6 3 -2.6 -3
+-> ok
+== Halves
+0.5 1 -0.5 -1 0.4 0 -0.4 0 3.5 4 -3.5 -4
+large 8388609 whole -7
+-> ok
+== Constants
+constants 3 -3 2
+literals 1 -1 8 1001
+sum 7
+-> ok
+== Naturals
+2.5 3 0.4 0 -0.4 0 0.5 1
+-> ok
+== NaturalBelow
+before
+-> failed
+== Vectors
+100.75 101 -3.5 -4 2.5 3
+constant 101 literal 8
+-> ok
+== TimeScaled
+3 * 0.5 2 0.5 * 5 3 3 / 2.0 2 5 / 2.0 3
+10 ns * 0.37 3700000
+-> ok

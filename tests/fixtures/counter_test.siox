@@ -43,9 +43,7 @@ impl CounterTest {
         .count = count,
     };
 
-    clock_generator: process {
-        clk = not clk after 5ns;   // background clock, 10ns period
-    }
+    clk = not clk after 5ns;   // background clock, 10ns period
 
     stimulus: process {
         await 10ns;

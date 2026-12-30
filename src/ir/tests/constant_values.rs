@@ -210,7 +210,7 @@ fn const_context_ir_calls_bind_real_arguments_without_erasing_result_types() {
         eval_const_fns(&constant.value, &HashMap::new(), &functions, 0),
         Some(1)
     );
-    for (name, expected) in [("REAL", None), ("CONVERTED", Some(1)), ("BAD", None)] {
+    for (name, expected) in [("REAL", None), ("CONVERTED", Some(2)), ("BAD", None)] {
         let constant = modules[0]
             .items
             .iter()

@@ -567,13 +567,13 @@ fn ufixed_word(value: real, left: integer, right: integer) -> integer {
     if left - right + 1 >= 64 {
         if steps + 0.5 >= pow2(64) { return 0 - 1; }
         if steps + 0.5 >= pow2(63) {
-            return integer(steps + 0.5 - pow2(63)) - 9223372036854775807 - 1;
+            return integer(steps - pow2(63)) - 9223372036854775807 - 1;
         }
-        return integer(steps + 0.5);
+        return integer(steps);
     }
     let most: integer = largest(left, right, false);
     if steps >= real(most) { return most; }
-    return integer(steps + 0.5);
+    return integer(steps);
 }
 
 fn sfixed_word(value: real, left: integer, right: integer) -> integer {
@@ -582,6 +582,5 @@ fn sfixed_word(value: real, left: integer, right: integer) -> integer {
     let least: integer = smallest(left, right, true);
     if steps >= real(most) { return most; }
     if steps <= real(least) { return least; }
-    if steps < 0.0 { return 0 - integer(0.5 - steps); }
-    return integer(steps + 0.5);
+    return integer(steps);
 }

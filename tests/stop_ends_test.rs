@@ -14,7 +14,7 @@ entity Stops {}
 impl Stops {
     let clk: Bit;
     let count: unsigned<4>;
-    clock: process { clk = not clk after 5ns; }
+    clk = not clk after 5ns;
     counter: process {
         for i in 0..1000000 {
             await clk.rising();

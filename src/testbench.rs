@@ -112,18 +112,13 @@ pub fn elaborate_selected(
     (hierarchy, TestPlan { tests })
 }
 
-/// Whether a process is nothing but a clock generator: a single
-/// self-inverting delayed assignment. Such a process drives simulation
-/// time rather than describing hardware, so the backends give it a
-/// dedicated lowering instead of the general event-block path.
-pub(crate) fn is_clock_process(statements: &[Stmt]) -> bool {
-    matches!(statements, [statement] if is_clock_statement(statement))
-}
-
 /// Whether one statement is the self-inverting delayed assignment that
-/// makes a clock (`clk <= !clk after P`). The `after` delay is
-/// required: without it the assignment is combinational and would
-/// oscillate within a single delta cycle.
+/// makes a clock (`clk = not clk after P;`). Outside a process it runs
+/// free, as VHDL's concurrent `clk <= not clk after P;` does: it is a
+/// process sensitive to `clk`. Inside a process it is one delayed write
+/// like any other, and the callers ask only about a statement outside
+/// one. The `after` delay is required: without it the assignment is
+/// combinational and would oscillate within a single delta cycle.
 pub(crate) fn is_clock_statement(statement: &Stmt) -> bool {
     let Stmt::Assign {
         target,
@@ -282,7 +277,7 @@ mod tests {
                 "module tests;\n#[test] entity T {}\n\
                  impl T {\n\
                    let clk: Bool = false;\n\
-                   clock: process { clk = not clk after 1; }\n\
+                   clk = not clk after 1;\n\
                    stimulus: process {}\n\
                  }\n"
             ),

@@ -119,7 +119,7 @@ impl TB {
     let rst: Bit = '0';
     let c_out: unsigned<8>;
     let dut: Dut = { .clk = clk, .rst = rst, .c_out = c_out };
-    clock: process { clk = not clk after 5ns; }
+    clk = not clk after 5ns;
     check: process {
         await clk.rising();
         await 1ns;

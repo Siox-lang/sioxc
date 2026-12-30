@@ -1,0 +1,89 @@
+// The conversion of a real to an integer gives the nearest integer, a half
+// away from zero (the standard leaves the half open; NVC and GHDL's compiled
+// back ends go away from zero): in a process, in a constant, as `natural`,
+// on the way into a vector, and where a real scales a time.
+module m;
+use std::bits::unsigned;
+use std::bits::signed;
+use std::sim::time;
+
+const HALF_UP: integer = integer(2.5);
+const HALF_DOWN: integer = integer(-2.5);
+const BELOW: integer = integer(2.4999);
+const BYTE: unsigned<8> = unsigned<8>(100.75);
+
+// Variables: a half goes away from zero, the rest to the nearest.
+#[test] entity Rounded {}
+impl Rounded {
+    process {
+        let a: real = 1.5; let b: real = 2.5; let c: real = -1.5; let d: real = 2.4; let e: real = 2.6; let f: real = -2.6;
+        print!("1.5 {} 2.5 {} -1.5 {}", integer(a), integer(b), integer(c));
+        print!("2.4 {} 2.6 {} -2.6 {}", integer(d), integer(e), integer(f));
+    }
+}
+
+// Halves and what lies beside them, a large and a whole number.
+#[test] entity Halves {}
+impl Halves {
+    process {
+        let a: real = 0.5; let b: real = -0.5; let c: real = 0.4; let d: real = -0.4; let e: real = 3.5; let f: real = -3.5;
+        print!("0.5 {} -0.5 {} 0.4 {} -0.4 {} 3.5 {} -3.5 {}", integer(a), integer(b), integer(c), integer(d), integer(e), integer(f));
+        let h: real = 8388609.0; let i: real = -7.0;
+        print!("large {} whole {}", integer(h), integer(i));
+    }
+}
+
+// Constants and literals round as variables do.
+#[test] entity Constants {}
+impl Constants {
+    process {
+        print!("constants {} {} {}", HALF_UP, HALF_DOWN, BELOW);
+        print!("literals {} {} {} {}", integer(0.5), integer(-0.5), integer(7.5), integer(1.0e3 + 0.5));
+        let n: integer = integer(2.5) + integer(3.5);
+        print!("sum {}", n);
+    }
+}
+
+// `natural(r)` rounds first: -0.4 is 0, a natural.
+#[test] entity Naturals {}
+impl Naturals {
+    process {
+        let a: real = 2.5; let b: real = 0.4; let c: real = -0.4; let d: real = 0.5;
+        print!("2.5 {} 0.4 {} -0.4 {} 0.5 {}", natural(a), natural(b), natural(c), natural(d));
+    }
+}
+
+// -0.5 rounds to -1, which is no natural: the test stops there.
+#[test] entity NaturalBelow {}
+impl NaturalBelow {
+    process {
+        let a: real = -0.5;
+        print!("before");
+        let n: natural = natural(a);
+        print!("after {}", n);
+    }
+}
+
+// A vector from a real converts the number through `integer`.
+#[test] entity Vectors {}
+impl Vectors {
+    process {
+        let r: real = 100.75; let s: real = -3.5; let t: real = 2.5;
+        let u: unsigned<8> = unsigned<8>(r);
+        let v: signed<8> = signed<8>(s);
+        let w: unsigned<4> = unsigned<4>(t);
+        print!("100.75 {} -3.5 {} 2.5 {}", integer(u), integer(v), integer(w));
+        print!("constant {} literal {}", integer(BYTE), integer(unsigned<8>(7.5)));
+    }
+}
+
+// A time scaled by a real is the nearest femtosecond.
+#[test] entity TimeScaled {}
+impl TimeScaled {
+    process {
+        let t: time = 3fs; let r: real = 0.5; let u: time = 5fs; let d: real = 2.0;
+        print!("3 * 0.5 {} 0.5 * 5 {} 3 / 2.0 {} 5 / 2.0 {}", integer(t * r), integer(r * u), integer(t / d), integer(u / d));
+        let n: time = 10ns; let k: real = 0.37;
+        print!("10 ns * 0.37 {}", integer(n * k));
+    }
+}

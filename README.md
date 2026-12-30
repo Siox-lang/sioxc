@@ -85,9 +85,7 @@ impl CounterTest {
     let count: unsigned<8>;
     let dut: Counter = { .clk = clk, .rst = rst, .count = count };
 
-    clock: process {
-        clk = not clk after 5ns;     // free-running clock, 10 ns period
-    }
+    clk = not clk after 5ns;         // free-running clock, 10 ns period
 
     stimulus: process {
         await 10ns;                  // hold reset for one edge

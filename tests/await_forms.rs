@@ -161,7 +161,7 @@ impl AwaitFor {
     let late: Bit;     // rises at 60ns
     let later: Bit;    // rises at 200ns
 
-    clock: process { clk = not clk after 5ns; }
+    clk = not clk after 5ns;
     responder: process {
         await 30ns;
         done = '1';

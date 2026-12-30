@@ -1,8 +1,9 @@
 //! Regression for sioxc #568: a vector constructor converts a `real` by
 //! value in hardware and in a testbench alike (`unsigned<8>(100.75)` is
-//! 100), and `core::intrinsics::to_bits` reads a real's IEEE-754 bit
-//! pattern in both. A testbench reinterpreted the bits, and std's float
-//! encoder relied on that, so `float<32, 23>(1.5)` was 0 in hardware.
+//! 101, rounded as `integer(r)` is), and `core::intrinsics::to_bits` reads
+//! a real's IEEE-754 bit pattern in both. A testbench reinterpreted the
+//! bits, and std's float encoder relied on that, so `float<32, 23>(1.5)`
+//! was 0 in hardware.
 
 use std::process::Command;
 
@@ -72,8 +73,8 @@ impl TB {
         let tb_s16: signed<16> = signed<16>(0.0 - r);
         let tb_bits: natural = to_bits(r);
         let tb_f: float<32, 23> = float<32, 23>(1.5);
-        assert!(u8 == 100 and tb_u8 == 100, "u8 {} {}", u8, tb_u8);
-        assert!(s16 == -100 and tb_s16 == -100, "s16 {} {}", s16, tb_s16);
+        assert!(u8 == 101 and tb_u8 == 101, "u8 {} {}", u8, tb_u8);
+        assert!(s16 == -101 and tb_s16 == -101, "s16 {} {}", s16, tb_s16);
         assert!(bits == tb_bits and tb_bits == 0x4059300000000000, "bits {} {}", bits, tb_bits);
         assert!(f == tb_f and real(tb_f) == 1.5, "float {} {}", f, tb_f);
         print!("done\n");
