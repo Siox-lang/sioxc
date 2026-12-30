@@ -562,10 +562,7 @@ fn nullary_constructor_lowers_to_default() {
             "E.y",
             ProcessValueKind::Number(ProcessNumber::Integer(vec![idle])),
         ),
-        (
-            "E.z",
-            ProcessValueKind::String("UUUUUUUU".into()),
-        ),
+        ("E.z", ProcessValueKind::String("UUUUUUUU".into())),
     ] {
         assert!(
             written_kind(&d, path) == value,

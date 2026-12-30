@@ -304,13 +304,14 @@ fn any_bitwise_expression_costs_one_table() {
 }
 
 /// Beyond a copy, an adder takes its operands' unknown tests and one
-/// selection, and `not` fewer steps than any other table.
+/// selection, and `not` fewer steps than any other table. The hardware's
+/// inputs start at all `'U'`, so their codes are read too.
 #[test]
 fn the_cheapest_operators_stay_cheap() {
     for (operation, width, budgets) in [
-        ("not x", 8, [16, 13]),
-        ("not x", 256, [16, 13]),
-        ("x + z", 8, [17, 13]),
+        ("not x", 8, [20, 13]),
+        ("not x", 256, [20, 13]),
+        ("x + z", 8, [25, 13]),
         ("x + z", 256, [95, 13]),
     ] {
         let copy = operation_cost("x", width);

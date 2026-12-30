@@ -738,8 +738,9 @@ impl T {
 }
 ";
     let lowered = ir("clean", source);
+    // Its output does: a port has no start value, so it starts at all 'U'.
     assert!(
-        !lowered.contains("$meta"),
+        !lowered.contains("signal T.c.n$meta"),
         "a counter of a `Bit` clock has no companion:\n{lowered}"
     );
     runs("clean", source, &["q 1"]);

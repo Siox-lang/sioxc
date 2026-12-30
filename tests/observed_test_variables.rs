@@ -86,9 +86,17 @@ fn an_observing_variable_leaves_the_inputs_to_the_output() {
         assert!(storage.contains("-Out->"), "{storage}");
         assert!(!storage.contains("-In->"), "{storage}");
     }
-    // The inputs have no codes of their own left: the outputs' are theirs.
-    assert!(!ir.contains("signal T.u1.a$meta"), "{ir}");
-    assert!(ir.contains("signal T.u0.y$meta : 24"), "{ir}");
+    // The inputs' codes are the outputs': nothing names their own.
+    let named = |path: &str| {
+        let id = (ir.lines().filter(|line| line.starts_with("signal ")))
+            .position(|line| line == format!("signal {path} : 24"))
+            .unwrap_or_else(|| panic!("no {path} in\n{ir}"));
+        ir.contains(&format!("SignalId({id})"))
+            || ir.contains(&format!("Signal({id})"))
+            || ir.contains(&format!("->s{id}"))
+    };
+    assert!(!named("T.u1.a$meta"), "{ir}");
+    assert!(named("T.u0.y$meta"), "{ir}");
     let printed = run("observed_run", OBSERVED);
     for line in ["y 8 9 10", "codes true true", "y 2 3 4"] {
         assert!(printed.contains(line), "no `{line}` in\n{printed}");

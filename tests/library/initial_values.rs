@@ -290,3 +290,109 @@ impl T { let o: integer; let e: E = { .o = o }; process { await 1ns; print!("got
     );
     assert!(out.contains("got 200123"), "{out}");
 }
+
+/// A vector of `Logic` nobody gives a value starts at all `'U'` wherever it
+/// is declared, as in VHDL.
+#[test]
+fn a_vector_starts_unknown_wherever_it_is_declared() {
+    for (name, source, said) in [
+        (
+            "unset_forms",
+            r#"module m;
+use std::bits::*;
+struct Byte(unsigned<8>);
+struct P { pub a: unsigned<4>, pub b: Bit }
+entity Sub { n: unsigned<4> in, io: unsigned<4> inout, o: unsigned<4> out, p: P in, x: unsigned<4> out }
+impl Sub { o = n; x = p.a; }
+entity Top { o: unsigned<4> out, w: unsigned<4> out, x: unsigned<4> out }
+impl Top { let io: unsigned<4>; let u: Sub = { .o = o, .io = io, .x = x }; w = io; }
+fn f() -> unsigned<4> { let v: unsigned<4>; return v; }
+#[test] entity T {}
+impl T {
+    let o: unsigned<4>; let io: unsigned<4>; let x: unsigned<4>; let b: Byte; let p: P; let a: [unsigned<4>; 2]; let c: unsigned<100>;
+    let u: Top = { .o = o, .w = io, .x = x };
+    process {
+        let v: unsigned<4>; let w: Byte;
+        print!("start o {} io {} b {} p {} a {} c {}", o[0], io[0], unsigned<8>(b)[0], p.a[0], a[1][0], c[99]);
+        print!("v {} w {} f {}", v[0], unsigned<8>(w)[0], f()[0]);
+        await 1ns;
+        print!("later o(input) {} io(inout) {} x(struct input) {}", o[0], io[0], x[0]);
+    }
+}
+"#,
+            &[
+                "start o 'U' io 'U' b 'U' p 'U' a 'U' c 'U'",
+                "v 'U' w 'U' f 'U'",
+                "later o(input) 'U' io(inout) 'U' x(struct input) 'U'",
+            ][..],
+        ),
+        (
+            "unset_newtype",
+            r#"module m;
+use std::bits::*;
+struct Byte(unsigned<8>);
+entity E { o: Byte out, i: Byte in }
+impl E { o = i; }
+#[test] entity T {}
+impl T { let b: Byte; let c: Byte = Byte(5); let o: Byte; let u: E = { .o = o }; process { let v: Byte; print!("{} {} {}", unsigned<8>(b)[0], unsigned<8>(v)[0], unsigned<8>(o)[0]); await 1ns; print!("{} {}", unsigned<8>(o)[0], unsigned<8>(c)); } }
+"#,
+            &["'U' 'U' 'U'", "'U' 5"],
+        ),
+        (
+            "unset_elements",
+            r#"module t;
+use std::bits::unsigned;
+struct P { pub x: unsigned<4>, pub arr: [unsigned<2>; 2] }
+#[test] entity T {}
+impl T {
+    let all: [P; 2];
+    run: process { let k: [P; 2]; await 1ns; print!("{} {}", all[1].arr[0][0], k[1].arr[1][0]); }
+}
+"#,
+            &["'U' 'U'"],
+        ),
+    ] {
+        let out = run(name, source);
+        for line in said {
+            assert!(out.contains(line), "no `{line}` in\n{out}");
+        }
+    }
+}
+
+/// An `inout` that is a wire's only source, and that nothing drives.
+#[test]
+fn an_undriven_inout_is_the_wires_only_source() {
+    let out = run(
+        "undriven_inout",
+        r#"module m;
+use std::bits::*;
+entity Sub { io: unsigned<4> inout }
+impl Sub { }
+entity Top { w: unsigned<4> out }
+impl Top { let io: unsigned<4>; let u: Sub = { .io = io }; w = io; }
+#[test] entity T {}
+impl T { let io: unsigned<4>; let u: Top = { .w = io }; process { await 1ns; print!("{}", io[0]); } }
+"#,
+    );
+    assert!(out.contains("'U'"), "{out}");
+    assert!(out.contains("test result: ok"), "{out}");
+}
+
+/// A port of the instance a run-time index picks: the codes of the ports
+/// do not come between the signals the index counts.
+#[test]
+fn a_run_time_index_picks_an_instances_vector() {
+    let out = run(
+        "picked_instance",
+        r#"module m;
+use std::bits::*;
+entity Cell { d: unsigned<4> in, q: unsigned<4> out }
+impl Cell { q = d; }
+entity Pick { sel: integer<0..1> in, o: unsigned<4> out }
+impl Pick { let c: [Cell; 2]; let v: unsigned<4>; let w: unsigned<4>; c[0] = { .d = v }; c[1] = { .d = w }; o = c[sel].q; v = 3; w = 4; }
+#[test] entity T {}
+impl T { let s: integer<0..1> = 0; let o: unsigned<4>; let u: Pick = { .sel = s, .o = o }; process { await 1ns; print!("got {}", o); s = 1; await 1ns; print!("got {}", o); } }
+"#,
+    );
+    assert!(out.contains("got 3\ngot 4\n"), "{out}");
+}
