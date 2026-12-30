@@ -1378,6 +1378,19 @@ impl<'a> Checker<'a> {
                 Expr::Repeat { value, .. } => value.as_ref(),
                 part => part,
             };
+            // A number has no count of bits: `{ 1, 0 }` was 0.
+            if let Expr::Int { text, .. } = one {
+                self.error_with_help(
+                    codes::TYPE_MISMATCH,
+                    expr_span(part),
+                    format!("`{text}` has no length to join by"),
+                    format!(
+                        "write its bits, `'1'` or `\"01\"`, or its width: `unsigned<4>({text})`"
+                    ),
+                );
+                reported = true;
+                continue;
+            }
             if Self::is_literal(one) {
                 continue;
             }
