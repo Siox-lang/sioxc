@@ -229,6 +229,7 @@ impl<'a> Checker<'a> {
                 self.check_expr(v, &sym);
             }
         }
+        self.check_port_names(im);
         for item in &im.items {
             match item {
                 ImplItem::Type { .. } => {}
@@ -243,25 +244,6 @@ impl<'a> Checker<'a> {
                         self.record_type_attr_reads_in(ty, &sym);
                         self.report_bare_generic(ty);
                         self.report_unsized_vector(ty, &l.name, true);
-                    }
-                    // A signal named like one of the entity's ports: reads
-                    // went to the port, the `let` was ignored, and the
-                    // waveform held two `a`s in one scope.
-                    if im.trait_.is_none() {
-                        let port = self
-                            .declarations
-                            .entity_type_id(&im.target)
-                            .and_then(|id| self.entities.get(&id))
-                            .is_some_and(|ports| ports.iter().any(|p| p.name == l.name.text));
-                        if port {
-                            self.error_with_help(
-                                codes::DUPLICATE_ITEM,
-                                l.name.span,
-                                format!("`{}` is already a port of this entity", l.name.text),
-                                "rename the signal; a port and a signal share one namespace"
-                                    .to_string(),
-                            );
-                        }
                     }
                     self.require_let_annotation(l);
                     self.check_struct_literal_fields(l, &sym);
@@ -383,6 +365,41 @@ impl<'a> Checker<'a> {
                 }
                 ImplItem::Stmt(s) => self.check_stmt(s, &dirs, &sym, &ranged, None),
             }
+        }
+    }
+
+    /// A member named like one of the entity's ports or parameters: reads went
+    /// to one of the two, and a waveform held two `a`s in one scope.
+    fn check_port_names(&mut self, im: &ImplDecl) {
+        let Some(entity) = (self.declarations.entity_type_id(&im.target))
+            .filter(|_| im.trait_.is_none())
+            .and_then(|id| self.declarations.entity(id))
+        else {
+            return;
+        };
+        for item in &im.items {
+            let (name, what) = match item {
+                ImplItem::Let(it) => (&it.name, "signal"),
+                ImplItem::Const(it) => (&it.name, "constant"),
+                ImplItem::Fn(it) => (&it.name, "method"),
+                ImplItem::Process(ProcessDecl {
+                    label: Some(name), ..
+                }) => (name, "process"),
+                _ => continue,
+            };
+            let port = entity.ports.iter().any(|port| port.name.text == name.text);
+            let parameter = (im.params.params.iter()).any(|it| it.name.text == name.text);
+            let taken = match (port, parameter) {
+                (true, _) => "a port of this entity",
+                (_, true) => "a parameter of this entity",
+                _ => continue,
+            };
+            self.error_with_help(
+                codes::DUPLICATE_ITEM,
+                name.span,
+                format!("`{}` is already {taken}", name.text),
+                format!("rename the {what}: ports, parameters and members share one namespace"),
+            );
         }
     }
 

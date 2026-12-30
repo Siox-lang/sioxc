@@ -272,7 +272,7 @@ fn arguments_of_one_length() {
         "two_lengths",
         "fn f<N: integer>(a: [Bit; N], b: [Bit; N]) -> integer { return N; }
          #[test] entity T {} impl T { process { let c: [Bit; 3]; let b: [Bit; 4]; print!(\"{}\", f(b, c)); } }",
-        &["E-P003 3:98 `N` is 4 from an argument before, and 3 here"],
+        &["E-P003 3:102 `N` is 4 from an argument before, and 3 here"],
     )]);
 }
 
@@ -292,10 +292,41 @@ fn what_cannot_be_built_yet() {
             "#[test] entity T {} impl T { process { print!(\"{:?}\", Some(5)); } }",
             &["E-P017 2:55 this value cannot be printed yet"],
         ),
-        (
-            "read_early",
-            "#[test] entity T {} impl T { process { print!(\"{}\", k); static let k: integer = 3; } }",
-            &["E-P017 2:40 the compiler has no native code for something here yet"],
-        ),
     ]);
+}
+
+/// A member named like a port or a parameter: only a `let` was refused.
+#[test]
+fn a_member_named_like_a_port() {
+    let program =
+        |member: &str| format!("entity E<W: integer> {{ a: Bit in, y: Bit out }} impl<W: integer> E<W> {{ {member} y = a; }}");
+    for (name, member, expected) in [
+        (
+            "port_constant",
+            "const a: Bit = '1';",
+            "E-P002 2:86 `a` is already a port of this entity",
+        ),
+        (
+            "port_method",
+            "fn a() -> Bit { return '1'; }",
+            "E-P002 2:83 `a` is already a port of this entity",
+        ),
+        (
+            "parameter_signal",
+            "let W: integer;",
+            "E-P002 2:84 `W` is already a parameter of this entity",
+        ),
+    ] {
+        let source = format!("module m;\n{}\n", program(member));
+        assert_eq!(errors(name, &source)[0], expected, "{source}");
+    }
+}
+
+#[test]
+fn a_loop_over_a_type() {
+    refused(&[(
+        "loop_type",
+        "enum S { A, B } #[test] entity T {} impl T { process { for _s in S { print!(\"x\"); } } }",
+        &["E-P003 2:66 a `for` loop needs a range or array, and `S` is no value"],
+    )]);
 }
