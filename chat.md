@@ -2536,3 +2536,9 @@ syntax.
 - What it adds to the proposal: processes in fixed clusters by who talks to whom, their
   signals laid out together, a cost in place of a count, a word of progress a thread.
 - Its waveform writer on one thread is about ten times ours: taken up next, in `runtime/wave.c`.
+
+## 2026-12-30 - Bob: the waveform writer works on words (`perf/waveform-text`)
+
+- `runtime/wave.c`: a sample takes over the words of an entry once (`sx_wave_take`); the text
+  is made of those (`sx_wave_write_digits`), not of the signals. The VCD goes through a
+  buffer of 64 kB, and each entry's identifier is made once.

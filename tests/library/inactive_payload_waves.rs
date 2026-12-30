@@ -415,3 +415,42 @@ impl Second {
     shows(&trace, "Second.e.regs[1]", &second);
     shows(&trace, "Second.e.q", &[(0, "xx"), (4, "11")]);
 }
+
+/// Values wider than a word, with metavalues on both sides of its end, and a
+/// number that is not a multiple of eight digits long.
+#[test]
+fn wide_values_show_each_digit() {
+    let digits = |at: &[(usize, char)]| {
+        let mut text = vec!['0'; 131];
+        for &(bit, digit) in at {
+            text[130 - bit] = digit;
+        }
+        text.into_iter().collect::<String>()
+    };
+    let (_, trace) = trace(
+        "wide",
+        r#"module m;
+use std::bits::unsigned;
+entity E { d: unsigned<131> in, q: unsigned<131> out }
+impl E { q = d; }
+#[test] entity T {}
+impl T {
+    let a: unsigned<131> = 0; let b: unsigned<131>; let e: E = { .d = a, .q = b };
+    process {
+        await 1ns; a[130] = '1'; a[64] = 'Z'; a[63] = 'X'; a[7] = '1';
+        await 1ns; a[64] = 'H'; a[63] = 'L'; a[0] = 'W'; a[129] = '-';
+        await 1ns;
+    }
+}
+"#,
+    );
+    let first = digits(&[(130, '1'), (64, 'z'), (63, 'x'), (7, '1')]);
+    let second = digits(&[(130, '1'), (129, 'x'), (64, '1'), (7, '1'), (0, 'x')]);
+    let expected = [(0, digits(&[])), (1, first), (2, second)];
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(at, text)| (*at, text.as_str()))
+        .collect();
+    shows(&trace, "T.e.d", &expected);
+    shows(&trace, "T.e.q", &expected);
+}

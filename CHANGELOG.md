@@ -15,6 +15,9 @@ assertions, and VCD export — predates this changelog. See
 - **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
   test the same numbers alone, with a filter, and after other tests. `seed` counts for the
   test that calls it.
+- **Waveforms are written several times faster**: values are turned into text 64 bits at a
+  time, not bit by bit. A pipeline of 1,000 stages over 2,000 clock cycles takes 135 ms with
+  a VCD in place of 1,444, and 239 with an FST in place of 1,244. The contents are the same.
 - **An array whose elements are ports of many instances is committed once a cycle**, not
   once for each connection: 1,000 counters in one array take 56 ms in place of 1,491.
 - **Large designs simulate 15 to 22% faster**: a change wakes the processes that wait for
