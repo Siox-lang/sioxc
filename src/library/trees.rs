@@ -88,7 +88,7 @@ wire! {
         IfExpr { cond, then, els, span }, Match { scrutinee, arms, span },
         Call { callee, type_args, qualifier, args, bang, span },
         Construct { ty, args, spread, span }, Tuple { elems, span }, Concat { parts, span },
-        Array { elems, span },
+        Array { elems, span }, Repeat { value, count, span },
     }
     struct ConnectArg { field, value, span }
     enum UnOp { Neg, Not, Custom { symbol, precedence } }

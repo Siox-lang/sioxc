@@ -63,7 +63,12 @@ impl<'a> Checker<'a> {
                 continue;
             }
             has_array = true;
-            let concrete = if let Expr::Array { elems, .. } = operand {
+            let written = match operand {
+                Expr::Array { elems, .. } => u32::try_from(elems.len()).ok(),
+                Expr::Repeat { count, .. } => Some(self.index_shape(count).0),
+                _ => None,
+            };
+            let concrete = if let Some(length) = written {
                 let mut expected = self.ast_ty_for_impl(&source, &target, implementation);
                 // In `Vec<T>([...])`, the result binds T, but only the
                 // literal supplies the impl's N. Keep contextual element
@@ -73,9 +78,6 @@ impl<'a> Checker<'a> {
                 } = &mut expected
                 {
                     if *len == 0 {
-                        let Ok(length) = u32::try_from(elems.len()) else {
-                            continue;
-                        };
                         *len = length;
                     }
                 }

@@ -700,6 +700,22 @@ pub(super) fn process_entry<'ctx>(
                         let assigned = *value;
                         let layout = process_value_layout(design, *target);
                         let width = signal_group_width(design, signals, layout)?;
+                        let parts = layout
+                            .and_then(|layout| written_elements(design, signals, *value, layout));
+                        if let Some((parts, element)) = parts {
+                            return stage_elements(
+                                context,
+                                module,
+                                &builder,
+                                design,
+                                signals,
+                                (parts, element),
+                                *span,
+                                index_sites,
+                                range_sites,
+                                &mut cache,
+                            );
+                        }
                         let value = assignment_value(
                             context,
                             module,

@@ -387,6 +387,10 @@ pub fn visit_expr(e: &mut Expr, f: &mut impl Visit) {
                 visit_expr(spread, f);
             }
         }
+        Expr::Repeat { value, count, .. } => {
+            visit_expr(value, f);
+            visit_expr(count, f);
+        }
         Expr::Concat { parts: items, .. }
         | Expr::Array { elems: items, .. }
         | Expr::Tuple { elems: items, .. } => {

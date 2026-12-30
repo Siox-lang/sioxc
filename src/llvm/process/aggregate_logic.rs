@@ -168,6 +168,10 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                     return None;
                 }
                 let element_width = layout_width(element)?;
+                if let Some(one) = repeated(elements) {
+                    let part = self.emit(one, element, active)?;
+                    return repeat_companion(self.builder, part, elements.len() as u32);
+                }
                 let mut result = ty.const_zero();
                 for (position, value) in elements.iter().enumerate() {
                     let part = self.emit(*value, element, active)?;

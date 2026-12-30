@@ -191,8 +191,19 @@ impl<'a> Interpreter<'a> {
         let ty = self.instantiated_type(ty).ok_or_else(fail)?;
         let ranged = (self.environment.source()).and_then(|source| source.ranged_base(&ty));
         let ty = ranged.as_ref().unwrap_or(ty.as_ref());
-        if let Expr::Concat { parts, span } = expression {
-            if let Some(value) = self.concatenation(parts, ty, depth, *span)? {
+        let joined = match expression {
+            Expr::Concat { parts, span } => Some((parts.as_slice(), *span)),
+            // `['1'; 8]` into a vector is that bit, eight times.
+            Expr::Repeat { span, .. }
+                if (self.environment.source())
+                    .is_some_and(|source| source.vector_family_index(ty).is_some()) =>
+            {
+                Some((std::slice::from_ref(expression), *span))
+            }
+            _ => None,
+        };
+        if let Some((parts, span)) = joined {
+            if let Some(value) = self.concatenation(parts, ty, depth, span)? {
                 return Ok(value);
             }
         }
@@ -210,7 +221,7 @@ impl<'a> Interpreter<'a> {
         let newtype = self.environment.source().and_then(|source| {
             let (owner, base) = source.array_newtype(ty, receiver)?;
             let array = match expression {
-                Expr::Array { .. } => expression,
+                Expr::Array { .. } | Expr::Repeat { .. } => expression,
                 _ => source.constructor_argument(expression, owner)?,
             };
             Some((owner, base, array))
@@ -267,6 +278,7 @@ impl<'a> Interpreter<'a> {
                     }
                     Expr::StrLit { .. }
                     | Expr::Array { .. }
+                    | Expr::Repeat { .. }
                     | Expr::Tuple { .. }
                     | Expr::Construct { .. } => {
                         self.aggregate_expression(expression, Some(ty), receiver, depth)?
@@ -540,6 +552,14 @@ impl<'a> Interpreter<'a> {
                 self.concat_part(part, element, &mut values, depth + 1)?;
                 continue;
             }
+            if let (Expr::Repeat { value, count, .. }, false) =
+                (part, matches!(element, Ty::Array { family: None, .. }))
+            {
+                let (count, ..) = self.array_bounds(Some(count), None, false, depth + 1, span)?;
+                let one = self.declared_expression(value, base, None, depth + 1)?;
+                values.extend(std::iter::repeat_n(one, count as usize));
+                continue;
+            }
             // An array of the elements joins as them.
             let whole = match part {
                 Expr::Array { .. }
@@ -599,6 +619,15 @@ impl<'a> Interpreter<'a> {
         if let Expr::Concat { parts, .. } = part {
             for part in parts {
                 self.concat_part(part, element, values, depth + 1)?;
+            }
+            return Ok(());
+        }
+        if let Expr::Repeat { value, count, .. } = part {
+            let (count, ..) = self.array_bounds(Some(count), None, false, depth + 1, span)?;
+            let mut one = Vec::new();
+            self.concat_part(value, element, &mut one, depth + 1)?;
+            for _ in 0..count {
+                values.extend(one.iter().cloned());
             }
             return Ok(());
         }
@@ -1779,7 +1808,26 @@ impl<'a> Interpreter<'a> {
                     descending,
                 })
             }
-            Expr::Array { elems, .. } => {
+            Expr::Array { .. } | Expr::Repeat { .. } => {
+                // The values written, and how many of it one is.
+                let (elems, count) = match expression {
+                    Expr::Array { elems, .. } => (elems.as_slice(), None),
+                    Expr::Repeat { value, count, .. } => {
+                        (std::slice::from_ref(value.as_ref()), Some(count.as_ref()))
+                    }
+                    _ => unreachable!("matched above"),
+                };
+                let own = match count {
+                    Some(count) => Some(self.array_bounds(
+                        Some(count),
+                        None,
+                        false,
+                        depth + 1,
+                        expr_span(expression),
+                    )?),
+                    None => None,
+                };
+                let length = own.map_or(elems.len(), |(length, ..)| length as usize);
                 let (base, index, packed) = match normalized.as_deref() {
                     Some(Type::Indexed {
                         base,
@@ -1790,23 +1838,29 @@ impl<'a> Interpreter<'a> {
                     Some(_) => return Err(fail()),
                     None => (None, None, false),
                 };
-                let (len, left, descending) = self.array_bounds(
-                    index,
-                    Some(elems.len()),
-                    packed,
-                    depth + 1,
-                    expr_span(expression),
-                )?;
-                if usize::try_from(len).ok() != Some(elems.len()) {
+                let (len, left, descending) = match (index, own) {
+                    (None, Some(own)) => own,
+                    _ => self.array_bounds(
+                        index,
+                        Some(length),
+                        packed,
+                        depth + 1,
+                        expr_span(expression),
+                    )?,
+                };
+                if usize::try_from(len).ok() != Some(length) {
                     return Err(fail());
                 }
-                let values = elems
+                let mut values = elems
                     .iter()
                     .map(|value| match base {
                         Some(ty) => self.declared_expression(value, ty, receiver, depth + 1),
                         None => self.expression(value, None, depth + 1),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                if count.is_some() {
+                    values = std::iter::repeat_n(values.swap_remove(0), length).collect();
+                }
                 let element = match base {
                     Some(ty) => self.contract(ty, receiver, depth + 1)?,
                     None => Value::ty(values.first().ok_or_else(fail)?).ok_or_else(fail)?,

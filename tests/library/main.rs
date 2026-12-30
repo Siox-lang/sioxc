@@ -14,6 +14,7 @@ mod applied_method_contexts;
 mod applied_type_contexts;
 mod array_elements_in_processes;
 mod array_family_identity;
+mod array_fill;
 mod array_methods;
 mod ascending_vectors;
 mod assertion_macros;

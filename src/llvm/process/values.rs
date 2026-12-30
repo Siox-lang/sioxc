@@ -705,6 +705,21 @@ fn process_value_in_layout_built<'ctx>(
                 .ok()?;
             let mut aggregate = ty.const_zero();
             let element_width = layout_width(element)?;
+            if let Some(one) = repeated(elements) {
+                let one = process_value_in_layout(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    one,
+                    element,
+                    active,
+                    index_sites,
+                    cache,
+                )?;
+                let one = fit(builder, one, element_width)?;
+                return repeat_region(builder, one, elements.len() as u32);
+            }
             for (position, element_value) in elements.iter().enumerate() {
                 let value = process_value_in_layout(
                     context,
@@ -2622,7 +2637,9 @@ fn process_value_built<'ctx>(
             let codes = concat_joins_codes(design, id);
             let mut joined = ty.const_zero();
             let mut offset = width;
-            for part in parts {
+            // One of `[v; N]` is joined once, and the rest filled from it.
+            let one = repeated(parts);
+            for part in one.as_ref().map_or(parts.as_slice(), std::slice::from_ref) {
                 let part_width = concat_part_width(design, *part, codes)?;
                 offset = offset.checked_sub(part_width)?;
                 let logic = process_scalar_logic_encoding(design, *part).filter(|_| !codes);
@@ -2665,6 +2682,15 @@ fn process_value_built<'ctx>(
                         .ok()?
                 };
                 joined = builder.build_or(joined, part, "pv.concat").ok()?;
+            }
+            if one.is_some() {
+                let part = width - offset;
+                if u64::from(part) * parts.len() as u64 != u64::from(width) {
+                    return None;
+                }
+                let top = extract_region(builder, joined, offset, part)?;
+                joined = repeat_region(builder, top, parts.len() as u32)?;
+                offset = 0;
             }
             if offset != 0 {
                 return None;

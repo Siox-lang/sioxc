@@ -348,7 +348,7 @@ impl<'a> Checker<'a> {
             if let Some(head) = type_head_name(t) {
                 diag = diag.help(format!("write `let {}: {} = {{ .. }};`", l.name.text, head));
             }
-        } else if let Some(Expr::Array { .. }) = &l.value {
+        } else if let Some(Expr::Array { .. } | Expr::Repeat { .. }) = &l.value {
             // An array literal stores as either: name both forms (#900).
             diag = diag.help(format!(
                 "the type is never inferred from the value: write `let {0}: Vec<T> = ...;` \
@@ -570,6 +570,12 @@ impl<'a> Checker<'a> {
                     self.check_literal_fit(elem, element);
                 }
             }
+            (
+                Ty::Array {
+                    elem, family: None, ..
+                },
+                Expr::Repeat { value, .. },
+            ) => self.check_literal_fit(elem, value),
             // And each element of a tuple literal: `(1, 20)` into
             // `(unsigned<4>, unsigned<4>)` stored 4 (#489).
             (Ty::Tuple(types), Expr::Tuple { elems, .. }) => {
@@ -1094,6 +1100,12 @@ impl<'a> Checker<'a> {
         part: &Expr,
         sym: &HashMap<String, Ty>,
     ) -> Option<u32> {
+        // `[v; N]` of an element, not one of its rows.
+        if let Expr::Repeat { value, count, .. } = part {
+            if self.assignable(elem, value, sym) && !self.assignable(elem, part, sym) {
+                return Some(self.index_shape(count).0);
+            }
+        }
         if !Self::is_contextual_literal(part) {
             if let Ty::Array {
                 elem: one,
@@ -1118,6 +1130,18 @@ impl<'a> Checker<'a> {
         self.assignable(elem, part, sym).then_some(1)
     }
 
+    /// Whether `value` is one bit that joins a vector of `elem`s: a character of
+    /// it, or a `Bit` or a `Logic`.
+    pub(super) fn is_bit_of(&self, elem: &Ty, value: &Expr, sym: &HashMap<String, Ty>) -> bool {
+        match (value, elem) {
+            (Expr::CharLit { ch, .. }, Ty::Named(id, _)) => self.enum_has_char_variant(*id, *ch),
+            _ => {
+                let ty = self.type_of(value, sym);
+                matches!(ty, Ty::Named(..)) && self.implements_role(&ty, "logic_encoding")
+            }
+        }
+    }
+
     /// How many bits a part of a concatenation of them is, where it is known.
     pub(super) fn joined_bits(&self, part: &Expr, sym: &HashMap<String, Ty>) -> Option<u32> {
         match part {
@@ -1125,6 +1149,7 @@ impl<'a> Checker<'a> {
                 (parts.iter()).map(|part| self.joined_bits(part, sym)).sum()
             }
             Expr::CharLit { .. } => Some(1),
+            Expr::Repeat { count, .. } => Some(self.index_shape(count).0).filter(|len| *len != 0),
             Expr::StrLit { .. } | Expr::BitStrLit { .. } => {
                 u32::try_from(consteval::literal_bits(part)?.chars().count()).ok()
             }
@@ -1170,8 +1195,12 @@ impl<'a> Checker<'a> {
             return reported;
         }
         for part in parts {
-            // A literal takes its bits from context.
-            if Self::is_literal(part) {
+            // A literal takes its bits from context, repeated too.
+            let one = match part {
+                Expr::Repeat { value, .. } => value.as_ref(),
+                part => part,
+            };
+            if Self::is_literal(one) {
                 continue;
             }
             let ty = self.type_of(part, sym);

@@ -1274,6 +1274,16 @@ pub enum Expr {
         /// Opening bracket through closing bracket.
         span: Span,
     },
+    /// `[value; count]` — an array of one value repeated (spec 3.23), the
+    /// value form of the type `[T; N]`. The value is evaluated once.
+    Repeat {
+        /// The value of every element.
+        value: Box<Expr>,
+        /// How many elements, or their range (`2..5`): a constant.
+        count: Box<Expr>,
+        /// Opening bracket through closing bracket.
+        span: Span,
+    },
 }
 
 /// A field connection inside an instance/struct literal (spec 3.12). Two
@@ -1561,7 +1571,8 @@ pub fn expr_span(e: &Expr) -> Span {
         | Expr::Construct { span, .. }
         | Expr::Tuple { span, .. }
         | Expr::Concat { span, .. }
-        | Expr::Array { span, .. } => *span,
+        | Expr::Array { span, .. }
+        | Expr::Repeat { span, .. } => *span,
         Expr::Path(p) => p.span,
     }
 }

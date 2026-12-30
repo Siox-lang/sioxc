@@ -551,6 +551,10 @@ impl Lower<'_, '_> {
                     self.expr(spread);
                 }
             }
+            Expr::Repeat { value, count, .. } => {
+                self.expr(value);
+                self.expr(count);
+            }
             Expr::Concat { parts: elems, .. } | Expr::Array { elems, .. } => {
                 for elem in elems {
                     self.expr(elem);

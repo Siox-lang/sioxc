@@ -77,6 +77,9 @@ impl<'a> Checker<'a> {
                     self.record_chosen(elem, part, sym);
                 }
             }
+            (Ty::Array { elem, .. }, Expr::Repeat { value, .. }) => {
+                self.record_chosen(elem, value, sym);
+            }
             _ => {}
         }
     }
@@ -88,6 +91,7 @@ impl<'a> Checker<'a> {
             match value {
                 Expr::CharLit { .. } | Expr::StrLit { .. } => true,
                 Expr::Array { elems, .. } | Expr::Tuple { elems, .. } => elems.iter().any(text),
+                Expr::Repeat { value, .. } => text(value),
                 Expr::IfExpr { then, els, .. } => text(then) || text(els),
                 Expr::Match { arms, .. } => arms.iter().filter_map(MatchArm::value_expr).any(text),
                 _ => false,
@@ -98,6 +102,7 @@ impl<'a> Checker<'a> {
             Expr::Array { elems, .. } | Expr::Tuple { elems, .. } => {
                 elems.iter().any(Self::chooses_text)
             }
+            Expr::Repeat { value, .. } => Self::chooses_text(value),
             _ => false,
         }
     }
@@ -927,6 +932,12 @@ impl<'a> Checker<'a> {
                     self.note_stored_numbers(elem, value, sym);
                 }
             }
+            (
+                Ty::Array {
+                    elem, family: None, ..
+                },
+                Expr::Repeat { value, .. },
+            ) => self.note_stored_numbers(elem, value, sym),
             (Ty::Tuple(types), Expr::Tuple { elems, .. }) => {
                 for (ty, value) in types.iter().zip(elems) {
                     self.note_stored_numbers(ty, value, sym);
@@ -960,6 +971,7 @@ impl<'a> Checker<'a> {
             value,
             Expr::StrLit { .. }
                 | Expr::Array { .. }
+                | Expr::Repeat { .. }
                 | Expr::Tuple { .. }
                 | Expr::Construct { .. }
                 | Expr::Concat { .. }
@@ -974,7 +986,8 @@ impl<'a> Checker<'a> {
             }
             // An array literal for a named type may convert into it
             // (`let m: Matrix<integer, 2, 2> = [[1, 2], [3, 4]];`).
-            if !(matches!(value, Expr::Array { .. }) && matches!(lhs, Ty::Named(..))) {
+            let array = matches!(value, Expr::Array { .. } | Expr::Repeat { .. });
+            if !(array && matches!(lhs, Ty::Named(..))) {
                 return false;
             }
         }
@@ -1014,7 +1027,10 @@ impl<'a> Checker<'a> {
                 return false;
             }
             (function, rhs)
-        } else if matches!((value, lhs), (Expr::Array { .. }, Ty::Named(_, _))) {
+        } else if matches!(
+            (value, lhs),
+            (Expr::Array { .. } | Expr::Repeat { .. }, Ty::Named(_, _))
+        ) {
             let mut contextual =
                 self.assign_sigs
                     .iter()
@@ -1225,6 +1241,29 @@ impl<'a> Checker<'a> {
                 Ty::Error => true,
                 _ => false,
             },
+            // `[v; N]` as an array of `v`s; into a vector `v` is one bit.
+            Expr::Repeat {
+                value: one,
+                count,
+                span,
+            } => match lhs {
+                Ty::Array {
+                    elem, len, family, ..
+                } => {
+                    let (own, _) = self.index_shape(count);
+                    let fits = (*len == 0 || own == 0 || own == *len)
+                        && match family {
+                            None => self.assignable(elem, one, sym),
+                            Some(_) => self.is_bit_of(elem, one, sym),
+                        };
+                    if fits && *len != 0 && matches!(elem.as_ref(), Ty::Named(..)) {
+                        self.expr_types.borrow_mut().insert(*span, lhs.clone());
+                    }
+                    fits
+                }
+                Ty::Error => true,
+                _ => false,
+            },
             // `(a, b)` fills a tuple position by position, each element read
             // through its own target type (`('1', 3)` into `(Bit, unsigned<4>)`).
             Expr::Tuple { elems, .. } => match lhs {
@@ -1272,7 +1311,7 @@ impl<'a> Checker<'a> {
                                 bits.chars().all(|ch| self.enum_has_char_variant(*id, ch))
                             })
                         }
-                        (Expr::Concat { .. }, _) => {
+                        (Expr::Concat { .. } | Expr::Repeat { .. }, _) => {
                             let open = Ty::Array {
                                 elem: elem.clone(),
                                 len: 0,
@@ -1414,6 +1453,11 @@ impl<'a> Checker<'a> {
                     elem, family: None, ..
                 },
             ) => each(elems.iter().map(|value| (&**elem, value)).collect()),
+            (Expr::Repeat { value, .. }, Ty::Array { elem, family, .. }) => match family {
+                None => self.family_conflicts(elem, value, sym),
+                // Single bits are of any vector.
+                Some(_) => Vec::new(),
+            },
             (Expr::Tuple { elems, .. }, Ty::Tuple(types)) => {
                 each(types.iter().zip(elems).collect())
             }
@@ -1454,6 +1498,26 @@ impl<'a> Checker<'a> {
             }
         }
         let mut own = self.type_of(value, sym);
+        // `['1'; 3]` into an `unsigned<4>` is three of its bits.
+        if let (
+            Expr::Repeat { value: bit, .. },
+            Ty::Array {
+                elem,
+                family: family @ Some(_),
+                ..
+            },
+            Ty::Array { len, .. },
+        ) = (value, lhs, &own)
+        {
+            if self.is_bit_of(elem, bit, sym) {
+                return Ty::Array {
+                    elem: elem.clone(),
+                    len: *len,
+                    family: *family,
+                    low: 0,
+                };
+            }
+        }
         if let (
             Expr::Concat { .. },
             Ty::Array {
