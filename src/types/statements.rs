@@ -595,37 +595,7 @@ impl<'a> Checker<'a> {
                         Ty::Array { elem, .. } => *elem,
                         // `for c in s`: a `String`'s characters.
                         string if self.is_string(&string) => Ty::Char,
-                        Ty::Error => {
-                            // `for s in State`: a type has no elements.
-                            let of = match range {
-                                Expr::Path(path) => self.resolved.resolved(path.span),
-                                _ => None,
-                            };
-                            let is_type = matches!(
-                                of.and_then(|of| self.resolved.kind_of(of)),
-                                Some(
-                                    DefKind::Builtin
-                                        | DefKind::Struct
-                                        | DefKind::Enum
-                                        | DefKind::TypeAlias
-                                        | DefKind::Entity
-                                        | DefKind::Trait
-                                        | DefKind::Fn
-                                )
-                            );
-                            if is_type {
-                                self.error_with_help(
-                                    codes::TYPE_MISMATCH,
-                                    expr_span(range),
-                                    format!(
-                                        "a `for` loop needs a range or array, and `{}` is no value",
-                                        crate::syntax::pretty::expr_string(range)
-                                    ),
-                                    "use `left..right`, or iterate an array value".to_string(),
-                                );
-                            }
-                            Ty::Error
-                        }
+                        Ty::Error => Ty::Error,
                         // `for x in q`: an `IntoIterator` (a std collection,
                         // a `Range` value) or an `Iterator` yields its
                         // `next()`'s items. Lowering reads the iterator type at

@@ -155,7 +155,14 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                self.check_expr(base, sym);
+                // An attribute of a type (`Meter::width`) has no value under it.
+                let of_type = matches!(base.as_ref(), Expr::Path(path)
+                    if (self.resolved.resolved(path.span))
+                        .and_then(|id| self.resolved.kind_of(id))
+                        .is_some_and(|kind| !matches!(kind, DefKind::Local | DefKind::Const | DefKind::Param)));
+                if !of_type {
+                    self.check_expr(base, sym);
+                }
             }
             Expr::Match {
                 scrutinee,
@@ -1439,6 +1446,32 @@ impl<'a> Checker<'a> {
                         codes::UNKNOWN_NAME,
                         path.span,
                         format!(
+                let kind = (self.resolved.resolved(path.span).filter(|_| !local))
+                    .and_then(|id| self.resolved.kind_of(id));
+                let (what, help) = match kind {
+                    Some(DefKind::Fn) => ("a function", "call it: `f(..)`"),
+                    Some(DefKind::Entity) => ("an entity", "`let` an instance, and read a port"),
+                    Some(DefKind::Trait) => ("a trait", "name a value whose type implements it"),
+                    Some(DefKind::Struct | DefKind::Enum | DefKind::TypeAlias) => {
+                        ("a type", "write a value of it, or `T::default()`")
+                    }
+                    Some(DefKind::Builtin) if self.names_kernel_scalar(path) => {
+                        ("a type", "write a value of it, or `T::default()`")
+                    }
+                    _ => ("", ""),
+                };
+                if !what.is_empty() {
+                    self.error_with_help(
+                        codes::TYPE_MISMATCH,
+                        path.span,
+                        format!(
+                            "`{}` is {what}, not a value",
+                            crate::syntax::pretty::expr_string(e)
+                        ),
+                        help.to_string(),
+                    );
+                    return;
+                }
                             "unknown value `{}`",
                             path.segments
                                 .iter()

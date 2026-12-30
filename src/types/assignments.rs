@@ -87,21 +87,11 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let module_const = kind == Some(DefKind::Const);
-        // Any other name of an item is none of storage: `W = 3;` of a generic
-        // parameter, `f = 1;`, `integer = 2;`.
+        // `W = 3;` of a generic parameter. A function or a type is no value
+        // either, which checking the target says.
         if let Some(what) = match kind {
             Some(DefKind::Param) => Some("a generic parameter"),
-            Some(DefKind::Fn) => Some("a function"),
             Some(DefKind::EnumVariant) => Some("a variant"),
-            Some(DefKind::Entity) => Some("an entity"),
-            Some(DefKind::Trait) => Some("a trait"),
-            Some(
-                DefKind::Builtin
-                | DefKind::Struct
-                | DefKind::View
-                | DefKind::Enum
-                | DefKind::TypeAlias,
-            ) => Some("a type"),
             _ => None,
         } {
             self.error_with_help(
@@ -139,6 +129,16 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
+        if let Some(name) = bad {
+            self.sink.emit(
+                Diagnostic::error(format!("cannot assign to input port `{name}`"))
+                    .with_code(codes::WRITE_TO_INPUT_PORT)
+                    .at(expr_span(target))
+                    .help("input ports are read-only inside the entity; drive it from the instantiating scope"),
+            );
+        }
+    }
+
     /// A call writes the arguments whose parameters its function assigns, and
     /// its receiver where a method writes `self`: `set(a)` with an `in` port.
     pub(super) fn check_written_arguments(
@@ -212,16 +212,6 @@ impl<'a> Checker<'a> {
             });
         });
         found
-    }
-
-        if let Some(name) = bad {
-            self.sink.emit(
-                Diagnostic::error(format!("cannot assign to input port `{name}`"))
-                    .with_code(codes::WRITE_TO_INPUT_PORT)
-                    .at(expr_span(target))
-                    .help("input ports are read-only inside the entity; drive it from the instantiating scope"),
-            );
-        }
     }
 
     /// An instance's output drives what it is connected to: `.q = a` with `a`
