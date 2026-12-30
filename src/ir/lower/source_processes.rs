@@ -6717,6 +6717,22 @@ fn lower_process_format(
     Some(parts)
 }
 
+/// Whether `text` spells an unknown value of the enum `element`: `"1X0Z"` does
+/// and `"HL10"`, which is the number 10, does not.
+fn holds_unknown(text: &str, element: &crate::types::Ty, context: &LoweringContext<'_>) -> bool {
+    let design = context.design;
+    let Some(name) = process_type_key(element, context) else {
+        return false;
+    };
+    let Some((symbols, encoding)) =
+        (design.enum_syms.get(&name)).zip(design.logic_encodings.get(&name))
+    else {
+        return false;
+    };
+    let mut unknown = (symbols.iter()).filter(|(code, _)| encoding.unknown.contains(code));
+    unknown.any(|(_, symbol)| text.contains(symbol.trim_matches('\'')))
+}
+
 /// Append the parts that print `value` with `spec`. A width wraps the whole
 /// output in `Open`/`Close`; numbers sit right by default, everything else
 /// left, as in Rust. `expression` is the source argument, when there is one;
@@ -6749,15 +6765,26 @@ fn lower_format_value(
             (
                 ProcessValueKind::String(text),
                 Some(crate::types::Ty::Array {
-                    family: Some(_), ..
+                    elem,
+                    family: Some(family),
+                    ..
                 }),
-            ) if source.bit_width == node.bit_width => Some(text.clone()),
+            ) if source.bit_width == node.bit_width
+                // One of a fraction prints as its `Display` says.
+                && crate::types::numeric_rung(context.resolved, *family)
+                    .is_none_or(|(rung, _)| rung == 1)
+                && holds_unknown(text, elem, context) =>
+            {
+                Some(text.clone())
+            }
             _ => None,
         }
     };
     if let Some(text) = written {
         use crate::syntax::format::FormatKind;
-        if matches!(spec.kind, FormatKind::Display | FormatKind::Binary) && spec.width.is_none() {
+        let bare =
+            spec.width.is_none() && spec.precision.is_none() && !(spec.alternate || spec.plus);
+        if matches!(spec.kind, FormatKind::Display | FormatKind::Binary) && bare {
             parts.push(ProcessFormatPart::Text(text));
             return Some(());
         }
@@ -19222,6 +19249,53 @@ fn compare_vector_with_integer(
     let inner = push_value(at, bool_type(context.resolved), Some(1), kind, context);
     let spans = (ast::expr_span(lhs), ast::expr_span(rhs));
     metavalue_comparison(operator, spans, [raw], &held, Some(inner), process, context)
+}
+
+/// The kernel number `value`, on the left of `operator`, as the vector its body
+/// reads, `vector` being the other operand's type; and that type. What is
+/// divided counts in full, as numeric_std's: `300 / a` is not `44 / a`.
+fn number_as_vector(
+    value: ProcessValueId,
+    (operator, vector): (&ast::BinOp, &crate::types::Ty),
+    context: &mut LoweringContext<'_>,
+) -> Option<(ProcessValueId, crate::types::Ty)> {
+    let crate::types::Ty::Array {
+        elem,
+        len: len @ 1..,
+        family,
+        low,
+    } = vector
+    else {
+        return None;
+    };
+    let node = &context.process_ir.values[value.0 as usize];
+    if !matches!(
+        node.ty,
+        Some(crate::types::Ty::Integer | crate::types::Ty::Natural)
+    ) {
+        return None;
+    }
+    let span = node.span;
+    let len = match operator {
+        ast::BinOp::Div | ast::BinOp::Rem => (*len).max(64),
+        _ => *len,
+    };
+    let word = |family| crate::types::Ty::Array {
+        elem: elem.clone(),
+        len,
+        family,
+        low: *low,
+    };
+    let mut operand = value;
+    if len > 64 {
+        // Past the kernel's word it is extended by its sign.
+        let signed = crate::types::numeric_family(context.resolved, 1, true);
+        let kind = ProcessValueKind::RawResize { operand };
+        operand = push_value(span, Some(word(signed)), Some(len), kind, context);
+    }
+    let (ty, kind) = (word(*family), ProcessValueKind::RawResize { operand });
+    let number = push_value(span, Some(ty.clone()), Some(len), kind, context);
+    Some((number, ty))
 }
 
 /// Lower a binary operator as its selected source trait method
