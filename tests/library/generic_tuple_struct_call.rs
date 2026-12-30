@@ -127,7 +127,7 @@ impl Tb {
 /// not in the language: a vector family is packed, its elements single-bit
 /// enums, and named tuple structs beyond one field are not part of tuples
 /// (language.md 3.7). Both stop at compile time. (Without `#[vector]` the
-/// non-generic form is an ordinary struct: tests/vector_opt_in.rs.)
+/// non-generic form is an ordinary struct: tests/library/vector_opt_in.rs.)
 #[test]
 fn non_generic_and_two_field_forms_are_compile_errors() {
     let (build_output, run) = build(

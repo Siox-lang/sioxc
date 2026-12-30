@@ -2394,3 +2394,9 @@ against the numeric vectors still assign to one another.
   that is a struct or an array of signals, or that is written in part, is not a driver yet,
   and a wire of a test between `inout` ports is still E-P008 (`open/logic_inout_in_test`).
   The suite counts in CHANGELOG.md are not recounted.
+## 2026-12-30 - Bob: the library tests are one program (`test/linked-suites`)
+
+- The 259 test files that call the compiler as a library moved to `tests/library/`, modules of
+  one program instead of 22 MB each (owner's go, 2026-12-30). A branch that adds or changes such
+  a file: move it there and add its `mod` line; `every_file_is_listed` fails on one that is
+  missing. `checked_units` stays a program of its own. Nothing in `src/` changes.

@@ -54,7 +54,8 @@ fn writes() -> Vec<(&'static str, &'static str, String)> {
 }
 
 fn run(name: &str, source: &str) -> Vec<String> {
-    let dir = std::env::temp_dir().join(format!("siox_{name}_{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("siox_unknown_writes_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let executable = dir.join(name);
