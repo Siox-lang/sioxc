@@ -319,3 +319,74 @@ fn a_concatenation_joins_values_of_one_type() {
         );
     }
 }
+
+/// Text and a radix literal have no type of their own: they take the one of
+/// the place they stand in, on either side of an operator, in a pattern and
+/// in a constructor.
+#[test]
+fn a_literal_takes_the_type_of_its_place() {
+    prints(
+        "place",
+        r#"entity D { v: [Logic; 8] in, a: [Logic; 8] out, b: Logic out }
+        impl D {
+            a = v or "00001111";
+            b = match v { "10000001" => '1', x"8F" => 'Z', _ => '0' };
+        }"#,
+        r#"let v: [Logic; 8] = "10000001"; let a: [Logic; 8]; let b: Logic;
+        let d: D = { .v = v, .a = a, .b = b };
+        process {
+            let u: unsigned<8> = "10000001"; let c: [Bit; 8] = x"81";
+            print!("<{} {} {} {}", "00001111" or v, v and x"0F", v xor "0Z01LH-X", c or "00001111");
+            print!("{} {} {} {}", u + "0001", u > "0001", "0001" < u, u == "010000001");
+            print!("{} {} {}", unsigned("0101"), signed("1101"), unsigned("1X0Z"));
+            print!("{} {} {}", integer(unsigned("0101")), [Logic]("01Z"), [Bit]("0110"));
+            match c { x"18" => print!("no"), "1------1" => print!("ends"), _ => print!("no") }
+            await 1ns; print!("{} {:?}", a, b);
+            v = "10001111"; await 1ns; print!("{} {:?}>", a, b);
+        }"#,
+        "<10001111 00000001 1X0101XX 10001111\n130 true true true\n5 -3 1X0Z\n5 01Z 0110\nends\n\
+         10001111 '1'\n10001111 'Z'>",
+    );
+}
+
+#[test]
+fn a_literal_that_does_not_fit_its_place_is_reported() {
+    for (at, (statement, wanted)) in [
+        (
+            "v = v or \"1111\";",
+            "`or` takes bits of one length, found 8 and 4",
+        ),
+        (
+            "u = u or \"1111\";",
+            "`or` takes bits of one length, found 8 and 4",
+        ),
+        (
+            "assert!(v == \"0001\");",
+            "`==` takes bits of one length, found 8 and 4",
+        ),
+        (
+            "v = v or w;",
+            "`or` takes bits of one length, found 8 and 4",
+        ),
+        ("v = v + \"00000001\";", "cannot apply `+`"),
+        ("u = unsigned<8>(\"01a1\");", "`a` is no value of `Logic`"),
+        ("w = [Logic](\"01b1\");", "`b` is no value of `Logic`"),
+        ("let i: integer = \"0101\";", "cannot initialize integer"),
+        (
+            "match v { \"0001\" => {}, _ => {} }",
+            "spells 4 bits, but the vector has 8",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        refused(
+            &format!("literal{at}"),
+            &format!(
+                "let u: unsigned<8> = 129; let v: [Logic; 8] = x\"81\"; \
+                 let w: [Logic; 4] = \"1001\"; {statement}"
+            ),
+            &[wanted],
+        );
+    }
+}

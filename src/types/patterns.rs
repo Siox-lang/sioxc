@@ -373,12 +373,16 @@ impl<'a> Checker<'a> {
                 }
             }
             Pattern::BitPattern { text, span } => {
-                let Ty::Array {
-                    family: Some(_),
-                    len,
-                    ..
-                } = ty
-                else {
+                // An array of bits is matched element by element, as a vector is.
+                let bits = |family: &Option<DefId>, elem: &Ty| {
+                    family.is_some() || self.implements_role(elem, "logic_encoding")
+                };
+                let Some(len) = (match ty {
+                    Ty::Array {
+                        family, len, elem, ..
+                    } if bits(family, elem) => Some(len),
+                    _ => None,
+                }) else {
                     self.error(
                         codes::TYPE_MISMATCH,
                         *span,

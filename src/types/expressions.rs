@@ -415,6 +415,9 @@ impl<'a> Checker<'a> {
                     _ => self.check_expr(rhs, sym),
                 }
                 self.type_chosen_operands(lhs, rhs, sym);
+                if self.report_unequal_bits(op, lhs, rhs, *span, sym) {
+                    return;
+                }
                 // A literal takes the type of the operand beside it.
                 let (left, right) = (self.type_of(lhs, sym), self.type_of(rhs, sym));
                 for (operand, ty) in [(lhs, right), (rhs, left)] {
@@ -1180,6 +1183,7 @@ impl<'a> Checker<'a> {
                 // range checks later (with the S3 reporting machinery).
                 self.check_conversion_fit(callee, args, e);
                 self.check_conversion_arity(callee, args);
+                self.check_spelled_argument(callee, args, sym);
                 self.check_joined_argument(callee, args, sym);
                 self.check_applied_array_from(e, sym);
                 self.check_conversion_route(callee, args, sym);
