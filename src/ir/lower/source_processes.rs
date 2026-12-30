@@ -11520,24 +11520,21 @@ fn generic_struct_layout_inner(
 ) -> Option<SourceLayout> {
     let declarations = context.functions.declarations();
     let declared = declarations.normalize_type(declared)?;
+    // A vector family is packed, also one with parameters: a local `g:
+    // Gray<8>` of `#[vector] struct Gray<W: integer>([Logic; W])` had the
+    // layout of the array under it, and `g[0]` read other bits. So does a
+    // wrapper of one: `MyVec<4>` of `unsigned<4>`.
+    if let Some(
+        ty @ crate::types::Ty::Array {
+            family: Some(_), ..
+        },
+    ) = process_declared_type(&declared, context)
+    {
+        let mut layout = process_layout_for_type(&ty, span, context)?;
+        apply_process_declared_ranges(&mut layout, &declared, context, &mut Default::default())?;
+        return Some(layout);
+    }
     if let ast::Type::Indexed { base, index, .. } = declared.as_ref() {
-        // A fieldless generic wrapper can apply the packed family's width
-        // (`MyVec<4>` wraps `unsigned<4>`), not add an array dimension.
-        if let Some(
-            ty @ crate::types::Ty::Array {
-                family: Some(_), ..
-            },
-        ) = process_declared_type(&declared, context)
-        {
-            let mut layout = process_layout_for_type(&ty, span, context)?;
-            apply_process_declared_ranges(
-                &mut layout,
-                &declared,
-                context,
-                &mut Default::default(),
-            )?;
-            return Some(layout);
-        }
         let element = generic_struct_layout_inner(base, span, context, active)?;
         let range = match index.as_deref() {
             Some(index) => {
@@ -22948,26 +22945,45 @@ fn value_ref_with_type_inner(
             match element_array_concat(parts, ty.as_ref(), process, context) {
                 Some(elements) => ProcessValueKind::Array(elements),
                 None => {
-                    // A character is an element of the array being built.
-                    let element = match ty.as_ref() {
-                        Some(array @ crate::types::Ty::Array { elem, .. })
-                            if is_packed_array(array, span, context) =>
-                        {
-                            Some(elem.as_ref().clone())
-                        }
-                        _ => None,
-                    };
-                    ProcessValueKind::Concat(
-                        parts
-                            .iter()
-                            .map(|part| match (part, &element) {
-                                (ast::Expr::CharLit { .. }, Some(element)) => {
-                                    value_ref_with_type(part, process, context, Some(element))
+                    // A character is an element of the vector being built, and a
+                    // bit-string one for each of its bits.
+                    let packed = ty.clone().filter(|ty| {
+                        matches!(ty, crate::types::Ty::Array { family: Some(_), .. })
+                            || is_packed_array(ty, span, context)
+                    });
+                    let parts = parts
+                        .iter()
+                        .map(|part| {
+                            let written = match packed.clone() {
+                                Some(crate::types::Ty::Array {
+                                    elem, family, low, ..
+                                }) => match (part, crate::types::consteval::literal_bits(part)) {
+                                    (ast::Expr::CharLit { .. }, _) => Some(*elem),
+                                    (_, Some(bits)) => Some(crate::types::Ty::Array {
+                                        elem,
+                                        len: bits.chars().count() as u32,
+                                        family,
+                                        low,
+                                    }),
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            match written {
+                                Some(ty) => {
+                                    let id = value_ref_with_type(part, process, context, Some(&ty));
+                                    // It joins as elements, not as codes, by its layout.
+                                    let layout = process_layout_for_type(&ty, span, context);
+                                    let known = &mut context.process_ir.value_layouts;
+                                    known.resize(known.len().max(id.0 as usize + 1), None);
+                                    known[id.0 as usize] = known[id.0 as usize].take().or(layout);
+                                    id
                                 }
-                                _ => value_ref(part, process, context),
-                            })
-                            .collect(),
-                    )
+                                None => value_ref(part, process, context),
+                            }
+                        })
+                        .collect();
+                    ProcessValueKind::Concat(parts)
                 }
             }
         }

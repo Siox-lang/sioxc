@@ -72,6 +72,22 @@ impl<'a> Checker<'a> {
             // checking; runtime representation changes belong to finish().
             Type::Generic { base, args, .. } => match self.normalized_ast_ty(base) {
                 Ty::Named(owner, _) => self.nominal_type(owner, Some(args)),
+                // `Gray<8>` of `#[vector] struct Gray<W: integer>([Logic; W])`
+                // is as wide as its arguments make that array.
+                Ty::Array {
+                    elem,
+                    len: 0,
+                    family: Some(family),
+                    low: 0,
+                } => {
+                    let (len, low) = self.applied_shape(family, args);
+                    Ty::Array {
+                        elem,
+                        len,
+                        family: Some(family),
+                        low,
+                    }
+                }
                 ty => ty,
             },
             Type::View { .. } => self
@@ -85,6 +101,23 @@ impl<'a> Checker<'a> {
                     .collect(),
             ),
         }
+    }
+
+    /// The length and lowest index of the array that `family` is declared
+    /// over, with `args` for its parameters; length 0 where that is not known.
+    fn applied_shape(&self, family: DefId, args: &[GenericArg]) -> (u32, i64) {
+        let shape = || {
+            let family = self.declarations.structure(family)?;
+            let arguments = (self.declarations.arguments(&family.params, args)).ok()?;
+            let base = (self.declarations).instantiate_type(&arguments, family.base.as_ref()?)?;
+            match base.as_ref() {
+                Type::Indexed {
+                    index: Some(index), ..
+                } => Some(self.index_shape(index)),
+                _ => None,
+            }
+        };
+        shape().unwrap_or((0, 0))
     }
 
     /// The length and lowest index an index states: `[8]` is `(8, 0)`,

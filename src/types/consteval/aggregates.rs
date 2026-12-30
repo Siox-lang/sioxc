@@ -1996,7 +1996,7 @@ impl<'a> Interpreter<'a> {
 
 /// A string or bit-string literal's element characters, MSB first: a plain
 /// string per character, a radix one its digits' bits (`x"A"` is `1010`).
-fn literal_bits(expression: &Expr) -> Option<String> {
+pub(crate) fn literal_bits(expression: &Expr) -> Option<String> {
     match expression {
         Expr::StrLit { text, .. } => Some(text.clone()),
         Expr::BitStrLit { base, digits, .. } if crate::syntax::is_radix_prefix(*base) => {

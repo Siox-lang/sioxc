@@ -16,6 +16,7 @@ use crate::resolve::DefId;
 use std::sync::Arc;
 
 mod aggregates;
+pub(crate) use aggregates::literal_bits;
 mod defaults;
 mod source;
 mod wide;
