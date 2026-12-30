@@ -15,3 +15,11 @@ UUUU UUUU UUUU UUUU
 1100
 0010
 -> ok
+== Joined
+10Z
+XZX
+01ZX
+ZX1W
+ZX1W 'Z' 'W'
+1110
+-> ok

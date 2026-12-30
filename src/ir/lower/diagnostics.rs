@@ -543,6 +543,10 @@ impl<'a> Lowering<'a> {
                     self.collect_bad_indices(s, out);
                 }
             }
+            E::Repeat { value, count, .. } => {
+                self.collect_bad_indices(value, out);
+                self.collect_bad_indices(count, out);
+            }
             E::Concat { parts: es, .. }
             | E::Array { elems: es, .. }
             | E::Tuple { elems: es, .. } => {

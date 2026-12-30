@@ -5428,17 +5428,25 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `[a, b, c]`, or the array type `[T; N]` of a conversion. Out of line:
-    /// the primary expression frame stays small for deep macro recursion.
+    /// `[a, b, c]`, an array `[value; count]` of one value, or the array type
+    /// `[T; N]` of a conversion. Out of line: the primary expression frame
+    /// stays small for deep macro recursion.
     #[inline(never)]
     fn array_literal(&mut self, start: Span) -> Expr {
         self.bump();
         let mut elems = Vec::new();
+        if self.at(TokenKind::Semi) {
+            self.error_here("expected the value to repeat before `;`: `[value; count]`");
+            elems.push(Expr::Int {
+                text: String::new(),
+                span: self.span(),
+            });
+            return self.repeated(elems.swap_remove(0), start);
+        }
         while !self.at(TokenKind::RBracket) && !self.at(TokenKind::Eof) {
             elems.push(self.parse_expr(false));
-            // `[Bit; 4](din)`, `[Logic; 8]::length`: an array type.
             if self.at(TokenKind::Semi) && elems.len() == 1 {
-                return self.array_type_expr(elems.swap_remove(0), start);
+                return self.repeated(elems.swap_remove(0), start);
             }
             if !self.eat(TokenKind::Comma) {
                 break;
@@ -5451,22 +5459,61 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `[T; N]` in an expression, after its `T`: the array type a
-    /// conversion (`[Bit; 4](din)`) or attribute read (`[Logic; 8]::length`)
-    /// names, as the indexed form `T[N]` once was. Out of line: the primary
-    /// expression frame stays small.
-    #[inline(never)]
-    fn array_type_expr(&mut self, element: Expr, start: Span) -> Expr {
-        self.bump(); // `;`
-        if matches!(&element, Expr::Path(path) if self.is_family(path) || spelled_vector(path)) {
-            self.error_here("an array of vectors needs their width: `[unsigned<8>; N]`");
+    /// The rest of `[element; count]`, from its `;`. What follows the bracket
+    /// says which it is: a conversion (`[Bit; 4](din)`) and an attribute read
+    /// (`[Logic; 8]::length`) name the array type, as the indexed form `T[N]`
+    /// once was, and anything else is a value, repeated.
+    fn repeated(&mut self, element: Expr, start: Span) -> Expr {
+        let semi = self.span();
+        self.bump();
+        let count = if self.at(TokenKind::RBracket) {
+            self.error_here("expected how many times after `;`: `[value; count]`");
+            Expr::Int {
+                text: String::new(),
+                span: semi,
+            }
+        } else {
+            self.parse_expr(false)
+        };
+        if self.at(TokenKind::Semi) {
+            self.error_here(
+                "an array repeats one value; for rows of them repeat the row: \
+                 `[[value; columns]; rows]`",
+            );
+            while !self.at(TokenKind::RBracket) && !self.at(TokenKind::Eof) {
+                self.bump();
+            }
         }
-        let index = self.parse_expr(false);
-        self.expect(TokenKind::RBracket, "to close an array type");
+        self.expect(TokenKind::RBracket, "to close an array");
+        let span = self.cover_span(start, self.prev_span());
+        if !matches!(self.kind(), TokenKind::LParen | TokenKind::ColonColon) {
+            return Expr::Repeat {
+                value: Box::new(element),
+                count: Box::new(count),
+                span,
+            };
+        }
+        if matches!(&element, Expr::Path(path) if self.is_family(path) || spelled_vector(path)) {
+            self.error_at(
+                span,
+                "an array of vectors needs their width: `[unsigned<8>; N]`",
+            );
+        }
+        // `[[T; 2]; 3]`: what is in it is a type as well.
+        fn as_type(element: Expr) -> Expr {
+            match element {
+                Expr::Repeat { value, count, span } => Expr::Index {
+                    base: Box::new(as_type(*value)),
+                    index: count,
+                    span,
+                },
+                element => element,
+            }
+        }
         Expr::Index {
-            base: Box::new(element),
-            index: Box::new(index),
-            span: self.cover_span(start, self.prev_span()),
+            base: Box::new(as_type(element)),
+            index: Box::new(count),
+            span,
         }
     }
 

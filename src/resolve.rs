@@ -3423,6 +3423,10 @@ impl<'a> Resolver<'a> {
                     self.resolve_expr(e);
                 }
             }
+            Expr::Repeat { value, count, .. } => {
+                self.resolve_expr(value);
+                self.resolve_expr(count);
+            }
         }
     }
 

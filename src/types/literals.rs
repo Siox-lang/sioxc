@@ -59,6 +59,14 @@ impl<'a> Checker<'a> {
                     self.type_literals(&element, elem, site, sym);
                 }
             }
+            Expr::Repeat { value, count, .. } => {
+                let element = match runtime_view(ty, self.resolved.lang("vec")) {
+                    Ty::Array { elem, .. } => *elem,
+                    _ => Ty::Error,
+                };
+                self.type_literals(&element, value, site, sym);
+                self.type_literals(&Ty::Integer, count, LiteralSite::Typed, sym);
+            }
             Expr::Tuple { elems, .. } => {
                 for (position, elem) in elems.iter().enumerate() {
                     let element = match ty {

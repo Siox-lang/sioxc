@@ -558,7 +558,12 @@ impl Sqrt for float {
 // raw sign, exponent and fraction bits, the leftmost at `'high`.
 impl From<[Logic]> for float {
     static fn from(value: [Logic]) -> float {
-        return integer(unsigned(value));
+        let r: unsigned<value::length> = 0;
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 {
+            r[value::length - 1 - k] = value[value::left + step * k];
+        }
+        return float(Raw<value::length>(r));
     }
 }
 

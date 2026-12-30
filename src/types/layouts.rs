@@ -17,6 +17,22 @@ impl<'a> Checker<'a> {
             &mut |ty| self.check_type_layout(ty),
             &mut |_| {},
         );
+        crate::syntax::visit::read_roots::modules(modules, &mut |_| {}, &mut |value| {
+            let Expr::Repeat { count, .. } = value else {
+                return;
+            };
+            // As the type `[T; N]` it is the value of.
+            let problem = match self.const_int(count) {
+                Some(0) => Some("an array has at least 1 element".to_string()),
+                Some(length) if length < 0 => {
+                    Some(format!("an array cannot have {length} elements"))
+                }
+                _ => self.layout_width_problem(count),
+            };
+            if let Some(problem) = problem {
+                self.error(codes::TYPE_MISMATCH, expr_span(count), problem);
+            }
+        });
     }
 
     /// A number kernel takes one range, `integer<0..5>`, and `natural` one of

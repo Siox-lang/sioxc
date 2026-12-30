@@ -17,11 +17,21 @@ assertions, and VCD export — predates this changelog. See
   [T]` gives it; std has them from `unsigned`, `signed`, `ufixed`, `sfixed` and `float`, and
   between `[Bit]` and `[Logic]` (`to_bitvector` and `to_stdlogicvector`). An alias of an
   array type converts by its name.
+- **A concatenation has the type of its parts**: `{ l, v }` with a `[Logic; 2]` is a
+  `[Logic; 3]`, and is stored in an `unsigned<3>` as `{ l, unsigned(v) }`.
+- **Fixed: `ufixed<8, 4>(v)`, `sfixed` and `float` of a `[Logic; 8]` keep every element**;
+  a `'Z'` became `'0'`, and more than 64 bits were lost.
 - **`x"8F"` fills a plain array of bits**: a `[Bit; 8]`, a part of a joined value beside
   text (`{ v, "0Z01" }`), and a comparison, where `v == x"80"` on a `[Logic; 8]` was false.
 - **Fixed: an ascending vector was reversed when stored in a `[Logic; N]`**; the leftmost
   element comes first. An `Assign` whose body loops was skipped and the bits were copied.
 - `unsigned(v)` has the length of `v`, so it prints and compares without a variable.
+- **`[value; count]` repeats a value** in an array, as its type is written:
+  `[7; 4]`, `[0xAB; 2..5]` with the labels 2 to 5, `[[0; 4]; 2]`. It is VHDL's
+  `(others => value)`. The count is a constant; the value is evaluated once. A
+  single bit also fills a vector: `let v: unsigned<8> = ['1'; 8];`.
+- A concatenation into an array joins whole elements and arrays of them:
+  `let c: [T; 3] = { a, x };`.
 - **Fixed: an unset `Logic` arrived as `'1'` on a `Bit` port** of an instance inside a
   design. A connection between `Logic` and `Bit` gives what `Bit(l)` does, for one bit,
   an element (`v[1]`, which was a width error or `'1'`), a slice, an array and an
@@ -42,7 +52,7 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
-  96 files with 623 tests agree: waits and time, signals and events, clocked
+  97 files with 626 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
   statements. 18 pairs that do not agree yet wait in
   `tests/mirror/open/`, 23 for differences that are decided are in
@@ -599,6 +609,12 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **An array in a concatenation joins as its elements.** A `[Logic; N]` or
+  `[Bit; N]` part joined as its stored codes (`{ x, y }` with `x = '1'` and
+  `y = "01"` gave 001), and a single `Logic` lost its metavalue (`{ l, l }` with
+  `'Z'` gave 00). A concatenation may be a port connection, a signal's initial
+  value and the value of a `ufixed` with a fraction.
+- An array value can be written to a port of type `[T; W]` with `W` a parameter.
 - Character and bit-string parts of a concatenation count as bits:
   `let a: unsigned<4> = { '1', '1', '1', '0' };` was 0.
 - A `[Bit; N]` on a `[Logic; N]` port of a design arrived as garbage, and a process

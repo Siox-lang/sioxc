@@ -279,13 +279,23 @@ impl From<ufixed> for sfixed {
 // elements by position, the leftmost at `'high`; the format places the point.
 impl From<[Logic]> for ufixed {
     static fn from(value: [Logic]) -> ufixed {
-        return integer(unsigned(value));
+        let r: unsigned<value::length> = 0;
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 {
+            r[value::length - 1 - k] = value[value::left + step * k];
+        }
+        return ufixed(Raw<value::length>(r));
     }
 }
 
 impl From<[Logic]> for sfixed {
     static fn from(value: [Logic]) -> sfixed {
-        return integer(unsigned(value));
+        let r: unsigned<value::length> = 0;
+        let step: integer = if value::ascending { 1 } else { 0 - 1 };
+        for k in 0..value::length - 1 {
+            r[value::length - 1 - k] = value[value::left + step * k];
+        }
+        return sfixed(Raw<value::length>(r));
     }
 }
 

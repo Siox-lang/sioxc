@@ -324,6 +324,19 @@ impl<'a> Checker<'a> {
                 let len = parts
                     .iter()
                     .try_fold(0u32, |total, part| {
+                        // Text is the elements it spells.
+                        let text = match part {
+                            Expr::CharLit { ch, .. } => Some(ch.to_string()),
+                            _ => crate::types::consteval::literal_bits(part),
+                        };
+                        if let Some(text) = text {
+                            let (_, element) = self.default_packed_word();
+                            let count = u32::try_from(text.chars().count()).ok()?;
+                            return match self.spells(&element, &text) {
+                                true => total.checked_add(count),
+                                false => None,
+                            };
+                        }
                         let ty = self.type_of(part, sym);
                         if !self.concatenable(&ty) {
                             return None;
@@ -336,7 +349,21 @@ impl<'a> Checker<'a> {
                         total.checked_add(width)
                     })
                     .unwrap_or(0);
-                let (family, element) = self.default_packed_word();
+                // It has the type of its parts: joined arrays of bits are one too.
+                let (mut family, element) = self.default_packed_word();
+                let arrays = parts.iter().filter_map(|part| match part {
+                    Expr::StrLit { .. } | Expr::BitStrLit { .. } => None,
+                    part => match self.type_of(part, sym) {
+                        Ty::Array { elem, family, .. } => {
+                            Some(family.is_none() && *elem == element)
+                        }
+                        _ => None,
+                    },
+                });
+                let arrays: Vec<bool> = arrays.collect();
+                if !arrays.is_empty() && arrays.iter().all(|plain| *plain) {
+                    family = None;
+                }
                 Ty::Array {
                     elem: Box::new(element),
                     family,
@@ -356,6 +383,15 @@ impl<'a> Checker<'a> {
                     len: elems.len() as u32,
                     family: None,
                     low: 0,
+                }
+            }
+            Expr::Repeat { value, count, .. } => {
+                let (len, low) = self.index_shape(count);
+                Ty::Array {
+                    elem: Box::new(self.type_of(value, sym)),
+                    len,
+                    family: None,
+                    low,
                 }
             }
             Expr::Range { .. } | Expr::PartialRange { .. } => {

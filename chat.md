@@ -2487,4 +2487,21 @@ process vectors.
 - `families_differ` in `types/operators.rs` is strict: a plain array and a vector family
   differ too. std's ten `Assign` impls are gone. On top of `fix/bit-port`.
 - `[T]` followed by `(` must keep parsing as a call on an array of one path.
+- With Jeb's batch: a concatenation is a plain array where its array parts are
+  (`infer_type_of`), and constant evaluation reads `unsigned(v)` in one (`reread_bits`).
 - Open: `v or "00001111"` on a `[Logic; 8]` does not lower (it did not before either).
+
+## 2026-12-31 - Jeb: `[value; count]`; arrays as parts of a concatenation
+
+- `Expr::Repeat` is the fill. The parser tells it from the type `[T; N]` by what
+  follows: `(` or `::` is the type, and `[T]` before `(` stays a call on an array
+  of one path. The value is in the IR once, with a reference per element.
+- Array parts of a concatenation join by element, metavalues kept; into an array
+  of another type whole elements join.
+- A fill is refused for a slice target (`a[0..1] = [f(); 2]`): a slice is written
+  element by element, which would call twice.
+
+Open on main: a large array register is slow to build in hardware
+(`[unsigned<8>; 4096]` over 35 s, a whole-array copy of `[integer; 1024]` does
+not finish in 40 s); `--emit source` prints `[Bit; 4]::length` in the retired
+syntax.

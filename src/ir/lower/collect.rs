@@ -1228,6 +1228,7 @@ pub(super) fn connection_value_is_static(expression: &ast::Expr, resolved: &Reso
         ast::Expr::Array { elems, .. } => elems
             .iter()
             .all(|element| connection_value_is_static(element, resolved)),
+        ast::Expr::Repeat { value, .. } => connection_value_is_static(value, resolved),
         ast::Expr::Construct {
             args, spread: None, ..
         } => args.iter().all(|field| {

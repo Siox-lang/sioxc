@@ -247,3 +247,75 @@ fn an_assign_that_loops_runs() {
         "<0011>",
     );
 }
+
+/// A format and a float take every element, metavalues too and past 64 bits:
+/// they went through an `integer`, where `'Z'` was `'0'`.
+#[test]
+fn formats_and_floats_keep_every_element() {
+    prints(
+        "formats",
+        r#"use std::fixed::{sfixed, ufixed}; use std::float::float;
+        fn f(bits: [Logic; 32]) -> float<32, 23> { return float<32, 23>(bits); }
+        entity D { a: [Logic; 8] in, r: sfixed<8, 4> out } impl D { r = sfixed<8, 4>(a); }"#,
+        r#"let a: [Logic; 8] = "0011Z01X"; let r: sfixed<8, 4>; let d: D = { .a = a, .r = r };
+        process {
+            let v: [Logic; 2] = "ZX"; let q: ufixed<2, 1> = ufixed<2, 1>(v);
+            let w: [Logic; 80] = { "1Z", x"0000000000000000", "0000000000001X" };
+            let x: sfixed<80, 4> = sfixed<80, 4>(w);
+            let y: [Logic; 16] = "0Z0000000000001X"; let z: float<16, 10> = float<16, 10>(y);
+            print!("<{:?}{:?} {:?}{:?}{:?}", q[0], q[-1], x[75], x[74], x[-4]);
+            print!("{}", [Logic](z));
+            let two: float<32, 23> = f("01000000000000000000000000000000");
+            print!("{:?}", two.sqrt() == f("00111111101101010000010011110011"));
+            await 1ns; print!("{}", [Logic](r));
+            a = "11100100"; await 1ns; print!("{}>", r);
+        }"#,
+        "<'Z''X' '1''Z''X'\n0Z0000000000001X\ntrue\n0011Z01X\n-1.75>",
+    );
+}
+
+/// `[Logic]({ .. })` is the bits joined, whatever they are.
+#[test]
+fn joined_bits_convert() {
+    prints(
+        "joined",
+        r#"const A: [Logic; 2] = "0Z"; const L: Logic = '1';
+        entity D { r: unsigned<3> out } impl D { let c: unsigned<3> = { L, unsigned(A) }; r = c; }"#,
+        r#"let r: unsigned<3>; let d: D = { .r = r };
+        process {
+            let l: Logic = 'X'; let u: unsigned<4> = unsigned([Logic]({ "01", "0X" }));
+            await 1ns;
+            print!("<{:b} {:b} {} {}>", r, u, [Logic]({ l, '1' }), [Logic]({ "01", A }));
+        }"#,
+        "<10Z 010X X1 010Z>",
+    );
+}
+
+/// `v & u` of a `std_logic_vector` and an `unsigned` has no type in VHDL.
+#[test]
+fn a_concatenation_joins_values_of_one_type() {
+    let values = "let v: [Logic; 2] = \"01\"; let u: unsigned<2> = 1;";
+    for (at, (statement, part)) in [
+        (
+            "let w: [Logic; 4] = [Logic]({ v, u });",
+            "`v` is `[Logic; 2]`",
+        ),
+        (
+            "let w: unsigned<4> = unsigned({ u, v });",
+            "`v` is `[Logic; 2]`",
+        ),
+        (
+            "let w: unsigned<4> = { u, v };",
+            "without an explicit conversion",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        refused(
+            &format!("mixed{at}"),
+            &format!("{values} {statement}"),
+            &[part],
+        );
+    }
+}
