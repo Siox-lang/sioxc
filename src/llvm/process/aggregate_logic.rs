@@ -260,12 +260,24 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                     self.index_sites,
                     self.cache,
                 )?;
+                let unknown = match_scrutinee_unknown(
+                    self.context,
+                    self.module,
+                    self.builder,
+                    self.design,
+                    *scrutinee,
+                    arms.iter().map(|arm| &arm.pattern),
+                    active,
+                    self.index_sites,
+                    self.cache,
+                );
                 let eligible = process_match_eligibility(
                     self.context,
                     self.builder,
                     self.design,
                     *scrutinee,
                     scrutinee_value,
+                    unknown,
                     arms,
                 )?;
                 let mut result = None;

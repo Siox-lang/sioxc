@@ -164,6 +164,7 @@ mod lowering_type_handles;
 mod macro_expansion_identity;
 mod macro_expansions;
 mod macros;
+mod match_unknown;
 mod mem_take;
 mod metadata_constants;
 mod metadata_identity;
