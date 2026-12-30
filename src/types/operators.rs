@@ -837,6 +837,17 @@ impl<'a> Checker<'a> {
         if self.operator_accepts_expr(symbol, &left, &right, rhs, sym) {
             return;
         }
+        // A vector's shift has a count: `a << 1.5` was 0.
+        let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+        if shift && matches!(right, Ty::Real) && self.is_packed_array_newtype(&left) {
+            self.error_with_help(
+                codes::TYPE_MISMATCH,
+                expr_span(rhs),
+                "a shift's count is a whole number, not a `real`".to_string(),
+                "convert it: `integer(x)`".to_string(),
+            );
+            return;
+        }
         // Nominal left operands are diagnosed by the trait-specific check
         // below, which can offer the exact impl spelling without duplicating
         // this intrinsic-domain diagnostic.

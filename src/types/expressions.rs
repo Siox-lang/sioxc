@@ -342,7 +342,18 @@ impl<'a> Checker<'a> {
                 // `not` is per-bit boolean — bit-derived / Boolean operands only.
                 if matches!(op, UnOp::Not) {
                     let t = self.type_of(rhs, sym);
-                    if matches!(t, Ty::Real | Ty::Char) {
+                    // `not` of an array is that of its elements.
+                    let mut element = &t;
+                    while let Ty::Array {
+                        elem, family: None, ..
+                    } = element
+                    {
+                        element = elem;
+                    }
+                    let number = matches!(element, Ty::Integer | Ty::Natural);
+                    if matches!(element, Ty::Real | Ty::Char)
+                        || number && matches!(t, Ty::Array { .. })
+                    {
                         self.error(
                             codes::TYPE_MISMATCH,
                             *span,
@@ -351,6 +362,7 @@ impl<'a> Checker<'a> {
                                 self.ty_display(&t)
                             ),
                         );
+                        return;
                     }
                     if let Some(owner) = self.ty_head(&t) {
                         if !self.implements_role(&t, "not") {
@@ -362,25 +374,31 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                // A struct negates only through its own `Neg` impl: `-z` on a
-                // `Complex` was accepted and computed nonsense.
+                // Only numbers negate by themselves: `-z` on a `Complex`, a
+                // `Bit`, an array or a tuple was accepted, or had no code,
+                // and computed nonsense. A `natural` has no negative.
                 if matches!(op, UnOp::Neg) {
-                    if let Ty::Named(definition, _) = self.type_of(rhs, sym) {
-                        let owner = self.resolved.def(definition).map(|d| d.name.clone());
-                        let is_struct = self.resolved.kind_of(definition) == Some(DefKind::Struct);
-                        // Impls are keyed by the qualified name: the bare
-                        // one found none, so `-p` was refused (#171).
-                        if let Some(owner) = owner.filter(|_| {
-                            is_struct
-                                && !self.is_array_family(definition)
-                                && !self.implements_role(&Ty::named(definition), "neg")
-                        }) {
-                            self.error(
-                                codes::TYPE_MISMATCH,
-                                *span,
-                                format!("no unary `-` for `{owner}`: it needs an `impl Neg<Out> for {owner}`"),
-                            );
-                        }
+                    let ty = self.type_of(rhs, sym);
+                    let help = match &ty {
+                        Ty::Error | Ty::Integer | Ty::Real => None,
+                        Ty::Array {
+                            family: Some(_), ..
+                        } => None,
+                        ty if self.implements_role(ty, "neg") => None,
+                        Ty::Natural => Some("write `-integer(n)`".to_string()),
+                        Ty::Named(..) => Some(format!(
+                            "it needs an `impl Neg<Out> for {}`",
+                            self.ty_display(&ty)
+                        )),
+                        _ => Some("negate its numbers one by one".to_string()),
+                    };
+                    if let Some(help) = help {
+                        self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            *span,
+                            format!("no unary `-` for `{}`", self.ty_display(&ty)),
+                            help,
+                        );
                     }
                 }
             }
@@ -691,8 +709,10 @@ impl<'a> Checker<'a> {
                             operand.as_ref(),
                             Expr::Int { .. } | Expr::SuffixLit { .. } | Expr::BitStrLit { .. }
                         );
+                        // Two literals have no bits to count: `1 and 2`.
                         let bad = matches!(t, Ty::Real | Ty::Char)
-                            || (matches!(t, Ty::Integer) && !is_lit);
+                            || (matches!(t, Ty::Integer)
+                                && (!is_lit || matches!(self.type_of(other, sym), Ty::Integer)));
                         if bad {
                             self.error(
                                 codes::TYPE_MISMATCH,
@@ -859,6 +879,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                self.check_written_arguments(callee, args, sym);
                 if let Expr::Path(path) = callee.as_ref() {
                     let callee_id = self
                         .resolved
@@ -886,7 +907,6 @@ impl<'a> Checker<'a> {
                             if !void && !self.in_testbench.get() && !self.in_fn_body.get() =>
                         {
                             self.hardware_fn_calls.borrow_mut().push((
-                self.check_written_arguments(callee, args, sym);
                                 id,
                                 expr_span(callee),
                                 crate::syntax::pretty::expr_string(callee),
@@ -1426,26 +1446,6 @@ impl<'a> Checker<'a> {
                     .segments
                     .first()
                     .is_some_and(|name| path.segments.len() == 1 && sym.contains_key(&name.text));
-                // Enum variants may be used unqualified (`return Equal;`).
-                // Resolution intentionally leaves those to type context, so
-                // they are known values even without a span -> DefId entry.
-                let unqualified_variant = path.segments.first().is_some_and(|name| {
-                    path.segments.len() == 1
-                        && self.enum_values.owners().any(|owner| {
-                            self.enum_member_names(owner).is_some_and(|mut variants| {
-                                variants.any(|variant| variant == name.text)
-                            })
-                        })
-                });
-                if !local
-                    && !unqualified_variant
-                    && self.resolved.resolved(path.span).is_none()
-                    && self.declarations.enum_owner(path).is_none()
-                {
-                    self.error(
-                        codes::UNKNOWN_NAME,
-                        path.span,
-                        format!(
                 let kind = (self.resolved.resolved(path.span).filter(|_| !local))
                     .and_then(|id| self.resolved.kind_of(id));
                 let (what, help) = match kind {
@@ -1472,6 +1472,26 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
+                // Enum variants may be used unqualified (`return Equal;`).
+                // Resolution intentionally leaves those to type context, so
+                // they are known values even without a span -> DefId entry.
+                let unqualified_variant = path.segments.first().is_some_and(|name| {
+                    path.segments.len() == 1
+                        && self.enum_values.owners().any(|owner| {
+                            self.enum_member_names(owner).is_some_and(|mut variants| {
+                                variants.any(|variant| variant == name.text)
+                            })
+                        })
+                });
+                if !local
+                    && !unqualified_variant
+                    && self.resolved.resolved(path.span).is_none()
+                    && self.declarations.enum_owner(path).is_none()
+                {
+                    self.error(
+                        codes::UNKNOWN_NAME,
+                        path.span,
+                        format!(
                             "unknown value `{}`",
                             path.segments
                                 .iter()
