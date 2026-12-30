@@ -5198,10 +5198,26 @@ impl<'a> Parser<'a> {
                 span: t.span,
             }
         } else {
+            let at = self.span();
+            let text = self.text_of(at).to_string();
+            // `struct P { in: Bit }`: the word is where a name stands.
+            let named = matches!(
+                self.kind_at(self.pos + 1),
+                TokenKind::Colon | TokenKind::Comma | TokenKind::Eq | TokenKind::RParen
+            );
+            if named && text.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                self.sink.emit(
+                    Diagnostic::error(format!("`{text}` is a keyword, not a name"))
+                        .at(at)
+                        .help("choose another name"),
+                );
+                self.bump();
+                return Ident { text, span: at };
+            }
             self.error_here("expected an identifier");
             Ident {
                 text: String::new(),
-                span: self.span(),
+                span: at,
             }
         }
     }
