@@ -61,8 +61,26 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
+                let ports = (self.resolved.declared(e.name.span))
+                    .and_then(|id| self.entities.get(&id))
+                    .cloned()
+                    .unwrap_or_default();
                 for port in &e.ports {
                     self.check_applied_view(&port.ty);
+                    let viewed = (ports.iter())
+                        .any(|info| info.name == port.name.text && info.view.is_some());
+                    if port.dir.is_none() && !viewed && !port.name.text.contains('#') {
+                        self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            port.name.span,
+                            format!("port `{}` has no direction", port.name.text),
+                            format!(
+                                "write `{}: {} in`, `out` or `inout`; a struct takes a view there",
+                                port.name.text,
+                                crate::syntax::pretty::type_str(&port.ty)
+                            ),
+                        );
+                    }
                     for a in &port.attrs {
                         self.check_attr_target(
                             a,

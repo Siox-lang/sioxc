@@ -256,3 +256,12 @@ fn a_name_that_is_no_type() {
         ),
     ]);
 }
+
+#[test]
+fn a_port_without_a_direction() {
+    refused(&[(
+        "no_direction",
+        "entity E { a: Bit, y: Bit out } impl E { y = a; }",
+        &["E-P003 2:12 port `a` has no direction"],
+    )]);
+}
