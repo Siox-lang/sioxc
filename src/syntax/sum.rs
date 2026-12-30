@@ -456,6 +456,7 @@ impl Lowering<'_> {
             Item::Impl(implementation) => {
                 self.impl_items(&mut implementation.items);
             }
+            Item::Const(constant) => self.constant(&mut constant.value),
             _ => {}
         }
         let target = match &*item {
@@ -528,10 +529,32 @@ impl Lowering<'_> {
                     self.impl_items(&mut block.items);
                     out.push(member);
                 }
+                ImplItem::Const(constant) => {
+                    self.constant(&mut constant.value);
+                    out.push(member);
+                }
                 _ => out.push(member),
             }
         }
         *items = out;
+    }
+
+    /// The matches in a constant's value, each over a name or a field: a
+    /// constant has no place before it for the local another one needs.
+    fn constant(&mut self, value: &mut Expr) {
+        walk::walk_expr(value, &mut |e| {
+            if let Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } = e
+            {
+                if matches!(scrutinee.as_ref(), Expr::Path(_) | Expr::Field { .. }) {
+                    self.lower_match(*span, scrutinee, arms, &mut Vec::new(), false);
+                }
+            }
+            true
+        });
     }
 
     fn block(&mut self, block: &mut Block) {
