@@ -32,7 +32,7 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
-  91 files with 612 tests agree: waits and time, signals and events, clocked
+  95 files with 620 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
   statements. 18 pairs that do not agree yet wait in
   `tests/mirror/open/`, 23 for differences that are decided are in
