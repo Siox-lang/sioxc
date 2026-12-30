@@ -1,0 +1,6 @@
+does not build: E-P003
+==== VHDL
+== ArrayOrder
+below true above false
+below false above true
+-> ok

@@ -1,0 +1,16 @@
+== ByFunction
+before
+shifted 0
+-> ok
+== ByOperator
+left by -1 0
+right by -1 0
+-> ok
+==== VHDL
+== ByFunction
+before
+-> failed
+== ByOperator
+left by -1 90
+right by -1 106
+-> ok

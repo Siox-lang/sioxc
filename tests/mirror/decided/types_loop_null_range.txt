@@ -1,0 +1,13 @@
+== LoopNullRange
+n 2: 3 passes, last 2
+n 0: 1 passes, last 0
+n -1: 2 passes, last -1
+n -2: 3 passes, last -2
+-> ok
+==== VHDL
+== LoopNullRange
+n 2: 3 passes, last 2
+n 0: 1 passes, last 0
+n -1: 0 passes, last 99
+n -2: 0 passes, last 99
+-> ok

@@ -1,0 +1,3 @@
+does not build: E-P004
+==== VHDL
+is not analysed

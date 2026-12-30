@@ -1,0 +1,12 @@
+== Taken
+q 10
+q 18
+written n 9
+-> failed
+==== VHDL
+== Taken
+q 10
+q 18
+written n 9
+q 20
+-> ok

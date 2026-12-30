@@ -1,0 +1,11 @@
+== Narrowed
+-75 in 4 bits 5
+75 in 4 bits -5
+-3 in 4 bits -3
+-> ok
+==== VHDL
+== Narrowed
+-75 in 4 bits -3
+75 in 4 bits 3
+-3 in 4 bits -3
+-> ok

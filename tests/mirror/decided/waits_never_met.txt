@@ -1,0 +1,21 @@
+== NeverMet
+woken at 2000000 x 1
+-> failed
+== NoEvent
+woken at 2000000 x 1
+-> failed
+== OnlyVariable
+before the wait v 1
+other ends at 4000000 tick 1
+-> failed
+==== VHDL
+== NeverMet
+woken at 2000000 x 1
+-> ok
+== NoEvent
+woken at 2000000 x 1
+-> ok
+== OnlyVariable
+before the wait v 1
+other ends at 4000000 tick 1
+-> ok

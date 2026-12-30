@@ -1,0 +1,6 @@
+does not build: E-P003
+==== VHDL
+== RecordEqual
+equal false unequal true
+equal true unequal false
+-> ok

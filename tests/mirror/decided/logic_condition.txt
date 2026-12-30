@@ -1,0 +1,13 @@
+does not build: E-P003
+==== VHDL
+== AsCondition
+'U' as a condition: 0
+'X' as a condition: 0
+'0' as a condition: 0
+'1' as a condition: 1
+'Z' as a condition: 0
+'W' as a condition: 0
+'L' as a condition: 0
+'H' as a condition: 1
+'-' as a condition: 0
+-> ok

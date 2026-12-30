@@ -18,10 +18,12 @@ assertions, and VCD export — predates this changelog. See
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
   91 files with 612 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
-  statements. 27 pairs that do not agree yet, or that one side refuses, wait
-  in `tests/mirror/open/`, each with what both sides report at its top, and 23
-  pairs for differences that are decided in `tests/mirror/decided/`; neither
-  is run. House rule 10 names the suite and lists what is decided.
+  statements. 18 pairs that do not agree yet wait in
+  `tests/mirror/open/`, 23 for differences that are decided are in
+  `tests/mirror/decided/`, and 9 programs that both sides refuse in
+  `tests/mirror/refused/`. These are run too: a record has what both sides
+  report, so a difference that changes or goes away fails the suite.
+  House rule 10 names the suite and lists what is decided.
 - **`#[derive]` writes operators** for a newtype: `Add`, `Sub`, `Mul`, `Div`,
   `Rem`, `Neg`, `Not`, `And`, `Or`, `Xor`, `Shl`, `Shr`, beside `Eq` and `Ord`;
   generic newtypes and newtypes of newtypes included. A failure in one is

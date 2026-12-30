@@ -1,0 +1,22 @@
+== Converted
+before
+converted 255
+-> ok
+== Added
+before
+added 255
+-> ok
+== Compared
+before
+compared false false true
+-> ok
+==== VHDL
+== Converted
+before
+-> failed
+== Added
+before
+-> failed
+== Compared
+before
+-> failed

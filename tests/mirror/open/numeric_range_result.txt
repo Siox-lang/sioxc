@@ -1,0 +1,10 @@
+== Returned
+narrow 9
+before
+-> failed
+==== VHDL
+== Returned
+narrow 9
+before
+narrow -1
+-> ok

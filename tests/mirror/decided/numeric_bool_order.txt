@@ -1,0 +1,6 @@
+does not build: E-P003
+==== VHDL
+== Ordered
+boolean true false true
+bit true false true
+-> ok

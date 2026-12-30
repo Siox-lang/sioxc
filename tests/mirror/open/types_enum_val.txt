@@ -1,0 +1,6 @@
+does not build: E-P003
+==== VHDL
+== EnumVal
+val done
+val idle
+-> ok

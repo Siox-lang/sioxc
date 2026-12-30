@@ -1,0 +1,9 @@
+== StoredLarge
+before
+-> failed
+==== VHDL
+== StoredLarge
+before
+300 gives 44
+after
+-> ok

@@ -1,0 +1,6 @@
+does not build: E-P008
+==== VHDL
+== WaitStyle
+edge 1 q 5
+edge 2 q 6
+-> ok
