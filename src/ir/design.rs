@@ -295,6 +295,38 @@ impl Design {
         element_default_bit(&self.new_defaults, &self.logic_encodings, name)
     }
 
+    /// Whether a vector anywhere in `layout` has elements whose default is a
+    /// metavalue (`unsigned<8>` starts at all `'U'`), which the value bits of
+    /// the vector alone do not tell.
+    pub(crate) fn default_holds_codes(&self, layout: &crate::ir::SourceLayout) -> bool {
+        use crate::ir::LayoutKind;
+        match &layout.kind {
+            LayoutKind::Packed {
+                field: 1,
+                family,
+                element_enum: Some(element),
+                element: None,
+                ..
+            } => {
+                !family.is_empty()
+                    && !self.new_defaults.contains_key(family)
+                    && self.logic_encodings.get(element).is_some_and(|encoding| {
+                        let default = self.new_defaults.get(element).copied().unwrap_or(0);
+                        !encoding.binary.contains(&default)
+                    })
+            }
+            LayoutKind::Packed {
+                element: Some(element),
+                ..
+            } => self.default_holds_codes(element),
+            LayoutKind::Array { element, .. } => self.default_holds_codes(element),
+            LayoutKind::Struct { fields, .. } => {
+                (fields.iter()).any(|field| self.default_holds_codes(&field.layout))
+            }
+            _ => false,
+        }
+    }
+
     /// The number the source gives the variant of `name` stored as `code`.
     pub(crate) fn enum_number(&self, name: &str, code: u64) -> u64 {
         let numbers = self.enum_numbers.get(name);

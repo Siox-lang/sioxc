@@ -118,8 +118,8 @@ impl<'a> Interpreter<'a> {
     }
 
     /// What a signal of a sized vector type starts at when nothing
-    /// initializes it: zero, or the element's default where an element has no
-    /// `'0'`. `None` for any other type.
+    /// initializes it: every element at its own default, as VHDL's (`'U'`
+    /// for a vector of `Logic`). `None` for any other type.
     fn vector_default(
         &mut self,
         ty: &Type,
@@ -132,20 +132,11 @@ impl<'a> Interpreter<'a> {
             reason: Reason::Unsupported,
         };
         let source = self.environment.source().ok_or_else(fail)?;
-        if matches!(source.packed_word_index(ty), Some((Some(_), _))) {
-            return Ok(Some(Value::Integer(0)));
-        }
         let Some((family, index)) = source.vector_family_index(ty) else {
             return Ok(None);
         };
         let element = source.family_element_type(family).ok_or_else(fail)?;
-        let zero = source
-            .family_element(family)
-            .and_then(|element| self.environment.enum_literal('0', element));
-        let value = match zero {
-            Some(zero) => zero,
-            None => self.default_value(&element, receiver, depth + 1, span)?,
-        };
+        let value = self.default_value(&element, receiver, depth + 1, span)?;
         let (len, left, descending) =
             self.array_bounds(Some(&index), None, true, depth + 1, span)?;
         let element = Arc::new(self.contract(&element, receiver, depth + 1)?);

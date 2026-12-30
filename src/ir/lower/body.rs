@@ -123,6 +123,10 @@ impl<'a> Lowering<'a> {
         // resolved value — Verilog's bidirectional-port model.
         for p in &edecl.ports {
             self.add_typed_signal(path, &p.name.text, &p.ty, env, p.span);
+            // An output starts at the default of its type until it is driven.
+            if p.dir == Some(ast::Direction::Out) {
+                self.seed_default(&p.name.text, &p.ty);
+            }
         }
         // An aliased `inout` port repoints its (leaf) name at the shared parent
         // net (keeping the type metadata just registered), so the body drives and
@@ -543,6 +547,10 @@ impl<'a> Lowering<'a> {
                             self.report_non_constant_init(&l.name.text, l.span);
                         }
                         initial.insert(l.name.text.clone(), value);
+                    }
+                    // Without a value it starts at the default of its type.
+                    if let (true, Some(ty)) = (l.value.is_none() || generated_default, &l.ty) {
+                        self.seed_default(&l.name.text, ty);
                     }
                 }
             }

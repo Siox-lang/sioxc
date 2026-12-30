@@ -1937,6 +1937,17 @@ impl<'a> Procedures<'a> {
                 .iter()
                 .filter_map(|item| match item {
                     ImplItem::Let(declaration) if declaration.value.is_some() => Some(declaration),
+                    // One whose type starts at a metavalue is written as well.
+                    ImplItem::Let(declaration) => resolved
+                        .declared(declaration.name.span)
+                        .and_then(|definition| {
+                            (process_ir.storages.iter()).find(|storage| {
+                                storage.owner == test.root && storage.source == Some(definition)
+                            })
+                        })
+                        .and_then(|storage| storage.layout.as_ref())
+                        .is_some_and(|layout| design.default_holds_codes(layout))
+                        .then_some(declaration),
                     _ => None,
                 })
                 .filter(|declaration| {
@@ -3474,7 +3485,33 @@ fn lower_ordered_storage_initializer(
         .iter()
         .find(|storage| storage.owner == process.owner && storage.source == Some(definition))
         .map(|storage| (storage.id, storage.ty.clone()))?;
-    let initializer = declaration.value.as_ref()?;
+    let Some(initializer) = declaration.value.as_ref() else {
+        // Declared without a value: the default of its type.
+        let layout = context.process_ir.storages[storage.0 as usize]
+            .layout
+            .clone();
+        let Some(value) =
+            declared_default(declaration, ty.as_ref(), layout.as_ref(), context)
+        else {
+            return Some(block);
+        };
+        let kind = ProcessValueKind::Storage(storage);
+        let width = source_value_width(&kind, ty.as_ref(), process, context);
+        let target = push_value(declaration.name.span, ty.clone(), width, kind, context);
+        if matches!(process.activation, ProcessActivation::Initialization) {
+            context.process_ir.storages[storage.0 as usize].initializer = Some(value);
+        }
+        process.blocks[block.0 as usize]
+            .instructions
+            .push(ProcessInstruction::Assign {
+                semantics: ProcessAssignment::ImmediateStorage,
+                driver_context: None,
+                target,
+                value,
+                span: declaration.span,
+            });
+        return Some(block);
+    };
     let target_kind = ProcessValueKind::Storage(storage);
     let target_width = source_value_width(&target_kind, ty.as_ref(), process, context);
     let target = push_value(
@@ -3847,7 +3884,11 @@ fn lower_statement_inner(
                         context,
                     ))
                 }
-                None => None,
+                // Without a value it starts at the default of its type.
+                None => {
+                    let layout = process.locals[local.0 as usize].layout.clone();
+                    declared_default(declaration, target.as_ref(), layout.as_ref(), context)
+                }
             };
             // A width-generic declaration (`let r: unsigned = v;` in a
             // function over `unsigned`) takes its shape from the initializer.
@@ -14862,6 +14903,29 @@ fn lower_process_default(
         }
     }
     Some(derived_default(*span, target, process, context))
+}
+
+/// What a `let` without a value starts at, where a vector in its type has
+/// elements that start at a metavalue (`let v: unsigned<8>;` is all `'U'`,
+/// as VHDL's): the default of its type, as a constant. `None` for every
+/// other type, whose storage starts at its default already.
+fn declared_default(
+    declaration: &ast::LetDecl,
+    target: Option<&crate::types::Ty>,
+    layout: Option<&SourceLayout>,
+    context: &mut LoweringContext<'_>,
+) -> Option<ProcessValueId> {
+    if !context.design.default_holds_codes(layout?) {
+        return None;
+    }
+    let declared = declaration.ty.as_ref()?;
+    let value = crate::ir::lower_helpers::eval_default_value(
+        declared,
+        context.parameters,
+        context.functions,
+    )
+    .ok()?;
+    constants::materialize(&value, target?, Some(declared), declaration.span, context)
 }
 
 /// The default of a type that declares none itself: what a `let` without an
