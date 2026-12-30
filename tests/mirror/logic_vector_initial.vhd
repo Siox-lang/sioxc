@@ -1,4 +1,4 @@
--- OPEN: the twin of logic_vector_initial.siox; see there for what the two report.
+-- The twin of logic_vector_initial.siox: what an unsigned or signed that nothing initialises starts with.
 library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
 entity uninitialisedvector is end;
 architecture t of uninitialisedvector is

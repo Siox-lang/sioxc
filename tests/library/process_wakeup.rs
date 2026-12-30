@@ -21,7 +21,7 @@ fn design(stages: usize) -> String {
          entity R { clk: Bit in, d: unsigned<8> in, q: unsigned<8> out }\n\
          impl R { process { if clk.rising() { q = d; } } }\n\
          entity Count { clk: Bit in, q: unsigned<8> out }\n\
-         impl Count { process { if clk.rising() { q = q + 1; } } }\n\
+         impl Count { let n: unsigned<8> = 0; process { if clk.rising() { n = n + 1; } } q = n; }\n\
          entity Top { clk: Bit in, slow: Bit in, c: unsigned<8> out, o: unsigned<8> out }\n\
          impl Top {\n\
          let n: unsigned<8>; let count: Count = { .clk = clk, .q = n }; c = n;\n",

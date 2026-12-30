@@ -308,7 +308,7 @@ impl Top {
         let mut bits = field("Bits.v0");
         // The register starts before it has a value.
         if port == "r" {
-            assert_eq!(bits.remove(0), "00000000");
+            assert_eq!(bits.remove(0), "xxxxxxxx");
         }
         let expected = ["1x0z1100", "00000000", "00000011", "00000000", "xxxxzzzz"];
         assert_eq!(bits, expected, "{port}");

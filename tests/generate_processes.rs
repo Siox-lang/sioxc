@@ -39,15 +39,19 @@ fn processes_are_built_per_iteration_and_branch() {
 use std::bits::unsigned;
 entity Top { clk: Bit in, en: Bit in, q: [unsigned<8>; 3] out, mode: unsigned<8> out }
 impl Top {
+    let sums: [unsigned<8>; 3] = [0, 0, 0];
+    let steps: unsigned<8> = 0;
+    q = sums;
+    mode = steps;
     lanes: for i in 0..2 {
         tick: process {
-            if clk.rising() and en == '1' { q[i] = q[i] + unsigned<8>(i + 1); }
+            if clk.rising() and en == '1' { sums[i] = sums[i] + unsigned<8>(i + 1); }
         }
     }
     sel: if 2 > 1 {
-        process { if clk.rising() { mode = mode + 10; } }
+        process { if clk.rising() { steps = steps + 10; } }
     } else {
-        process { if clk.rising() { mode = mode + 1; } }
+        process { if clk.rising() { steps = steps + 1; } }
     }
 }
 #[test] entity T {}

@@ -174,14 +174,13 @@ fn an_array_on_a_port_is_connected_by_element() {
     }
     assert_eq!(wiring(&ir), 0, "{ir}");
     // A process of a stage wakes for the elements it reads and their codes:
-    // one element in three of them, two in the fourth. No codes can reach
-    // the second element, which nothing drives.
+    // one element in three of them, two in the fourth.
     let mut woken: Vec<usize> = (ir.lines())
         .filter(|line| line.starts_with("process ") && line.contains("[T.t.s1::"))
         .map(|line| line.matches("Signal(").count())
         .collect();
     woken.sort_unstable();
-    assert_eq!(woken, [1, 2, 2, 4], "{ir}");
+    assert_eq!(woken, [2, 2, 2, 4], "{ir}");
     let (printed, waves) = run("wires_run", WIRES);
     for line in ["start 10 8", "14 8", "30 8", "codes true true 8", "46 8"] {
         assert!(printed.contains(line), "no `{line}` in\n{printed}");

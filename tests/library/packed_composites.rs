@@ -1275,7 +1275,7 @@ impl T {
             "n 0 2",
             "e U 1 X",
             "q 1UXXUX0X",
-            "r 0W000000",
+            "r UWUUUUUU",
         ]
     );
 }
@@ -1466,9 +1466,9 @@ impl T {
     assert_eq!(
         printed,
         [
-            "0 x1a 0000 x1b ZZ x0a 0000 x0b 00",
-            "1 x1a 0101 x1b 01 x0a 1001 x0b 00",
-            "2 x1a 0101 x1b ZZ x0a 1001 x0b 00",
+            "0 x1a UUUU x1b ZZ x0a UUUU x0b UU",
+            "1 x1a 0101 x1b 01 x0a 1001 x0b UU",
+            "2 x1a 0101 x1b ZZ x0a 1001 x0b UU",
             "3 x1a 0101 x1b 10 x0a 1001 x0b 11",
             "4 x1a 0101 x1b ZZ x0a 1001 x0b 11",
             "5 x1a 0101 x1b XX x0a 1001 x0b 11",
@@ -1555,7 +1555,7 @@ impl T {
         [
             "0 0 a 1001 b 11 c 101",
             "0 1 a 0110 b 01 c 101",
-            "0 2 a 0000 b 10 c 000",
+            "0 2 a UUUU b 10 c UUU",
             "1 0 a 0110 b 11 c 101",
             "1 1 a 0110 b 01 c 101",
             "1 2 a 1001 b 10 c 101",
@@ -1599,7 +1599,7 @@ impl T {
     );
     assert_eq!(
         printed,
-        ["0 0ZZ0 6", "1 1010 6", "2 1ZZ0 6", "3 1011 6", "4 1ZZ1 6", "5 1011 6"]
+        ["0 UZZU 6", "1 101U 6", "2 1ZZU 6", "3 1011 6", "4 1ZZ1 6", "5 1011 6"]
     );
 }
 
@@ -1638,8 +1638,8 @@ impl T {
     assert_eq!(
         printed,
         [
-            "X00010 5 | 1Z00X1 | 10X1Z 010",
-            "X00110 5 | 1Z0XX1 | 10X1Z 110",
+            "XUUU1U 5 | 1Z0UX1 | 10X1Z U1U",
+            "XUU11U 5 | 1Z0XX1 | 10X1Z 11U",
         ]
     );
 }
@@ -1731,22 +1731,22 @@ impl T {
     assert_eq!(
         printed,
         [
-            "0 r0 A l U b 10 ls UU vs 00 00",
-            "0 r1 B l Z b ZZ ls ZU vs 00 ZZ",
+            "0 r0 A l U b 10 ls UU vs UU UU",
+            "0 r1 B l Z b ZZ ls ZU vs UU ZZ",
             "0 w 1 0 10",
-            "1 r0 A l 0 b 10 ls UU vs 00 00",
-            "1 r1 B l 1 b 01 ls 1U vs 00 10",
+            "1 r0 A l 0 b 10 ls UU vs UU UU",
+            "1 r1 B l 1 b 01 ls 1U vs UU 10",
             "1 w 0 0 10",
-            "2 r0 A l 0 b 10 ls UU vs 11 00",
-            "2 r1 B l 0 b 11 ls 10 vs 00 01",
+            "2 r0 A l 0 b 10 ls UU vs 11 UU",
+            "2 r1 B l 0 b 11 ls 10 vs UU 01",
             "2 w 1 0 10",
-            "3 r0 A l 0 b 10 ls UU vs 11 00",
+            "3 r0 A l 0 b 10 ls UU vs 11 UU",
             "3 r1 B l X b X1 ls 10 vs 11 XX",
             "3 w 1 1 10",
-            "4 r0 A l 0 b 10 ls UU vs 11 00",
+            "4 r0 A l 0 b 10 ls UU vs 11 UU",
             "4 r1 B l Z b ZZ ls Z0 vs 11 ZZ",
             "4 w 1 0 10",
-            "5 r0 A l 0 b 10 ls UU vs 11 00",
+            "5 r0 A l 0 b 10 ls UU vs 11 UU",
             "5 r1 B l Z b ZZ ls Z0 vs 11 ZZ",
             "5 w 1 0 10",
         ]
@@ -1793,27 +1793,27 @@ impl T {
     assert_eq!(
         printed,
         [
-            "0 r0 id 000 l L v Off d 00 00 ok true",
-            "0 r1 id 110 l 0 v Weak d 00 ZZ ok false",
-            "0 r2 id 101 l U v Off d 00 00 ok true",
-            "1 r0 id 000 l 1 v Off d 00 00 ok true",
-            "1 r1 id 110 l 1 v Weak d 00 10 ok false",
-            "1 r2 id 101 l U v Off d 00 00 ok true",
-            "2 r0 id 000 l L v Off d 00 00 ok true",
+            "0 r0 id UUU l L v Off d UU UU ok true",
+            "0 r1 id 110 l 0 v Weak d UU ZZ ok false",
+            "0 r2 id 101 l U v Off d UU UU ok true",
+            "1 r0 id UUU l 1 v Off d UU UU ok true",
+            "1 r1 id 110 l 1 v Weak d UU 10 ok false",
+            "1 r2 id 101 l U v Off d UU UU ok true",
+            "2 r0 id UUU l L v Off d UU UU ok true",
             "2 r1 id 110 l X v Strong d 01 ZZ ok false",
-            "2 r2 id 101 l U v Off d 00 00 ok true",
-            "3 r0 id 000 l L v Off d 00 00 ok true",
+            "2 r2 id 101 l U v Off d UU UU ok true",
+            "3 r0 id UUU l L v Off d UU UU ok true",
             "3 r1 id 110 l 0 v Weak d 01 ZZ ok false",
-            "3 r2 id 101 l U v Off d 00 00 ok true",
-            "4 r0 id 000 l 1 v Off d 00 00 ok true",
+            "3 r2 id 101 l U v Off d UU UU ok true",
+            "4 r0 id UUU l 1 v Off d UU UU ok true",
             "4 r1 id 110 l 1 v Strong d 01 XX ok false",
-            "4 r2 id 101 l U v Off d 00 00 ok true",
-            "5 r0 id 000 l L v Off d 00 00 ok true",
+            "4 r2 id 101 l U v Off d UU UU ok true",
+            "5 r0 id UUU l L v Off d UU UU ok true",
             "5 r1 id 110 l X v Strong d 01 ZZ ok false",
-            "5 r2 id 101 l U v Off d 00 00 ok true",
-            "6 r0 id 000 l L v Off d 00 00 ok true",
+            "5 r2 id 101 l U v Off d UU UU ok true",
+            "6 r0 id UUU l L v Off d UU UU ok true",
             "6 r1 id 110 l 0 v Weak d 01 ZZ ok false",
-            "6 r2 id 101 l U v Off d 00 00 ok true",
+            "6 r2 id 101 l U v Off d UU UU ok true",
         ]
     );
 }

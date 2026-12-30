@@ -254,9 +254,10 @@ fn object_settle_follows_chains_and_derived_clocks() {
         let first: Reg = { .c = ck[1], .d = a, .q = one };\n\
         let second: Deep = { .v = ck[1..0], .d = one, .q = two };\n\
         let p: unsigned<8>; let q: unsigned<8>; let half: Bit = '0';\n\
+        let f: unsigned<8> = 0; let s: unsigned<8> = 0; fast = f; slow = s;\n\
         y = q + 1; q = p + 1; p = a + 1;\n\
-        process { if clock.rising() { half = not half; fast = fast + 1; } }\n\
-        process { if half.rising() { slow = slow + 1; } }\n\
+        process { if clock.rising() { half = not half; f = f + 1; } }\n\
+        process { if half.rising() { s = s + 1; } }\n\
         }\n";
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
         CompileRequest::new(
@@ -280,6 +281,8 @@ fn object_settle_follows_chains_and_derived_clocks() {
     let (clock, a, y) = (id(".clock"), id(".a"), id(".y"));
     let (fast, slow) = (id(".fast"), id(".slow"));
     let (ck, one, two) = (id("Dut.ck"), id("Dut.one"), id("Dut.two"));
+    // An input starts at 'U': the harness clears its codes with its value.
+    let (a_meta, ck_meta) = (id("Dut.a$meta"), id("Dut.ck$meta"));
     std::fs::write(
         &harness,
         format!(
@@ -292,6 +295,8 @@ extern void sx_settle(void);
 int main(void) {{
     for (int again = 0; again < 2; ++again) {{
         sx_reset();
+        sx_set({a}, 0); sx_set({a_meta}, 0);
+        sx_set({ck}, 0); sx_set({ck_meta}, 0);
         sx_settle();
         if (sx_read({y}) != 3) return 1;
         sx_set({a}, 40);
@@ -333,8 +338,31 @@ int main(void) {{
     assert!(run.status.success(), "exit {:?}", run.status.code());
 }
 
-/// Signal ids are assigned in declaration order, which `--emit ir` prints:
-/// `Counter.clk`, `Counter.rst`, `Counter.n`.
+/// `-D` options for clang that name the ids of `signals` of a fixture: the
+/// order in which `--emit ir` prints its signals. Where the companion of a
+/// vector, `$meta`, stands among them is the compiler's choice.
+fn signal_ids(fixture: &str, signals: &[(&str, &str)]) -> Vec<String> {
+    let printed = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([fixture, "--emit", "ir"])
+        .output()
+        .unwrap();
+    let ir = String::from_utf8_lossy(&printed.stdout).into_owned();
+    let paths: Vec<&str> = (ir.lines())
+        .filter_map(|line| line.strip_prefix("signal ")?.split(" : ").next())
+        .collect();
+    (signals.iter())
+        .map(|(name, path)| {
+            let id = paths.iter().position(|found| found == path);
+            format!(
+                "-D{name}={}",
+                id.unwrap_or_else(|| panic!("no {path} in {paths:?}"))
+            )
+        })
+        .collect()
+}
+
+/// `CLK`, `RST`, `N` and `V` are given by `signal_ids`.
 const HARNESS: &str = r#"
 #include <stdint.h>
 extern void     sx_reset(void);
@@ -350,8 +378,6 @@ typedef uint8_t (*sx_process_entry)(uint32_t resume_block, const uint32_t *signa
 extern sx_process_entry const sx_process_entries[];
 extern const uint32_t *const sx_process_contexts[];
 extern const uint32_t sx_process_initial_blocks[];
-
-enum { CLK = 0, RST = 1, N = 2, V = 3 };
 
 static void tick(void) {
     sx_set(CLK, 0); sx_settle();
@@ -369,10 +395,12 @@ int main(void) {
     if (!sx_process_entries[0]) return 6;
     sx_reset();
     sx_set(V, 7);
+    uint64_t start = sx_read(N);
+    if (start == 7) return 11;
     /* Every process from its start: which is the driver of N is not the ABI's. */
     for (uint32_t p = 0; p < sx_process_count; p++)
         if (sx_process_entries[p](sx_process_initial_blocks[p], sx_process_contexts[p]) != 0) return 7;
-    if (sx_read(N) != 0) return 8; /* staged writes are not immediately visible */
+    if (sx_read(N) != start) return 8; /* staged writes are not immediately visible */
     if (sx_process_commit() != 1 || !changed(N)) return 9;
     if (sx_read(N) != 7) return 10;
 
@@ -424,6 +452,15 @@ fn a_compiled_object_simulates_through_its_abi() {
 
     std::fs::write(&harness, HARNESS).unwrap();
     let link = Command::new("clang")
+        .args(signal_ids(
+            "tests/fixtures/aot_counter.siox",
+            &[
+                ("CLK", "Counter.clk"),
+                ("RST", "Counter.rst"),
+                ("N", "Counter.n"),
+                ("V", "Counter.v"),
+            ],
+        ))
         .arg(&harness)
         .arg(&object)
         .arg("-o")
@@ -488,8 +525,6 @@ extern sx_process_entry const sx_process_entries[];
 extern const uint32_t *const sx_process_contexts[];
 extern const uint32_t sx_process_initial_blocks[];
 
-enum { INDEX = 0, WORD = 1, VALUE = 2 };
-
 int main(void) {
     sx_reset();
     /* The failed index stops the process (#903). */
@@ -497,8 +532,11 @@ int main(void) {
     if (sx_index_error() == 0 || sx_index_value() != 0) return 2;
 
     sx_reset();
+    /* The codes of an input start at 'U'. */
     sx_set(INDEX, 8);
+    sx_set(INDEX_META, 0);
     sx_set(WORD, 1);
+    sx_set(WORD_META, 0);
     if (sx_process_entries[0](sx_process_initial_blocks[0], sx_process_contexts[0]) != 0) return 3;
     if (sx_index_error() != 0) return 4;
     if (sx_process_commit() != 1 || sx_read(VALUE) != 1) return 5;
@@ -508,6 +546,16 @@ int main(void) {
     )
     .unwrap();
     let link = Command::new("clang")
+        .args(signal_ids(
+            "tests/fixtures/aot_checked_index.siox",
+            &[
+                ("INDEX", "DynamicRead.index"),
+                ("INDEX_META", "DynamicRead.index$meta"),
+                ("WORD", "DynamicRead.word"),
+                ("WORD_META", "DynamicRead.word$meta"),
+                ("VALUE", "DynamicRead.value"),
+            ],
+        ))
         .arg(&harness)
         .arg(&object)
         .arg("-o")

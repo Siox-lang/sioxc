@@ -265,7 +265,7 @@ impl Count { process { if v::event { n = n + 1; } } }
 entity Inner { v: unsigned<4> in, n: integer out }
 impl Inner { let c: Count = { .v = v, .n = n }; }
 entity Top { a: unsigned<4> in, n: integer out }
-impl Top { let v: unsigned<4>; v = a; let i: Inner = { .v = v, .n = n }; }
+impl Top { let v: unsigned<4> = 0; v = a; let i: Inner = { .v = v, .n = n }; }
 #[test] entity T {}
 impl T {
     let a: unsigned<4> = 0; let n: integer;

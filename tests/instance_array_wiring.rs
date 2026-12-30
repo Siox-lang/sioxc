@@ -54,9 +54,9 @@ fn an_unwired_slot_simulates_on_its_defaults() {
     std::fs::write(
         &file,
         r#"module m;
-entity Inc { a: unsigned<8> in, y: unsigned<8> out }
+entity Inc { a: integer in, y: integer out }
 impl Inc { y = a + 1; }
-entity Chain<N: integer> { x: unsigned<8> in, y0: unsigned<8> out, y1: unsigned<8> out }
+entity Chain<N: integer> { x: integer in, y0: integer out, y1: integer out }
 impl<N: integer> Chain<N> {
     let stage: [Inc; 2];
     for i in 0..1 {
@@ -67,7 +67,7 @@ impl<N: integer> Chain<N> {
 }
 #[test] entity T {}
 impl T {
-    let x: unsigned<8> = 5; let y0: unsigned<8>; let y1: unsigned<8>;
+    let x: integer = 5; let y0: integer; let y1: integer;
     let c: Chain<N = 1> = { .x = x, .y0 = y0, .y1 = y1 };
     process { await 1ns; print!("{} {}\n", y0, y1); assert!(y0 == 6 and y1 == 1); }
 }

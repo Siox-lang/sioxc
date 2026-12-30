@@ -16,9 +16,9 @@ assertions, and VCD export — predates this changelog. See
   `tests/mirror/NAME.vhd` the same tests as VHDL testbenches; `tests/vhdl_mirror.rs`
   compares what each test reports, and whether it passes, with what NVC 1.23.1
   reported for its twin (`NAME.txt`, written by NVC with `SIOX_MIRROR_BLESS=1`).
-  90 files with 611 tests agree: waits and time, signals and events, clocked
+  91 files with 612 tests agree: waits and time, signals and events, clocked
   logic, numbers, the nine-valued logic and resolution, hierarchy, types and
-  statements. 28 pairs that do not agree yet, or that one side refuses, wait
+  statements. 27 pairs that do not agree yet, or that one side refuses, wait
   in `tests/mirror/open/`, each with what both sides report at its top, and 23
   pairs for differences that are decided in `tests/mirror/decided/`; neither
   is run. House rule 10 names the suite and lists what is decided.
@@ -275,6 +275,16 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A vector of `Logic` starts at `'U'`, as in VHDL.** An `unsigned`, a
+  `signed` and a newtype over one that is declared without a value has `'U'` in
+  every element, as a signal, a variable, a port, a field or an element of an
+  array; it started at 0. A register or counter without a start value or a
+  reset stays unknown: arithmetic on it gives `'X'`, and `==` with it is not
+  true. Give it a value where it is declared (`let n: unsigned<8> = 0;`) or
+  reset it. An output port has no start value, so keep the count in a signal
+  and drive the port from it. `Bit` still starts at `'0'`, `integer` at 0 and
+  `Bool` at `false`. NVC reports the same for the twin in
+  `tests/mirror/logic_vector_initial`.
 - **`unsigned` and `signed` convert only where it is written** (owner,
   2026-12-26): `let s: signed<8> = u;` reread the bits, so 200 became -56. It is
   a type mismatch in assignments, initial values, arguments, returns, fields,
@@ -538,6 +548,11 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **An `inout` port that nothing drives, as a wire's only source,** ended the
+  compiler with an internal error.
+- **A port of an instance picked at run time** (`c[sel].q`) could not be compiled
+  where a vector port of that instance had its own metavalues ("no native
+  lowering for this process code yet").
 - **A vector used as an index is its number, as `integer(v)` gives it**: with a metavalue in it the word 0, as VHDL's `mem(to_integer(addr))`. `mem[addr]` with an `addr` of `"X1"` read word 1 and `mem[v] = 99` with a `v` of `"1X"` wrote word 2, from the value bits alone, where `mem[integer(addr)]` read word 0; a test and a design alike. An index vector that cannot hold a metavalue costs what it did.
 - A plain write to a signal of a test that its process also writes with a delay is a write of no delay on the same waveform, as `x <= 7;` is `x <= 7 after 0 fs;` in VHDL: `x = 1 after 5ns; await 1ns; x = 7;` deletes the write for 5 ns (both showed), and `x = 7; x = 1 after 5ns;` in one step never shows the 7, by the inertial rule (it showed for 5 ns). So `rst = '1'; rst = '0' after 12ns;` without an `await` between them no longer gives a pulse, as in VHDL. Other plain writes, and a variable that one process alone uses, are written as before.
 - A delayed write with a negative delay (`x = 1 after b - a;`) is an error where the assignment is made, as in VHDL and as a negative `await` already was: the test fails with "`after` was given a negative time" and the line of the write, and the process does not go on. The write was dropped silently. A literal delay is scheduled as before, with nothing tested.

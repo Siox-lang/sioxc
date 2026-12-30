@@ -75,31 +75,44 @@ fn process_code(name: &str, source: &str) -> Vec<Vec<String>> {
     processes
 }
 
+/// A copy of a value without metavalues, and of a vector, whose codes it
+/// copies too: its input starts at all 'U'.
 const COPY: &str = "module copy;\n\
     use std::bits::unsigned;\n\
-    entity E { s: unsigned<8> in, q: unsigned<8> out }\n\
+    entity E { s: T in, q: T out }\n\
     impl E { q = s; }\n";
 
 /// A copy loads its input and stages it: no dispatch on a resume block
 /// that only ever names the entry, and no exit for a failure it cannot have.
 #[test]
 fn a_copy_has_no_dispatch() {
-    let ir = &process_ir("copy_ir", COPY)[0];
-    assert!(!ir.contains("switch"), "{ir}");
-    assert!(!ir.contains("runtime.failed"), "{ir}");
-    assert!(instructions(ir) <= 5, "{ir}");
-    let code = process_code("copy", COPY);
-    let copy = &code[0];
-    // Seven of them put the signal on the list of what is written, which spares
-    // the commit a look at every signal, and four more leave it off the list
-    // when it is given the value it has, which spares the commit that signal.
-    // Where signals share a word, two more take the one it has out of it.
-    let most = if cfg!(feature = "bitpack") { 18 } else { 16 };
-    assert!(copy.len() <= most, "a copy takes {}: {copy:#?}", copy.len());
-    assert!(
-        !copy.iter().any(|line| line.contains("%edi")),
-        "a copy tests its resume block: {copy:#?}"
-    );
+    for (name, ty, emitted, [apart, packed]) in [
+        ("copy_number", "Char", 5, [16, 18]),
+        ("copy_vector", "unsigned<8>", 8, [28, 41]),
+    ] {
+        let source = COPY.replace(": T", &format!(": {ty}"));
+        let ir = &process_ir(&format!("{name}_ir"), &source)[0];
+        assert!(!ir.contains("switch"), "{ir}");
+        assert!(!ir.contains("runtime.failed"), "{ir}");
+        assert!(instructions(ir) <= emitted, "{ir}");
+        let code = process_code(name, &source);
+        let copy = &code[0];
+        // Seven of them put the signal on the list of what is written, which
+        // spares the commit a look at every signal, and four more leave it off
+        // the list when it is given the value it has, which spares the commit
+        // that signal. Where signals share a word, two more take the one it
+        // has out of it.
+        let most = if cfg!(feature = "bitpack") {
+            packed
+        } else {
+            apart
+        };
+        assert!(copy.len() <= most, "a copy takes {}: {copy:#?}", copy.len());
+        assert!(
+            !copy.iter().any(|line| line.contains("%edi")),
+            "a copy tests its resume block: {copy:#?}"
+        );
+    }
 }
 
 /// A clocked register of `T`, and the copy that drives its output.

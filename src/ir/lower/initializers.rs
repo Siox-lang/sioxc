@@ -167,7 +167,7 @@ impl<'a> Lowering<'a> {
         let (value, meta) = encoding.packed(&codes);
         signal.init = value;
         if meta.iter().any(|&word| word != 0) {
-            self.ensure_meta_companion(id, meta);
+            self.start_codes.insert(id.0, meta);
         }
     }
 
@@ -182,6 +182,47 @@ impl<'a> Lowering<'a> {
         let Some(leaves) = self.initial_leaves(name, expression, ty) else {
             return self.is_default_construction(expression);
         };
+        self.seed_leaves(leaves);
+        true
+    }
+
+    /// Start the signals of `name`, declared as `ty` without a value, at the
+    /// default of `ty` where a vector in it has elements that start at a
+    /// metavalue (`unsigned<8>` at all `'U'`, as VHDL's). Every other signal
+    /// starts so already.
+    pub(super) fn seed_default(&mut self, name: &str, ty: &ast::Type) {
+        let mut layout = self.source_layout(ty, &self.cur_env).spread();
+        if !self.default_holds_codes(&layout) {
+            return;
+        }
+        let Ok(value) = eval_default_value(ty, &self.cur_env, &self.free_fns) else {
+            return;
+        };
+        let values = match self.materialize_constant(&value, &mut layout, true) {
+            Some(Val::Scalar(value)) => vec![(String::new(), value)],
+            Some(Val::Fields(values)) => values,
+            None => return,
+        };
+        let leaves: Option<Vec<InitialLeaf>> = (values.into_iter())
+            .map(|(path, value)| {
+                let dot = !path.is_empty() && !path.starts_with('[');
+                let separator = if dot { "." } else { "" };
+                self.initial_leaf(&format!("{name}{separator}{path}"), &value)
+            })
+            .collect();
+        if let Some(leaves) = leaves {
+            self.seed_leaves(leaves);
+        }
+    }
+
+    /// Whether a vector anywhere in `layout` has elements whose default is a
+    /// metavalue, which the value bits of the vector alone do not tell.
+    pub(super) fn default_holds_codes(&self, layout: &SourceLayout) -> bool {
+        self.out.default_holds_codes(layout)
+    }
+
+    /// Store what each leaf of an evaluated start value holds.
+    fn seed_leaves(&mut self, leaves: Vec<InitialLeaf>) {
         let mut codes: BTreeMap<u32, Vec<(u32, u64)>> = BTreeMap::new();
         let mut fields: BTreeMap<u32, Vec<InitialField>> = BTreeMap::new();
         for leaf in leaves {
@@ -207,7 +248,6 @@ impl<'a> Lowering<'a> {
             }
             self.seed_composite_stored(id, words);
         }
-        true
     }
 
     /// Where each leaf of the value of `expression`, of type `ty`, is stored

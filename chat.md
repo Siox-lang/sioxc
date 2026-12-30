@@ -2411,3 +2411,10 @@ against the numeric vectors still assign to one another.
   one program instead of 22 MB each (owner's go, 2026-12-30). A branch that adds or changes such
   a file: move it there and add its `mod` line; `every_file_is_listed` fails on one that is
   missing. `checked_units` stays a program of its own. Nothing in `src/` changes.
+
+## 2026-12-30 - Bob: a vector of `Logic` starts at 'U' (`fix/vector-unset-tests`)
+
+- An `unsigned`, a `signed` and a newtype over one that is declared without a value starts at
+  all 'U', as in VHDL. This branch adapts the tests, `scripts/check-vcd.py` and the mirror;
+  the compiler side (`src/`) is on `fix/vector-unset`. The corpus and siox-paper have a branch
+  `fix/vector-unset` each. A register needs a start value or a reset, else it stays unknown.

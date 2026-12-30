@@ -188,12 +188,12 @@ fn a_loop_through_a_conversion_meets_the_delta_limit() {
         "module m;
 use std::bits::unsigned;
 fn flip(x: unsigned<2>) -> unsigned<2> { return x xor 3; }
-entity Pass { a: unsigned<2> in, y: unsigned<2> out }
-impl Pass { y = a; }
-entity Top { y: unsigned<2> out }
-impl Top { let q: unsigned<2> = 0; let p: Pass = { .a = flip(q), .y = q }; y = q; }
+entity Pass { go: Bit in, a: unsigned<2> in, y: unsigned<2> out }
+impl Pass { y = if go == '1' { a } else { 0 }; }
+entity Top { go: Bit in, y: unsigned<2> out }
+impl Top { let q: unsigned<2> = 0; let p: Pass = { .go = go, .a = flip(q), .y = q }; y = q; }
 #[test] entity T {}
-impl T { let y: unsigned<2>; let t: Top = { .y = y }; process { await 1ns; print!(\"unreachable\"); } }
+impl T { let go: Bit = '0'; let y: unsigned<2>; let t: Top = { .go = go, .y = y }; process { await 1ns; go = '1'; await 1ns; print!(\"unreachable\"); } }
 ",
     );
     assert!(!ok, "{out}");

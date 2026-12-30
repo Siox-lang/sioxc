@@ -402,6 +402,11 @@ pub(super) fn materialize_value<T: ConstantTarget>(
             let LayoutKind::Array { range, element } = &mut spread.kind else {
                 return None;
             };
+            // An element that is a struct keeps its own arrays joined, as it
+            // is stored.
+            if let Some(stored) = layout.composite_element() {
+                **element = stored.clone();
+            }
             let Value::Array {
                 values,
                 left,
@@ -518,11 +523,24 @@ impl ConstantTarget for LoweredConstant<'_, '_> {
     }
 
     fn bits(&mut self, _value: &Value, layout: &SourceLayout, text: &str) -> Option<Val> {
-        if !self.1 {
-            return None;
-        }
         let element = (self.0.element_owner(layout)).or_else(|| self.0.default_logic());
-        self.planes(layout, self.0.logic_string_words(text, element))
+        let words = self.0.logic_string_words(text, element);
+        if !self.1 {
+            // A vector nobody wrote is one left at its default.
+            let LayoutKind::Packed {
+                element_enum: Some(name),
+                ..
+            } = &layout.kind
+            else {
+                return None;
+            };
+            let default = self.0.out.new_defaults.get(name).copied();
+            let unset = vec![default.unwrap_or(0); text.chars().count()];
+            if words != self.0.element_code_words(unset, element) {
+                return None;
+            }
+        }
+        self.planes(layout, words)
     }
 
     fn codes(&mut self, layout: &SourceLayout, mut codes: Vec<u64>) -> Option<Val> {

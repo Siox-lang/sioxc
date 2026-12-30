@@ -211,7 +211,11 @@ pub(crate) fn share_connected_signals(design: &mut Design) {
     }
     for (port, net) in nets {
         let net = connected.get(&net).copied().unwrap_or(net);
-        connected.insert(port, net);
+        // A port that nothing assigns is the net's one source: the net is
+        // stored in it, not it in the net.
+        if net != port {
+            connected.insert(port, net);
+        }
     }
     design.connected = connected;
     if design.connected.is_empty() {

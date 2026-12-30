@@ -334,8 +334,8 @@ impl<'i, 'a> Source<'i, 'a> {
             return None;
         }
         let base = structure.base.as_ref()?;
-        self.declarations.scalar_type_id(base)?;
-        Some(base)
+        let named = self.declarations.scalar_type_id(base).is_some();
+        (named || self.vector_family_index(base).is_some()).then_some(base)
     }
 
     /// The newtype `ty` is of an array, and that array's type with its

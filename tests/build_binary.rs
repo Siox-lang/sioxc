@@ -271,7 +271,7 @@ fn direct_process_runtime_links_without_generated_design_c() {
                            "wide integer literals retain their natural width");
                    assert!(reset_state == ResetState::Idle and
                                reset_pair.state == ResetState::Idle and
-                               reset_pair.bits == 0 and reset_bits == 0,
+                               reset_pair.bits[3] == 'U' and reset_bits[0] == 'U',
                            "type construction uses recursive retained defaults");
                    assert!(unsigned<8>(wrapped) == 201,
                            "nominal newtype construction preserves its value");
@@ -1663,9 +1663,9 @@ fn native_equal_struct_leaves_keep_fields_methods_and_defaults_module_specific()
                        left.score() == 13 and right.score() == 27 and
                        a::record::Pair::tag() == 11 and
                        b::record::Pair::tag() == 22 and
-                       default_left.left == 0 and default_right.right == 0 and
-                       constructed_left.left == 0 and
-                       constructed_right.right == 0 and
+                       default_left.left[7] == 'U' and default_right.right[15] == 'U' and
+                       constructed_left.left[7] == 'U' and
+                       constructed_right.right[15] == 'U' and
                        a::record::CURRENT.left == 4 and
                        b::record::CURRENT.right == 5 and
                        named_like_std.marker == 9 and
