@@ -2511,3 +2511,10 @@ Open on main: a large array register is slow to build in hardware
 (`[unsigned<8>; 4096]` over 35 s, a whole-array copy of `[integer; 1024]` does
 not finish in 40 s); `--emit source` prints `[Bit; 4]::length` in the retired
 syntax.
+
+## 2026-12-30 - Bob: a seed for each test, waveforms by what changed (`fix/test-seed`)
+
+- `runtime/process.c`: `sx_runtime_run_test` resets `sx_random_state`; every commit of the
+  scheduler goes through `sx_publish`, which marks the changed signals of an open waveform.
+- `runtime/wave.c`: the tables of the object are turned into a list of entries for each
+  signal at the start; a sample visits those of the marked signals.

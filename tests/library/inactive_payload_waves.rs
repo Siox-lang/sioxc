@@ -365,3 +365,53 @@ impl Top {
         }
     }
 }
+
+/// A sample looks at what changed: a change of the codes alone, one of an
+/// element, one through a connection, and in a second test every signal anew.
+#[test]
+fn a_waveform_shows_each_change_and_starts_anew_with_each_test() {
+    let (_, trace) = trace(
+        "changes",
+        r#"module m;
+use std::logic::Logic;
+use std::bits::unsigned;
+entity E { d: unsigned<2> in, n: unsigned<4> in, q: unsigned<2> out }
+impl E {
+    let still: unsigned<4> = 5;
+    let regs: [unsigned<4>; 2] = [1, 2];
+    process { regs[1] = n + still; }
+    q = d;
+}
+#[test] entity First {}
+impl First {
+    let a: unsigned<2> = "00"; let b: unsigned<2>; let n: unsigned<4> = 1;
+    let e: E = { .d = a, .n = n, .q = b };
+    process {
+        await 1ns; a = "Z0";
+        await 1ns; a = "X0";
+        await 1ns; n = 2;
+        await 1ns; a = "10"; n = 2;
+        await 1ns;
+    }
+}
+#[test] entity Second {}
+impl Second {
+    let a: unsigned<2> = "11"; let b: unsigned<2>; let n: unsigned<4> = 3;
+    let e: E = { .d = a, .n = n, .q = b };
+    process { await 1ns; n = 4; await 1ns; }
+}
+"#,
+    );
+    // The second test starts just after the last change of the first, whose
+    // design is then no longer there.
+    let values = [(0, "00"), (1, "z0"), (2, "x0"), (4, "10"), (4, "xx")];
+    for port in ["d", "q"] {
+        shows(&trace, &format!("First.e.{port}"), &values);
+    }
+    shows(&trace, "First.e.still", &[(0, "0101"), (4, "0101")]);
+    let first = [(0, "0110"), (3, "0111"), (4, "0010")];
+    shows(&trace, "First.e.regs[1]", &first);
+    let second = [(0, "0010"), (4, "1000"), (5, "1001")];
+    shows(&trace, "Second.e.regs[1]", &second);
+    shows(&trace, "Second.e.q", &[(0, "xx"), (4, "11")]);
+}

@@ -56,6 +56,14 @@ static size_t *sx_meta_offsets;
 static uint64_t *sx_last_values;
 static uint64_t *sx_last_meta;
 static uint8_t *sx_seen;
+uint64_t *sx_wave_marks;
+/* The entries to compare at the next sample, a bit each. */
+static uint64_t *sx_wave_entries;
+/* The entries that show a signal, by its value, its companion or a guard:
+ * those from `sx_shown_offsets[signal]` to the next signal's. */
+static uint32_t *sx_shown_offsets;
+static uint32_t *sx_shown;
+static uint32_t sx_shown_signals;
 static uint64_t sx_wave_base;
 static uint64_t sx_wave_last_time;
 static int sx_wave_started;
@@ -85,6 +93,15 @@ void sx_wave_close(void) {
     if (sx_vcd) fclose(sx_vcd);
     sx_vcd = 0;
     sx_wave_close_fst();
+    free(sx_shown);
+    free(sx_shown_offsets);
+    free(sx_wave_entries);
+    free(sx_wave_marks);
+    sx_shown = 0;
+    sx_shown_offsets = 0;
+    sx_shown_signals = 0;
+    sx_wave_entries = 0;
+    sx_wave_marks = 0;
     free(sx_seen);
     free(sx_last_meta);
     free(sx_last_values);
@@ -98,6 +115,84 @@ void sx_wave_close(void) {
     sx_wave_base = 0;
     sx_wave_last_time = 0;
     sx_wave_started = 0;
+}
+
+/* The signals entry `descriptor` reads, `UINT32_MAX` for none: its value, its
+ * companion, then the tag of each of its guards. */
+static uint32_t sx_wave_reads(uint32_t descriptor) {
+    return 2 + sx_wave_guard_offsets[descriptor + 1] -
+           sx_wave_guard_offsets[descriptor];
+}
+
+static uint32_t sx_wave_read_signal(uint32_t descriptor, uint32_t at) {
+    if (at == 0) return sx_wave_signal_ids[descriptor];
+    if (at == 1) return sx_wave_signal_companions[descriptor];
+    return sx_wave_guard_tags[sx_wave_guard_offsets[descriptor] + at - 2];
+}
+
+/* List the entries of each signal, so that a sample costs what changed and
+ * not the size of the design. */
+static int sx_wave_index(void) {
+    uint32_t count = sx_wave_signal_count;
+    size_t total = 0;
+    for (uint32_t entry = 0; entry < count; ++entry)
+        for (uint32_t at = 0; at < sx_wave_reads(entry); ++at) {
+            uint32_t signal = sx_wave_read_signal(entry, at);
+            if (signal == UINT32_MAX) continue;
+            if (signal >= sx_shown_signals) sx_shown_signals = signal + 1;
+            ++total;
+        }
+    if (total > UINT32_MAX) return 0;
+    sx_shown_offsets = calloc((size_t)sx_shown_signals + 2, sizeof(uint32_t));
+    sx_shown = calloc(total ? total : 1, sizeof(uint32_t));
+    sx_wave_entries = calloc(sx_wave_words(count) + 1, sizeof(uint64_t));
+    sx_wave_marks =
+        calloc(sx_wave_words(sx_shown_signals) + 1, sizeof(uint64_t));
+    if (!sx_shown_offsets || !sx_shown || !sx_wave_entries || !sx_wave_marks)
+        return 0;
+    /* Counted one place on, each start moves to its end as it is filled. */
+    for (int fill = 0; fill < 2; ++fill) {
+        for (uint32_t entry = 0; entry < count; ++entry) {
+            if (sx_wave_signal_aliases[entry] != entry) continue;
+            for (uint32_t at = 0; at < sx_wave_reads(entry); ++at) {
+                uint32_t signal = sx_wave_read_signal(entry, at);
+                if (signal == UINT32_MAX) continue;
+                if (fill)
+                    sx_shown[sx_shown_offsets[signal + 1]++] = entry;
+                else
+                    ++sx_shown_offsets[signal + 2];
+            }
+        }
+        for (uint32_t signal = 0; !fill && signal < sx_shown_signals; ++signal)
+            sx_shown_offsets[signal + 2] += sx_shown_offsets[signal + 1];
+    }
+    return 1;
+}
+
+void sx_wave_mark(const uint32_t *changes, uint32_t count) {
+    for (uint32_t change = 0; change < count; ++change) {
+        uint32_t signal = changes[change];
+        /* A storage of a test is listed too, past the signals. */
+        if (signal < sx_shown_signals)
+            sx_wave_marks[signal / 64] |= UINT64_C(1) << (signal % 64);
+    }
+}
+
+/* Mark the entries to compare: those of each signal marked since the last
+ * sample, once however often it changed. */
+static void sx_wave_collect(void) {
+    size_t words = sx_wave_words(sx_shown_signals);
+    for (size_t word = 0; word < words; ++word) {
+        uint64_t marks = sx_wave_marks[word];
+        sx_wave_marks[word] = 0;
+        for (; marks; marks &= marks - 1) {
+            size_t signal = word * 64u + (size_t)__builtin_ctzll(marks);
+            uint32_t end = sx_shown_offsets[signal + 1];
+            for (uint32_t at = sx_shown_offsets[signal]; at < end; ++at)
+                sx_wave_entries[sx_shown[at] / 64] |= UINT64_C(1)
+                                                      << (sx_shown[at] % 64);
+        }
+    }
 }
 
 static int sx_wave_prepare(void) {
@@ -141,7 +236,7 @@ static int sx_wave_prepare(void) {
     sx_meta_offsets[count] = meta_words;
     sx_last_values = calloc(value_words ? value_words : 1, sizeof(uint64_t));
     sx_last_meta = calloc(meta_words ? meta_words : 1, sizeof(uint64_t));
-    if (!sx_last_values || !sx_last_meta) {
+    if (!sx_last_values || !sx_last_meta || !sx_wave_index()) {
         fprintf(stderr, "cannot allocate waveform values\n");
         sx_wave_close();
         return 0;
@@ -258,6 +353,9 @@ void sx_wave_begin_test(void) {
                        ? sx_wave_last_time + 1
                        : (sx_wave_started ? UINT64_MAX : 0);
     memset(sx_seen, 0, sx_wave_signal_count);
+    /* The state is a new one: every entry is written once. */
+    memset(sx_wave_entries, 0xff,
+           sx_wave_words(sx_wave_signal_count) * sizeof(uint64_t));
 }
 
 static int sx_wave_active(uint32_t descriptor) {
@@ -488,34 +586,46 @@ static void sx_wave_render_fst(uint32_t descriptor) {
     }
 }
 
+/* Write what `descriptor` shows, where it differs from what it last showed. */
+static void sx_wave_write(uint32_t descriptor, uint64_t time, int initial,
+                          int *wrote) {
+    if (sx_wave_signal_aliases[descriptor] != descriptor) return;
+    uint32_t signal = sx_wave_signal_ids[descriptor];
+    uint32_t companion = sx_wave_signal_companions[descriptor];
+    sx_wave_inactive = !sx_wave_active(descriptor);
+    int changed = !sx_seen[descriptor] ||
+                  sx_wave_changed(descriptor, signal, 0, sx_value_offsets,
+                                  sx_last_values);
+    if (companion != UINT32_MAX)
+        changed = changed || sx_wave_changed(descriptor, companion, 1,
+                                             sx_meta_offsets, sx_last_meta);
+    if (!changed) return;
+    sx_wave_timestamp(time, initial, wrote);
+    if (sx_vcd) sx_wave_render_vcd(descriptor);
+    if (sx_fst) sx_wave_render_fst(descriptor);
+    sx_wave_remember(descriptor, signal, 0, sx_value_offsets, sx_last_values);
+    if (companion != UINT32_MAX)
+        sx_wave_remember(descriptor, companion, 1, sx_meta_offsets,
+                         sx_last_meta);
+    sx_seen[descriptor] = 1;
+}
+
 void sx_wave_sample(uint64_t now) {
     if (!sx_vcd && !sx_fst) return;
     uint64_t time = UINT64_MAX - sx_wave_base < now ? UINT64_MAX
                                                     : sx_wave_base + now;
     int initial = !sx_wave_started;
     int wrote = 0;
-    for (uint32_t descriptor = 0; descriptor < sx_wave_signal_count;
-         ++descriptor) {
-        if (sx_wave_signal_aliases[descriptor] != descriptor) continue;
-        uint32_t signal = sx_wave_signal_ids[descriptor];
-        uint32_t companion = sx_wave_signal_companions[descriptor];
-        sx_wave_inactive = !sx_wave_active(descriptor);
-        int changed = !sx_seen[descriptor] ||
-                      sx_wave_changed(descriptor, signal, 0, sx_value_offsets,
-                                      sx_last_values);
-        if (companion != UINT32_MAX)
-            changed = changed || sx_wave_changed(descriptor, companion, 1,
-                                                 sx_meta_offsets, sx_last_meta);
-        if (!changed) continue;
-        sx_wave_timestamp(time, initial, &wrote);
-        if (sx_vcd) sx_wave_render_vcd(descriptor);
-        if (sx_fst) sx_wave_render_fst(descriptor);
-        sx_wave_remember(descriptor, signal, 0, sx_value_offsets,
-                         sx_last_values);
-        if (companion != UINT32_MAX)
-            sx_wave_remember(descriptor, companion, 1, sx_meta_offsets,
-                             sx_last_meta);
-        sx_seen[descriptor] = 1;
+    sx_wave_collect();
+    size_t words = sx_wave_words(sx_wave_signal_count);
+    for (size_t word = 0; word < words; ++word) {
+        uint64_t entries = sx_wave_entries[word];
+        sx_wave_entries[word] = 0;
+        for (; entries; entries &= entries - 1) {
+            size_t entry = word * 64u + (size_t)__builtin_ctzll(entries);
+            if (entry >= sx_wave_signal_count) break;
+            sx_wave_write((uint32_t)entry, time, initial, &wrote);
+        }
     }
     if (wrote) {
         if (initial && sx_vcd) fputs("$end\n", sx_vcd);
