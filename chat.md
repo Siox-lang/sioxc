@@ -2478,3 +2478,18 @@ process vectors.
   `ir/lower/source_processes/wiring.rs`; a test's array on a port of another kind of bit gets
   a net of its own in `ir/lower/collect.rs`, as numbers of another range do. On top of
   `fix/print-unknown`.
+
+## 2026-12-31 - Jeb: `[value; count]`; arrays as parts of a concatenation
+
+- `Expr::Repeat` is the fill. The parser tells it from the type `[T; N]` by what
+  follows: `(` or `::` is the type, and `[T]` before `(` stays a call on an array
+  of one path. The value is in the IR once, with a reference per element.
+- Array parts of a concatenation join by element, metavalues kept; into an array
+  of another type whole elements join.
+- A fill is refused for a slice target (`a[0..1] = [f(); 2]`): a slice is written
+  element by element, which would call twice.
+
+Open on main: a large array register is slow to build in hardware
+(`[unsigned<8>; 4096]` over 35 s, a whole-array copy of `[integer; 1024]` does
+not finish in 40 s); `--emit source` prints `[Bit; 4]::length` in the retired
+syntax.

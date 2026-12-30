@@ -12,6 +12,12 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **`[value; count]` repeats a value** in an array, as its type is written:
+  `[7; 4]`, `[0xAB; 2..5]` with the labels 2 to 5, `[[0; 4]; 2]`. It is VHDL's
+  `(others => value)`. The count is a constant; the value is evaluated once. A
+  single bit also fills a vector: `let v: unsigned<8> = ['1'; 8];`.
+- A concatenation into an array joins whole elements and arrays of them:
+  `let c: [T; 3] = { a, x };`.
 - **Fixed: an unset `Logic` arrived as `'1'` on a `Bit` port** of an instance inside a
   design. A connection between `Logic` and `Bit` gives what `Bit(l)` does, for one bit,
   an element (`v[1]`, which was a width error or `'1'`), a slice, an array and an
@@ -585,6 +591,12 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **An array in a concatenation joins as its elements.** A `[Logic; N]` or
+  `[Bit; N]` part joined as its stored codes (`{ x, y }` with `x = '1'` and
+  `y = "01"` gave 001), and a single `Logic` lost its metavalue (`{ l, l }` with
+  `'Z'` gave 00). A concatenation may be a port connection, a signal's initial
+  value and the value of a `ufixed` with a fraction.
+- An array value can be written to a port of type `[T; W]` with `W` a parameter.
 - Character and bit-string parts of a concatenation count as bits:
   `let a: unsigned<4> = { '1', '1', '1', '0' };` was 0.
 - A `[Bit; N]` on a `[Logic; N]` port of a design arrived as garbage, and a process
