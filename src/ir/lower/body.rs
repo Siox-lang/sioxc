@@ -785,6 +785,7 @@ impl<'a> Lowering<'a> {
             }
         }
 
+        self.drive_unassigned_inouts(path, &impls);
         let directions = (edecl.ports.iter())
             .map(|port| (port.name.text.clone(), port.dir))
             .collect();

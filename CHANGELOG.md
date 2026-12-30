@@ -284,6 +284,49 @@ assertions, and VCD export — predates this changelog. See
   fixed-point format (`ufixed<4,4>` on `ufixed<4,2>`: 0.5 arrived as 2) or of a
   struct with other type arguments (`[F<integer>; 2]` on `[F<natural>; 2]`) is a
   type mismatch. `Bit`, `Logic` and vectors of them still connect to one another.
+- **An `inout` port is a source of its wire from the start, as in VHDL.** What
+  an entity drives through an `inout` port starts with what the port starts
+  with (`'U'` for a `Logic`), not with what the wire it is connected to is
+  declared with: a wire declared `'Z'` between two pads reads `'U'` until the
+  pads have run. An `inout` port that its entity never assigns nor hands on
+  to an instance is a source too and drives that start value for good, so a
+  listener on a `Logic` wire makes it `'U'`: a port that only reads is an
+  `in`. It added no driver. NVC reports the same for the twins in
+  `tests/mirror/logic_inout_start` and `logic_inout_undriven`.
+- **A test is a driver of what it declares, as a VHDL testbench is.** Each
+  process of a test that assigns a name of the test, each assignment outside
+  a process and each output of an instance connected to the name is a source
+  of it. A `Logic` or a vector of it has what they resolve to: two processes
+  that write `'1'` and `'0'` give `'X'`, a concurrent `w = 'H';` is a pull-up
+  on a wire an instance drives, and a process beside an output is a second
+  driver. The write made last stood, and one beside an output was lost. A
+  name of a type without `Resolve` has one source: a second is `E-P014`,
+  where the result depended on the order of the processes in the text. This
+  holds for a name that is one signal and that every process writes whole; a
+  struct, an array of signals, a name written in part, given to a function
+  that may write it or named by a method of the test, and one whose first
+  value is no constant, are as they were. NVC reports the same for the twins
+  in `tests/mirror/logic_test_drivers`, `structure_test_is_a_driver` and
+  `waits_two_writers`.
+- **Clocked drivers of a resolved signal resolve.** Two clocked processes, or
+  a clocked process and a concurrent assignment, that write one `Logic` or
+  elements of one vector of it are drivers as any others, as in VHDL: each
+  holds between its edges and the signal is what they resolve to. This was
+  `E-P014` ("registers do not resolve across processes yet"). A type without
+  `Resolve` still has one writer. NVC reports the same for the twins in
+  `tests/mirror/logic_clocked_drivers`.
+- **A driver holds what its process last assigned, as in VHDL.** A process that
+  assigns a signal only under a condition (`if en == '1' { bus = d; }`) keeps
+  driving the value it assigned last while the condition is false, and the
+  value the signal is declared with before its first assignment; beside a
+  second driver it gave way to `'Z'` on every run that did not assign. A
+  tri-state driver says so: `if en == '1' { bus = d; } else { bus = 'Z'; }`,
+  or `bus = 'Z';` first in the process. This holds for a concurrent `if` too,
+  which is a driver of its own beside a concurrent `bus = 'Z';`. An element
+  of a vector that no process assigns has no driver and keeps the value it is
+  declared with; it read `'Z'` once another element was assigned. NVC reports
+  the same for the twins in `tests/mirror/logic_held_driver` and
+  `logic_partial_driver`.
 - **A parameter a function only reads holds the value at the call.** With `fn add(n: integer, v: integer) { n = n + v; n = n + v; }`, `add(a, a)` on an `a` of 10 gave 40: `v` read the variable that the write to `n` had changed. It gives 30. And `fn later(v: integer) { await 2ns; print!("{}", v); }` given a signal printed what the signal had become during the wait; it prints the value at the call. Both as VHDL's parameter of class constant. The copy is taken only where the argument can change during the call: one variable given both to such a parameter and to one whose place the function needs, or a signal given to a function that may wait. Every other argument stays the caller's place, at no cost. A parameter keeps being the caller's place (the signal itself) when the function assigns it, waits on it (`await p == '1';`, `p::event`, `p::old`), calls a method on it, or gives it to a function that does. **A function that polls a parameter over waits (`while done != '1' { await 1ns; }`) no longer sees the signal change: wait on it instead (`await done == '1';`).**
 - **A test runs only its own design.** Each test of a file also ran the declarations of every other test and settled their hardware at time zero, so one design that never settles failed all tests of its file, also one run alone by name. Now only the selected test's declarations, hardware and connections run, as a VHDL testbench is elaborated by itself; in a waveform the design of another test stays as its signals are declared. The table `sx_process_owners` is gone.
 - **A ranged signal of a design is checked at the assignment**, as a test's own is and as VHDL does: `r = n; r = 3;` with `n` outside the range of `r` stops the test at `r = n`, where the later write in the same delta cycle hid it. The commit no longer checks ranges: `sx.process.check.range` at the write replaces the staged candidate of each ranged signal.

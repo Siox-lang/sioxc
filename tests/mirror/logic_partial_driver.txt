@@ -1,0 +1,12 @@
+== PartlyDriven
+at 1ns '1' '0' 'L' 'L'
+-> ok
+== PartlyShared
+one gives way: '1' '0' '1' 'L'
+'1' against '0': '1' 'X' '1' 'L'
+the other gives way: '1' '1' 'H' 'L'
+-> ok
+== SomeElementsOfAnOutput
+at 1ns '1' 'U' '0' 'U'
+at 2ns '0' 'U' '1' 'U'
+-> ok

@@ -1,0 +1,13 @@
+== InstanceAndTest
+nobody 'Z'
+the test '0'
+both 'X'
+the instance '1'
+nobody again 'Z'
+-> ok
+== TwoProcesses
+first '0'
+both 'X'
+second '1'
+nobody 'Z'
+-> ok

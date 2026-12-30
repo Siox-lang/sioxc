@@ -1,0 +1,15 @@
+// REJECTED BY BOTH (no run to compare). The test writes an integer signal that an instance drives as well.
+// Siox: error[E-P014]: `TestAndInstance.y` is driven by 2 conflicting sources
+// NVC:  analyses; at elaboration "Fatal: (init): unresolved signal Y has multiple sources"
+// (the runner prints DIFFERS: Siox has no build, NVC has "== TestAndInstance / -> failed").
+// With std_logic both accept and resolve (structure_test_is_a_driver: InstanceAndTest).
+module m;
+entity Inc { a: integer in, y: integer out }
+impl Inc { y = a + 1; }
+// The test writes a signal that an instance drives as well.
+#[test] entity TestAndInstance {}
+impl TestAndInstance {
+    let a: integer = 1; let y: integer = 0;
+    let u: Inc = { .a = a, .y = y };
+    process { await 1ns; print!("y {}", y); y = 50; await 1ns; print!("y {}", y); a = 2; await 1ns; print!("y {}", y); }
+}

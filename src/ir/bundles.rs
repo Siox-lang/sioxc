@@ -242,7 +242,6 @@ fn keep_named_by_element(design: &Design, bundles: &mut HashMap<u32, Bundle>) ->
         .chain(design.procedural_items.iter().flat_map(|item| {
             (item.contributions.iter().chain(&item.aliases))
                 .flat_map(|(one, other)| [one.0, other.0])
-                .chain(item.neutral.iter().map(|neutral| neutral.signal.0))
         }));
     whole.extend(outside);
     // A connection of the whole to another array like it names every element

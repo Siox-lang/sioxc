@@ -2,8 +2,8 @@
 //! instance, `.a = w` of the next) only observes the output where no process
 //! writes it: the inputs are the output, and no connection runs. A chain of 16
 //! adders linked so took 512 ns a step and takes 280, as in an entity. A test
-//! that writes such a variable puts its value on the inputs until the output
-//! next changes, so there everything stays as it was.
+//! that writes such a variable is a second driver of it, as in VHDL: the name
+//! is a net that the output and the test's process resolve on.
 #![cfg(feature = "llvm")]
 
 use std::process::Command;
@@ -62,14 +62,16 @@ impl T { let a: unsigned<8> = 0; let w1: unsigned<8>; let w2: unsigned<8> = 5; l
     a = 1; await 1ns; print!(\"y {} {} {}\", w1, w2, y); } }
 ";
 
-/// The test writes `w` between the instances.
+/// The test writes `w` between the instances: it releases it, agrees with
+/// the output, and drives against it.
 const WRITTEN: &str = "#[test] entity T {}
-impl T { let a: unsigned<8> = 3; let w: unsigned<8>; let y: unsigned<8>;
+impl T { let a: unsigned<8> = 3; let w: unsigned<8> = \"ZZZZZZZZ\"; let y: unsigned<8>;
   let u0: Add = { .a = a, .y = w };
   let u1: Add = { .a = w, .y = y };
   process { await 1ns; print!(\"{} {}\", w, y);
-    w = 9; await 1ns; print!(\"{} {}\", w, y);
-    a = 4; await 1ns; print!(\"{} {}\", w, y); } }
+    w = 4; await 1ns; print!(\"{} {}\", w, y);
+    w = 5; await 1ns; print!(\"{} {}\", w[0], w[1]);
+    w = \"ZZZZZZZZ\"; a = 4; await 1ns; print!(\"{} {}\", w, y); } }
 ";
 
 #[test]
@@ -94,19 +96,21 @@ fn an_observing_variable_leaves_the_inputs_to_the_output() {
 }
 
 #[test]
-fn a_written_variable_still_drives_the_inputs() {
+fn a_written_variable_is_a_second_driver() {
     let (dir, ir) = sioxc("written_ir", WRITTEN, &["--emit", "ir"]);
     let _ = std::fs::remove_dir_all(dir);
     let storage = (ir.lines())
         .find(|line| line.starts_with("storage ") && line.contains(" w "))
         .unwrap_or_else(|| panic!("no w in\n{ir}"));
-    assert!(storage.contains("-In->"), "{storage}");
+    // The variable shows the net, which the output and the test's driver
+    // resolve on in one connection; the input reads the net.
+    assert!(storage.contains("-Out->"), "{storage}");
+    assert!(!storage.contains("-In->"), "{storage}");
+    assert!(ir.contains("signal T.w$driver0 : 8"), "{ir}");
     assert_eq!(wiring(&ir), 1, "{ir}");
-    // What the test writes reaches the input, and stays until the output
-    // changes; the variable itself shows the output.
     let printed = run("written_run", WRITTEN);
     let lines: Vec<&str> = (printed.lines())
         .filter(|line| !line.is_empty() && line.len() < 8)
         .collect();
-    assert_eq!(lines[..3], ["4 5", "4 10", "5 6"], "{printed}");
+    assert_eq!(lines[..4], ["4 5", "4 5", "'X' '0'", "5 6"], "{printed}");
 }

@@ -511,7 +511,7 @@ impl<'a> Lowering<'a> {
 
     /// Whether a packed signal's elements take a value its value bit alone
     /// does not hold: a metavalue, or a plain enum's third variant (#561).
-    fn carries_metavalues(&self, signal: SignalId) -> bool {
+    pub(super) fn carries_metavalues(&self, signal: SignalId) -> bool {
         self.out
             .array_element_enums
             .get(&signal.0)

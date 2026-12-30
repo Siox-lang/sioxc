@@ -1,0 +1,5 @@
+== PinAtStart
+at start: wire 'U' a reads 'U'
+a delta later: wire 'U' a reads 'U'
+two later: wire '1' a reads '1'
+-> ok

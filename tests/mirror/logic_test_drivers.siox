@@ -1,0 +1,110 @@
+// A test is a driver of what it declares: each of its processes, each assignment outside a
+// process and each output of an instance is a source of the name, and a `Logic` resolves them.
+module m;
+use std::logic::Logic;
+use std::sim::now;
+
+entity Buf { a: Logic in, y: Logic out }
+impl Buf { y = a; }
+
+entity Tri { d: Logic in, en: Logic in, y: Logic out }
+impl Tri { y = if en == '1' { d } else { 'Z' }; }
+
+// Two processes of a testbench drive one std_logic: '1' against '0' is 'X'.
+#[test] entity TwoTestProcesses {}
+impl TwoTestProcesses {
+    let w: Logic = 'Z';
+    one: process { w = 'Z'; await 1ns; w = '1'; await 2ns; w = 'Z'; }
+    two: process { w = 'Z'; await 2ns; w = '0'; await 2ns; w = 'L'; }
+    watch: process {
+        print!("at start {}", w);
+        await 1500ps; print!("one drives: {}", w);
+        await 1ns; print!("both drive: {}", w);
+        await 1ns; print!("two drives: {}", w);
+        await 1ns; print!("weakly: {}", w);
+    }
+}
+
+// A concurrent assignment of 'H' in the testbench is a pull-up on a wire an instance drives.
+#[test] entity TestPullUp {}
+impl TestPullUp {
+    let d: Logic = '0'; let en: Logic = '0'; let w: Logic = 'Z';
+    let u: Tri = { .d = d, .en = en, .y = w };
+    w = 'H';
+    process {
+        print!("at start {}", w);
+        await 0fs; print!("a delta later {}", w);
+        await 1ns; print!("released: {}", w);
+        en = '1'; await 1ns; print!("driven low: {}", w);
+        d = '1'; await 1ns; print!("driven high: {}", w);
+    }
+}
+
+// A process of the testbench and an instance output on one wire are two drivers.
+#[test] entity ProcessAndOutput {}
+impl ProcessAndOutput {
+    let a: Logic = 'Z'; let w: Logic = 'Z';
+    let u: Buf = { .a = a, .y = w };
+    drive: process { w = 'Z'; await 2ns; w = '0'; await 2ns; w = 'Z'; }
+    watch: process {
+        await 1ns; print!("released {}", w);
+        a = '1'; await 2ns; print!("output '1' against the process's '0': {}", w);
+        a = 'Z'; await 1ns; print!("the process's '0' alone: {}", w);
+        await 1ns; print!("released {}", w);
+    }
+}
+
+entity TriVector { d: unsigned<4> in, en: Logic in, y: unsigned<4> out }
+impl TriVector { y = if en == '1' { d } else { "ZZZZ" }; }
+
+fn low(v: unsigned<4>) -> Logic { return v[0]; }
+
+// Two concurrent assignments of the test resolve.
+#[test] entity TwoAssignments {}
+impl TwoAssignments {
+    let a: Logic = '0'; let w: Logic = 'Z';
+    w = 'H';
+    w = a;
+    process {
+        print!("at start {}", w);
+        await 0fs; print!("a delta later {}", w);
+        a = 'Z'; await 0fs; await 0fs; print!("released {}", w);
+        a = '1'; await 1ns; print!("high {}", w);
+    }
+}
+
+// A vector that a process and an instance drive, read through a function.
+#[test] entity VectorDrivers {}
+impl VectorDrivers {
+    let d: unsigned<4> = "1010"; let en: Logic = '0'; let bus: unsigned<4> = "ZZZZ";
+    let u: TriVector = { .d = d, .en = en, .y = bus };
+    drive: process { await 2ns; bus = "0011"; await 2ns; bus = "ZZZZ"; }
+    watch: process {
+        await 1ns; print!("nobody {} {} {} {}", bus[3], bus[2], bus[1], bus[0]);
+        en = '1'; await 1ns; print!("instance {} {} {} {} {}", bus[3], bus[2], bus[1], bus[0], low(bus));
+        await 1ns; print!("both {} {} {} {}", bus[3], bus[2], bus[1], bus[0]);
+        en = '0'; await 1ns; print!("process {} {} {} {}", bus[3], bus[2], bus[1], bus[0]);
+        await 1ns; print!("released {} {} {} {}", bus[3], bus[2], bus[1], bus[0]);
+    }
+}
+
+// Statements outside a process, one after the other, are one driver.
+#[test] entity LegacyAndProcess {}
+impl LegacyAndProcess {
+    let w: Logic = 'Z';
+    other: process { await 2ns; w = '0'; await 2ns; w = 'Z'; }
+    await 1ns; print!("start {}", w);
+    w = '1'; await 500ps; print!("one {}", w);
+    await 1ns; print!("both {}", w);
+    w = 'Z'; await 500ps; print!("other {}", w);
+    await 2ns; print!("none {}", w);
+}
+
+// A process that waits for the change of what two processes drive.
+#[test] entity Events {}
+impl Events {
+    let w: Logic = 'Z';
+    a: process { await 1ns; w = '1'; await 2ns; w = 'Z'; }
+    b: process { await 2ns; w = '0'; await 2ns; w = 'Z'; }
+    process { for i in 0..3 { await w::event; print!("{} at {} w {}", i, now(), w); } }
+}

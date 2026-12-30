@@ -1,13 +1,5 @@
-// OPEN: the start value of a wire that two `inout` ports drive.
-// A signal of an entity is declared 'Z' and connected to the `inout` ports of two instances.
-// VHDL: before any process has run the wire holds the fold of what its drivers start with; an
-// inout port of std_logic starts at 'U', so the wire is 'U' and a reader sees 'U' until the
-// drivers have run. NVC reports
-//   at start: wire 'U' a reads 'U' / a delta later: wire 'U' a reads 'U' / two later: wire '1' a reads '1'
-// Siox reports
-//   at start: wire 'U' a reads 'U' / a delta later: wire 'Z' a reads 'Z' / two later: wire '1' a reads '1'
-// so in Siox the wire starts with its declared 'Z'. With `out` ports in place of `inout`
-// (logic_resolve: DriversAtStart) the two agree.
+// A wire that two `inout` ports drive starts with what the ports start with, 'U', whatever
+// the wire itself is declared with.
 module m;
 use std::logic::Logic;
 

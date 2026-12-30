@@ -37,17 +37,13 @@ pub struct ProceduralItem {
     /// The signals its clocked part updates, which hold between updates.
     pub registers: Vec<SignalId>,
     /// Resolved signals it writes beside other drivers, each through a
-    /// signal of its own that the lowering resolves with them, as it does
-    /// a concurrent assignment's value: `(signal, contribution)`.
+    /// signal of its own, its driver, that the lowering resolves with
+    /// theirs: `(signal, contribution)`. It holds what the item last wrote.
     pub contributions: Vec<(SignalId, SignalId)>,
     /// Its instance's `inout` ports that share a parent net: `(port, net)`,
     /// the port's own signal, which nothing uses, and the net's. The item
     /// writes and reads the net.
     pub aliases: Vec<(SignalId, SignalId)>,
-    /// What every activation starts by releasing: its contribution to a
-    /// resolved signal it writes continuously, where others write it too.
-    /// An element it does not write then contributes nothing.
-    pub neutral: Vec<NeutralStart>,
 }
 
 /// What the process of a [`ProceduralItem`] does.
@@ -87,25 +83,41 @@ pub struct Resolution {
     pub runs: Vec<((u32, u32), Vec<SignalId>)>,
 }
 
-/// Elements an activation of a procedural item starts by releasing.
+/// What writes a name that a test declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TestWriter {
+    /// The `process` at this span.
+    Process(crate::diag::Span),
+    /// The assignment at this span outside a process, a process of its own.
+    Statement(crate::diag::Span),
+    /// The statements outside a process, where they are one process in order.
+    Legacy,
+}
+
+/// The driver one process of a test has of a name the test declares, which
+/// other processes or outputs of instances drive too, as VHDL has one for
+/// each process that assigns a signal (IEEE 1076, 14.7.2).
 #[derive(Clone, Debug)]
-pub struct NeutralStart {
-    /// The item's contribution.
+pub struct TestDriver {
+    /// The test's path.
+    pub test: String,
+    /// The name it drives, as the test declares it.
+    pub name: String,
+    /// The process whose driver it is.
+    pub writer: TestWriter,
+    /// The signal that holds what it drives.
     pub signal: SignalId,
-    /// The code of an element that drives nothing.
-    pub code: u64,
-    /// The bits `(high, low)` of the elements it releases: every one of the
-    /// signal's where this is empty.
-    pub part: Vec<(u32, u32)>,
 }
 
 impl Design {
     /// Whether `signal` is a procedural item's contribution to a resolved
-    /// signal: an implementation plane, as a companion is.
+    /// signal, or what a process of a test drives of a name of the test: an
+    /// implementation plane, as a companion is.
     pub fn is_contribution(&self, signal: u32) -> bool {
         (self.procedural_items.iter())
             .flat_map(|item| &item.contributions)
             .any(|(_, contribution)| contribution.0 == signal)
+            || (self.test_drivers.iter()).any(|driver| driver.signal.0 == signal)
     }
 }
 
@@ -208,6 +220,10 @@ pub struct Design {
     /// drives in its place (`Tb.step#`, of the type of its own `step`), or
     /// `None` where another DUT's output drives it.
     pub testbench_drives: HashMap<u32, Option<SignalId>>,
+    /// What each process of a test drives of a name the test declares that
+    /// has other sources too: the name is the net of `testbench_nets` they
+    /// resolve on.
+    pub test_drivers: Vec<TestDriver>,
     /// Packed-array signal -> enum used by each element. This is declaration
     /// metadata (`struct F([E])`), not a std type-name
     /// convention. Consumers use it to render metavalue companions.

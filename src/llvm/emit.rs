@@ -96,6 +96,7 @@ mod bitpack_tests {
             connected: Default::default(),
             testbench_nets: Default::default(),
             testbench_drives: Default::default(),
+            test_drivers: Default::default(),
             array_element_enums: Default::default(),
             array_element_of_family: Default::default(),
             signed_families: Default::default(),
