@@ -2524,3 +2524,9 @@ syntax.
 - `runtime/process.c`: `sx_group_waiters` makes (word, bits) of the waiter table at the
   first test; `sx_schedule.plain` has a bit for each process that may be woken. Whoever
   changes `sx_process_state` calls `sx_state_changed`. ABI 28: `sx_process_source_count`.
+
+## 2026-12-30 - Bob: a jointly driven array is committed once (`perf/wiring-once`)
+
+- `src/llvm/emit/wiring.rs`: a signal that several wires write has a place of its own in
+  the order, after the last of them (`Place::Commit`). A wire that runs marks it ready in
+  place of committing the signal; in the run after a reset each still commits its own.
