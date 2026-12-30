@@ -14,6 +14,8 @@ impl<'a> Checker<'a> {
     /// arm, and an error for an expression, which then has no value to
     /// produce. Lowered anyway, it returned the last arm's value (#153).
     fn non_exhaustive(&self, value: bool, message: String) -> Diagnostic {
+        // A sum type is matched by its tag, whose name no source has.
+        let message = message.replace("__Tag", "");
         if value {
             Diagnostic::error(format!(
                 "{message}; a `match` expression needs a value for every case"
@@ -117,9 +119,9 @@ impl<'a> Checker<'a> {
         let mut covered: Vec<(i128, i128)> = Vec::new();
         for arm in arms {
             if !self.pattern_intervals(&arm.pattern, &mut covered) {
+                self.check_bit_arms_exhaustive(ty, arms, span, value);
                 return;
             }
-                self.check_bit_arms_exhaustive(ty, arms, span, value);
         }
         covered.sort_unstable();
         // Walk the domain, consuming intervals that touch or overlap the
@@ -162,8 +164,6 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// A signal's initializer is its **reset value** (spec 3.4), so it has to
-    /// be a constant. A runtime expression there was silently dropped — the
     /// Bit patterns alone: a value none of them matches took the last arm.
     fn check_bit_arms_exhaustive(&mut self, ty: &Ty, arms: &[MatchArm], span: Span, value: bool) {
         fn collect(pattern: &Pattern, out: &mut Vec<(Vec<u64>, Vec<u64>)>) -> bool {
@@ -196,6 +196,8 @@ impl<'a> Checker<'a> {
         );
     }
 
+    /// A signal's initializer is its **reset value** (spec 3.4), so it has to
+    /// be a constant. A runtime expression there was silently dropped — the
     /// signal simply kept its default, and `let v: unsigned<8> = if c { 7 }
     /// else { 9 };` read 0 with nothing said. A testbench `let` is sequential
     /// storage, where a computed initial value is meaningful and is evaluated.

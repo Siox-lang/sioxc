@@ -1688,6 +1688,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `message` and its place, unless it names one type twice: `[1, '1']` is a
+    /// `[integer; 2]` by its length, and an `Option` hides what it is of.
+    fn told_apart(
+        &self,
+        message: String,
+        target: &Ty,
+        value: &Expr,
+        sym: &HashMap<String, Ty>,
+    ) -> (String, Span) {
+        let own = self.type_of(value, sym);
+        if self.ty_display(target) != self.ty_display(&own) {
+            return (message, expr_span(value));
+        }
+        if let (Ty::Array { elem, .. }, Expr::Array { elems, .. }) = (target, value) {
+            let wrong = elems.iter().find(|part| !self.assignable(elem, part, sym));
+            if let Some(part) = wrong {
+                let of = self.type_of(part, sym);
+                let message = match self.ty_display(elem) == self.ty_display(&of) {
+                    true => return self.told_apart(message, elem, part, sym),
+                    false => format!(
+                        "this element is {}, and the array holds {}",
+                        self.ty_display(&of),
+                        self.ty_display(elem)
+                    ),
+                };
+                return (message, expr_span(part));
+            }
+        }
+        let [wanted, given] = [target, &own].map(|ty| self.applied_display(ty));
+        let message = match wanted == given {
+            true => message,
+            false => format!("{wanted} is wanted here, and this is {given}"),
+        };
+        (message, expr_span(value))
+    }
+
     /// Report that `value` does not go into a `target` as it is: with `help`,
     /// or, between vector families, with the conversion to write.
     pub(super) fn report_store_mismatch(
@@ -1698,9 +1734,10 @@ impl<'a> Checker<'a> {
         help: Option<String>,
         sym: &HashMap<String, Ty>,
     ) {
+        let (message, at) = self.told_apart(message, target, value, sym);
         let mut error = Diagnostic::error(message)
             .with_code(codes::TYPE_MISMATCH)
-            .at(expr_span(value));
+            .at(at);
         let conflicts: Vec<_> = (self.family_conflicts(target, value, sym).into_iter())
             .map(|(part, to)| (part, to, self.type_of(part, sym)))
             .collect();
