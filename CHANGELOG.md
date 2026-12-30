@@ -338,6 +338,10 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **Large libraries and designs build faster**: a program using one entity of a
+  library of 1,600 builds in 1.0 s instead of 2.9, and one using all of 400 in
+  3.4 s instead of 6.9. Names, imports, signals and layouts are looked up
+  instead of searched for.
 - **A vector is stored in one of another type only with a written conversion or
   an `Assign`**: `ufixed` and `sfixed`, fixed point and an integer vector,
   `float`, and a type declared with `#[vector]`, as `unsigned` and `signed`
@@ -628,6 +632,9 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **Two debug builds of one program are the same**: what branches save for the
+  debugger was joined in a random order, so `-g --emit llvm-ir` differed from run
+  to run for some float programs.
 - **An array in a concatenation joins as its elements.** A `[Logic; N]` or
   `[Bit; N]` part joined as its stored codes (`{ x, y }` with `x = '1'` and
   `y = "01"` gave 001), and a single `Logic` lost its metavalue (`{ l, l }` with
