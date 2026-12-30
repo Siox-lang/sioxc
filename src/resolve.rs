@@ -2315,7 +2315,10 @@ impl<'a> Resolver<'a> {
         for (name, span) in names {
             if let Some(prev) = seen.insert(name.as_str(), span) {
                 self.sink.emit(
-                    Diagnostic::error(format!("duplicate {what} `{name}` in `{owner}`"))
+                    Diagnostic::error(match owner {
+                        "this list" => format!("duplicate {what} `{name}`"),
+                        owner => format!("duplicate {what} `{name}` in `{owner}`"),
+                    })
                         .with_code(codes::DUPLICATE_ITEM)
                         .at(span)
                         .label(prev, format!("`{name}` first declared here"))
@@ -2323,6 +2326,13 @@ impl<'a> Resolver<'a> {
                 );
             }
         }
+    }
+
+    /// Two parameters of one name: the first could not be read (rustc E0415,
+    /// E0403). `_` names none.
+    fn check_repeated_parameters<'n>(&mut self, names: impl Iterator<Item = (&'n String, Span)>) {
+        let named = names.filter(|(name, _)| *name != "_");
+        self.check_duplicate_names(named, "parameter", "this list");
     }
 
     /// Add a named global, reporting a duplicate when it collides with another
@@ -2941,6 +2951,9 @@ impl<'a> Resolver<'a> {
                 self.field_defs.insert(id, name);
             }
         }
+        self.check_repeated_parameters(
+            (f.params.iter()).filter_map(|p| p.name.as_ref().map(|name| (&name.text, name.span))),
+        );
         for (index, p) in f.params.iter().enumerate() {
             if let Some(name) = &p.name {
                 self.bind_value_parameter(&name.text, Some(name.span), index);
@@ -4206,6 +4219,7 @@ impl<'a> Resolver<'a> {
     /// declaration's generics, false for an impl's — an impl type param used
     /// only in the target would otherwise read as unused).
     fn bind_params(&mut self, params: &Params, lint: bool, owner: Option<DefId>) {
+        self.check_repeated_parameters(params.params.iter().map(|p| (&p.name.text, p.name.span)));
         for p in &params.params {
             let id = self.add_def(
                 p.name.text.clone(),

@@ -72,3 +72,29 @@ fn a_generic_function_nothing_calls() {
         ),
     ]);
 }
+
+#[test]
+fn two_parameters_of_one_name() {
+    refused(&[
+        (
+            "repeated_value",
+            "fn f(a: integer, a: Bit) -> integer { return 1; }",
+            &["E-P002 2:18 duplicate parameter `a`"],
+        ),
+        (
+            "repeated_method",
+            "struct P { pub a: integer } impl P { pub fn g(k: integer, k: integer) -> integer { return 1; } }",
+            &["E-P002 2:59 duplicate parameter `k`"],
+        ),
+        (
+            "repeated_type",
+            "fn f<T, T>(a: T) -> T { return a; }",
+            &["E-P002 2:9 duplicate parameter `T`"],
+        ),
+        (
+            "repeated_entity",
+            "entity S<W: integer, W: integer> { q: integer out }",
+            &["E-P002 2:22 duplicate parameter `W`"],
+        ),
+    ]);
+}
