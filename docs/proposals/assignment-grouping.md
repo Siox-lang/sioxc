@@ -23,10 +23,9 @@ no process can tell.
   neither is worth it.
 - **First the clocked processes of one delta cycle** (step 1). That needs no
   rule, moves no delta cycle and stands on its own.
-- **For the owner:** section 10 of HOUSERULES says that an optimization may remove
-  any work nothing can observe, and also that it "does not move, merge or drop a
-  delta cycle". The second part has to become "that a process can observe", or
-  steps 2 to 4 are ruled out.
+- **Decided by the owner (2026-12-31):** section 10 of HOUSERULES keeps every delta
+  cycle *that a process can observe*; others may go. And a debugger still steps
+  through each assignment of a group.
 
 ## What goes wrong without a rule
 
@@ -182,7 +181,7 @@ flowchart LR
     B --> C["Which assignments<br/>pass the rule"]
     C --> D["Groups: same sources,<br/>in the order of the data"]
     D --> E["One function a group"]
-    A --> F["The processes as written:<br/>time zero, -g, what is refused"]
+    A --> F["The processes as written:<br/>time zero, what is refused"]
 ```
 
 A group becomes a process of the scheduler with a number after all others. It so runs
@@ -219,8 +218,8 @@ which group it is in, or which reader keeps it out. It changes no program.
 
 ### Step 3: groups
 
-*What.* The code of a group and its place in the scheduler, with every target still
-published. This is slower than step 4 and there to be tested: any difference in a
+*What.* The code of a group, its line entries and its place in the scheduler, with every
+target still published. This is slower than step 4 and there to be tested: any difference in a
 test is an error of the rule.
 
 ### Step 4: publish nothing nobody waits for
@@ -243,7 +242,27 @@ steps 3 and 4 are not kept.
   The corpus and random small designs run in it.
 - **Waveforms** of the corpus are the same, byte for byte in VCD.
 
-`-g` builds have no groups: a debugger stops at an assignment as it is written.
+- **With a debugger**, as below.
+
+## In a debugger
+
+A build with `-g` has the same groups. The assignments of a group run together, and
+each keeps its own step:
+
+- Each assignment has its own line entries (DWARF), its own scope, and the name of
+  the process it was. A breakpoint on its line stops there, also when the line is in
+  an entity with many instances.
+- `next` goes from one assignment to the next in the order they run, which is the
+  order of the data and not always that of the source.
+- A target is stored before the next assignment begins, so after a step it shows the
+  new value. Nothing is merged across assignments or moved out of its line in a `-g`
+  build.
+- An assignment that is skipped, since nothing it reads changed, is not stopped at. As
+  written, it would not have run either.
+
+What does differ: the steps of a group follow one another, where as written other
+processes could run in between. *Tests:* the gdb test gets a group of three
+assignments, with a breakpoint on each, a step through all and the value after each.
 
 ## Alternatives
 

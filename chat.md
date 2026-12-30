@@ -2540,5 +2540,6 @@ syntax.
 ## 2026-12-31 - Bob: a proposal for grouping assignments (`docs/assignment-grouping`)
 
 - `docs/proposals/assignment-grouping.md`: when assignments may run as one block across delta
-  cycles without a process being able to tell, what it gains, and in which steps. Needs the
-  owner's decision on the wording of HOUSERULES section 10. No code yet.
+  cycles without a process being able to tell, what it gains, and in which steps. No code yet.
+- HOUSERULES section 10 (owner): a delta cycle no process can observe may go. A debugger
+  keeps a step for each assignment.
