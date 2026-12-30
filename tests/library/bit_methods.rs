@@ -9,7 +9,7 @@ use std::process::Command;
 #[cfg(feature = "llvm")]
 fn run(name: &str, source: &str) -> String {
     use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
-    let dir = std::env::temp_dir().join(format!("siox_{name}_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("siox_bit_methods_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let binary = dir.join(name);

@@ -5,7 +5,7 @@
 //! sign or (sign << k); }` for `k` up to 2048. Both arms of each such `if` were
 //! lowered and selected between, so every shift of any width built
 //! 4103-element vectors. Test builds lower those per element: one `signed<8>`
-//! `a >> b` became 116k LLVM instructions, and `tests/operator_literals.rs`'s
+//! `a >> b` became 116k LLVM instructions, and `tests/library/operator_literals.rs`'s
 //! `signed<65>` shifts took 42 s and 4.5 GB to compile.
 //!
 //! This lives here rather than in `ir`'s unit tests because the operator comes
@@ -61,7 +61,10 @@ fn signed_shift_builds_only_the_doublings_its_width_takes() {
 /// Compile `source`'s testbench, run it, and return the design.
 #[cfg(feature = "llvm")]
 fn run_testbench(name: &str, source: &str) -> siox::ir::Design {
-    let directory = std::env::temp_dir().join(format!("siox_{name}_{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!(
+        "siox_constant_conditions_{name}_{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&directory).unwrap();
     let binary = directory.join(name);
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(

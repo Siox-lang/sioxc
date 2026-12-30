@@ -76,7 +76,7 @@ fn run(name: &str, source: &str) -> Vec<String> {
 fn logic() -> Vec<(String, u64)> {
     use siox::syntax::ast::{Expr, Item};
     let mut sink = siox::diag::DiagnosticSink::new();
-    let source = include_str!("../std/logic.siox");
+    let source = include_str!("../../std/logic.siox");
     let module = siox::syntax::parse_module(siox::diag::FileId(0), source, &mut sink);
     let mut enums = module.items.iter().filter_map(|item| match item {
         Item::Enum(declaration) => Some(declaration),

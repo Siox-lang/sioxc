@@ -11,7 +11,8 @@
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
 
 fn compile(name: &str, source: &str, emit: Emit) -> siox::ir::Design {
-    let directory = std::env::temp_dir().join(format!("siox_{name}_{}", std::process::id()));
+    let directory =
+        std::env::temp_dir().join(format!("siox_value_emission_{name}_{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(
         CompileRequest::new(
@@ -141,7 +142,7 @@ fn a_test_executable_leaves_out_the_object_abi() {
                   }\n";
     compile("settle", source, Emit::TestExecutable);
     let binary = std::env::temp_dir()
-        .join(format!("siox_settle_{}", std::process::id()))
+        .join(format!("siox_value_emission_settle_{}", std::process::id()))
         .join("settle");
     let output = std::process::Command::new(&binary).output().unwrap();
     assert!(
@@ -187,7 +188,7 @@ fn a_narrow_function_result_keeps_its_metavalues() {
                   }\n";
     compile("narrow", source, Emit::TestExecutable);
     let binary = std::env::temp_dir()
-        .join(format!("siox_narrow_{}", std::process::id()))
+        .join(format!("siox_value_emission_narrow_{}", std::process::id()))
         .join("narrow");
     let output = std::process::Command::new(&binary).output().unwrap();
     let output = String::from_utf8_lossy(&output.stdout);
