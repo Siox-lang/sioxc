@@ -136,6 +136,8 @@ static uint32_t sx_warnings;
 static char *sx_format;
 static size_t sx_format_len;
 static size_t sx_format_cap;
+/* Where each test starts its random numbers, unless it calls `seed`. */
+static const uint64_t sx_random_start = UINT64_C(0x9E3779B97F4A7C15);
 static uint64_t sx_random_state = UINT64_C(0x9E3779B97F4A7C15);
 
 /* A runtime-owned string, or (with `elements`) a runtime-sized array of
@@ -2405,6 +2407,14 @@ static void sx_wake_conditions(const sx_schedule *schedule, uint64_t *ready,
     }
 }
 
+/* Publish what is staged, and tell an open waveform what changed. */
+static uint8_t sx_publish(void) {
+    uint8_t changed = sx_process_commit();
+    if (changed && sx_wave_marks)
+        sx_wave_mark(sx_process_changes, sx_process_change_count);
+    return changed;
+}
+
 /* Make ready in `ready` what waits for a change of the last commit: the
  * processes sensitive to what changed, and those waiting for a condition that
  * reads it. */
@@ -2781,6 +2791,8 @@ int sx_runtime_run_test(uint32_t test) {
     }
     uint32_t *resume_blocks = schedule.resume_blocks;
 
+    /* A test draws the same numbers whichever ran before it. */
+    sx_random_state = sx_random_start;
     sx_reset_test(sx_test_roots[test]);
     if (sx_error) {
         result = 1;
@@ -2790,7 +2802,7 @@ int sx_runtime_run_test(uint32_t test) {
     /* Reset initializes process storage and stages its input bindings. Publish
        those values and settle the initialized design before test stimulus
        starts, so no reactive process observes an uncommitted binding. */
-    (void)sx_process_commit();
+    (void)sx_publish();
     if (sx_design_failed()) {
         result = 1;
         goto done;
@@ -2913,7 +2925,7 @@ int sx_runtime_run_test(uint32_t test) {
                 result = 1;
                 goto done;
             }
-            uint8_t changed = sx_process_commit();
+            uint8_t changed = sx_publish();
             if (sx_design_failed()) {
                 result = 1;
                 goto done;
@@ -2990,7 +3002,7 @@ int sx_runtime_run_test(uint32_t test) {
              * with, as VHDL's initial values: no event, and no old value
              * before them. A commit of nothing leaves the last one behind;
              * a clock declared high had a rising edge at time zero. */
-            (void)sx_process_commit();
+            (void)sx_publish();
             if (sx_design_failed()) {
                 result = 1;
                 goto done;
@@ -3067,7 +3079,7 @@ int sx_runtime_run_test(uint32_t test) {
             goto done;
         }
 
-        uint8_t changed = sx_process_commit();
+        uint8_t changed = sx_publish();
         if (sx_design_failed()) {
             result = 1;
             goto done;

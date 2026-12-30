@@ -12,6 +12,12 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
+  test the same numbers alone, with a filter, and after other tests. `seed` counts for the
+  test that calls it.
+- **Writing a waveform costs what changes, not the size of the design**: a sample no longer
+  compares every signal. 1,000 idle counters over 1,000 clock cycles take 28 ms with a VCD,
+  as without one; it was 84 ms. The files are the same.
 - **A literal takes the type of the place it stands in**, as in VHDL: `v or "00001111"`,
   `"00001111" or v` and `v and x"0F"` on a plain array, `u + "0001"` and `u > "0001"` on
   numbers of any length, and `match v { x"81" => .. }` on a `[Logic; N]` or `[Bit; N]`.

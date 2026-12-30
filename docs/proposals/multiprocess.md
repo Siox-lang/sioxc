@@ -88,8 +88,8 @@ All of it is in globals: one linked design holds one run.
 | `sx_schedule`: the ready sets and one record of eight bytes for each process (`sx_process_state`) | allocated by each run | the scheduler |
 | The waveform writer's last values and files | `wave.c` | the scheduler |
 
-`sx_random_state` and `sx_warnings` are not reset between tests: a test that
-draws random numbers draws others when a test before it did.
+`sx_random_state` starts anew with each test, so what a test draws does not
+depend on the tests before it. `sx_warnings` counts over all of them.
 
 ### The order of a delta cycle
 
@@ -267,7 +267,9 @@ With a waveform file:
 | Pipeline of 1,000, VCD / FST | 39 / 34 times | 97% / 97% |
 | Wide test, VCD / FST | 5.4 / 3.6 times | 79% / 72% |
 
-`sx_wave_sample` compares every signal of the design at every settled time.
+These were measured while a sample compared every signal of the design. It now
+looks at those that changed, so a design at rest costs next to nothing; one in
+which everything changes still pays for the writing.
 
 ### What the prototype does
 
@@ -596,11 +598,9 @@ exactly one, so there is nothing to win there; a suite of long tests is a
 different matter. It is much simpler than threads within a test, and does not
 need step (a): `--jobs N` can `fork` once for each test. The child has its own
 copy of every global, writes its output to a pipe, and the parent prints the
-outputs in the order of the tests. Three things are in the way. The random
-generator goes on from test to test, so a test would draw other numbers than
-in a serial run (tried: `randint(1, 1000000)` in the second of two tests gives
-984488 after the first and 12411 alone). A waveform file holds all tests, one
-after the other in time. And two tests may use the same file. With step (a) the
+outputs in the order of the tests. Two things are in the way. A waveform file
+holds all tests, one after the other in time. And two tests may use the same
+file. With step (a) the
 same works with threads in one process, which only matters where there is no
 `fork`. Today it can be had by starting the executable several times with a
 filter each.
@@ -624,11 +624,10 @@ libraries and co-simulation need for reasons of their own.
 
 ## Order of work
 
-1. Outside this proposal, and worth more to most users: the waveform writer
-   looks at what changed in place of at every signal, and a change with many
+1. Outside this proposal, and worth more to most users: a change with many
    plain waiters wakes them a word of the ready set at a time.
 2. Step (a), when compiled machine code or co-simulation starts, whichever is first.
-3. `--jobs N` with `fork`, once each test has a random sequence of its own.
+3. `--jobs N` with `fork`.
 4. Steps (b), (c) and (d) when there is a real design with a thousand processes
    ready in a delta cycle and a run without a waveform that is too slow. (b)
    lands by itself; (c) and (d) are released together.
@@ -639,14 +638,11 @@ Each is a pull request with the measurements above repeated.
 
 1. **Now or later?** Recommended: later for the threads, as in the order above.
    They make a large design twice as fast on four cores, and nobody has one yet.
-2. **Does each test start with the same random seed?** Recommended: yes. Today
-   what a test draws depends on the tests before it, and so on the filter. It
-   changes what existing tests draw.
-3. **Hardware that calls `extern "C"`: always serial?** Recommended: yes, with
+2. **Hardware that calls `extern "C"`: always serial?** Recommended: yes, with
    no annotation to promise that a function is pure. Ten of the corpus's
    1,408 reactive processes call C at all, five of them only the math library,
    which the compiler can list as safe.
-4. **`--jobs` and a waveform file?** Recommended: an error at first. One file
+3. **`--jobs` and a waveform file?** Recommended: an error at first. One file
    for each test is the better answer, but it is a new behaviour of `-o`.
 5. **Is one thread for `-g` and `bitpack` all right?** Recommended: yes.
 6. **May the processes of a test run in lanes one day?** Recommended: not
