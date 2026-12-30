@@ -719,6 +719,12 @@ impl<'a> Checker<'a> {
                 } else {
                     if let (Some(expected), Some(value)) = (expected_return, value) {
                         self.type_literals(expected, value, LiteralSite::Typed, sym);
+                        let declared = (self.current_fn.get())
+                            .and_then(|id| self.declarations.module_function(id))
+                            .and_then(|function| function.ret.as_ref());
+                        if let Some(declared) = declared {
+                            self.check_value_range(declared, value);
+                        }
                         if self.check_struct_literal_for_ty(expected, value, sym)
                             || self.report_bitless_concat(expected, value, sym)
                         {

@@ -1396,6 +1396,7 @@ impl<'a> Checker<'a> {
             // A generic parameter's own type is known only at the call.
             if want != Ty::Error {
                 self.type_literals(&want, arg, LiteralSite::Typed, sym);
+                self.check_value_range(pty, arg);
             }
             if self.check_struct_literal_for_ty(&want, arg, sym) {
                 continue;

@@ -448,3 +448,53 @@ fn two_types_of_one_name() {
         assert_eq!(errors(name, &source)[0], expected, "{source}");
     }
 }
+
+/// A constant outside the range of where it goes: a `let` was refused, and a
+/// field, an element, an argument, a result and a port stopped the test.
+#[test]
+fn a_constant_outside_its_range() {
+    for (name, items, body) in [
+        (
+            "range_field",
+            "struct P { pub a: R }",
+            "let p: P = P { .a = 11 }; print!(\"{}\", p.a);",
+        ),
+        (
+            "range_element",
+            "",
+            "let a: [R; 2] = [1, 11]; print!(\"{}\", a[1]);",
+        ),
+        (
+            "range_position",
+            "",
+            "let a: (R, Bit) = (11, '1'); print!(\"{:?}\", a);",
+        ),
+        (
+            "range_argument",
+            "fn f(a: R) -> integer { return a; }",
+            "print!(\"{}\", f(11));",
+        ),
+        (
+            "range_result",
+            "fn f() -> R { return 11; }",
+            "print!(\"{}\", f());",
+        ),
+    ] {
+        let source = format!(
+            "module m; use std::logic::*; type R = integer<0..9>;\n{items} #[test] entity T {{}} \
+             impl T {{ process {{ {body} }} }}\n"
+        );
+        let found = errors(name, &source);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].ends_with("value 11 is outside the range 0..9"),
+            "{found:?}:\n{source}"
+        );
+    }
+    refused(&[(
+        "range_port",
+        "entity E { a: integer<0..9> in, y: integer out } impl E { y = a; }
+         entity F { y: integer out } impl F { let e: E = { .a = 11, .y = y }; }",
+        &["E-P003 3:65 value 11 is outside the range 0..9"],
+    )]);
+}
