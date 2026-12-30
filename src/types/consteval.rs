@@ -13,6 +13,7 @@ use super::helpers::{unsigned_lit_magnitude, unsigned_lit_text};
 use super::Ty;
 use crate::resolve::declarations::{AppliedArguments, DeclarationIndex};
 use crate::resolve::DefId;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 mod aggregates;
@@ -20,6 +21,7 @@ pub(crate) use aggregates::literal_bits;
 mod defaults;
 mod source;
 mod wide;
+mod words;
 pub(crate) use source::Source;
 pub(crate) use wide::Wide;
 
@@ -549,6 +551,7 @@ pub(crate) fn evaluate_value(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     }
     .expression(expression, expected_enum, depth)
 }
@@ -562,6 +565,7 @@ pub(crate) fn evaluate_word(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     }
     .word_expression(expression, 0)
 }
@@ -585,6 +589,7 @@ pub(crate) fn evaluate_typed(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     }
     .declared_expression(expression, ty, None, depth)
 }
@@ -599,6 +604,7 @@ pub(crate) fn evaluate_default(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     }
     .default_value(ty, None, depth, crate::syntax::ast::type_span(ty))
 }
@@ -613,6 +619,7 @@ pub(crate) fn evaluate_condition(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     };
     let value = interpreter.expression(expression, None, depth)?;
     interpreter.condition(value, depth, expr_span(expression))
@@ -630,6 +637,7 @@ pub(crate) fn evaluate_range_order(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     };
     let a = interpreter.expression(left, expected_enum, depth)?;
     let b = interpreter.expression(right, expected_enum.or(a.enum_owner()), depth)?;
@@ -646,6 +654,7 @@ pub(crate) fn evaluate_value_statements(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     }
     .statements(statements, expected_enum, depth)
 }
@@ -660,6 +669,7 @@ pub(crate) fn evaluate_function(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     }
     .invoke(function, arguments, depth, function.name.span)
 }
@@ -684,6 +694,7 @@ pub(crate) fn evaluate_suffix(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     }
     .selected_suffix(text, selected, 0, span)
 }
@@ -730,6 +741,7 @@ fn evaluate_impl_function(
         environment,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     }
     .invoke_selected(selected, arguments, depth, function.name.span)
 }
@@ -737,7 +749,7 @@ fn evaluate_impl_function(
 struct LocalBinding<'a> {
     key: LocalKey<'a>,
     value: Option<Value>,
-    ty: Option<&'a Type>,
+    ty: Option<Cow<'a, Type>>,
 }
 
 struct LocalFrame<'a> {
@@ -752,6 +764,9 @@ struct Interpreter<'a> {
     environment: &'a dyn Environment,
     locals: Vec<LocalFrame<'a>>,
     operators: Vec<(&'a FnDecl, Option<&'a ImplDecl>)>,
+    /// The format of what the last function returned, where its type does not
+    /// say it (`-> unsigned`).
+    returned: Option<aggregates::Word>,
 }
 
 impl<'a> Interpreter<'a> {
@@ -1150,10 +1165,10 @@ impl<'a> Interpreter<'a> {
                 .iter()
                 .rev()
                 .find(|binding| binding.key == key)
-                .map(|binding| (binding.value.clone(), binding.ty))
+                .map(|binding| (binding.value.clone(), binding.ty.clone()))
         });
         if let Some((value, ty)) = local {
-            let packed = ty.is_some_and(|ty| self.is_word_type(ty));
+            let packed = ty.is_some_and(|ty| self.is_word_type(&ty));
             return Ok((value.ok_or_else(fail)?, packed));
         }
         Ok(match environment.binding(path).ok_or_else(fail)? {
@@ -1416,7 +1431,7 @@ impl<'a> Interpreter<'a> {
         let (selected, receiver) = if let Expr::Field { base, field, .. } = callee {
             // A packed word's number is no `integer` receiver.
             if self.has_word(base) {
-                return Err(fail(Reason::Unsupported));
+                return self.word_method(base, field, args, depth + 1, span);
             }
             let receiver = self.expression(base, None, depth + 1)?;
             (
@@ -1435,7 +1450,9 @@ impl<'a> Interpreter<'a> {
                 None,
             )
         };
-        let selected = selected.ok_or_else(|| fail(Reason::Unsupported))?;
+        let Some(selected) = selected else {
+            return self.open_function(callee, args, depth + 1, span);
+        };
         let function = selected.function;
         let parameters = function
             .params
@@ -1772,7 +1789,7 @@ impl<'a> Interpreter<'a> {
                         .parameter_key(parameter)
                         .ok_or_else(|| fail(Reason::Unsupported))?,
                     value: Some(value),
-                    ty: parameter.ty.as_ref(),
+                    ty: parameter.ty.as_ref().map(Cow::Borrowed),
                 })
             })
             .collect::<Result<Vec<_>, NotConstant>>()?;
@@ -1849,7 +1866,7 @@ impl<'a> Interpreter<'a> {
                 self.locals.last_mut().unwrap().bindings.push(LocalBinding {
                     key,
                     value: None,
-                    ty: declaration.ty.as_ref(),
+                    ty: declaration.ty.as_ref().map(Cow::Borrowed),
                 });
             }
         }
@@ -1873,7 +1890,14 @@ impl<'a> Interpreter<'a> {
                         .declaration_key(&declaration.name)
                         .ok_or_else(|| fail(Reason::Unsupported))?;
                     let receiver = self.locals.last().unwrap().receiver;
+                    let mut sized = None;
                     let value = match (declaration.ty.as_ref(), declaration.value.as_ref()) {
+                        // `let sum: unsigned = self;` is as long as its value.
+                        (Some(ty), Some(expression)) if self.is_open_word(ty) => {
+                            let (value, _, ty) = self.open_word(expression, ty, depth)?;
+                            sized = Some(ty);
+                            value
+                        }
                         (Some(ty), Some(expression)) => {
                             self.declared_expression(expression, ty, receiver, depth)?
                         }
@@ -1883,15 +1907,13 @@ impl<'a> Interpreter<'a> {
                         }
                         (None, None) => return Err(fail(Reason::Unsupported)),
                     };
-                    self.locals
-                        .last_mut()
-                        .unwrap()
-                        .bindings
-                        .iter_mut()
-                        .rev()
-                        .find(|binding| binding.key == key)
-                        .unwrap()
-                        .value = Some(value);
+                    let bindings = &mut self.locals.last_mut().unwrap().bindings;
+                    let binding = (bindings.iter_mut().rev()).find(|binding| binding.key == key);
+                    let binding = binding.unwrap();
+                    binding.value = Some(value);
+                    if let Some(ty) = sized {
+                        binding.ty = Some(Cow::Owned(ty));
+                    }
                 }
                 Stmt::Assign {
                     target: Expr::Path(path),
@@ -1916,10 +1938,10 @@ impl<'a> Interpreter<'a> {
                         .value
                         .as_ref()
                         .ok_or_else(|| fail(Reason::Unsupported))?;
-                    let value = match binding.ty {
+                    let value = match binding.ty.clone() {
                         Some(ty) => self.declared_expression(
                             value,
-                            ty,
+                            &ty,
                             self.locals.last().unwrap().receiver,
                             depth,
                         )?,
@@ -1955,7 +1977,13 @@ impl<'a> Interpreter<'a> {
                 }
                 Stmt::Return { value, .. } => {
                     let value = value.as_ref().ok_or_else(|| fail(Reason::Unsupported))?;
+                    self.returned = None;
                     return match self.locals.last().unwrap().return_type {
+                        Some(ty) if self.is_open_word(ty) => {
+                            let (value, word, _) = self.open_word(value, ty, depth)?;
+                            self.returned = Some(word);
+                            Ok(value)
+                        }
                         Some(ty) => self.declared_expression(
                             value,
                             ty,

@@ -459,10 +459,8 @@ fn integer_domains_keep_checked_intermediates_and_native_shift_bits() {
         word.eval("-(1 << 63)").unwrap_err().reason,
         Reason::Overflow
     );
-    assert_eq!(
-        word.eval("(1 << 63) % -1").unwrap_err().reason,
-        Reason::Overflow
-    );
+    // The remainder fits, though the quotient does not.
+    assert_eq!(word.eval("(1 << 63) % -1"), Ok(0));
     assert_eq!(analysis.eval("(1 << 63) % -1"), Ok(0));
     assert_eq!(
         word.eval("-0x8000_0000_0000_0000"),
@@ -887,6 +885,7 @@ fn function_frames_are_restored_after_errors() {
         environment: &env,
         locals: Vec::new(),
         operators: Vec::new(),
+        returned: None,
     };
     assert_eq!(
         interpreter

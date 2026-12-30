@@ -90,11 +90,12 @@ impl<'a> Interpreter<'a> {
                     .rev()
                     .find(|binding| binding.key == key)?
                     .ty
+                    .clone()
             }),
             _ => None,
         };
-        let ty = local.or_else(|| source.declared_type(base))?;
-        let mut ty = self.instantiated_type(ty)?;
+        let ty = local.or_else(|| source.declared_type(base).map(std::borrow::Cow::Borrowed))?;
+        let mut ty = self.instantiated_type(&ty)?;
         for projection in projections.into_iter().rev() {
             ty = match projection {
                 Projection::Field(field) => source.field_type(&ty, &field.text)?,
@@ -920,7 +921,7 @@ impl<'a> Interpreter<'a> {
 
     /// One operand of a packed-word expression and its format, `None` for an
     /// integer or a literal. Calls and locals are not evaluated at a width.
-    fn packed_operand(
+    pub(super) fn packed_operand(
         &mut self,
         expression: &Expr,
         depth: u32,
@@ -950,7 +951,7 @@ impl<'a> Interpreter<'a> {
                         .and_then(|value| value.exact())
                         .ok_or_else(|| fail(Reason::Unsupported))?;
                     let word = match ty {
-                        Some(ty) => self.word_of(ty, depth + 1, path.span)?,
+                        Some(ty) => self.word_of(&ty, depth + 1, path.span)?,
                         None => None,
                     };
                     return Ok((value, word));
@@ -1042,6 +1043,27 @@ impl<'a> Interpreter<'a> {
                 let selected = self.condition(value, depth + 1, expr_span(cond))?;
                 return self.packed_operand(if selected { then } else { els }, depth + 1);
             }
+            // A slice of a word is one as long as itself.
+            Expr::Index { base, index, .. }
+                if matches!(
+                    index.as_ref(),
+                    Expr::Range { .. } | Expr::PartialRange { .. }
+                ) && self.has_word(base) =>
+            {
+                let (value, word) = self.packed_operand(base, depth + 1)?;
+                let (value, _) = self.elements(base, Value::from_exact(value), depth)?;
+                let slice = self.slice(value, index, depth + 1)?;
+                let Value::Array { values, .. } = &slice else {
+                    return Err(fail(Reason::Unsupported));
+                };
+                let width = u32::try_from(values.len()).map_err(|_| fail(Reason::Overflow))?;
+                let number =
+                    self.rejoin_elements(Elements::Number, slice, expr_span(expression))?;
+                let word = word.map(|word| Word { width, ..word });
+                let (number, word) =
+                    (number.exact().zip(word)).ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((wrap_word(&number, word), Some(word)));
+            }
             // An element or field keeps its declared format: `TABLE[1]` of a
             // `[unsigned<8>; 4]` is an 8-bit word, as `PAIR.b` of an
             // `unsigned<8>` field (a generic struct's at its arguments).
@@ -1083,11 +1105,13 @@ impl<'a> Interpreter<'a> {
                     Some(ty) => self.word_of(ty, depth + 1, expr_span(expression))?,
                     None => None,
                 };
+                self.returned = None;
                 let value = self
                     .expression(expression, None, depth + 1)?
                     .exact()
                     .ok_or_else(|| fail(Reason::Unsupported))?;
-                return Ok((value, word));
+                let returned = self.returned.take().filter(|_| self.returns_open(callee));
+                return Ok((value, word.or(returned)));
             }
             _ => {}
         }
@@ -1110,7 +1134,7 @@ impl<'a> Interpreter<'a> {
 
     /// A local's value and declared type in the active frame, or `None`
     /// when the path names no local.
-    fn local(&self, path: &Path) -> Option<(Option<Value>, Option<&'a Type>)> {
+    fn local(&self, path: &Path) -> Option<(Option<Value>, Option<Cow<'a, Type>>)> {
         let key = self.environment.local_key(path)?;
         let binding = self
             .locals
@@ -1119,7 +1143,7 @@ impl<'a> Interpreter<'a> {
             .iter()
             .rev()
             .find(|binding| binding.key == key)?;
-        Some((binding.value.clone(), binding.ty))
+        Some((binding.value.clone(), binding.ty.clone()))
     }
 
     /// The declared type of a constant, a local, or an element or field of
@@ -1128,7 +1152,7 @@ impl<'a> Interpreter<'a> {
         let source = self.environment.source()?;
         match expression {
             Expr::Path(path) => match self.local(path) {
-                Some((_, ty)) => ty.cloned(),
+                Some((_, ty)) => ty.map(Cow::into_owned),
                 None => match self.environment.binding(path)? {
                     Binding::TypedExpression { ty, .. } => Some(ty.clone()),
                     _ => None,
@@ -1216,7 +1240,7 @@ impl<'a> Interpreter<'a> {
     pub(super) fn has_word(&self, expression: &Expr) -> bool {
         match expression {
             Expr::Path(path) => match self.local(path) {
-                Some((_, ty)) => ty.is_some_and(|ty| self.is_word_type(ty)),
+                Some((_, ty)) => ty.is_some_and(|ty| self.is_word_type(&ty)),
                 None => matches!(
                     self.environment.binding(path),
                     Some(Binding::TypedExpression { ty, .. }) if self.is_word_type(ty)
@@ -1241,8 +1265,15 @@ impl<'a> Interpreter<'a> {
                 ..
             } => {
                 self.call_word_type(callee).is_some()
+                    || self.returns_open(callee)
                     || (matches!(args.as_slice(), [argument] if super::source::word_literal(argument))
                         && self.word_constructor(callee, type_args).is_some())
+            }
+            Expr::Index { base, index, .. } => {
+                matches!(
+                    index.as_ref(),
+                    Expr::Range { .. } | Expr::PartialRange { .. }
+                ) && self.has_word(base)
             }
             _ => false,
         }
@@ -2089,6 +2120,7 @@ impl<'a> Interpreter<'a> {
             Expr::Index { base, index, .. } => {
                 let index = self.expression(index, None, depth + 1)?;
                 let whole = self.expression(base, None, depth + 1)?;
+                let (whole, elements) = self.elements(base, whole, depth)?;
                 let (
                     Some(index),
                     Value::Array {
@@ -2129,6 +2161,14 @@ impl<'a> Interpreter<'a> {
                     owner,
                     fields: fields.into(),
                 };
+                let number = matches!(elements, Elements::Number);
+                let mut whole = self.rejoin_elements(elements, whole, expr_span(base))?;
+                if let (true, Some(ty)) = (number, self.declared_type(base)) {
+                    let word = self.word_of(&ty, depth + 1, expr_span(base))?;
+                    if let Some((number, word)) = whole.exact().zip(word) {
+                        whole = Value::from_exact(wrap_word(&number, word));
+                    }
+                }
                 self.write_part(base, whole, depth + 1)
             }
             _ => Err(fail()),
