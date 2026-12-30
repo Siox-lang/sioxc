@@ -230,4 +230,5 @@ check) still takes the full path and reports what it did.
 - **Fewer delta cycles.** A levelized or merged schedule, as Verilator has,
   changes what VHDL defines.
 - **Several threads.** `docs/proposals/multiprocess.md`.
+- **Assignments that run as one group.** `docs/proposals/assignment-grouping.md`.
 - **Removing `q = r;`.** Decided against; see `signal-aliases.md`.

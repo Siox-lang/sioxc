@@ -2536,3 +2536,9 @@ syntax.
 - What it adds to the proposal: processes in fixed clusters by who talks to whom, their
   signals laid out together, a cost in place of a count, a word of progress a thread.
 - Its waveform writer on one thread is about ten times ours: taken up next, in `runtime/wave.c`.
+
+## 2026-12-31 - Bob: a proposal for grouping assignments (`docs/assignment-grouping`)
+
+- `docs/proposals/assignment-grouping.md`: when assignments may run as one block across delta
+  cycles without a process being able to tell, what it gains, and in which steps. Needs the
+  owner's decision on the wording of HOUSERULES section 10. No code yet.
