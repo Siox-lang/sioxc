@@ -1,0 +1,74 @@
+//! Wrong programs that were accepted, or failed with a message of the
+//! compiler's own: each has its errors, with code, message and place, and no
+//! other.
+
+use std::process::Command;
+
+/// The errors of a program, as `CODE line:column message`.
+fn errors(name: &str, source: &str) -> Vec<String> {
+    let directory =
+        std::env::temp_dir().join(format!("siox_refused_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("m.siox");
+    std::fs::write(&file, source).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sioxc"));
+    command.args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")]);
+    if source.contains("#[test]") {
+        command.arg("--test");
+    }
+    let output = command
+        .arg(&file)
+        .arg("-o")
+        .arg(directory.join("m"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned()
+        + &String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{name} was accepted:\n{source}");
+    let lines: Vec<&str> = said.lines().collect();
+    let found: Vec<String> = (lines.iter().enumerate())
+        .filter_map(|(at, line)| {
+            let (code, message) = line.strip_prefix("error[")?.split_once("]: ")?;
+            let place = lines[at + 1].rsplit_once("m.siox:").map_or("", |(_, at)| at);
+            Some(format!("{code} {place} {message}"))
+        })
+        .collect();
+    assert!(!found.is_empty(), "{name} has no error with a code:\n{said}");
+    found
+}
+
+/// Each program after `module m;` on the first line, with its errors.
+fn refused(programs: &[(&str, &str, &[&str])]) {
+    for (name, source, expected) in programs {
+        let source = format!("module m; use std::logic::*; use std::bits::*;\n{source}\n");
+        assert_eq!(errors(name, &source), *expected, "{name}:\n{source}");
+    }
+}
+
+/// A generic function was checked at its calls alone, so one that nothing
+/// called could hold anything.
+#[test]
+fn a_generic_function_nothing_calls() {
+    refused(&[
+        (
+            "generic_names",
+            "fn f<T>(a: T) -> integer { let z: Bit = 5; return undefined_name; }",
+            &[
+                "E-P003 2:41 cannot initialize Bit with integer without an explicit conversion",
+                "E-P001 2:51 unknown value `undefined_name`",
+            ],
+        ),
+        (
+            "generic_result",
+            "fn f<T>(a: T) -> integer { return '1'; }",
+            &["E-P003 2:35 cannot return Char from a function declared to return integer"],
+        ),
+        // Called too, what is wrong is said once.
+        (
+            "generic_called",
+            "fn f<T>(a: T) -> integer { return g(a, 1, 2); } fn g(a: integer) -> integer { return a; }
+             #[test] entity T {} impl T { process { print!(\"{} {}\", f(1), f('1')); } }",
+            &["E-P003 2:35 `g` takes 1 argument(s) but 3 were given"],
+        ),
+    ]);
+}

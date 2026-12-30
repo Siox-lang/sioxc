@@ -115,19 +115,6 @@ impl<'a> Checker<'a> {
                         ),
                     );
                 }
-                // A generic fn's body is verified at each call (it inlines),
-                // where the concrete types are known; checking it abstractly
-                // (operators on the opaque `T`) would wrongly reject it. One
-                // generic only over values (`<W: integer>`) has no opaque
-                // type, and its calls bind no type to check it with, so it
-                // is checked here (#386).
-                let integer = self.resolved.builtin("integer");
-                let value_only = f.generics.params.iter().all(|parameter| {
-                    parameter
-                        .bound
-                        .as_ref()
-                        .is_some_and(|bound| self.declarations.scalar_type_id(bound) == integer)
-                });
                 if let Some(body) = f.body.as_ref().filter(|_| !f.generics.params.is_empty()) {
                     for statement in &body.stmts {
                         if let Stmt::Let(declaration) = statement {
@@ -137,29 +124,14 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                if value_only {
-                    if let Some(b) = &f.body {
-                        self.check_function_block(f, b, None, true);
-                    }
-                } else if let Some(body) = &f.body {
-                    // Operator/type checks wait for monomorphization, but
-                    // reaching the end without a value is independent of the
-                    // concrete type arguments and is already invalid here.
-                    let names = f
-                        .params
-                        .iter()
-                        .filter_map(|parameter| {
-                            Some((
-                                parameter.name.as_ref()?.text.clone(),
-                                parameter
-                                    .ty
-                                    .as_ref()
-                                    .map(|ty| self.ast_ty(ty))
-                                    .unwrap_or(Ty::Error),
-                            ))
-                        })
-                        .collect();
-                    self.check_function_fallthrough(f, body, &names);
+                // Once by itself, where what depends on an opaque `T` is
+                // unknown and passes, as in a method of an `impl<T>`; each
+                // call checks it with its types. A body nothing called was
+                // not checked at all.
+                if let Some(body) = &f.body {
+                    let saved = self.push_generic_scope(&f.generics);
+                    self.check_function_block(f, body, None, true);
+                    self.in_generic_scope.set(saved);
                 }
             }
             Item::ExternBlock { abi, fns, span } => {
