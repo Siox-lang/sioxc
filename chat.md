@@ -2683,3 +2683,12 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - `sx_serve_refuse` in `runtime/serve.c`: a put of a value the type does not have, or a force of what
   a connection computes, fails the run. cocotb does not ask for the error of a write.
 - For the VHPI server too: call it wherever a put returns an error.
+
+## 2026-12-31 - Jeb: a debugger is copied only what changed (`perf/debug-refresh`)
+
+- `sx.debug.refresh` is still called at every source boundary, but makes only the copies that are
+  due (`src/llvm/process/debug/refresh.rs`). `sx.debug.mark(signal)` makes those of a signal due.
+- **Code that writes `cur` must call `show_signal` (`emit.rs`)**, or a debugger shows the old value.
+  A debug assertion finds a function that writes `cur` and marks nothing. Stores to test storages
+  and process locals are found in the finished module, and need nothing.
+- Strings are still copied at each boundary. No runtime or ABI change.
