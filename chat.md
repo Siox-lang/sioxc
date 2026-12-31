@@ -2512,6 +2512,76 @@ Open on main: a large array register is slow to build in hardware
 not finish in 40 s); `--emit source` prints `[Bit; 4]::length` in the retired
 syntax.
 
+## 2026-12-30 - Bob: a seed for each test, waveforms by what changed (`fix/test-seed`)
+
+- `runtime/process.c`: `sx_runtime_run_test` resets `sx_random_state`; every commit of the
+  scheduler goes through `sx_publish`, which marks the changed signals of an open waveform.
+- `runtime/wave.c`: the tables of the object are turned into a list of entries for each
+  signal at the start; a sample visits those of the marked signals.
+
+## 2026-12-30 - Bob: a change wakes 64 processes at a time (`perf/wake-by-word`)
+
+- `runtime/process.c`: `sx_group_waiters` makes (word, bits) of the waiter table at the
+  first test; `sx_schedule.plain` has a bit for each process that may be woken. Whoever
+  changes `sx_process_state` calls `sx_state_changed`. ABI 28: `sx_process_source_count`.
+
+## 2026-12-30 - Bob: a jointly driven array is committed once (`perf/wiring-once`)
+
+- `src/llvm/emit/wiring.rs`: a signal that several wires write has a place of its own in
+  the order, after the last of them (`Place::Commit`). A wire that runs marks it ready in
+  place of committing the signal; in the run after a reset each still commits its own.
+
+## 2026-12-30 - Bob: Verilator read and measured for `multiprocess.md` (`docs/parallel-verilator`)
+
+- What it adds to the proposal: processes in fixed clusters by who talks to whom, their
+  signals laid out together, a cost in place of a count, a word of progress a thread.
+- Its waveform writer on one thread is about ten times ours: taken up next, in `runtime/wave.c`.
+
+## 2026-12-30 - Bob: the waveform writer works on words (`perf/waveform-text`)
+
+- `runtime/wave.c`: a sample takes over the words of an entry once (`sx_wave_take`); the text
+  is made of those (`sx_wave_write_digits`), not of the signals. The VCD goes through a
+  buffer of 64 kB, and each entry's identifier is made once.
+
+## 2026-12-31 - Bob: a proposal for grouping assignments (`docs/assignment-grouping`)
+
+- `docs/proposals/assignment-grouping.md`: when assignments may run as one block across delta
+  cycles without a process being able to tell, what it gains, and in which steps. No code yet.
+- HOUSERULES section 10 (owner): a delta cycle no process can observe may go. A debugger
+  keeps a step for each assignment.
+
+## 2026-12-31 - Jeb: scans that grew with the design are lookups
+
+- Resolution no longer searches every enum's variants for a one-word name, nor
+  all imports for a qualified use; lints for unused imports and parameters count
+  uses once; line numbers are found by a table.
+- Lowering and the backend look signals, connected ports, entity items, struct
+  layouts and calls up by index; the backend's value tables are `FastMap`s.
+- A one-line test is as fast as before: half of its 95 ms is the link (28 ms `ld`,
+  17 ms `clang` starting). LLVM is now most of a design with many entities used;
+  `sx.process.commit.storage` and `sx.process.reset` are over 6,000 lines of IR
+  each for 100 entities.
+
+Open: tests/library builds without the std store in 354 places (about 117 s
+against 84 s with it).
+
+## 2026-12-31 - Jeb: two bug hunts, first round
+
+- hunt/three-evaluators: generated programs evaluate one expression in up to
+  eleven places (constant, test, hardware, called function, -g, bitpack) and
+  compare. Causes fixed: `layout_for_type` gave a number the range of another
+  declaration; shared functions dropped metavalues; a number beside a vector
+  had three meanings. tests/library/one_meaning.rs holds the cases.
+- hunt/clean-errors: 861 written programs; internal messages 46 to 3. New:
+  src/resolve/orphans.rs (E-P026), tests/wrong_programs_refused.rs,
+  tests/orphan_impls.rs.
+- Owner, 2026-12-31: a number beside a vector counts in full in `/`, `%` and
+  comparisons; orphan rule as Rust, with a new operator word on a library type
+  legal; a local function may reuse a library function's name.
+
+Open: `print!("a\0b")` drops the rest (runtime, Bob); `real<0.0..1.0>` ignores
+its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
+
 ## 2026-12-31 - Jeb: large arrays build in the time of small ones (`perf/array-registers`)
 
 - `src/llvm/wide.rs` runs on the finished module: a value above 1,024 bits is

@@ -96,7 +96,9 @@ fn native_random_services_are_reproducible_across_builds() {
                let unit: real = uniform();
                assert!((unit >= 0.0) and (unit < 1.0), "uniform is in 0.0..1.0");
                print!("{} {} {}", first, bounded, unit);
-           }"#,
+           }
+           #[test] entity Later {}
+           impl Later { print!("drawn {}", randint(1, 1000000)); }"#,
     )
     .unwrap();
 
@@ -138,6 +140,16 @@ fn native_random_services_are_reproducible_across_builds() {
     );
     assert_eq!(second_run.stdout, first_run.stdout);
     assert_eq!(second_run.stderr, first_run.stderr);
+
+    // A test draws the same numbers whether or not another ran before it.
+    let alone = Command::new(&first).arg("Later").output().unwrap();
+    assert!(alone.status.success(), "{alone:?}");
+    let drawn = |output: &[u8]| {
+        let text = String::from_utf8_lossy(output).into_owned();
+        let line = text.lines().find(|line| line.contains("drawn "));
+        line.expect("the test prints what it drew").to_string()
+    };
+    assert_eq!(drawn(&alone.stdout), drawn(&first_run.stdout));
 
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -378,8 +390,10 @@ fn constrained_integer_equality_sign_extends_without_changing_packed_equality() 
                await 1ns;
                assert!(quotient == -2,
                        "a constrained integer compares in its mathematical domain");
-               assert!(packed == 65520,
+               assert!(packed == 0xFFF0,
                        "a packed family still compares its selected-width bit pattern");
+               assert!(packed != 65520 and packed == -16,
+                       "a decimal number is the number, as in numeric_std");
            }"#,
     )
     .unwrap();

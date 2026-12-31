@@ -12,6 +12,19 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
+  test the same numbers alone, with a filter, and after other tests. `seed` counts for the
+  test that calls it.
+- **Waveforms are written several times faster**: values are turned into text 64 bits at a
+  time, not bit by bit. A pipeline of 1,000 stages over 2,000 clock cycles takes 135 ms with
+  a VCD in place of 1,444, and 239 with an FST in place of 1,244. The contents are the same.
+- **An array whose elements are ports of many instances is committed once a cycle**, not
+  once for each connection: 1,000 counters in one array take 56 ms in place of 1,491.
+- **Large designs simulate 15 to 22% faster**: a change wakes the processes that wait for
+  it 64 at a time (1,000 and 10,000 registers on one clock).
+- **Writing a waveform costs what changes, not the size of the design**: a sample no longer
+  compares every signal. 1,000 idle counters over 1,000 clock cycles take 28 ms with a VCD,
+  as without one; it was 84 ms. The files are the same.
 - **A literal takes the type of the place it stands in**, as in VHDL: `v or "00001111"`,
   `"00001111" or v` and `v and x"0F"` on a plain array, `u + "0001"` and `u > "0001"` on
   numbers of any length, and `match v { x"81" => .. }` on a `[Logic; N]` or `[Bit; N]`.
@@ -325,6 +338,29 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **Designs and tests with large arrays build in a fraction of the time**: a register
+  `[unsigned<8>; 4096]` in 0.2 s in place of 55, `[integer; 512]` in 0.15 s in place of 80,
+  and arrays of 65,536 elements in seconds; the same with `-g`, and for an array that many
+  instances drive. `--emit ir` prints a fill once.
+- **A number beside a vector counts in full in `/`, `%` and comparisons**, as
+  numeric_std does: `unsigned<8>` 200 / 300 is 0 (it was 4), and a `signed<16>`
+  holding 0xFFF0 equals -16 and `0xFFF0`, not 65520. `+ - *` and the bitwise
+  operators still wrap the number into the vector.
+- **An `impl` needs its trait or one of its types in the same package** (E-P026):
+  `impl Add<integer, integer> for integer` in a program is an error. A new operator
+  word on a library type stays legal; two libraries that add the same one cannot be
+  used together.
+- **`and`, `or`, `xor`, `nand`, `nor`, `xnor` of `unsigned` or `signed` need operands
+  of one length** (E-P003), as plain arrays do; `resize` the shorter.
+- **A generic function is checked even if nothing calls it.**
+- **A constant outside its range is a compile error wherever it is stored**: a field,
+  an element, a tuple, an argument, a result or a port.
+- **A start value that cannot be computed is an error** (E-P021), never a silent 0.
+  std's vector methods and operators fold in constants and start values.
+- **Large libraries and designs build faster**: a program using one entity of a
+  library of 1,600 builds in 1.0 s instead of 2.9, and one using all of 400 in
+  3.4 s instead of 6.9. Names, imports, signals and layouts are looked up
+  instead of searched for.
 - **A vector is stored in one of another type only with a written conversion or
   an `Assign`**: `ufixed` and `sfixed`, fixed point and an integer vector,
   `float`, and a type declared with `#[vector]`, as `unsigned` and `signed`
@@ -615,6 +651,28 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **Numbers keep their own range and sign**: an `integer` in a test with one
+  `integer<0..15>` no longer reads -23 as 2^64 - 23; `{:x}` of an `integer<-3..4>`;
+  a negative `integer` beside a vector longer than 64 bits.
+- **A called function sees the unknown bits of its vector arguments**, as an inlined
+  one does: `integer(v)` of `"1X0Z01HL"` was 134 when called.
+- **An input port can no longer be written** through a concatenation, an instance's
+  output, a function or a method.
+- **Variants with data match inside a tuple and beside `|`**: in hardware
+  `S::A(x) | S::B(x)` read B's field for an A; `(Some(1), '1')` never matched.
+- **Refused where they gave a wrong value**: `-` of what is no number, numbers read
+  from text (`integer("12")`), numbers without a width in a concatenation, a bit-pattern
+  `match` with a gap.
+- **Constants agree with running code**: `unsigned + signed`, `u < -5`, `x"FB"` beside
+  a `signed<8>`, a constant vector in `{}`, `(1 << 63) % -1`.
+- `integer<0..15>(x)` lowers; a constant payload enum can be matched; `sfixed<70, 3>`
+  of a `float` is right.
+- **What the backend cannot build is E-P017 at its line**, not an internal message.
+- **Nested macro calls and long operator chains compile quickly**: 16 nested calls in
+  0.4 s (3.2), 800 operands of `and` in 0.7 s (9.2).
+- **Two debug builds of one program are the same**: what branches save for the
+  debugger was joined in a random order, so `-g --emit llvm-ir` differed from run
+  to run for some float programs.
 - **An array in a concatenation joins as its elements.** A `[Logic; N]` or
   `[Bit; N]` part joined as its stored codes (`{ x, y }` with `x = '1'` and
   `y = "01"` gave 001), and a single `Logic` lost its metavalue (`{ l, l }` with

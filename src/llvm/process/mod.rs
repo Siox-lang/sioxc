@@ -4,7 +4,6 @@
 //! runtime discovers tests and scheduled processes from immutable tables and
 //! invokes the emitted Process IR entry points beside them.
 
-use crate::diag::FastMap;
 use std::collections::{BTreeMap, HashMap};
 
 use inkwell::basic_block::BasicBlock;
@@ -65,6 +64,7 @@ use binary::*;
 use bindings::*;
 use blocks::*;
 pub(super) use blocks::{reject_unlowered_returns, reject_unsupported_blocks};
+pub use blocks::{unsupported_code, UNSUPPORTED_CODE};
 pub(super) use bodies::scheduled_count;
 use bodies::*;
 use callers::*;
@@ -76,7 +76,7 @@ use flags::*;
 pub(super) use flags::{declare_changes, record_change};
 use frames::*;
 use functions::*;
-pub(super) use functions::{body_ignores_parameter_metadata, failing_call};
+pub(super) use functions::{failing_call, parameter_metadata, ParameterMetadata};
 pub(super) use hardware::HardwareValueFacts;
 use instructions::*;
 pub(super) use logic::meta_free_process_values;
@@ -106,7 +106,7 @@ use writes::*;
 /// This is deliberately a data version rather than the compiler package
 /// version: the reusable native runtime only needs to change when one of the
 /// exported table layouts, encodings or runtime call signatures changes.
-const PROCESS_ABI_VERSION: u32 = 27;
+const PROCESS_ABI_VERSION: u32 = 28;
 
 /// A process returned normally and has no pending resume.
 const PROCESS_COMPLETED: u8 = 0;

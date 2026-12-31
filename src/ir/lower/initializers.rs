@@ -109,11 +109,14 @@ impl<'a> Lowering<'a> {
     }
 
     /// Whether `value` is `Pair::default()` or `Pair()` for a type that
-    /// declares no such function: its signals start so already.
+    /// declares no such function: its signals start so already. A method of a
+    /// value is none, though it takes no argument: `K.count_zeros()` was 0.
     fn is_default_construction(&self, value: &ast::Expr) -> bool {
         match value {
             ast::Expr::Call { callee, args, .. } => {
-                args.is_empty() && self.free_fns.get(callee).is_none()
+                args.is_empty()
+                    && !matches!(callee.as_ref(), ast::Expr::Field { .. })
+                    && self.free_fns.get(callee).is_none()
             }
             _ => false,
         }

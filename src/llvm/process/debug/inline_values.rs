@@ -2498,12 +2498,13 @@ pub(in crate::llvm::process) fn call_value<'ctx>(
 }
 
 /// Keep both a result and whether its call actually ran on each predecessor.
+/// The phis are built in the order of the tables, which every run hashes alike.
 fn merge_results<'ctx>(
     context: &'ctx Context,
     builder: &Builder<'ctx>,
     arms: [(&ValueResults<'ctx>, BasicBlock<'ctx>); 2],
 ) -> Option<ValueResults<'ctx>> {
-    let mut results = FastMap::default();
+    let mut results = ValueResults::default();
     for key in arms[0].0.keys().chain(arms[1].0.keys()) {
         if results.contains_key(key) {
             continue;
@@ -4326,6 +4327,7 @@ mod demand_tests {
             never_inline: false,
             recursive: false,
             fails: false,
+            numbers: false,
         });
         assert!(!joint_aggregate_demand(&design, &fields));
         design.process_ir.functions.clear();

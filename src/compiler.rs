@@ -1421,6 +1421,31 @@ impl Compiler {
     }
 
     #[cfg(feature = "llvm")]
+    /// Report an emission that failed. Code the backend cannot build yet is an
+    /// error at the user's line, like any other.
+    fn backend_failed(result: &mut Compilation, error: String) {
+        let design = result.design.as_ref().expect("validated design");
+        // Any other failure says what it is about itself.
+        let place = (error.starts_with(crate::llvm::UNSUPPORTED_CODE))
+            .then(|| crate::llvm::unsupported_code(design))
+            .flatten()
+            .filter(|span| result.sources.location(*span).is_some());
+        let Some(place) = place else {
+            result.failure = Some(CompileFailure::new(FailureKind::Backend, error));
+            return;
+        };
+        result.diagnostics.emit(
+            Diagnostic::error("the compiler has no native code for something here yet")
+                .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
+                .at(place)
+                .help(
+                    "split it: give each value a `let` with its type, and the message moves to \
+                     the part it is about",
+                ),
+        );
+    }
+
+    #[cfg(feature = "llvm")]
     /// Emit textual LLVM IR for the validated design: the module a test
     /// executable links when `tests` is set.
     fn emit_llvm_ir(&self, result: &mut Compilation, debug: bool, tests: bool) {
@@ -1443,7 +1468,7 @@ impl Compiler {
         match emitted {
             Ok(text) => result.artifact = Some(Artifact::Text(text)),
             Err(error) => {
-                result.failure = Some(CompileFailure::new(FailureKind::Backend, error));
+                Self::backend_failed(result, error);
             }
         }
     }
@@ -1499,7 +1524,7 @@ impl Compiler {
                 });
             }
             Err(error) => {
-                result.failure = Some(CompileFailure::new(FailureKind::Backend, error));
+                Self::backend_failed(result, error);
             }
         }
     }
@@ -1542,7 +1567,7 @@ impl Compiler {
                 });
             }
             Err(error) => {
-                result.failure = Some(CompileFailure::new(FailureKind::Backend, error));
+                Self::backend_failed(result, error);
             }
         }
     }
@@ -1682,11 +1707,18 @@ fn select_top(
                 .any(|item| matches!(item, Item::Entity(_)))
         }) =>
         {
-            Err(CompileFailure::new(
-                FailureKind::Selection,
-                "no structural root entity: every entity is instantiated by another, \
-                 likely an instantiation cycle; name one with `--top` to see it",
-            ))
+            // Elaborating one of them reports the cycle at its entity.
+            let file = modules.first().map(|entry| entry.span.file);
+            match (entities.iter()).find(|(_, entity, _)| {
+                entity.params.params.is_empty() && Some(entity.name.span.file) == file
+            }) {
+                Some((_, _, qualified)) => Ok(qualified.clone()),
+                None => Err(CompileFailure::new(
+                    FailureKind::Selection,
+                    "no structural root entity: every entity is instantiated by another, \
+                     likely an instantiation cycle; name one with `--top` to see it",
+                )),
+            }
         }
         [] => Err(CompileFailure::new(
             FailureKind::Selection,

@@ -107,6 +107,8 @@ after, the times of the benchmarks, and the full run.
 
    Written: 28 to 18 for a waiter, 21 to 14 for a change. The lists of
    conditions are skipped in a design that awaits none (`sx_condition_count`).
+   Since then the waiters of a change are kept as (word, bits) and woken 64 at a
+   time: 15 to 22% of the time of a run with 1,000 or 10,000 registers.
 
 3. **Commit what is needed.** `old` and the event flag of a signal are kept
    for every signal that changes, and reset in the next commit. Only a signal
@@ -228,4 +230,5 @@ check) still takes the full path and reports what it did.
 - **Fewer delta cycles.** A levelized or merged schedule, as Verilator has,
   changes what VHDL defines.
 - **Several threads.** `docs/proposals/multiprocess.md`.
+- **Assignments that run as one group.** `docs/proposals/assignment-grouping.md`.
 - **Removing `q = r;`.** Decided against; see `signal-aliases.md`.

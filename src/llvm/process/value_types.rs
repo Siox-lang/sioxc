@@ -2,6 +2,7 @@
 //! Process values.
 
 use super::*;
+use siox::diag::FastMap;
 use siox::ir::logic_planes::Elementwise;
 
 /// How many bits wider a cached contextual value may be and still be
@@ -155,8 +156,8 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
             source_location: None,
             parameters: FastMap::default(),
             debug_arguments: None,
-            source_results: FastMap::default(),
-            failing_arguments: FastMap::default(),
+            source_results: Default::default(),
+            failing_arguments: Default::default(),
             inherited: None,
             exact_widths: FastMap::default(),
             given: Vec::new(),
@@ -716,7 +717,21 @@ fn process_value_at_built<'ctx>(
         value.ty,
         Some(siox::types::Ty::Array { family: Some(_), len, .. }) if len == natural_width
     );
-    if width > natural_width && !sized_vector {
+    // A kernel number shifts in its word: `n << 0` of a -1, read one bit wider
+    // by a comparison, was 2^64 - 1, and `ufixed<8, 0>(n)` saturated to 255.
+    let shifted_number = natural_width >= 64
+        && matches!(
+            value.ty,
+            Some(siox::types::Ty::Integer | siox::types::Ty::Natural)
+        )
+        && matches!(
+            value.kind,
+            ProcessValueKind::Binary {
+                operation: ProcessBinaryOp::Shl,
+                ..
+            }
+        );
+    if width > natural_width && !sized_vector && !shifted_number {
         let key = (id, cache.key(id, active, None).1, width, signed);
         if let Some(value) = cache.contextual_value(key) {
             debug::capture_value(builder, design, cache, id, value);
@@ -1111,6 +1126,33 @@ pub(super) fn process_type_is_signed(design: &Design, ty: &siox::types::Ty) -> b
         )
 }
 
+/// The vector whose number `value` is: the operand of `integer(u)`.
+pub(super) fn number_of_vector(
+    design: &Design,
+    value: &siox::ir::ProcessValue,
+) -> Option<ProcessValueId> {
+    let (ProcessValueKind::RawResize { operand }
+    | ProcessValueKind::Unary {
+        operation: ProcessUnaryOp::WordToNumber { .. },
+        operand,
+    }) = value.kind
+    else {
+        return None;
+    };
+    let number = matches!(
+        value.ty,
+        Some(siox::types::Ty::Integer | siox::types::Ty::Natural)
+    );
+    let of_vector = matches!(
+        design.process_ir.values.get(operand.0 as usize)?.ty,
+        Some(siox::types::Ty::Array {
+            family: Some(_),
+            ..
+        })
+    );
+    (number && of_vector).then_some(operand)
+}
+
 /// Whether `id` is an `integer` declared with a negative bound
 /// (`integer<-8..7>`): kept in its range's bits, in two's complement. A
 /// narrow `integer` without one (an enum's code) is unsigned.
@@ -1161,28 +1203,17 @@ pub(super) fn layout_for_type<'a>(
     design: &'a Design,
     ty: &siox::types::Ty,
 ) -> Option<&'a SourceLayout> {
-    let mut candidates = design
-        .process_ir
-        .storages
-        .iter()
-        .filter(|storage| storage.ty.as_ref() == Some(ty))
-        .filter_map(|storage| storage.layout.as_ref())
-        .chain(
-            design
-                .process_ir
-                .processes
-                .iter()
-                .flat_map(|process| &process.locals)
-                .filter(|local| local.ty.as_ref() == Some(ty))
-                .filter_map(|local| local.layout.as_ref()),
-        );
-    let first = candidates.next()?;
-    // Same shape, declared in different places (`v: unsigned<8>` and a
-    // function's `-> unsigned<8>`), is one layout: spans only anchor
-    // diagnostics (#483).
-    candidates
-        .all(|candidate| candidate.kind == first.kind)
-        .then_some(first)
+    // A number's range is that of its declaration: -23 is no `integer<0..15>`
+    // for the design holding one, and was read as 2^64 - 23.
+    design.layout_for_type(ty).filter(|layout| {
+        !matches!(
+            layout.kind,
+            LayoutKind::Scalar {
+                value_range: Some(_),
+                ..
+            }
+        )
+    })
 }
 
 pub(super) fn signal_layout<'a>(
@@ -1190,59 +1221,35 @@ pub(super) fn signal_layout<'a>(
     signals: &[SignalId],
 ) -> Option<&'a SourceLayout> {
     let first = design.signals.get(signals.first()?.0 as usize)?;
-    let mut candidates = design
-        .source_layouts
-        .iter()
-        .filter(|(path, _)| {
-            first.path == **path
-                || first
-                    .path
-                    .strip_prefix(path.as_str())
-                    .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
+    // The names above it, itself first.
+    let roots = (first.path.char_indices().rev())
+        .filter(|(_, character)| matches!(character, '.' | '['))
+        .map(|(at, _)| &first.path[..at]);
+    std::iter::once(first.path.as_str())
+        .chain(roots)
+        .find_map(|root| {
+            let layout = design.source_layouts.get(root)?;
+            let suffix = first.path.strip_prefix(root)?;
+            let mut prefixes = vec![""];
+            let mut offset = 0usize;
+            while offset < suffix.len() {
+                let rest = &suffix[offset..];
+                let consumed = if let Some(field) = rest.strip_prefix('.') {
+                    1 + field.find(['.', '[']).unwrap_or(field.len())
+                } else if let Some(index) = rest.strip_prefix('[') {
+                    1 + index.find(']')? + 1
+                } else {
+                    return None;
+                };
+                offset = offset.checked_add(consumed)?;
+                prefixes.push(&suffix[..offset]);
+            }
+            prefixes.into_iter().rev().find_map(|projection| {
+                (design.signals_of(&format!("{root}{projection}")) == signals)
+                    .then(|| projection_slice(layout, projection).map(|slice| slice.layout))
+                    .flatten()
+            })
         })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
-    candidates.into_iter().find_map(|(root, layout)| {
-        let suffix = first.path.strip_prefix(root)?;
-        let mut prefixes = vec![""];
-        let mut offset = 0usize;
-        while offset < suffix.len() {
-            let rest = &suffix[offset..];
-            let consumed = if let Some(field) = rest.strip_prefix('.') {
-                1 + field.find(['.', '[']).unwrap_or(field.len())
-            } else if let Some(index) = rest.strip_prefix('[') {
-                1 + index.find(']')? + 1
-            } else {
-                return None;
-            };
-            offset = offset.checked_add(consumed)?;
-            prefixes.push(&suffix[..offset]);
-        }
-        prefixes.into_iter().rev().find_map(|projection| {
-            let path = format!("{root}{projection}");
-            let field = format!("{path}.");
-            let element = format!("{path}[");
-            let leaves = design
-                .signals
-                .iter()
-                .enumerate()
-                .filter(|(_, signal)| {
-                    signal.path == path
-                        || signal.path.starts_with(&field)
-                        || signal.path.starts_with(&element)
-                })
-                .filter_map(|(index, _)| u32::try_from(index).ok())
-                .filter(|index| {
-                    !design.meta_of.values().any(|companion| companion == index)
-                        && !design.metavalue_temps.contains(index)
-                })
-                .map(SignalId)
-                .collect::<Vec<_>>();
-            (leaves == signals)
-                .then(|| projection_slice(layout, projection).map(|slice| slice.layout))
-                .flatten()
-        })
-    })
 }
 
 /// Recursive layout carried by one arena value. This is intentionally based

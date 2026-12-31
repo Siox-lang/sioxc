@@ -16,7 +16,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 27,
+    SX_PROCESS_ABI = 28,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -45,6 +45,8 @@ extern const uint32_t sx_process_initial_blocks[];
 extern const uint8_t sx_process_activations[];
 /* The reactive processes sensitive to each signal, then to each storage. */
 extern const uint32_t sx_process_signal_count;
+/* The signals, then the storages: what a process can wait for. */
+extern const uint32_t sx_process_source_count;
 extern const uint32_t sx_process_waiter_offsets[];
 extern const uint32_t sx_process_waiters[];
 /* Under each of those sources, one place further, the conditions that read it:
@@ -136,6 +138,8 @@ static uint32_t sx_warnings;
 static char *sx_format;
 static size_t sx_format_len;
 static size_t sx_format_cap;
+/* Where each test starts its random numbers, unless it calls `seed`. */
+static const uint64_t sx_random_start = UINT64_C(0x9E3779B97F4A7C15);
 static uint64_t sx_random_state = UINT64_C(0x9E3779B97F4A7C15);
 
 /* A runtime-owned string, or (with `elements`) a runtime-sized array of
@@ -2386,9 +2390,58 @@ typedef struct {
     uint64_t *ready;    /* runs in this delta cycle */
     uint64_t *next;     /* runs in the next one */
     uint64_t *settling; /* resumes once the design has settled */
+    uint64_t *plain;    /* a bit for each process that is `sx_plain` */
     sx_process_state *state;
     uint32_t *resume_blocks;
 } sx_schedule;
+
+/* Keep the bit of `process` as its state now is. */
+static void sx_state_changed(const sx_schedule *schedule, uint32_t process) {
+    uint64_t bit = UINT64_C(1) << (process % 64);
+    if (sx_plain(&schedule->state[process]))
+        schedule->plain[process / 64] |= bit;
+    else
+        schedule->plain[process / 64] &= ~bit;
+}
+
+/* The processes that wait for a change, those of one word of a set together:
+ * the entries of `sx_waiting` from `sx_waiting_offsets[source]` to the next
+ * one's. Made of the table of the object by the first test, for all of them:
+ * a clock wakes 64 registers with one entry. */
+typedef struct {
+    uint64_t members;
+    size_t word;
+} sx_waiters;
+static sx_waiters *sx_waiting;
+static uint32_t *sx_waiting_offsets;
+
+static int sx_group_waiters(uint32_t sources) {
+    if (sx_waiting) return 1;
+    uint32_t all = sx_process_waiter_offsets[sources];
+    sx_waiters *groups = malloc(((size_t)all + 1) * sizeof(sx_waiters));
+    uint32_t *offsets = malloc(((size_t)sources + 1) * sizeof(uint32_t));
+    if (!groups || !offsets) {
+        free(groups);
+        free(offsets);
+        return 0;
+    }
+    uint32_t count = 0;
+    for (uint32_t source = 0; source < sources; ++source) {
+        offsets[source] = count;
+        uint32_t end = sx_process_waiter_offsets[source + 1];
+        for (uint32_t item = sx_process_waiter_offsets[source]; item < end; ++item) {
+            uint32_t process = sx_process_waiters[item];
+            /* The table is in the order of the processes. */
+            if (count == offsets[source] || groups[count - 1].word != process / 64)
+                groups[count++] = (sx_waiters){0, process / 64};
+            groups[count - 1].members |= UINT64_C(1) << (process % 64);
+        }
+    }
+    offsets[sources] = count;
+    sx_waiting = groups;
+    sx_waiting_offsets = offsets;
+    return 1;
+}
 
 /* Make ready in `ready` the processes that wait for a condition listed at
  * `list`: they test it again. */
@@ -2400,34 +2453,38 @@ static void sx_wake_conditions(const sx_schedule *schedule, uint64_t *ready,
         if (schedule->state[process].suspended == SX_SUSPENSION_CONDITION &&
             schedule->resume_blocks[process] == sx_condition_blocks[item]) {
             schedule->state[process].suspended = SX_SUSPENSION_NONE;
+            sx_state_changed(schedule, process);
             sx_set_add(ready, process);
         }
     }
+}
+
+/* Publish what is staged, and tell an open waveform what changed. */
+static uint8_t sx_publish(void) {
+    uint8_t changed = sx_process_commit();
+    if (changed && sx_wave_marks)
+        sx_wave_mark(sx_process_changes, sx_process_change_count);
+    return changed;
 }
 
 /* Make ready in `ready` what waits for a change of the last commit: the
  * processes sensitive to what changed, and those waiting for a condition that
  * reads it. */
 static void sx_wake(const sx_schedule *schedule, uint64_t *ready) {
-    const sx_process_state *state = schedule->state;
+    /* What waits is hardware. One that is stopped, suspended, settling or of
+     * another test is not plain, and is not woken. */
+    const uint64_t *plain = schedule->plain;
     uint64_t *filled = ready + sx_set_words();
     /* The lists of awaited conditions are walked where the design has one. */
     int conditions = sx_condition_count != 0;
     for (uint32_t change = 0; change < sx_process_change_count; ++change) {
         uint32_t id = sx_process_changes[change];
-        uint32_t end = sx_process_waiter_offsets[id + 1];
-        for (uint32_t item = sx_process_waiter_offsets[id]; item < end; ++item) {
-            uint32_t process = sx_process_waiters[item];
-            /* A plain process is of the test and neither stopped, suspended
-             * nor settling: it is ready. The tests are for the others. */
-            if (!sx_plain(&state[process])) {
-                if (state[process].unselected || state[process].stopped ||
-                    state[process].suspended || state[process].settling)
-                    continue;
-            }
-            size_t word = process / 64;
-            ready[word] |= UINT64_C(1) << (process % 64);
-            filled[word / 64] |= UINT64_C(1) << (word % 64);
+        uint32_t end = sx_waiting_offsets[id + 1];
+        for (uint32_t item = sx_waiting_offsets[id]; item < end; ++item) {
+            size_t word = sx_waiting[item].word;
+            uint64_t woken = sx_waiting[item].members & plain[word];
+            ready[word] |= woken;
+            filled[word / 64] |= (uint64_t)(woken != 0) << (word % 64);
         }
         if (conditions) sx_wake_conditions(schedule, ready, id + 1);
     }
@@ -2499,6 +2556,7 @@ static int sx_release_settling(const sx_schedule *schedule, uint64_t *ready) {
         if (schedule->state[process].unselected || schedule->state[process].stopped) continue;
         sx_set_remove(schedule->settling, process);
         schedule->state[process].settling = 0;
+        sx_state_changed(schedule, process);
         sx_set_add(ready, process);
         released = 1;
     }
@@ -2532,6 +2590,7 @@ static int sx_apply_due_events(const sx_schedule *schedule, uint64_t *ready) {
             if (event->timeout) --sx_armed_timeouts;
             resume_blocks[process] = event->resume_block;
             state[process].suspended = 0;
+            sx_state_changed(schedule, process);
             sx_set_add(ready, process);
             free(event);
             continue;
@@ -2766,11 +2825,12 @@ int sx_runtime_run_test(uint32_t test) {
     schedule.ready = sx_set_new();
     schedule.next = sx_set_new();
     schedule.settling = sx_set_new();
+    schedule.plain = sx_set_new();
     schedule.state = calloc(bytes, sizeof(sx_process_state));
     schedule.resume_blocks = calloc(bytes, sizeof(uint32_t));
     if (!schedule.ready || !schedule.next || !schedule.settling ||
-        !schedule.state ||
-        !schedule.resume_blocks) {
+        !schedule.plain || !schedule.state || !schedule.resume_blocks ||
+        !sx_group_waiters(sx_process_source_count)) {
         result = sx_not_run(sx_fail("cannot allocate Process IR ready queue"));
         goto done;
     }
@@ -2781,6 +2841,8 @@ int sx_runtime_run_test(uint32_t test) {
     }
     uint32_t *resume_blocks = schedule.resume_blocks;
 
+    /* A test draws the same numbers whichever ran before it. */
+    sx_random_state = sx_random_start;
     sx_reset_test(sx_test_roots[test]);
     if (sx_error) {
         result = 1;
@@ -2790,7 +2852,7 @@ int sx_runtime_run_test(uint32_t test) {
     /* Reset initializes process storage and stages its input bindings. Publish
        those values and settle the initialized design before test stimulus
        starts, so no reactive process observes an uncommitted binding. */
-    (void)sx_process_commit();
+    (void)sx_publish();
     if (sx_design_failed()) {
         result = 1;
         goto done;
@@ -2804,6 +2866,7 @@ int sx_runtime_run_test(uint32_t test) {
             goto done;
         }
         state[process].unselected = 0;
+        sx_state_changed(&schedule, process);
         if (sx_process_activations[process] == 0) ++foreground_running;
         resume_blocks[process] = sx_process_initial_blocks[process];
     }
@@ -2902,6 +2965,7 @@ int sx_runtime_run_test(uint32_t test) {
                 result = sx_not_run(sx_fail_id("invalid Process IR entry status from process", process));
                 goto done;
             }
+            sx_state_changed(&schedule, process);
             if (state[process].stopped && sx_process_activations[process] == 0)
                 --foreground_running;
           } while (members);
@@ -2913,7 +2977,7 @@ int sx_runtime_run_test(uint32_t test) {
                 result = 1;
                 goto done;
             }
-            uint8_t changed = sx_process_commit();
+            uint8_t changed = sx_publish();
             if (sx_design_failed()) {
                 result = 1;
                 goto done;
@@ -2990,7 +3054,7 @@ int sx_runtime_run_test(uint32_t test) {
              * with, as VHDL's initial values: no event, and no old value
              * before them. A commit of nothing leaves the last one behind;
              * a clock declared high had a rising edge at time zero. */
-            (void)sx_process_commit();
+            (void)sx_publish();
             if (sx_design_failed()) {
                 result = 1;
                 goto done;
@@ -3067,7 +3131,7 @@ int sx_runtime_run_test(uint32_t test) {
             goto done;
         }
 
-        uint8_t changed = sx_process_commit();
+        uint8_t changed = sx_publish();
         if (sx_design_failed()) {
             result = 1;
             goto done;
@@ -3087,6 +3151,7 @@ done:
     sx_clear_strings();
     free(schedule.resume_blocks);
     free(schedule.state);
+    free(schedule.plain);
     free(schedule.settling);
     free(schedule.next);
     free(schedule.ready);

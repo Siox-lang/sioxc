@@ -207,8 +207,11 @@ the simulators to compare against.
 How the compiler gets there is free. Its IR, its scheduler and the code it
 writes need not look like a VHDL simulator's, and an optimization may remove
 any work that nothing can observe. It may not change what can be observed: it
-does not move, merge or drop a delta cycle, and a value out of range or an
-overflow stops the test as it does there. `q = r;` takes its delta cycle, as
+does not move, merge or drop a delta cycle that a process can observe, and a
+value out of range or an overflow stops the test as it does there. That no
+process can is proved by the compiler, not assumed: what it cannot decide keeps
+its delta cycles. A debugger still steps through each assignment (owner,
+2026-12-31). `q = r;` takes its delta cycle, as
 `q <= r;` does; it is not another name for `r`.
 
 Why: a designer brings VHDL's model of time along, and a design that passes

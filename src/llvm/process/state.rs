@@ -1397,7 +1397,9 @@ pub(super) fn meta_operand_unknown<'ctx>(
         index_sites,
         cache,
     )
-    .filter(|unknown| !unknown.is_const())
+    // Known where it is built: a constant without metavalues has none, but
+    // `integer(K)` of one that holds an `X` is 0 too.
+    .filter(|unknown| unknown.get_zero_extended_constant() != Some(0))
 }
 
 pub(super) fn state_value<'ctx>(
@@ -2161,7 +2163,8 @@ fn first_check(
 ) -> First {
     // ponytail: a larger value is not told apart.
     const NODES: usize = 256;
-    let mut known = FastMap::from_iter([(value, First::Value)]);
+    let mut known = siox::diag::FastMap::default();
+    known.insert(value, First::Value);
     let mut pending = vec![from];
     while let Some(id) = pending.last().copied() {
         if known.contains_key(&id) {

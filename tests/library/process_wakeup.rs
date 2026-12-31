@@ -95,6 +95,42 @@ fn only_the_registers_of_a_clock_wake_with_it() {
     }
 }
 
+/// A clock wakes 64 processes at a time: every register of the test counts each
+/// edge once, wherever in a word its process is and whichever test ran before.
+#[test]
+fn a_clock_wakes_every_register_of_its_test() {
+    let test = |name: &str, count: usize| {
+        format!(
+            "#[test] entity {name} {{}}\n\
+             impl {name} {{\n\
+             let clk: Bit = '0'; let q: [unsigned<8>; {count}]; let seen: integer = 0;\n\
+             for i in 0..{last} {{ let s: Step = {{ .clk = clk, .q = q[i] }}; }}\n\
+             process {{ seen = seen + 1; await clk.rising(); await 3ns; }}\n\
+             process {{\n\
+             for i in 1..4 {{ clk = '1'; await 1ns; clk = '0'; await 1ns; }}\n\
+             let sum: integer = 0;\n\
+             for i in 0..{last} {{ sum = sum + integer(q[i]); }}\n\
+             print!(\"{name} {{}} {{}}\", sum, seen);\n\
+             stop();\n\
+             }}\n}}\n",
+            last = count - 1
+        )
+    };
+    let source = "module m;\n\
+         use std::logic::Bit;\n\
+         use std::bits::unsigned;\n\
+         entity Step { clk: Bit in, q: unsigned<8> out }\n\
+         impl Step { let n: unsigned<8> = 0;\n\
+         process { if clk.rising() { n = n + 1; } } q = n; }\n"
+        .to_string()
+        + &test("Few", 3)
+        + &test("Many", 70);
+    let printed = run("grouped", &source);
+    for line in ["Few 12 ", "Many 280 "] {
+        assert!(printed.contains(line), "no `{line}` in\n{printed}");
+    }
+}
+
 /// A process waiting for a condition, one with a timeout and a testbench
 /// process waiting for another's variable all see the change they wait for.
 #[test]
@@ -187,4 +223,43 @@ fn a_change_is_an_event_once() {
     ] {
         assert!(printed.contains(line), "no `{line}` in\n{printed}");
     }
+}
+
+/// Each element of an array is the port of an instance of its own, two levels
+/// up from a register. The array has the values of one clock edge together,
+/// also where some stay, and is read on through other connections in the same
+/// update.
+#[test]
+fn an_array_of_connections_changes_as_one() {
+    let source = "module m;\n\
+         use std::logic::Bit;\n\
+         use std::bits::unsigned;\n\
+         entity Step { clk: Bit in, every: integer in, q: unsigned<8> out }\n\
+         impl Step { let n: unsigned<8> = 0; let at: integer = 0;\n\
+         process { if clk.rising() { at = at + 1; if at % every == 0 { n = n + 1; } } } q = n; }\n\
+         entity Row { clk: Bit in, q: [unsigned<8>; 70] out }\n\
+         impl Row { for i in 0..69 { let s: Step = { .clk = clk, .every = i % 3 + 1, .q = q[i] }; } }\n\
+         entity Pass { d: unsigned<8> in, q: unsigned<8> out }\n\
+         impl Pass { q = d; }\n\
+         entity Top { clk: Bit in, a: [unsigned<8>; 70] out, b: unsigned<8> out }\n\
+         impl Top { let q: [unsigned<8>; 70]; let r: Row = { .clk = clk, .q = q }; a = q;\n\
+         let p: Pass = { .d = q[69], .q = b }; }\n\
+         #[test] entity T {}\n\
+         impl T { let clk: Bit = '0'; let a: [unsigned<8>; 70]; let b: unsigned<8>;\n\
+         let t: Top = { .clk = clk, .a = a, .b = b };\n\
+         process { for i in 0..5 { await 1ns; clk = '1'; await 1ns; clk = '0';\n\
+         print!(\"{} {} {} {} {}\", a[0], a[1], a[2], a[68], b); } } }\n";
+    let printed = run("array", source);
+    let shown: Vec<_> = (printed.lines())
+        .filter(|line| line.starts_with(|first: char| first.is_ascii_digit()))
+        .collect();
+    let expected = [
+        "1 1 1 1 1",
+        "2 1 1 1 2",
+        "3 2 1 1 3",
+        "4 2 2 2 4",
+        "5 3 2 2 5",
+        "6 3 2 2 6",
+    ];
+    assert_eq!(shown, expected, "{printed}");
 }

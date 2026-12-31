@@ -78,33 +78,7 @@ mod bitpack_tests {
         };
         let design = Design {
             signals: (0..65).map(signal).collect(),
-            process_ir: Default::default(),
-            process_labels: Default::default(),
-            procedural_items: Vec::new(),
-            test_connections: Vec::new(),
-            test_connected: Default::default(),
-            parametric: false,
-            enum_syms: Default::default(),
-            enum_bases: Default::default(),
-            new_defaults: Default::default(),
-            logic_encodings: Default::default(),
-            enum_numbers: Default::default(),
-            lookup_tables: Default::default(),
-            base_dir: Default::default(),
-            meta_of: Default::default(),
-            metavalue_temps: Default::default(),
-            connected: Default::default(),
-            testbench_nets: Default::default(),
-            testbench_drives: Default::default(),
-            test_drivers: Default::default(),
-            array_element_enums: Default::default(),
-            array_element_of_family: Default::default(),
-            signed_families: Default::default(),
-            bool_discriminants: Default::default(),
-            source_layouts: Default::default(),
-            type_layouts: Default::default(),
-            arithmetic_sites: Default::default(),
-            callers: Default::default(),
+            ..Default::default()
         };
         let llvm = emit_module_ir(&design).unwrap();
         assert!(

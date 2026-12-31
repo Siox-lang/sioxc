@@ -98,18 +98,13 @@ impl<'a> Checker<'a> {
         let plain = family.is_none() && other_family.is_none();
         let bits = elem == other && self.implements_role(&elem, "logic_encoding");
         let refused = match bitwise {
-            true => literal || plain,
+            true => literal || family == other_family,
             false => literal && plain && is_comparison(op),
         };
         if !bits || !refused || left == 0 || right == 0 || left == right {
             return false;
         }
-        self.error_with_help(
-            codes::TYPE_MISMATCH,
-            span,
-            format!("`{symbol}` takes bits of one length, found {left} and {right}"),
-            "write every bit of the literal, or slice the longer side".to_string(),
-        );
+        self.sink.emit(unequal_bits(symbol, left, right, span));
         true
     }
 
@@ -126,8 +121,10 @@ impl<'a> Checker<'a> {
             return None;
         };
         let length = u32::try_from(bits.chars().count()).ok()?;
-        let radix = matches!(literal, Expr::BitStrLit { .. });
-        if length == 0 || (radix && family.is_some()) || !self.spells(elem, &bits) {
+        // `x"FB"` is an `unsigned` of its own, but -5 beside a `signed<8>`.
+        let radix = matches!(literal, Expr::BitStrLit { .. })
+            && family.is_some_and(|family| !is_signed_word(self.resolved, family));
+        if length == 0 || radix || !self.spells(elem, &bits) {
             return None;
         }
         if *len == length {
@@ -566,9 +563,9 @@ impl<'a> Checker<'a> {
     /// it holds: `u < n` compares the numbers, as numeric_std does, so 200 in
     /// an `unsigned<8>` is less than 300 and is not 456. The vector is marked
     /// as promoted to `integer`; lowering reads its number, or for one longer
-    /// than an `integer` widens both sides. A constant is checked to fit the
-    /// vector's bits and is compared in them ([`Self::check_comparison_fit`]);
-    /// arithmetic wraps in the vector.
+    /// than an `integer` widens both sides. A constant that is a number of the
+    /// vector is compared in its bits, and one that does not fit them is an
+    /// error ([`Self::check_comparison_fit`]); arithmetic wraps in the vector.
     pub(super) fn compared_integer_promotion(
         &self,
         lhs: &Expr,
@@ -584,23 +581,34 @@ impl<'a> Checker<'a> {
         let Ty::Array {
             family: Some(family),
             low: 0,
+            len,
             ..
         } = vector
         else {
             return None;
         };
-        let (1, _) = numeric_rung(self.resolved, *family)? else {
+        let (1, signed) = numeric_rung(self.resolved, *family)? else {
             return None;
         };
+        let bits = is_radix_literal(number);
         // A literal of any length is a constant, one past an `integer` too.
         let literal = |e: &Expr| matches!(e, Expr::Int { .. });
-        if self.const_int(number).is_some()
-            || literal(number)
-            || matches!(number, Expr::Unary { rhs, .. } if literal(rhs))
-        {
-            return None;
+        match self.const_int(number) {
+            // No `unsigned` is -5 and no `signed<8>` is 200.
+            Some(value) if !bits && (1..=64).contains(len) => {
+                let above = 1i128 << (len - u32::from(signed));
+                let least = if signed { -above } else { 0 };
+                (!(least..above).contains(&value)).then_some(Ty::Integer)
+            }
+            // Of a longer one, only an `unsigned` can miss an `integer`.
+            Some(value) => (*len > 0 && !signed && value < 0).then_some(Ty::Integer),
+            None if literal(number)
+                || matches!(number, Expr::Unary { rhs, .. } if literal(rhs)) =>
+            {
+                None
+            }
+            None => Some(Ty::Integer),
         }
-        Some(Ty::Integer)
     }
 
     pub(super) fn operator_accepts_expr(
@@ -835,6 +843,17 @@ impl<'a> Checker<'a> {
         }
         let symbol = crate::syntax::pretty::bin_op(op);
         if self.operator_accepts_expr(symbol, &left, &right, rhs, sym) {
+            return;
+        }
+        // A vector's shift has a count: `a << 1.5` was 0.
+        let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+        if shift && matches!(right, Ty::Real) && self.is_packed_array_newtype(&left) {
+            self.error_with_help(
+                codes::TYPE_MISMATCH,
+                expr_span(rhs),
+                "a shift's count is a whole number, not a `real`".to_string(),
+                "convert it: `integer(x)`".to_string(),
+            );
             return;
         }
         // Nominal left operands are diagnosed by the trait-specific check
@@ -1677,6 +1696,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `message` and its place, unless it names one type twice: `[1, '1']` is a
+    /// `[integer; 2]` by its length, and an `Option` hides what it is of.
+    fn told_apart(
+        &self,
+        message: String,
+        target: &Ty,
+        value: &Expr,
+        sym: &HashMap<String, Ty>,
+    ) -> (String, Span) {
+        let own = self.type_of(value, sym);
+        if self.ty_display(target) != self.ty_display(&own) {
+            return (message, expr_span(value));
+        }
+        if let (Ty::Array { elem, .. }, Expr::Array { elems, .. }) = (target, value) {
+            let wrong = elems.iter().find(|part| !self.assignable(elem, part, sym));
+            if let Some(part) = wrong {
+                let of = self.type_of(part, sym);
+                let message = match self.ty_display(elem) == self.ty_display(&of) {
+                    true => return self.told_apart(message, elem, part, sym),
+                    false => format!(
+                        "this element is {}, and the array holds {}",
+                        self.ty_display(&of),
+                        self.ty_display(elem)
+                    ),
+                };
+                return (message, expr_span(part));
+            }
+        }
+        let [wanted, given] = [target, &own].map(|ty| self.applied_display(ty));
+        let message = match wanted == given || message.contains(&wanted) {
+            true => message,
+            false => format!("{wanted} is wanted here, and this is {given}"),
+        };
+        (message, expr_span(value))
+    }
+
     /// Report that `value` does not go into a `target` as it is: with `help`,
     /// or, between vector families, with the conversion to write.
     pub(super) fn report_store_mismatch(
@@ -1687,9 +1742,10 @@ impl<'a> Checker<'a> {
         help: Option<String>,
         sym: &HashMap<String, Ty>,
     ) {
+        let (message, at) = self.told_apart(message, target, value, sym);
         let mut error = Diagnostic::error(message)
             .with_code(codes::TYPE_MISMATCH)
-            .at(expr_span(value));
+            .at(at);
         let conflicts: Vec<_> = (self.family_conflicts(target, value, sym).into_iter())
             .map(|(part, to)| (part, to, self.type_of(part, sym)))
             .collect();
@@ -1976,4 +2032,15 @@ pub(super) fn comparison_symbol(op: &BinOp) -> &'static str {
     } else {
         "<"
     }
+}
+
+/// `a and b` of two lengths, found by the checker or, where a generic body
+/// leaves them open, when it is built.
+pub(crate) fn unequal_bits(symbol: &str, left: u32, right: u32, span: Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "`{symbol}` takes bits of one length, found {left} and {right}"
+    ))
+    .with_code(codes::TYPE_MISMATCH)
+    .at(span)
+    .help("write every bit of a literal, slice the longer side, or `resize` the shorter one")
 }

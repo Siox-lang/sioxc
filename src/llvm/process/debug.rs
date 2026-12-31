@@ -47,7 +47,8 @@ type LexicalScopes<'ctx> = Vec<(Span, DIScope<'ctx>)>;
 type InlineFrame<'ctx> = (DISubprogram<'ctx>, Option<DILocation<'ctx>>);
 type ParameterLocations<'ctx> = Vec<Vec<ParameterLocation<'ctx>>>;
 pub(super) type ValueFunctionKey = (ProcessValueId, u32, bool, Option<SourceLayout>);
-pub(super) type ValueResults<'ctx> = FastMap<ValueFunctionKey, (IntValue<'ctx>, IntValue<'ctx>)>;
+pub(super) type ValueResults<'ctx> =
+    siox::diag::FastMap<ValueFunctionKey, (IntValue<'ctx>, IntValue<'ctx>)>;
 /// A native debug body, the format of each argument with whether a failure
 /// comes with it, and the constant texts it reads.
 type ValueFunction<'ctx> = (
