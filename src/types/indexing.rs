@@ -231,7 +231,38 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // A slice keeps the labels of what it is taken from.
+        if let Expr::Index { base, index, .. } = base {
+            let (lo, hi) = match index.as_ref() {
+                Expr::Range { lo, hi, .. } => (Some(lo), Some(hi)),
+                Expr::PartialRange { lo, hi, .. } => (lo.as_ref(), hi.as_ref()),
+                _ => return None,
+            };
+            let open = self.declared_array_labels(base);
+            return Some((
+                lo.map_or(open.map(|(left, _)| left), |lo| self.constant_value(lo))?,
+                hi.map_or(open.map(|(_, right)| right), |hi| self.constant_value(hi))?,
+            ));
+        }
         declared_labels_of(base, &self.array_bounds)
+    }
+
+    /// The labels a variable of the open type `declared` (`[T]`, `unsigned`)
+    /// has from its value, as in VHDL.
+    pub(super) fn value_labels(
+        &self,
+        declared: &Ty,
+        value: &Expr,
+        sym: &HashMap<String, Ty>,
+    ) -> Option<(i64, i64)> {
+        if !matches!(declared, Ty::Array { len: 0, .. }) {
+            return None;
+        }
+        self.declared_array_labels(value).or_else(|| {
+            let ty = self.type_of(value, sym);
+            let plain = matches!(ty, Ty::Array { family: None, .. });
+            self.known_index_bounds(value, &ty).filter(|_| plain)
+        })
     }
 
     /// Inference and diagnostics consume the same array index domain.

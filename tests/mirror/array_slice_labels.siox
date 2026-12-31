@@ -1,0 +1,92 @@
+// A slice keeps the labels of what it is taken from: `v(1 to 3)(1)` is `v(1)`.
+// A place with a range of its own gives its elements new labels, a parameter
+// without one takes those of the slice.
+module m;
+
+use std::bits::unsigned;
+use std::logic::Logic;
+
+fn show(name: String, x: [integer]) {
+    print!("{} {} {} {} {} {}", name, x::left, x::right, x::low, x::high, x[x::left]);
+}
+fn show_bits(x: unsigned) { print!("bits {} {} {} {}", x::left, x::right, x[x::left], x[x::right]); }
+fn second(x: [integer], i: integer) -> integer { return x[i]; }
+
+#[test] entity Reads {}
+impl Reads {
+    process {
+        let v: [integer; 0..4] = [10, 11, 12, 13, 14]; let d: [integer; 4..0] = [24, 23, 22, 21, 20];
+        let u: unsigned<7..0> = 0b1010_0101; let w: unsigned<0..7> = 0b1010_0101; let i: integer = 2;
+        print!("up {} {} {}", v[1..3][1], v[1..3][3], v[1..3][i]);
+        print!("down {} {} {}", d[3..1][3], d[3..1][1], d[3..1][i]);
+        print!("chain {} {}", v[0..4][1..3][2], v[0..4][1..3][2..3][i + 1]);
+        print!("bits {} {} {}", u[7..4][7], u[7..4][4], u[7..2][i]);
+        print!("up bits {} {} {}", w[1..5][1], w[1..5][5], w[1..5][i]);
+        print!("of bits {} {}", integer(u[7..2][5..2]), u[7..2][5..2][2]);
+    }
+}
+
+#[test] entity Writes {}
+impl Writes {
+    process {
+        let v: [integer; 0..4] = [10, 11, 12, 13, 14]; let u: unsigned<7..0> = 0; let i: integer = 2;
+        v[1..3][1] = 91; v[1..3][i] = 92; v[0..3][2..3][3] = 93;
+        print!("v {} {} {} {} {}", v[0], v[1], v[2], v[3], v[4]);
+        u[7..4][4] = '1'; u[7..1][i] = '1'; u[7..2][7..6] = 0b11;
+        print!("u {}", integer(u));
+    }
+}
+
+#[test] entity Places {}
+impl Places {
+    process {
+        let v: [integer; 0..4] = [10, 11, 12, 13, 14]; let d: [integer; 4..0] = [24, 23, 22, 21, 20];
+        let u: unsigned<7..0> = 0b1010_0101; let s: [integer; 0..2] = v[1..3]; let t: [integer; 7..5] = v[1..3];
+        print!("s {} {} {} {}", s::left, s::right, s[0], s[2]);
+        print!("t {} {} {} {}", t::left, t::right, t[7], t[5]);
+        show("whole", v); show("part", v[1..3]); show("down", d[3..1]); show("own", s); show("of own", s[1..2]);
+        show_bits(u); show_bits(u[6..3]);
+        print!("at {} {}", second(v[1..3], 1), second(d[3..1], 3));
+    }
+}
+
+entity Pick { i: integer in, v: [integer; 0..4] in, u: unsigned<7..0> in, a: integer out, b: Logic out, c: [integer; 0..1] out }
+impl Pick { a = v[1..3][i]; b = u[7..2][5..2][i]; c = v[1..3][2..3]; }
+
+#[test] entity Hardware {}
+impl Hardware {
+    let i: integer = 2; let v: [integer; 0..4] = [10, 11, 12, 13, 14]; let u: unsigned<7..0> = 0b1010_0101;
+    let a: integer; let b: Logic; let c: [integer; 0..1];
+    let p: Pick = { .i = i, .v = v, .u = u, .a = a, .b = b, .c = c };
+    process {
+        await 1ns; print!("two {} {} {} {}", a, b, c[0], c[1]);
+        i = 3; await 1ns; print!("three {} {}", a, b);
+    }
+}
+
+#[test] entity PastRead {}
+impl PastRead {
+    process {
+        let v: [integer; 0..4] = [10, 11, 12, 13, 14]; let i: integer = 1;
+        print!("one {}", v[1..3][i]);
+        i = 0; print!("none {}", v[1..3][i]);
+    }
+}
+
+#[test] entity PastWrite {}
+impl PastWrite {
+    process {
+        let v: [integer; 0..4] = [10, 11, 12, 13, 14]; let i: integer = 3;
+        v[1..3][i] = 1; print!("one {}", v[3]);
+        i = 4; v[1..3][i] = 1; print!("none {}", v[4]);
+    }
+}
+
+#[test] entity PastParameter {}
+impl PastParameter {
+    process {
+        let v: [integer; 0..4] = [10, 11, 12, 13, 14]; let i: integer = 1;
+        print!("one {}", second(v[1..3], i));
+        i = 0; print!("none {}", second(v[1..3], i));
+    }
+}

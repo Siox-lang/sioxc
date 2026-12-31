@@ -130,8 +130,10 @@ fn source(way: &Way, kernel: &str, from: &str, to: &str, in_a_test: bool) -> Str
         format!("x = 4; {step} print!(\"got {{}}\", z); x = 5; {step} print!(\"got {{}}\", z); x = 7; {step} print!(\"got {{}}\", z);")
     };
     if in_a_test {
-        // A local of the block each time.
-        let step = format!("if x > 0 {{ {fill} {copy} {read} }}");
+        // A local of the block each time. What is written is seen after a wait.
+        let step = format!(
+            "await 0ns; if x > 0 {{ {fill} await 0ns; {copy} await 0ns; {read} }} await 0ns;"
+        );
         let steps = steps(&step);
         return format!(
             "{DECLARED}#[test] entity Tb {{}}
@@ -295,7 +297,7 @@ impl Tb {{
         t{place} = P::Two(u); await 1ns; print!(\"got {{}} {{}}\", y, w);
         u = 15; await 1ns; t{place} = P::Two(u); await 1ns; print!(\"got {{}} {{}}\", y, w);
         t{place} = P::One(x); await 1ns; print!(\"got {{}}\", w);
-        x = 7; t{place} = P::One(x); await 1ns; print!(\"after\");
+        x = 7; await 0ns; t{place} = P::One(x); await 1ns; print!(\"after\");
     }}
 }}
 "

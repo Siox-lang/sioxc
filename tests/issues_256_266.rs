@@ -158,7 +158,7 @@ impl T {
             r#"module m;
 use std::bits::unsigned;
 entity Top { arr: [unsigned<8>; 4] in, y: unsigned<8> out, z: [unsigned<8>; 2] out, }
-impl Top { y = arr[1..3][0]; z = arr[1..3][1..2]; }
+impl Top { y = arr[1..3][1]; z = arr[1..3][2..3]; }
 #[test] entity T {}
 impl T {
     let arr: [unsigned<8>; 4] = [10, 20, 30, 40];
@@ -167,8 +167,8 @@ impl T {
     process {
         await 1ns;
         let a: [unsigned<8>; 4] = [10, 20, 30, 40];
-        a[1..3][0] = 99;
-        print!("{} {} {} {} {}\n", y, z[0], z[1], a[1], a[3..1][0]);
+        a[1..3][1] = 99;
+        print!("{} {} {} {} {}\n", y, z[0], z[1], a[1], a[3..1][3]);
     }
 }
 "#,

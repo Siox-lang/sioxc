@@ -152,7 +152,7 @@ const WAYS: [Way; 18] = [
         "array_assigned_in_a_test",
         "",
         "let s: [A; 3] = [1, 1, 1]; let t: [B; 3];",
-        "s[1] = V; t = s;",
+        "s[1] = V; await 0ns; t = s;",
         "t[1]",
     ),
     way(
@@ -189,7 +189,7 @@ const WAYS: [Way; 18] = [
         "structs_in_a_test",
         "",
         "let s: [Full<A>; 2]; let t: [Full<B>; 2]; let z: integer;",
-        "s[1].v = V; s[1].u = 9; s[0].w = 3; t = s;
+        "s[1].v = V; s[1].u = 9; s[0].w = 3; await 0ns; t = s; await 0ns;
          z = if t[1].u == 9 and t[0].w == 3 { t[1].v } else { 99 };",
         "z",
     ),
@@ -491,7 +491,7 @@ fn an_array_of_structs_is_converted() {
             "in_a_test",
             String::new(),
             format!("let s: [{wide}; 2]; let t: [{small}; 2];"),
-            "s[1].v = x; t = s; t[1].v",
+            "s[1].v = x; await 0ns; t = s; await 0ns; t[1].v",
         ),
     ] {
         let entities = entities.replace("FILL", "process { s[0].v = 1; s[1].v = x; s[1].w = '1'; }");
@@ -577,7 +577,7 @@ struct Pair<T> { pub v: T, pub w: T }
 impl Tb {
     let p: Pair<integer<0..5>> = { .v = 1, .w = 2 };
     let q: Pair<integer> = { .v = -1, .w = 300 };
-    process { p.v = 3; print!(\"{} {} {} {}\", p.v, p.w, q.v, q.w); p = { .v = 4, .w = 5 }; print!(\"{}\", p.w); }
+    process { p.v = 3; await 0ns; print!(\"{} {} {} {}\", p.v, p.w, q.v, q.w); p = { .v = 4, .w = 5 }; await 0ns; print!(\"{}\", p.w); }
 }
 ";
     let (built, ran) = run("struct", source, &[]);

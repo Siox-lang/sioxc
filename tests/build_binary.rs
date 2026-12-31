@@ -535,7 +535,7 @@ fn direct_timed_resume_observes_reactive_quiescence() {
                let high: integer<1..10> = 10;
                let widened: integer = 0;
                let counter: Counter = { .clk = clk, .count = count };
-               widened = high;
+               widened = high; await 0ns;
                assert!(widened == 10,
                        "positive-only constrained integers zero-extend");
                clk = not clk after 5ns;
@@ -902,7 +902,7 @@ fn direct_legacy_initializers_keep_source_order() {
            #[test] entity LegacyOrder {}
            impl LegacyOrder {
                let source: real;
-               source = 0.0 - 2.9;
+               source = 0.0 - 2.9; await 0ns;
                let converted: integer = integer(source);
                assert!(converted == -3,
                        "a later initializer observes the earlier statement");
@@ -1041,11 +1041,13 @@ fn direct_runtime_dispatches_normalized_match_patterns() {
                    State::Idle | State::Run => selected = 1,
                    State::Done => selected = 2,
                }
+               await 0ns;
                branch = match class { 1 => negative, _ => 0 };
                pair = match class {
                    1 => Pair { .right = 7, .left = negative },
                    _ => Pair { .left = 0, .right = 0 },
                };
+               await 0ns;
                assert!(class == 1, "masked bit pattern selects its arm");
                assert!(ranged == 1, "signed inclusive range selects its arm");
                assert!(selected == 1, "enum or-pattern selects its arm");
@@ -1947,7 +1949,7 @@ fn native_testbench_exchanges_more_than_two_words() {
          #[test] entity WideTest {}
          impl WideTest {
              let value: unsigned<192>;
-             value = 1020847100762815390427017310442723737601;
+             value = 1020847100762815390427017310442723737601; await 0ns;
              assert!(value == 1020847100762815390427017310442723737601,
                      \"all three words survive\");
          }",
@@ -2723,14 +2725,14 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                  mutable_text = \"new\";
                  assert!(mutable_text == \"new\", \"string literal assignment\");
                  assert!(scalar_character == 'λ', \"local Char comparison\");
-                 scalar_character = 'β';
+                 scalar_character = 'β'; await 0ns;
                  assert!(scalar_character == 'β', \"local Char assignment\");
-                 text[0] = 'H';
+                 text[0] = 'H'; await 0ns;
                  assert!(text[0] == 'H', \"string element Char assignment\");
                  assert!(boxed.value == 'λ', \"struct Char field initializer\");
-                 boxed.value = 'β';
+                 boxed.value = 'β'; await 0ns;
                  assert!(boxed.value == 'β', \"struct Char field assignment\");
-                 symbol = 'β';
+                 symbol = 'β'; await 0ns;
                  assert!(symbol == 'β', \"local enum symbol assignment\");
                  print!(\"reals {{}} {{}}\", real_value, real_box.value);
                  print!(\"signed integer {{}}\", signed_value);
@@ -2740,18 +2742,18 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                  assert!(connected_signed < 0, \"connected signed comparison\");
                  assert!(connected_signed / 2 == -1, \"connected signed division\");
                  print!(\"real comparison {{}}\", real_value == 1.5);
-                 real_value = real_value + 0.75;
+                 real_value = real_value + 0.75; await 0ns;
                  assert!(real_value == 2.25, \"real local arithmetic {{}}\", real_value);
-                 real_value = -real_value;
+                 real_value = -real_value; await 0ns;
                  assert!(real_value == -2.25, \"real local negation {{}}\", real_value);
-                 real_value = if 1 == 1 {{ 4.5 }} else {{ 9.5 }};
+                 real_value = if 1 == 1 {{ 4.5 }} else {{ 9.5 }}; await 0ns;
                  assert!(real_value == 4.5, \"real conditional {{}}\", real_value);
-                 real_value = match 1 {{ 1 => 5.5, _ => 9.5 }};
+                 real_value = match 1 {{ 1 => 5.5, _ => 9.5 }}; await 0ns;
                  assert!(real_value == 5.5, \"real match {{}}\", real_value);
-                 real_box.value = real_box.value + 0.5;
+                 real_box.value = real_box.value + 0.5; await 0ns;
                  assert!(real_box.value == 4.0, \"real struct field {{}}\", real_box.value);
                  assert!(math_result == 3.0, \"native extern sqrt {{}}\", math_result);
-                 math_result = pow(2.0, 3.0);
+                 math_result = pow(2.0, 3.0); await 0ns;
                  assert!(math_result == 8.0, \"native extern pow {{}}\", math_result);
                  print!(\"extern floor {{}}\", floor(3.75));
                  assert!(HALF_PI > 1.5, \"named real constant {{}}\", HALF_PI);
@@ -2759,19 +2761,19 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                  assert!(one() == 1.0, \"integer literal real return {{}}\", one());
                  assert!(real_box.half() == 2.0, \"real method return {{}}\", real_box.half());
                  assert!(wide_box.value == {wide}, \"wide struct field {{}}\", wide_box.value);
-                 narrow_wide_box.value = narrow_wide_box.value + 1;
+                 narrow_wide_box.value = narrow_wide_box.value + 1; await 0ns;
                  assert!(narrow_wide_box.value == 0, \"80-bit field wraps {{}}\", narrow_wide_box.value);
                  assert!(wide_values[0] == {wide}, \"wide array element {{}}\", wide_values[0]);
                  assert!(copied_values[0] == wide_values[0], \"wide array copy\");
-                 wide_values = [3, 4];
+                 wide_values = [3, 4]; await 0ns;
                  assert!(wide_values[1] == 4, \"wide array literal reassignment\");
                  assert!(matrix[1][1] == {wide}, \"nested wide array\");
                  assert!(copied_matrix[1][1] == matrix[1][1], \"nested array copy\");
-                 matrix[0][1] = 9;
+                 matrix[0][1] = 9; await 0ns;
                  assert!(matrix[0][1] == 9, \"nested array mutation\");
                  assert!(pairs[1].value == {wide}, \"array of structs\");
                  assert!(pairs[0].character == 'λ', \"array struct Char field\");
-                 words[1] = \"xyz\";
+                 words[1] = \"xyz\"; await 0ns;
                  assert!(words[0] == \"abc\", \"string array first\");
                  assert!(words[1] == \"xyz\", \"string array assignment\");
                  assert!(nested_box.character.value == 'λ', \"nested struct initializer\");
@@ -2792,7 +2794,7 @@ fn native_formatting_preserves_wide_unicode_and_long_messages() {
                  assert!(named_bits[7] == '1', \"named range left element\");
                  assert!(named_bits[0] == '0', \"named range right element\");
                  for bit in descending_bits {{
-                     if bit == '1' {{ one_count = one_count + 1; }}
+                     if bit == '1' {{ one_count = one_count + 1; await 0ns; }}
                  }}
                  assert!(one_count == 2, \"ranged array iteration {{}}\", one_count);
                  warn!(false, \"{long} {{}}\", wide);

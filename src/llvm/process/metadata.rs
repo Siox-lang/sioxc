@@ -566,6 +566,7 @@ pub(super) fn emit_source_locations<'ctx>(
                         | ProcessHostValueOp::ArrayStore
                         | ProcessHostValueOp::ArrayCopy
                         | ProcessHostValueOp::ArraySlice
+                        | ProcessHostValueOp::ArrayRelabel
                         | ProcessHostValueOp::ArrayWalk
                         | ProcessHostValueOp::ArrayPush
                         | ProcessHostValueOp::ArrayResize
@@ -831,7 +832,7 @@ fn emit_outside_ports<'ctx>(
             &values,
         );
     };
-    texts("names", &|port| port.name.clone());
+    texts("names", &|port| siox::cosim::vhdl_name(&port.name));
     texts("symbols", &|port| port.symbols.clone());
 }
 

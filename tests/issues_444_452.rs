@@ -87,6 +87,7 @@ impl TestRhsNegSlice {
     let src: [integer; -2..0] = [100, 200, 300];
     let dst: [integer; 0..2] = [0, 0, 0];
     dst[0..1] = src[-2..-1];
+    await 0ns;
     print!("dst[0]={} dst[1]={} dst[2]={}", dst[0], dst[1], dst[2]);
     assert!(dst[0] == 100, "dst[0] == 100");
 }

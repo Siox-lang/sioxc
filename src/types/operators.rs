@@ -1027,7 +1027,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Note each number in `value` that a vector in `lhs` takes as it is.
+    /// And each array or text that a `Vec` or a `String` in it takes.
     fn note_stored_numbers(&mut self, lhs: &Ty, value: &Expr, sym: &HashMap<String, Ty>) {
+        let counted = vec_element(lhs, self.resolved.lang("vec")).is_some() || self.is_string(lhs);
+        let written = matches!(value, Expr::Array { .. } | Expr::StrLit { .. });
+        if counted && !written && matches!(self.type_of(value, sym), Ty::Array { .. }) {
+            self.stored_numbers.insert(expr_span(value), ());
+        }
         match (lhs, value) {
             (_, Expr::IfExpr { then, els, .. }) => {
                 self.note_stored_numbers(lhs, then, sym);

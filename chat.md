@@ -2641,3 +2641,30 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - `runtime/process.c` has `sx_sim_step`, one delta cycle for a host with delta cycles, and
   `sx_sim_keep_on`. New: `runtime/outside.c` (any host), `runtime/host_vhpi.c`, `runtime/vhpi.h`.
   An object for a host has `sx_deposit` and no groups. Other objects and the ABI are unchanged.
+
+## 2026-12-31 - Bob: a Siox block inside a Verilog simulation (`feat/verilog-cosim`)
+
+- Step 5 of `docs/proposals/vpi-vhpi.md`: `runtime/host_vpi.c`, `runtime/vpi.h` and `verilog_shell` in
+  `src/cosim.rs`. One library serves both hosts. `tests/cosim_vhdl.rs` is now `tests/cosim.rs`.
+- `W-P014` leaves alone a write to a variable of a process that the next write reads.
+
+## 2026-12-31 - Bob: what a test declares is a signal (`feat/test-lets-are-signals`)
+
+- The owner's decision: a `let` outside the processes of a test is always a signal, also where one
+  process alone uses it. `signal_storages` no longer counts users and `own_variables` is gone.
+  `ProcessStorage::is_variable` says what is left: a `static let`, a `Vec`, a `String`.
+- For a twin: a `variable` of the VHDL is a `let` inside the Siox process, a `signal` one outside it.
+- Needs siox-tests `feat/test-lets-are-signals`, which waits (`await 0ns;`) where a test reads back.
+
+## 2026-12-31 - Bob: a slice keeps its labels (`feat/slices-keep-their-range`)
+
+- The owner's decision: the range changes only where a new one is assigned. `arr[1..3][k]` is `arr[k]`;
+  `flatten_slice_chains` rewrites it so and records the labels a run-time index may name
+  (`Typed::slice_labels`). `packed_slices` and the renumbering are gone.
+- `ranges::relabelled` gives an argument the labels its parameter declares, `[T; N]` too. A parameter
+  without a range takes those of the argument.
+- A runtime array has labels (`sx_runtime_string.left`, `.descending`): new host calls
+  `sx_runtime_array_relabel` and `sx_runtime_array_bound`. Loops over one stay positional.
+  ABI 30.
+- `same_known_type` no longer compares the lowest label of arrays: two parts of one are of one type.
+  For a vector family it does, as the labels of a `ufixed` are its format.

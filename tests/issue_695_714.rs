@@ -44,11 +44,11 @@ fn named_and_middle_slices_past_the_end_are_reported() {
     let (ok, text, _) = build("outside", OUTSIDE);
     assert!(!ok, "{text}");
     assert!(
-        text.contains("index 5 is outside this 3-element slice"),
+        text.contains("index 5 is outside `1..3` of this 3-element array"),
         "{text}"
     );
     assert!(
-        text.contains("`0..99` is outside this 3-element slice"),
+        text.contains("index 0 is outside `1..3` of this 3-element array"),
         "{text}"
     );
 }
@@ -83,9 +83,9 @@ impl Tb {
         let sub: unsigned<4> = v2[5..2];
         let arr: [integer; 10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
         let i: integer = 1;
-        print!("{} {} {} {} {} {}\n", outp, sub[0], v2[5..2][0], v2[5..2][TWO], arr[3..1][0], arr[3..1][i]);
-        assert!(outp == 12 and sub[0] == v2[5..2][0] and arr[3..1][0] == 30 and arr[3..1][i] == 20);
-        assert!(v2[5..2][TWO] == v2[4]);
+        print!("{} {} {} {} {} {}\n", outp, sub[0], v2[5..2][2], v2[5..2][TWO], arr[3..1][3], arr[3..1][i]);
+        assert!(outp == 11 and sub[0] == v2[5..2][2] and arr[3..1][3] == 30 and arr[3..1][i] == 10);
+        assert!(v2[5..2][TWO] == v2[2]);
         print!("done\n");
     }
 }
@@ -111,12 +111,10 @@ impl TbOobBypass {
     process {
         let arr: [integer; 10] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90];
         // 1. Named constant index OOB_IDX = 5 on 3-element slice arr[1..3]:
-        // Bypassed and rewrites to arr[1 + 5] = arr[6] = 60!
         let x: integer = arr[1..3][OOB_IDX];
         print!("x (named const OOB) = {}\n", x);
 
         // 2. 3-level chain with out-of-bounds middle slice [0..99] on 3-element slice arr[1..3]:
-        // Top-down flatten collapses [0..99][0] -> [0] first, bypassing the check on [0..99]!
         let y: integer = arr[1..3][0..99][0];
         print!("y (middle slice OOB) = {}\n", y);
     }

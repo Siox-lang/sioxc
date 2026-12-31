@@ -37,7 +37,7 @@ impl InProcess { process {
 #[test] entity InState {}
 impl InState { let steps: [Step; 43]; process {
     for round in 0..7 {
-        for i in 0..42 { steps[i] = step(i + round); }
+        for i in 0..42 { steps[i] = step(i + round); } await 0ns;
         for i in 0..42 { assert!(steps[i] == step(i + round), \"kept\"); }
         await 1ns;
         for i in 0..42 { assert!(steps[i] == step(i + round), \"after\"); }

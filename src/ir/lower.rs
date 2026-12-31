@@ -7,6 +7,7 @@ use super::logic_tables::LogicTables;
 use super::*;
 
 mod block_locals;
+pub(crate) use block_locals::mentions_name;
 mod body;
 mod calls;
 mod collect;

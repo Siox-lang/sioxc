@@ -1,7 +1,8 @@
-//! A Siox block inside a VHDL simulation (`--emit cosim`): each
+//! A Siox block inside a VHDL or Verilog simulation (`--emit cosim`): each
 //! `tests/cosim/NAME.siox` is hosted by NVC in the testbench `tb` of
-//! `tests/cosim/NAME.vhd`, which checks it. Without NVC only the building is
-//! tested.
+//! `tests/cosim/NAME.vhd`, and by Icarus Verilog in that of
+//! `tests/cosim/NAME.v`, which check it. Without a simulator only the building
+//! is tested.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -54,8 +55,35 @@ fn host(dir: &Path, bench: &str) -> Option<(bool, String)> {
     Some((ran.status.success(), text(&ran)))
 }
 
-/// Host `tests/cosim/NAME.siox`; the testbench has to end with `report`.
-fn passes(name: &str, options: &[&str], report: &str) {
+/// The same in Icarus Verilog.
+fn host_verilog(dir: &Path, bench: &str) -> Option<(bool, String)> {
+    Command::new("iverilog").arg("-V").output().ok()?;
+    let file = dir.join("bench.v");
+    std::fs::write(&file, bench).unwrap();
+    let run = |program: &str, arguments: &[&str]| {
+        let mut command = Command::new(program);
+        command.current_dir(dir).args(arguments).output().unwrap()
+    };
+    let compiled = run(
+        "iverilog",
+        &[
+            "-g2012",
+            "-s",
+            "tb",
+            "-o",
+            "bench.vvp",
+            "block.v",
+            "bench.v",
+        ],
+    );
+    assert!(compiled.status.success(), "{}", text(&compiled));
+    let ran = run("vvp", &["-m./block.so", "bench.vvp"]);
+    Some((ran.status.success(), text(&ran)))
+}
+
+/// Host `tests/cosim/NAME.siox`; the testbenches have to end with these
+/// reports, that in VHDL and that in Verilog.
+fn passes(name: &str, options: &[&str], [vhdl, verilog]: [&str; 2]) {
     let pair = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/cosim")
         .join(name);
@@ -64,22 +92,27 @@ fn passes(name: &str, options: &[&str], report: &str) {
     let (built, said) = build(&dir, &read("siox"), options);
     assert!(built, "{said}");
     if let Some((passed, said)) = host(&dir, &read("vhd")) {
-        assert!(passed && said.contains(report), "{said}");
+        assert!(passed && said.contains(vhdl), "{said}");
+    }
+    if let Some((passed, said)) = host_verilog(&dir, &read("v")) {
+        assert!(passed && said.contains(verilog), "{said}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn every_kind_of_port_comes_back_the_same() {
-    passes("kinds", &[], "all kinds the same");
+    passes("kinds", &[], ["all kinds the same"; 2]);
 }
 
-/// The testbench compares the block with the same one in VHDL in each delta
-/// cycle.
+/// The testbenches compare the block with the same one in their language: in
+/// VHDL in each delta cycle, in Verilog in a ring of registers of both, which
+/// works only if each reads the other before the clock's edge changes it.
 #[test]
-fn a_block_changes_in_the_delta_cycles_of_its_vhdl_twin() {
-    passes("together", &[], "both 00000110 sum 00011100");
-    passes("together", &["-g"], "both 00000110 sum 00011100");
+fn a_block_changes_when_its_twin_does() {
+    let reports = ["both 00000110 sum 00011100", "both 21 sum 121 ring 0000"];
+    passes("together", &[], reports);
+    passes("together", &["-g"], reports);
 }
 
 const RANGED: &str = "
@@ -109,7 +142,33 @@ end architecture;
         assert!(!passed && said.contains("was fine"), "{said}");
         assert!(!said.contains("not reached"), "{said}");
         assert!(said.contains("Ranged: the block failed"), "{said}");
-        assert!(said.contains("12"), "the reason: {said}");
+        assert!(
+            said.contains("`Ranged.o` left its range 0..9 (it was 12)"),
+            "{said}"
+        );
+    }
+    let verilog = "
+module tb;
+  reg signed [63:0] i = 3; wire signed [63:0] o;
+  Ranged dut(i, o);
+  initial begin
+    #1 if (o === 3) $display(\"was fine\");
+    i = 12; #1 $display(\"not reached\");
+  end
+endmodule
+";
+    if let Some((passed, said)) = host_verilog(&dir, verilog) {
+        assert!(!passed && said.contains("was fine"), "{said}");
+        assert!(!said.contains("not reached"), "{said}");
+        assert!(said.contains("Ranged: the block failed"), "{said}");
+        assert!(
+            said.contains("`Ranged.o` left its range 0..9 (it was 12)"),
+            "{said}"
+        );
+    }
+    let twice = verilog.replace("  initial begin", "  Ranged two(i, );\n  initial begin");
+    if let Some((passed, said)) = host_verilog(&dir, &twice) {
+        assert!(!passed && said.contains("more than one instance"), "{said}");
     }
     let twice = bench.replace(
         "  process begin",

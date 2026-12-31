@@ -17,10 +17,13 @@ assertions, and VCD export — predates this changelog. See
   the number of instances, no longer with its square. The same holds for instances in an
   entity (16,000: 9 s in place of 49), for an instance array read by index, and for arrays
   of elements wider than 64 bits, which could take minutes.
-- **A Siox block inside a VHDL simulation.** `sioxc block.siox --emit cosim --top Block -o
-  block.so` writes a library, and beside it `block.vhd` with an entity of the same ports. A VHDL
-  testbench instantiates that, and NVC runs it with `--load=./block.so`. The block shares the
-  simulator's delta cycles, so its signals change when those of the same block in VHDL would.
+- **A Siox block inside a VHDL or Verilog simulation.** `sioxc block.siox --emit cosim --top
+  Block -o block.so` writes a library, and beside it the entity `block.vhd` and the module
+  `block.v` with the same ports. A testbench instantiates one of these; NVC loads the library
+  with `--load=./block.so`, Icarus Verilog with `vvp -m./block.so`. In VHDL the block's signals
+  change in the delta cycles where those of the same block in VHDL would. In Verilog the block
+  is as one that assigns with `<=`: it reads its inputs at the clock's edge, before any `<=`
+  changes them. Verilog has `x` for `U`, `X`, `W` and `-`, and `0` and `1` for `L` and `H`.
   Ports can be `Logic`, `Bit`, `Bool`, vectors of them, `unsigned`, `signed`, `integer`, `real`
   and structs of these; not yet enums, arrays of vectors, `inout`, or a second instance.
 - **Assignments run together across delta cycles where no process can tell.** They store
@@ -362,6 +365,29 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **An open side of a slice is the declared left or right**, not the low or high one: `v[..4]`
+  of an `unsigned<8>`, which is `7..0`, is bits 7 to 4, and `v[4..]` bits 4 to 0. They were
+  the other way round, though `unsigned<7..0>`, the same type, had it so already. `u[..4]` of
+  an `unsigned<0..7>` is 0 to 4.
+- **A slice keeps the labels of what it is taken from**, as in VHDL: `v[1..3][1]` is `v[1]`,
+  and `v[1..3][0]` is an error, or a failure of the test where the index is not constant. It
+  counted from 0 for an array. The same holds for a slice of a slice, for one that is written,
+  and for one read with bounds known only at run time. A place with a range of its own gives new labels:
+  `let s: [integer; 0..2] = v[1..3];` has 0 to 2. A parameter or variable without one
+  (`x: [integer]`) keeps those of the slice, so a function over it reads `x[x::low]` for the
+  first element, not `x[0]`. A `Vec` and a `String` count from 0 always.
+- **A parameter has the labels it declares**: `x: [integer; 0..2]` of a call with `w[5..7]`, or
+  with a whole array from 5 to 7, counts from 0 to 2. It had those of its argument.
+- **A write through a slice of an array with bounds known only at run time is an error**
+  (E-P017): `n[k..k + 2][i] = 9` changed a copy and `n` kept its value. Write `n[i] = 9`.
+- **What a test declares is a signal, also where one process alone uses it.** `let n: integer = 0;`
+  outside a process, then `n = 5; print!("{}", n);` in one, prints 0, and 5 after `await 0ns;`,
+  as a signal of a VHDL testbench does. It printed 5 until a second process used `n`. A count
+  or a sum that is read back at once is declared inside the process: `process { let n: integer
+  = 0; .. }`. A test that writes and reads its values in statements outside a process waits
+  between the two: `await 0ns;`. A declared value still counts at once.
+- **A `Vec` or `String` that a test declares is a variable for all its processes.** Two `push`
+  calls without a wait between them left one element where a second process used the list.
 - **A negative number that divides, or is divided by, an `unsigned` is an error**
   (E-P003 for a constant, a stop at run time), as VHDL refuses it for NATURAL;
   convert the vector first: `integer(x)`.
@@ -492,13 +518,13 @@ assertions, and VCD export — predates this changelog. See
   - They start with the hardware, in the first delta cycle of time zero. The
     design had settled before a test began; at its first statement an output
     now holds what it starts with.
-  - A `let` of a test that the design or a second process sees is a signal: a
+  - A `let` of a test, outside its processes, is a signal: a
     write takes effect a delta cycle later, for the design, for the other
     processes and for the writer. Each write settled the design at once, so
     `p = '1'; p = '0';` was a pulse (it is one write now, the last), and what a
-    process read of another's write depended on which ran first. A `let` that
-    one process alone uses, a process-local `let` and a `static let` stay
-    variables, read at once.
+    process read of another's write depended on which ran first. A `let`
+    inside a process and a `static let` are variables, read at once, and so is
+    a `Vec` or `String` of the test, which VHDL has no signal of.
   - `await <time>` that ends where an edge is due runs in the first delta cycle
     of that time: the clock has changed, what it clocks has not. The hardware
     settled first.
@@ -682,6 +708,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- `v = v + 10; v = v + 10;` of a variable in a process no longer warns that the first
+  assignment has no effect (`W-P014`): the second reads it.
 - **A number beside a vector is worked out as a number first**, then wraps or is
   compared: `a - integer(s) / (n + n)` was 128 for 29; an `integer` product past 64
   bits beside a long vector stops the test (it was 0).
@@ -734,7 +762,7 @@ assertions, and VCD export — predates this changelog. See
   where a vector port of that instance had its own metavalues ("no native
   lowering for this process code yet").
 - **A vector used as an index is its number, as `integer(v)` gives it**: with a metavalue in it the word 0, as VHDL's `mem(to_integer(addr))`. `mem[addr]` with an `addr` of `"X1"` read word 1 and `mem[v] = 99` with a `v` of `"1X"` wrote word 2, from the value bits alone, where `mem[integer(addr)]` read word 0; a test and a design alike. An index vector that cannot hold a metavalue costs what it did.
-- A plain write to a signal of a test that its process also writes with a delay is a write of no delay on the same waveform, as `x <= 7;` is `x <= 7 after 0 fs;` in VHDL: `x = 1 after 5ns; await 1ns; x = 7;` deletes the write for 5 ns (both showed), and `x = 7; x = 1 after 5ns;` in one step never shows the 7, by the inertial rule (it showed for 5 ns). So `rst = '1'; rst = '0' after 12ns;` without an `await` between them no longer gives a pulse, as in VHDL. Other plain writes, and a variable that one process alone uses, are written as before.
+- A plain write to a signal of a test that its process also writes with a delay is a write of no delay on the same waveform, as `x <= 7;` is `x <= 7 after 0 fs;` in VHDL: `x = 1 after 5ns; await 1ns; x = 7;` deletes the write for 5 ns (both showed), and `x = 7; x = 1 after 5ns;` in one step never shows the 7, by the inertial rule (it showed for 5 ns). So `rst = '1'; rst = '0' after 12ns;` without an `await` between them no longer gives a pulse, as in VHDL. Other plain writes are written as before.
 - A delayed write with a negative delay (`x = 1 after b - a;`) is an error where the assignment is made, as in VHDL and as a negative `await` already was: the test fails with "`after` was given a negative time" and the line of the write, and the process does not go on. The write was dropped silently. A literal delay is scheduled as before, with nothing tested.
 - `rotate_left` and `rotate_right` of `unsigned` only move the elements, as numeric_std's: a vector with a metavalue came out all `'X'`, and a weak `'L'`/`'H'` as `'0'`/`'1'`, because the two halves were added.
 - `integer(v)` and `natural(v)` of an `unsigned` or `signed` that holds a metavalue give 0, as numeric_std's `to_integer`: each metavalue was read as `'0'` and the other elements kept, so "01X1" was 5 and a memory read at address "1X" read word 2. A vector that cannot hold a metavalue is read as before, with nothing tested.

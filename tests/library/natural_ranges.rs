@@ -49,8 +49,8 @@ impl Tb {{
     let p: Pair<Small>; let xs: [Small; 2]; let o: Option<Small>; let v: Vec<Small>;
     let y: Small; let e: E = {{ .a = a, .y = y }};
     process {{
-        n = n - 1; {bad} print!(\"held\");
-        n = n + 2; {bad} print!(\"after\");
+        n = n - 1; await 0ns; {bad} print!(\"held\");
+        n = n + 2; await 0ns; {bad} print!(\"after\");
     }}
 }}
 "

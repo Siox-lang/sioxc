@@ -237,7 +237,7 @@ impl<'a> Checker<'a> {
             }
             Expr::Index { base, index, .. } => {
                 self.record_partial_range(base, index, sym);
-                self.record_slice_chain(base, index, sym);
+                self.record_slice_chain(base, index);
                 self.check_expr(base, sym);
                 match index.as_ref() {
                     Expr::PartialRange { lo, hi, .. } => {
@@ -264,6 +264,10 @@ impl<'a> Checker<'a> {
                 let indexed = runtime_view(&self.type_of(base, sym), self.resolved.lang("vec"));
                 if !matches!(indexed, Ty::Array { .. }) && !self.is_string(&indexed) {
                     self.type_literals(&Ty::Error, index, LiteralSite::Unknown, sym);
+                }
+                // Part of a `String` is a `String`, which counts from 0.
+                if self.is_string(&indexed) && self.is_string(&self.type_of(e, sym)) {
+                    self.stored_numbers.insert(expr_span(e), ());
                 }
                 self.check_index_operand(base, index, sym);
                 self.check_index_bounds(base, index, sym);
@@ -1658,36 +1662,15 @@ impl<'a> Checker<'a> {
 }
 
 impl Checker<'_> {
-    /// `v[..4]`: an omitted bound is the object's `'left` or `'right`, and
-    /// the slice keeps the object's own order, so `v[..]` is `v`. On a
-    /// packed vector declared ascending (a width: `unsigned<8>` is `0..7`)
-    /// that is written high to low, as significance runs: `v[..4]` is bits
-    /// 4 down to 0. Read in written order it came out bit-reversed (#496).
-    /// An unpacked array keeps its declared element order.
-    /// A slice chain's constants (`arr[LO..HI][OOB]`, named or folded) and
-    /// whether its sliced array is a packed vector, for
-    /// [`super::flatten_slice_chains`] (#695, #714).
-    fn record_slice_chain(&mut self, base: &Expr, index: &Expr, sym: &HashMap<String, Ty>) {
-        let Expr::Index {
-            base: array,
-            index: range,
-            ..
-        } = base
-        else {
+    /// A slice chain's constants (`arr[LO..HI][OOB]`, named or folded), for
+    /// [`super::flatten_slice_chains`] (#695).
+    fn record_slice_chain(&mut self, base: &Expr, index: &Expr) {
+        let Expr::Index { index: range, .. } = base else {
             return;
         };
-        let Expr::Range { lo, hi, span } = range.as_ref() else {
+        let Expr::Range { lo, hi, .. } = range.as_ref() else {
             return;
         };
-        if matches!(
-            self.type_of(array, sym),
-            Ty::Array {
-                family: Some(_),
-                ..
-            }
-        ) {
-            self.packed_slices.insert(*span, ());
-        }
         let mut parts = vec![lo.as_ref(), hi.as_ref()];
         match index {
             Expr::Range { lo, hi, .. } => parts.extend([lo.as_ref(), hi.as_ref()]),
@@ -1700,6 +1683,8 @@ impl Checker<'_> {
         }
     }
 
+    /// `v[..4]`: an omitted bound is the declared left or right, so `v[..]` is
+    /// `v`, and `v[..4]` of an `unsigned<8>`, which is `7..0`, is `7..4`.
     fn record_partial_range(&mut self, base: &Expr, index: &Expr, sym: &HashMap<String, Ty>) {
         let Expr::PartialRange { lo, hi, span } = index else {
             return;
@@ -1735,11 +1720,6 @@ impl Checker<'_> {
         let (Some(a), Some(b)) = (bound(lo, left), bound(hi, right)) else {
             return;
         };
-        let range = if family.is_some() && left < right {
-            (b, a)
-        } else {
-            (a, b)
-        };
-        self.partial_ranges.insert(*span, range);
+        self.partial_ranges.insert(*span, (a, b));
     }
 }

@@ -21,12 +21,33 @@ impl<'a> Checker<'a> {
         if self.in_testbench.get() || self.in_fn_body.get() {
             return;
         }
-        let mut seen: HashMap<String, Span> = HashMap::new();
+        let mut seen: HashMap<String, (Span, bool)> = HashMap::new();
         for s in stmts {
             match s {
-                Stmt::Assign { target, span, .. } => {
+                Stmt::Assign {
+                    target,
+                    value,
+                    span,
+                    ..
+                } => {
+                    // A variable has its new value at once, so a write that
+                    // is read has an effect. A signal's is read by nobody.
+                    let mut read = crate::syntax::pretty::expr_string(value);
+                    if let Expr::Index { index, .. } = target {
+                        read.push(' ');
+                        read.push_str(&crate::syntax::pretty::expr_string(index));
+                    }
+                    seen.retain(|key, (_, variable)| {
+                        let root = key.split(['.', '[']).next().unwrap_or(key);
+                        !*variable || !crate::ir::mentions_name(&read, root)
+                    });
                     let key = crate::syntax::pretty::expr_string(target);
-                    if let Some(prev) = seen.insert(key.clone(), *span) {
+                    let mut root = target;
+                    while let Expr::Index { base, .. } | Expr::Field { base, .. } = root {
+                        root = base;
+                    }
+                    let variable = matches!(root, Expr::Path(path) if self.is_body_variable(path));
+                    if let Some((prev, _)) = seen.insert(key.clone(), (*span, variable)) {
                         // Nothing reads it at all, which is said already.
                         let declared = match target {
                             Expr::Path(path) => self.resolved.resolved(path.span),
@@ -366,6 +387,9 @@ impl<'a> Checker<'a> {
             // Every unconstrained level takes its value's length:
             // `[[integer]] = [[1, 2], [3, 4]]` is an `[[integer; 2]; 2]` (#423).
             let mut sized = declared.clone();
+            if let Some(labels) = self.value_labels(declared, value, &names) {
+                (self.array_bounds.borrow_mut()).insert(declaration.name.text.clone(), labels);
+            }
             if self.fill_lengths(&mut sized, value, &names) {
                 names.insert(declaration.name.text.clone(), sized);
                 self.type_cache.borrow_mut().clear();

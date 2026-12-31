@@ -20,10 +20,10 @@ impl Probe {
     let duplicate: Envelope = record;
     process {
         assert!(words[0] == "abc" and copied[1] == "éλx");
-        words[1] = "xyz";
+        words[1] = "xyz"; await 0ns;
         assert!(words[1] == "xyz" and copied[1] == "éλx");
         assert!(record.word == "box" and duplicate.rows[1] == "two");
-        record.rows[0] = "new";
+        record.rows[0] = "new"; await 0ns;
         assert!(record.rows[0] == "new" and duplicate.rows[0] == "one");
     }
 }"#;

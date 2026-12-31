@@ -3,12 +3,13 @@
 module m;
 use std::logic::Bit;
 
-// A signal (a second process reads it) keeps its value until the writer waits;
-// a variable (only this process uses it) has the new value at once.
+// A signal (declared in the test) keeps its value until the writer waits; a
+// variable (declared in the process) has the new value at once.
 #[test] entity ReadAfterWrite {}
 impl ReadAfterWrite {
-    let s: integer = 1; let v: integer = 1; let seen: integer = 0;
+    let s: integer = 1; let seen: integer = 0;
     process {
+        let v: integer = 1;
         s = 5; v = 5; print!("written s {} v {}", s, v);
         s = s + 1; v = v + 1; print!("again s {} v {}", s, v);
         await 0fs; print!("delta 1 s {} v {}", s, v);
@@ -22,9 +23,10 @@ impl ReadAfterWrite {
 // A signal incremented twice without a wait goes up by one; a variable by two.
 #[test] entity TwoIncrements {}
 impl TwoIncrements {
-    let s: integer = 0; let v: integer = 0; let copy: integer = 0;
+    let s: integer = 0; let copy: integer = 0;
     copy = s;
     process {
+        let v: integer = 0;
         await 1ns;
         s = s + 1; s = s + 1; v = v + 1; v = v + 1;
         await 1ns; print!("first round s {} v {} copy {}", s, v, copy);
@@ -140,9 +142,10 @@ impl Plus { y = a + 1; }
 
 #[test] entity DesignReads {}
 impl DesignReads {
-    let x: integer = 0; let y: integer; let v: integer = 0;
+    let x: integer = 0; let y: integer;
     let u: Plus = { .a = x, .y = y };
     process {
+        let v: integer = 0;
         await 1ns;
         x = 10; v = 10; print!("written x {} v {} y {}", x, v, y);
         x = 20; v = 20; print!("again x {} v {} y {}", x, v, y);
