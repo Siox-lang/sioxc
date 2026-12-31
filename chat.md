@@ -2615,3 +2615,10 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - The runtime samples a waveform at the end of a moment only, not between two delta cycles of a
   test that waits for `0ns`.
 - `scripts/test-groups.py` compares random designs with groups and with `--no-groups`.
+
+## 2026-12-31 - Bob: the simulation in steps (`feat/steppable-runtime`)
+
+- `sx_runtime_run_test` is a loop over `sx_sim_start`, `sx_sim_settle`, `sx_sim_next_due`,
+  `sx_sim_advance` and `sx_sim_finish` (`runtime/process.h`): step 2 of
+  `docs/proposals/vpi-vhpi.md`. No behavior and no ABI changes. The state of a run is `sx_run`,
+  no longer locals of one function.
