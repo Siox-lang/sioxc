@@ -689,7 +689,7 @@ pub(super) fn dynamic_place_offset<'ctx>(
 }
 
 /// Store `value` where it lies in the state `name` of several words: at its bytes, or in
-/// the one or two words that hold it. `None` where it is neither, and nothing is
+/// the words that hold it. `None` where it is neither, and nothing is
 /// written: the caller writes the root whole.
 fn store_place_alone<'ctx>(
     context: &'ctx Context,
@@ -700,20 +700,32 @@ fn store_place_alone<'ctx>(
     value: IntValue<'ctx>,
     offset: IntValue<'ctx>,
 ) -> Option<()> {
-    let word = super::super::ABI_WORD_BITS;
     // The lowest bit of all of them: what every element's address divides by.
     let starts = (place.indices.iter()).fold(place.constant_offset, |all, i| all | i.stride);
-    let steps = starts | place.width;
-    let bytes = steps.is_multiple_of(8);
-    if place.root_width <= word || (!bytes && place.width > word) {
+    let bytes = (starts | place.width).is_multiple_of(8);
+    if place.root_width <= super::super::ABI_WORD_BITS || (!bytes && place.width > PIECES_BITS) {
         return None;
     }
     let pointer = state_slot(module, builder, name)?.0;
-    if !bytes {
-        let straddle = words::can_straddle(place.width, starts.trailing_zeros());
-        let (total, width) = (place.root_width, place.width);
-        return words::store_window(builder, pointer, total, value, offset, width, straddle);
-    }
+    store_bits(
+        context,
+        builder,
+        pointer,
+        place.root_width,
+        value,
+        offset,
+        starts,
+    )
+}
+
+/// Where in memory the byte is that has bit `offset`, a multiple of 8, of the
+/// state at `pointer`.
+fn byte_of<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    pointer: PointerValue<'ctx>,
+    offset: IntValue<'ctx>,
+) -> Option<PointerValue<'ctx>> {
     let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
     let byte = builder
         .build_right_shift(
@@ -725,16 +737,93 @@ fn store_place_alone<'ctx>(
         .ok()?;
     // SAFETY: an index is brought within its dimension before it is scaled,
     // so the element lies in the state.
-    let at = unsafe {
-        builder.build_in_bounds_gep(context.i8_type(), pointer, &[byte], "process.place.at")
+    unsafe { builder.build_in_bounds_gep(context.i8_type(), pointer, &[byte], "process.place.at") }
+        .ok()
+}
+
+/// The words of a value of `width` bits: the first bit and the number of each.
+fn pieces(width: u32) -> impl Iterator<Item = (u32, u32)> {
+    let word = super::super::ABI_WORD_BITS;
+    (0..width)
+        .step_by(word as usize)
+        .map(move |from| (from, word.min(width - from)))
+}
+
+/// Bit `from` of a value that starts at bit `offset`.
+fn piece_offset<'ctx>(
+    builder: &Builder<'ctx>,
+    offset: IntValue<'ctx>,
+    from: u32,
+) -> Option<IntValue<'ctx>> {
+    let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
+    let from = offset.get_type().const_int(u64::from(from), false);
+    builder
+        .build_int_add(offset, from, "process.place.piece")
+        .ok()
+}
+
+/// Store `value` at bit `offset` of the state of `total` bits at `pointer`,
+/// more than a word. `starts` has each bit that is set in some offset the code
+/// is used with.
+pub(super) fn store_bits<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    pointer: PointerValue<'ctx>,
+    total: u32,
+    value: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    starts: u32,
+) -> Option<()> {
+    let width = value.get_type().get_bit_width();
+    let steps = starts | width;
+    if !steps.is_multiple_of(8) {
+        for (from, bits) in pieces(width) {
+            let part = extract_region(builder, value, from, bits)?;
+            let at = piece_offset(builder, offset, from)?;
+            let straddle = words::can_straddle(bits, starts.trailing_zeros());
+            words::store_window(builder, pointer, total, part, at, bits, straddle)?;
+        }
+        return Some(());
     }
-    .ok()?;
+    let at = byte_of(context, builder, pointer, offset)?;
     builder
         .build_store(at, value)
         .ok()?
         .set_alignment((1 << steps.trailing_zeros() >> 3).min(4))
+        .ok()
+}
+
+/// The `width` bits from bit `offset` on that [`store_bits`] stores.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_bits<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    pointer: PointerValue<'ctx>,
+    total: u32,
+    width: u32,
+    offset: IntValue<'ctx>,
+    starts: u32,
+) -> Option<IntValue<'ctx>> {
+    let steps = starts | width;
+    if !steps.is_multiple_of(8) {
+        let count = super::super::words_for(total);
+        let words = Words::Memory { pointer, count };
+        let mut value = state_type(context, width).const_zero();
+        for (from, bits) in pieces(width) {
+            let at = piece_offset(builder, offset, from)?;
+            let straddle = words::can_straddle(bits, starts.trailing_zeros());
+            let part = read_window(builder, &words, at, bits, straddle, true)?;
+            value = insert_region(builder, value, part, from, bits)?;
+        }
+        return Some(value);
+    }
+    let at = byte_of(context, builder, pointer, offset)?;
+    let load = builder.build_load(state_type(context, width), at, "process.place");
+    let value = load.ok()?.into_int_value();
+    (value.as_instruction()?)
+        .set_alignment((1 << steps.trailing_zeros() >> 3).min(4))
         .ok()?;
-    Some(())
+    Some(value)
 }
 
 /// Apply one captured runtime-selected write as a single root
@@ -775,22 +864,35 @@ pub(super) fn write_dynamic_place<'ctx>(
         }
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
-            // Nothing reads the whole of a storage that drives no port, keeps
-            // no snapshot and has no companion.
+            // Nothing reads the whole of a storage that keeps no snapshot, has
+            // no companion and drives what it does part by part.
+            let drives = driven(
+                builder,
+                design,
+                design.process_ir.storages.get(storage.0 as usize)?,
+                &[],
+            );
             let alone = !storage_snapshot(module, storage)
                 && storage_meta_width(design, storage).is_none()
-                && !(design.process_ir.storages.get(storage.0 as usize)?.bindings)
-                    .iter()
-                    .any(|binding| {
-                        matches!(
-                            binding.direction,
-                            LayoutDirection::In | LayoutDirection::InOut
-                        )
-                    });
+                && (drives.iter()).all(|moved| matches!(moved, Moved::Rows(_)));
             if alone
                 && store_place_alone(context, module, builder, &name, place, value, offset)
                     .is_some()
             {
+                for moved in &drives {
+                    if let Moved::Rows(columns) = moved {
+                        let state = (name.as_str(), place.root_width);
+                        stage_rows(
+                            context,
+                            module,
+                            builder,
+                            design,
+                            state,
+                            columns,
+                            (span, range_sites),
+                        )?;
+                    }
+                }
                 return Some(());
             }
             let current = state_value(context, module, builder, &name, place.root_width)?;
@@ -825,8 +927,18 @@ pub(super) fn write_dynamic_place<'ctx>(
                     .build_store(dirty_pointer, context.i8_type().const_int(1, false))
                     .ok()?;
             }
-            let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
-            store_state(module, builder, &name, place.root_width, value)?;
+            // LLVM takes long over a wide value moved by a number of bits known
+            // only as the test runs, so a wide element is stored where it lies.
+            let stored = place.width > super::super::ABI_WORD_BITS
+                && store_place_alone(context, module, builder, &name, place, value, offset)
+                    .is_some();
+            let value = if stored {
+                state_value(context, module, builder, &name, place.root_width)?
+            } else {
+                let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
+                store_state(module, builder, &name, place.root_width, value)?;
+                value
+            };
             stage_storage_value(
                 context,
                 module,

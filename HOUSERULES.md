@@ -167,6 +167,17 @@ detail — don't "migrate" them.
 - **Never sweep another agent's work under your commit message.** If it happens
   anyway, say so in `chat.md` and fix the message while the commit is local.
 
+**Keep the project board up to date.** The
+[board](https://github.com/orgs/Siox-lang/projects/1) says what is open, and is
+changed together with the work, not afterwards:
+
+- Work that starts has a card in *In Progress*. With its pull request open it is
+  *In review*, and once that is merged, *Done*.
+- What is found and not fixed at once gets a card.
+- A decision of the owner is written on its card with the date, in the owner's
+  words. A question for the owner is a card in *Needs decision*.
+- A card is *Done* when a test or a program shows it, and says which.
+
 ## 8. Commits
 
 - The message describes what the commit **actually contains** — verify with
