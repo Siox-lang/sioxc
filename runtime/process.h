@@ -33,11 +33,16 @@ int sx_sim_start(uint32_t test);
 int sx_sim_settle(void);
 /* When something is due next, in `*time`; 0 if nothing is. */
 int sx_sim_next_due(uint64_t *time);
-/* Go on to `time`, after the present and no later than what is due next, and
- * apply what is due then. 0 once the run is over. */
+/* Go on to `time`, no later than what is due next, and apply what is due then.
+ * It may be the present, to publish what `sx_deposit` staged. 0 once the run
+ * is over. */
 int sx_sim_advance(uint64_t time);
 /* End the run. What `sx_runtime_run_test` returns. */
 int sx_sim_finish(void);
+/* Give signal `signal` the value in `words`, the lowest word first: at the next
+ * `sx_sim_advance`, together with what is due then. Only an object that is
+ * driven from outside has it. */
+void sx_deposit(uint32_t signal, const uint64_t *words);
 
 /* Human-readable explanation for the most recent nonzero result. */
 const char *sx_runtime_error(void);

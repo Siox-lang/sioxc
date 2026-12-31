@@ -209,6 +209,9 @@ pub struct CompileRequest {
     pub calls: crate::ir::Calls,
     /// Run assignments as one process where no process can tell.
     pub groups: bool,
+    /// A scheduler outside the runtime writes signals of the test. What it does
+    /// between two delta cycles no analysis sees, so there are no groups.
+    pub driven_from_outside: bool,
     /// Keep every module as it was parsed, for a compiled library.
     pub keep_written: bool,
     /// Check `core` and `std` before the program, as a unit of their own.
@@ -240,6 +243,7 @@ impl CompileRequest {
             tests: false,
             calls: Default::default(),
             groups: true,
+            driven_from_outside: false,
             keep_written: false,
             separate_units: false,
         }
@@ -261,6 +265,12 @@ impl CompileRequest {
     /// Whether assignments may run as one process.
     pub fn with_groups(mut self, groups: bool) -> Self {
         self.groups = groups;
+        self
+    }
+
+    /// Whether a scheduler outside the runtime writes signals of the test.
+    pub fn with_driven_from_outside(mut self, driven: bool) -> Self {
+        self.driven_from_outside = driven;
         self
     }
 
@@ -1387,7 +1397,8 @@ impl Compiler {
         }
         #[cfg(feature = "llvm")]
         if let Some(design) = result.design.as_mut() {
-            if request.groups {
+            design.driven_from_outside = request.driven_from_outside;
+            if request.groups && !request.driven_from_outside {
                 design.run_as_one = design.groups().groups;
             }
             crate::llvm::choose_calls(design, request.calls, request.debug);

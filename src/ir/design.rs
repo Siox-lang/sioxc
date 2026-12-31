@@ -295,6 +295,9 @@ pub struct Design {
     /// has other sources too: the name is the net of `testbench_nets` they
     /// resolve on.
     pub test_drivers: Vec<TestDriver>,
+    /// A scheduler outside the runtime writes signals of the test: the inputs
+    /// of the design it drives.
+    pub driven_from_outside: bool,
     /// The assignments a test executable runs as one process, across delta
     /// cycles ([`groups`](super::groups)).
     #[cfg_attr(not(feature = "llvm"), allow(dead_code))]
