@@ -633,14 +633,12 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
     }
 
     fn globals(&self, module: &Module<'ctx>, design: &Design) {
+        let hidden: std::collections::HashSet<u32> = (design.meta_of.values().copied())
+            .chain(design.metavalue_temps.iter().copied())
+            .chain(design.contributions())
+            .collect();
         for (id, signal) in design.signals.iter().enumerate() {
-            if design
-                .meta_of
-                .values()
-                .any(|companion| *companion == id as u32)
-                || design.metavalue_temps.contains(&(id as u32))
-                || design.is_contribution(id as u32)
-            {
+            if hidden.contains(&(id as u32)) {
                 continue;
             }
             let (owner, name) = signal.path.rsplit_once('.').unwrap_or(("", &signal.path));
