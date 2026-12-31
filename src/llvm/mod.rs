@@ -16,6 +16,7 @@ mod emit;
 mod foreign;
 mod process;
 mod split;
+mod wide;
 
 pub use aot::{
     default_codegen_units, emit_assembly, emit_link_objects, emit_object, emit_object_checked,

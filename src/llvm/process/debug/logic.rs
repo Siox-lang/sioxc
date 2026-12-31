@@ -17,6 +17,14 @@ impl LogicSource {
         width: u32,
     ) -> IntValue<'ctx> {
         match self {
+            // Loaded whole where it lies, which is then a copy of its bytes.
+            #[cfg(not(feature = "bitpack"))]
+            Self::Signal(signal)
+                if super::super::super::wide::in_memory(width)
+                    && design.signal_width(*signal) == Some(width) =>
+            {
+                signal_whole(module, builder, *signal)
+            }
             Self::Signal(signal) => signal_value(
                 context,
                 module,
@@ -31,6 +39,9 @@ impl LogicSource {
         .expect("declared inspection source")
     }
 }
+
+/// Elements above this many are copied in a loop.
+const FEW_ELEMENTS: u32 = 32;
 
 pub(super) struct LogicMirror<'ctx> {
     source: LogicSource,
@@ -236,22 +247,45 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         metadata: Option<IntValue<'ctx>>,
         layout: &SourceLayout,
     ) {
-        let Some(copy) = self.logic_copier(builder, design, value, metadata, layout) else {
-            return self.emit_logic_fields(
-                builder,
-                design,
-                buffer.as_pointer_value(),
-                value,
-                metadata,
-                layout,
-                &mut 0,
-                &mut 0,
+        let buffer = buffer.as_pointer_value();
+        let called = self.call_logic_copier(builder, design, buffer, value, metadata, layout);
+        if called.is_none() {
+            self.emit_logic_fields(
+                builder, design, buffer, value, metadata, layout, &mut 0, &mut 0,
             );
-        };
-        let mut arguments: Vec<inkwell::values::BasicMetadataValueEnum<'ctx>> =
-            vec![buffer.as_pointer_value().into(), value.into()];
-        if let Some(metadata) = metadata {
-            arguments.push(metadata.into());
+        }
+    }
+
+    /// Call the function that copies the elements of `layout`, and say how
+    /// many bytes it writes.
+    fn call_logic_copier(
+        &self,
+        builder: &Builder<'ctx>,
+        design: &Design,
+        buffer: PointerValue<'ctx>,
+        value: IntValue<'ctx>,
+        metadata: Option<IntValue<'ctx>>,
+        layout: &SourceLayout,
+    ) -> Option<u32> {
+        let (copy, bytes) = self.logic_copier(builder, design, value, metadata, layout)?;
+        let mut arguments: Vec<inkwell::values::BasicMetadataValueEnum<'ctx>> = vec![buffer.into()];
+        for value in [Some(value), metadata].into_iter().flatten() {
+            // A wide one is given by its address (`llvm::wide`).
+            let ty = value.get_type();
+            if !super::super::super::wide::in_memory(ty.get_bit_width()) {
+                arguments.push(value.into());
+                continue;
+            }
+            let body = builder.get_insert_block()?.get_parent()?;
+            let start = self.context.create_builder();
+            let entry = body.get_first_basic_block()?;
+            match entry.get_first_instruction() {
+                Some(first) => start.position_before(&first),
+                None => start.position_at_end(entry),
+            }
+            let slot = start.build_alloca(ty, "debug.wide").ok()?;
+            builder.build_store(slot, value).ok()?;
+            arguments.push(slot.into());
         }
         // The copy is inspection bookkeeping, off the line table: a located
         // call would become the first statement after the prologue, and a
@@ -262,10 +296,11 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         if let Some(location) = location {
             builder.set_current_debug_location(location);
         }
+        Some(bytes)
     }
 
     /// The function copying one layout's elements, made once per layout and
-    /// value and metadata widths.
+    /// value and metadata widths, and the bytes it writes.
     fn logic_copier(
         &self,
         builder: &Builder<'ctx>,
@@ -273,7 +308,7 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         value: IntValue<'ctx>,
         metadata: Option<IntValue<'ctx>>,
         layout: &SourceLayout,
-    ) -> Option<FunctionValue<'ctx>> {
+    ) -> Option<(FunctionValue<'ctx>, u32)> {
         // Keyed by shape alone: the copy reads no span, and keying by the
         // declaring one made a byte-identical copier per declaration.
         let key = (
@@ -288,12 +323,16 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         // SAFETY: the caller is a function of a live module, whose handle the
         // copy joins; nothing here takes ownership of that module.
         let module = unsafe { inkwell::llvm_sys::core::LLVMGetGlobalParent(caller.as_value_ref()) };
-        let mut parameters = vec![
-            self.context.ptr_type(AddressSpace::default()).into(),
-            value.get_type().into(),
-        ];
-        if let Some(metadata) = metadata {
-            parameters.push(metadata.get_type().into());
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let mut parameters: Vec<inkwell::types::BasicMetadataTypeEnum<'ctx>> = vec![pointer.into()];
+        for value in [Some(value), metadata].into_iter().flatten() {
+            let ty = value.get_type();
+            parameters.push(
+                match super::super::super::wide::in_memory(ty.get_bit_width()) {
+                    true => pointer.into(),
+                    false => ty.into(),
+                },
+            );
         }
         let ty = self.context.void_type().fn_type(&parameters, false);
         let name = std::ffi::CString::new(format!(
@@ -321,21 +360,99 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         );
         let body = self.context.create_builder();
         body.position_at_end(self.context.append_basic_block(copy, "entry"));
+        // Named apart from the start: an element of it may need one of its own.
+        let given = |at: u32, like: IntValue<'ctx>| match copy.get_nth_param(at)? {
+            inkwell::values::BasicValueEnum::PointerValue(address) => {
+                let held = body.build_load(like.get_type(), address, "debug.wide");
+                Some(held.ok()?.into_int_value())
+            }
+            value => Some(value.into_int_value()),
+        };
+        let held = given(1, value)?;
+        let held_metadata = match metadata {
+            Some(metadata) => Some(given(2, metadata)?),
+            None => None,
+        };
+        let mut bytes = 0;
         self.emit_logic_fields(
             &body,
             design,
             copy.get_nth_param(0)?.into_pointer_value(),
-            copy.get_nth_param(1)?.into_int_value(),
-            metadata
-                .and_then(|_| copy.get_nth_param(2))
-                .map(|metadata| metadata.into_int_value()),
+            held,
+            held_metadata,
             layout,
             &mut 0,
-            &mut 0,
+            &mut bytes,
         );
         body.build_return(None).ok()?;
-        self.logic_copiers.borrow_mut().insert(key, copy);
-        Some(copy)
+        self.logic_copiers.borrow_mut().insert(key, (copy, bytes));
+        Some((copy, bytes))
+    }
+
+    /// Copy `count` elements of `value`, which is read from memory: the first
+    /// from its bit `low` on, each next a field lower and `stride` bytes on in
+    /// `buffer`, from `byte` on.
+    fn copy_elements(
+        &self,
+        builder: &Builder<'ctx>,
+        design: &Design,
+        buffer: PointerValue<'ctx>,
+        value: IntValue<'ctx>,
+        element: &SourceLayout,
+        (byte, (low, count, field, stride)): (u32, (u32, u32, u32, u32)),
+    ) -> Option<()> {
+        // What it was read from has not changed: a copier writes `buffer`.
+        let load = (value.as_instruction())
+            .filter(|load| load.get_opcode() == inkwell::values::InstructionOpcode::Load)?;
+        let from = load.get_operand(0)?.value()?.into_pointer_value();
+        if !(low.is_multiple_of(8) && field.is_multiple_of(8) && cfg!(target_endian = "little")) {
+            return None;
+        }
+        let (i8, i64) = (self.context.i8_type(), self.context.i64_type());
+        let constant = |number: u32| i64.const_int(u64::from(number), false);
+        let before = builder.get_insert_block()?;
+        let function = before.get_parent()?;
+        let each = self.context.append_basic_block(function, "elements");
+        let after = self.context.append_basic_block(function, "elements.done");
+        builder.build_unconditional_branch(each).ok()?;
+        builder.position_at_end(each);
+        let phi = builder.build_phi(i64, "element").ok()?;
+        let at = phi.as_basic_value().into_int_value();
+        let place = |base, start: IntValue<'ctx>, step: u32, down: bool| {
+            let steps = builder.build_int_mul(at, constant(step), "step").ok()?;
+            let offset = match down {
+                true => builder.build_int_sub(start, steps, "offset"),
+                false => builder.build_int_add(start, steps, "offset"),
+            }
+            .ok()?;
+            // SAFETY: both have the bytes of every element.
+            unsafe { builder.build_in_bounds_gep(i8, base, &[offset], "debug.element") }.ok()
+        };
+        let stored = place(from, constant(low / 8), field / 8, true)?;
+        let ty = (self.context)
+            .custom_width_int_type(std::num::NonZeroU32::new(field)?)
+            .ok()?;
+        let stored = builder
+            .build_load(ty, stored, "debug.stored")
+            .ok()?
+            .into_int_value();
+        stored.as_instruction()?.set_alignment(1).ok()?;
+        let (value, metadata) = element_from_stored(builder, design, element, stored)?;
+        let to = place(buffer, constant(byte), stride, false)?;
+        self.call_logic_copier(builder, design, to, value, metadata, element)?;
+        let next = builder
+            .build_int_add(at, constant(1), "element.next")
+            .ok()?;
+        phi.add_incoming(&[
+            (&i64.const_zero(), before),
+            (&next, builder.get_insert_block()?),
+        ]);
+        let more = builder
+            .build_int_compare(inkwell::IntPredicate::ULT, next, constant(count), "more")
+            .ok()?;
+        builder.build_conditional_branch(more, each, after).ok()?;
+        builder.position_at_end(after);
+        Some(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -356,15 +473,39 @@ impl<'ctx> DebugInfo<'ctx, '_> {
             // An array of vectors or structs: each element's value and codes
             // are in its field.
             let element = layout.composite_element().unwrap_or(&element);
+            // One by one, or the rest of many of them in a loop.
+            let many = elements.count() > FEW_ELEMENTS && !elements.reversed();
+            let start = *byte;
             for position in elements.positions() {
+                if many && *byte != start {
+                    let first = *logical + (elements.count() - 2) * elements.field;
+                    let stride = *byte - start;
+                    let rest = (first, elements.count() - 1, elements.field, stride);
+                    let copied =
+                        self.copy_elements(builder, design, buffer, value, element, (*byte, rest));
+                    if copied.is_some() {
+                        *byte = start + stride * elements.count();
+                        break;
+                    }
+                }
                 let (_, low) = ElementSpan::one(position, elements.field).bits();
                 let stored =
                     extract_region(builder, value, *logical + low, elements.field).unwrap();
                 let (value, metadata) =
                     element_from_stored(builder, design, element, stored).unwrap();
-                self.emit_logic_fields(
-                    builder, design, buffer, value, metadata, element, &mut 0, byte,
-                );
+                // SAFETY: the buffer has the bytes of every element.
+                let buffer = unsafe {
+                    builder.build_in_bounds_gep(
+                        self.context.i8_type(),
+                        buffer,
+                        &[self.context.i64_type().const_int(u64::from(*byte), false)],
+                        "debug.element",
+                    )
+                }
+                .unwrap();
+                *byte += self
+                    .call_logic_copier(builder, design, buffer, value, metadata, element)
+                    .expect("code is written in a function");
             }
             *logical += elements.width();
             return;

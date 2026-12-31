@@ -338,6 +338,10 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **Designs and tests with large arrays build in a fraction of the time**: a register
+  `[unsigned<8>; 4096]` in 0.2 s in place of 55, `[integer; 512]` in 0.15 s in place of 80,
+  and arrays of 65,536 elements in seconds; the same with `-g`, and for an array that many
+  instances drive. `--emit ir` prints a fill once.
 - **A number beside a vector counts in full in `/`, `%` and comparisons**, as
   numeric_std does: `unsigned<8>` 200 / 300 is 0 (it was 4), and a `signed<16>`
   holding 0xFFF0 equals -16 and `0xFFF0`, not 65520. `+ - *` and the bitwise

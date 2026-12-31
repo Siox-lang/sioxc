@@ -312,8 +312,7 @@ impl<'a> Lowering<'a> {
             .find_map(|(at, _)| Some((&path[..at], *self.locals.get(&path[..at])?)))?;
         let (label, rest) = path[array.len() + 1..].split_once(']')?;
         let label: i64 = label.parse().ok()?;
-        let positions = self.packed_positions(array)?;
-        let (_, position) = positions.into_iter().find(|(at, _)| *at == label)?;
+        let position = self.packed_position(array, label)?;
         let code = || self.leaf_planes(value)?.0.first().copied();
         let Some(element) = self.signal_composite(id) else {
             return Some(InitialLeaf::Element(id, position, code()?));

@@ -86,7 +86,7 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     mirrors: RefCell<Vec<Mirror<'ctx>>>,
     logic_mirrors: RefCell<Vec<LogicMirror<'ctx>>>,
     /// One element-copying function per inspected layout and widths.
-    logic_copiers: RefCell<HashMap<LogicCopyKey, FunctionValue<'ctx>>>,
+    logic_copiers: RefCell<HashMap<LogicCopyKey, (FunctionValue<'ctx>, u32)>>,
     string_mirrors: RefCell<Vec<StringMirror<'ctx>>>,
     refresh: Cell<Option<FunctionValue<'ctx>>>,
     /// Calls in otherwise-pure selections still need taken-path source ranges.

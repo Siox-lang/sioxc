@@ -2581,3 +2581,13 @@ against 84 s with it).
 
 Open: `print!("a\0b")` drops the rest (runtime, Bob); `real<0.0..1.0>` ignores
 its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
+
+## 2026-12-31 - Jeb: large arrays build in the time of small ones (`perf/array-registers`)
+
+- `src/llvm/wide.rs` runs on the finished module: a value above 1,024 bits is
+  copied, compared and put together in memory. Emit wide code as before; the
+  pass takes it from there. What it cannot follow stays an integer.
+- An element that is a signal of its own (`[integer; N]`) is found by its index:
+  a write `m[i] = v` stays one `Assign` whose target is an `Index` of the group
+  (`places::staged_element`), where `split_group_index_writes` made a chain of
+  tests. The chain is still made for elements of several signals.

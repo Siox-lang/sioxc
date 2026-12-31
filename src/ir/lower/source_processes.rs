@@ -3050,17 +3050,20 @@ fn codes_type(layout: &SourceLayout) -> Option<crate::types::Ty> {
 /// A write through a runtime index into an array whose elements are signals
 /// apart (`m[i] = r`, each row of `m` a signal of its own), which has no
 /// place to stage into: one write of each element, taken where the index
-/// names it. The index is checked against the array's labels, as it is in
-/// a place.
+/// names it, or, where each is one signal, the write of that signal. The index
+/// is checked against the array's labels, as it is in a place.
 fn split_group_index_writes(process: &mut ProcessCfg, context: &mut LoweringContext<'_>) {
     let mut block = 0;
+    // The instructions of `block` that are done.
+    let mut done = 0;
     while block < process.blocks.len() {
-        let found = (process.blocks[block].instructions.iter()).position(|instruction| {
+        let found = (process.blocks[block].instructions[done..].iter()).position(|instruction| {
             matches!(instruction, ProcessInstruction::Assign { target, .. }
                 if group_index_write(*target, context).is_some())
         });
-        let Some(at) = found else {
+        let Some(at) = found.map(|at| done + at) else {
             block += 1;
+            done = 0;
             continue;
         };
         let ProcessInstruction::Assign {
@@ -3077,6 +3080,30 @@ fn split_group_index_writes(process: &mut ProcessCfg, context: &mut LoweringCont
             return;
         };
         let target_type = context.process_ir.values[target.0 as usize].ty.clone();
+        // One signal an element: the back end finds it by the index.
+        if elements.iter().all(|leaves| leaves.len() == 1)
+            && crate::ir::elements_alike(context.design, &elements.concat())
+        {
+            done = at + 1;
+            if matches!(
+                context.process_ir.values[index.0 as usize].kind,
+                ProcessValueKind::CheckedIndex { .. }
+            ) {
+                continue;
+            }
+            let checked = checked_process_index(index, span, range, false, context);
+            let mut place = context.process_ir.values[target.0 as usize].clone();
+            if let ProcessValueKind::Index { index, .. } = &mut place.kind {
+                *index = checked;
+            }
+            let place = push_value(place.span, place.ty, place.bit_width, place.kind, context);
+            if let ProcessInstruction::Assign { target, .. } =
+                &mut process.blocks[block].instructions[at]
+            {
+                *target = place;
+            }
+            continue;
+        }
         let rest = process.blocks[block].instructions.split_off(at + 1);
         process.blocks[block].instructions.truncate(at);
         let after = ProcessBlockId(process.blocks.len() as u32);
@@ -3161,6 +3188,7 @@ fn split_group_index_writes(process: &mut ProcessCfg, context: &mut LoweringCont
             };
         }
         block = after.0 as usize;
+        done = 0;
     }
 }
 
@@ -15838,7 +15866,8 @@ fn dynamic_signal_write(
         }
     }
     let (base, index) = first_dynamic(target)?;
-    if signal_reference(base, process, context)?.len() < 2 {
+    let signals = signal_reference(base, process, context)?;
+    if signals.len() < 2 {
         return None;
     }
     let path = format!(
@@ -15846,7 +15875,16 @@ fn dynamic_signal_write(
         context.root_path,
         crate::syntax::pretty::expr_string(base)
     );
-    let range = context.design.source_layouts.get(&path)?.index_range()?;
+    let layout = context.design.source_layouts.get(&path)?;
+    let range = layout.index_range()?;
+    // The back end finds an element that is one signal by its index.
+    if matches!(target, ast::Expr::Index { base: array, .. } if std::ptr::eq(array.as_ref(), base))
+        && range.len() == Some(signals.len() as u64)
+        && matches!(&layout.kind, LayoutKind::Array { .. })
+        && crate::ir::elements_alike(context.design, &signals)
+    {
+        return None;
+    }
     let labels = layout_labels(range)?;
     let chain = crate::ir::lower_helpers::label_chain(target, value, index, &labels, span)?;
     Some((chain, ast::expr_span(index), range))

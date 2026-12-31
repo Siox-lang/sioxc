@@ -523,3 +523,16 @@ pub struct Signal {
     /// discriminant as its variant symbol (`'X'`, `Idle`) instead of a number.
     pub enum_type: Option<String>,
 }
+
+/// Whether `signals`, the elements of an array, are read and written by the
+/// same code but for which of them it is: one element's signal is then found
+/// by its index as the simulation runs.
+pub fn elements_alike(design: &Design, signals: &[SignalId]) -> bool {
+    let facts = |id: SignalId| {
+        let signal = design.signals.get(id.0 as usize)?;
+        let own = !design.meta_of.contains_key(&id.0);
+        own.then_some((signal.width, signal.integer, signal.real, signal.range))
+    };
+    let first = signals.first().and_then(|first| facts(*first));
+    signals.len() > 1 && first.is_some() && signals.iter().all(|signal| facts(*signal) == first)
+}
