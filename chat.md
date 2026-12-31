@@ -2615,3 +2615,15 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - The runtime samples a waveform at the end of a moment only, not between two delta cycles of a
   test that waits for `0ns`.
 - `scripts/test-groups.py` compares random designs with groups and with `--no-groups`.
+
+## 2026-12-31 - Jeb: tests of many instances build in the time they need (`perf/many-instances`)
+
+- A test's array whose elements are ports of instances is observed, reset and staged in
+  loops (`src/llvm/process/connected.rs`): a pattern of connections that comes more than 32
+  times in more than 1,024 bits. Staging then calls `sx.process.stage.*` with a signal id
+  known at run time. Other arrays keep their code.
+- `u[i].q` of an instance array reads the signals of that instance (`element_signals_value`).
+- An element of more than 64 bits is moved in memory (`load_bits`, `store_bits`), never
+  shifted into an integer of the whole array: LLVM tries every amount of such a shift.
+- In `src/ir`, what was asked of all items or signals for each item or process is a set, a
+  table or a sweep. `for_each_written` visits what a place names, without a vector of all signals.

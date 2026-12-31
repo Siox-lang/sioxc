@@ -12,6 +12,11 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Tests of thousands of instances build in seconds**: 4,000 instances with ports in a
+  test's array take 1.7 s and 170 MB in place of 14.9 s and 1.8 GB, and the time goes with
+  the number of instances, no longer with its square. The same holds for instances in an
+  entity (16,000: 9 s in place of 49), for an instance array read by index, and for arrays
+  of elements wider than 64 bits, which could take minutes.
 - **Assignments run together across delta cycles where no process can tell.** They store
   their values directly, publish nothing and wake nobody. 200 registers with 8 assignments
   behind each take 20 ms for 5,000 clock cycles in place of 79, and 1,000 registers with one
