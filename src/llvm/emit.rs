@@ -275,6 +275,7 @@ pub(crate) fn build_module_guarded<'ctx>(
         super::process::promote_activation_locals(&cg.module, design);
     }
     super::wide::move_wide_values(ctx, &cg.module);
+    super::lanes::fill_lanes(ctx, &cg.module);
     if !debug {
         let entries = groups.iter().map(|entry| entry.function);
         super::direct::store_directly(ctx, &cg.module, entries);
