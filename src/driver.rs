@@ -224,6 +224,9 @@ enum CliEmit {
     /// `--top`, and beside it the entity (`.vhd`) or module (`.v`) to
     /// instantiate there.
     Cosim,
+    /// An executable that simulates the entity of `--top` for a tool that
+    /// drives it through VPI, such as cocotb: `./block.sim --vpi LIB`.
+    Sim,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -406,6 +409,7 @@ pub fn run() -> ExitCode {
             CliEmit::Groups => Emit::Groups,
             CliEmit::LlvmIr => Emit::LlvmIr,
             CliEmit::Cosim => Emit::Outside { top: cli.top },
+            CliEmit::Sim => Emit::Simulator { top: cli.top },
         }
     };
     let mut modules = cli.modules;
@@ -554,6 +558,10 @@ pub fn run() -> ExitCode {
                     path.display(),
                     path.with_extension("vhd").display(),
                     path.with_extension("v").display()
+                ),
+                FileArtifact::Simulator => eprintln!(
+                    "built the simulator {0} (run it with --vpi LIB, the library of what drives it)",
+                    path.display()
                 ),
                 FileArtifact::Metadata => {}
             },

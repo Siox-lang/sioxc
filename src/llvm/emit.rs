@@ -247,6 +247,9 @@ pub(crate) fn build_module_guarded<'ctx>(
     if design.outside.is_some() {
         cg.emit_deposit();
     }
+    if (design.outside.as_ref()).is_some_and(|block| block.served.is_some()) {
+        cg.emit_staged_reads();
+    }
     cg.emit_groups(&groups);
     if !test_executable {
         cg.settle();
@@ -1407,6 +1410,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     fn process_staging(&self) {
         let byte = self.ctx.i8_type();
         self.emit_mark();
+        // A force has to know of each write, also of the value there is.
+        let served = (self.design.outside.as_ref()).is_some_and(|block| block.served.is_some());
+        let listed = |differs: IntValue<'ctx>| match served {
+            true => differs.get_type().const_int(1, false),
+            false => differs,
+        };
 
         // One of each width: the signal is an argument, and where it lies is
         // looked up in the tables of the signals. A process names it as a
@@ -1445,7 +1454,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .get_function(MARK_CHANGED)
                 .expect("declared helper");
             (self.builder)
-                .build_call(mark, &[signal.into(), differs.into()], "")
+                .build_call(mark, &[signal.into(), listed(differs).into()], "")
                 .unwrap();
             self.builder.build_return(None).unwrap();
 
@@ -1473,7 +1482,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 let differs = self.differ(self.wide_ptr("cur", slot), from, width);
                 self.copy(self.wide_ptr("pending", slot), from, width);
                 (self.builder)
-                    .build_call(mark, &[signal.into(), differs.into()], "")
+                    .build_call(mark, &[signal.into(), listed(differs).into()], "")
                     .unwrap();
                 self.builder.build_return(None).unwrap();
             }
@@ -1814,6 +1823,22 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         }
         self.builder.position_at_end(done);
         self.builder.build_return(None).unwrap();
+    }
+
+    /// What a force looks at: `sx_staged(signal)`, whether something is staged
+    /// for the next commit, and `sx_staged_word(signal, word)`, that value.
+    fn emit_staged_reads(&self) {
+        let byte = self.ctx.i8_type();
+        let ty = byte.fn_type(&[self.ctx.i32_type().into()], false);
+        let function = self.module.add_function("sx_staged", ty, None);
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(function, "entry"));
+        self.builder.unset_current_debug_location();
+        let signal = function.get_first_param().expect("a signal");
+        let staged = self.valid_ptr(signal.into_int_value());
+        let staged = self.builder.build_load(byte, staged, "staged").unwrap();
+        self.builder.build_return(Some(&staged)).unwrap();
+        self.read_word_accessor("sx_staged_word", "pending", None);
     }
 
     /// Publish what was staged for `signal`, and record whether it changed.

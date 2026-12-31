@@ -1,0 +1,79 @@
+precision -15
+u0 Stage Probe.u0.held
+nothing 0
+clk Probe.clk vpiReg 1
+d Probe.d vpiReg 8 [7:0]
+wide Probe.wide vpiReg 70 [69:0]
+up Probe.up vpiReg 4 [0:3]
+q Probe.q vpiReg 8 [7:0]
+wide_next Probe.wide_next vpiReg 70 [69:0]
+count Probe.count vpiReg 64 [63:0]
+on Probe.on vpiReg 1
+bit Probe.bit vpiReg 1
+any Probe.any vpiReg 1
+first Probe.first vpiReg 8 [7:0]
+memory Probe.memory vpiRegArray 4 [0:3]
+  memory[0] Probe.memory[0] vpiReg 8 [7:0]
+  memory[1] Probe.memory[1] vpiReg 8 [7:0]
+  memory[2] Probe.memory[2] vpiReg 8 [7:0]
+  memory[3] Probe.memory[3] vpiReg 8 [7:0]
+modes Probe.modes vpiRegArray 2 [0:1]
+  modes[0] Probe.modes[0] vpiEnumVar 32
+  modes[1] Probe.modes[1] vpiEnumVar 32
+table Probe.table vpiRegArray 2 [0:1]
+  table[0] Probe.table[0] vpiRegArray 2 [0:1]
+  table[1] Probe.table[1] vpiRegArray 2 [0:1]
+level Probe.level vpiRealVar 1
+digit Probe.digit vpiIntegerVar 32
+mode Probe.mode vpiEnumVar 32
+bus Probe.bus vpiGenScope 0
+  valid Probe.bus.valid vpiReg 1
+  data Probe.bus.data vpiReg 4 [0:3]
+more_0 Probe.more_0 vpiModule 0 of Stage
+  clk Probe.more_0.clk vpiReg 1
+  d Probe.more_0.d vpiReg 8 [7:0]
+  q Probe.more_0.q vpiReg 8 [7:0]
+  held Probe.more_0.held vpiReg 8 [7:0]
+more_1 Probe.more_1 vpiModule 0 of Stage
+  clk Probe.more_1.clk vpiReg 1
+  d Probe.more_1.d vpiReg 8 [7:0]
+  q Probe.more_1.q vpiReg 8 [7:0]
+  held Probe.more_1.held vpiReg 8 [7:0]
+u0 Probe.u0 vpiModule 0 of Stage
+  clk Probe.u0.clk vpiReg 1
+  d Probe.u0.d vpiReg 8 [7:0]
+  q Probe.u0.q vpiReg 8 [7:0]
+  held Probe.u0.held vpiReg 8 [7:0]
+u1 Probe.u1 vpiModule 0 of Stage
+  clk Probe.u1.clk vpiReg 1
+  d Probe.u1.d vpiReg 8 [7:0]
+  q Probe.u1.q vpiReg 8 [7:0]
+  held Probe.u1.held vpiReg 8 [7:0]
+buses[0] Probe.buses[0] vpiGenScope 0
+  valid Probe.buses[0].valid vpiReg 1
+  data Probe.buses[0].data vpiReg 4 [0:3]
+buses[1] Probe.buses[1] vpiGenScope 0
+  valid Probe.buses[1].valid vpiReg 1
+  data Probe.buses[1].data vpiReg 4 [0:3]
+Probe.digit: error Probe.digit: the value is outside the range of its type
+Probe.mode: error Probe.mode: its type has no such value
+no Probe.nothing
+nothing: error vpi_put_value: it has no value
+Probe.table[1][0] 011
+Probe.buses[1].data xx0x
+Probe.memory[3] 00001011
+Probe.buses[1].data[3] x
+Probe.bus.data xx0x
+Probe.any 1
+Probe.level -2.5
+Probe.digit -7
+Probe.count 0000000000000000000001000000000000000000000000000000000000000001
+Probe.on 1
+Probe.mode Load
+Probe.modes[0] 1
+Probe.modes[0] Load
+Probe.digit: error Probe.digit: nothing can be written in a read-only callback
+4 changed Probe.up to 0001
+5 changed Probe.up to 0111
+6 changed Probe.d to 00000111
+7 ended
