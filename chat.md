@@ -2549,3 +2549,18 @@ syntax.
   cycles without a process being able to tell, what it gains, and in which steps. No code yet.
 - HOUSERULES section 10 (owner): a delta cycle no process can observe may go. A debugger
   keeps a step for each assignment.
+
+## 2026-12-31 - Jeb: scans that grew with the design are lookups
+
+- Resolution no longer searches every enum's variants for a one-word name, nor
+  all imports for a qualified use; lints for unused imports and parameters count
+  uses once; line numbers are found by a table.
+- Lowering and the backend look signals, connected ports, entity items, struct
+  layouts and calls up by index; the backend's value tables are `FastMap`s.
+- A one-line test is as fast as before: half of its 95 ms is the link (28 ms `ld`,
+  17 ms `clang` starting). LLVM is now most of a design with many entities used;
+  `sx.process.commit.storage` and `sx.process.reset` are over 6,000 lines of IR
+  each for 100 entities.
+
+Open: tests/library builds without the std store in 354 places (about 117 s
+against 84 s with it).

@@ -30,6 +30,7 @@ impl Procedures<'_> {
         items: &mut Vec<usize>,
     ) -> Vec<SignalId> {
         let parameters = std::collections::HashMap::new();
+        self.index_signals(design);
         let mut failed = Vec::new();
         for (index, item) in design.procedural_items.iter().enumerate() {
             let written = match &item.body {

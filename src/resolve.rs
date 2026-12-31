@@ -1104,6 +1104,8 @@ struct Resolver<'a> {
     /// `use` import sites `(name span, imported DefId)`, for the unused-import
     /// lint after all references are resolved.
     import_sites: Vec<ImportSite>,
+    /// The names in [`Self::import_sites`] that import a definition.
+    imported_at: FastMap<DefId, Vec<Span>>,
     /// Generic-parameter declaration sites (`<W>`, `<T>` on an entity/struct/
     /// trait/fn), for the unused-parameter lint. Impl params are excluded — a
     /// type parameter used only in the impl target reads as used.
@@ -1274,6 +1276,7 @@ impl<'a> Resolver<'a> {
             enum_variants: FastMap::default(),
             scopes: Vec::new(),
             import_sites: Vec::new(),
+            imported_at: FastMap::default(),
             param_sites: Vec::new(),
             decl_params: HashMap::new(),
             decl_param_order: HashMap::new(),
@@ -1638,21 +1641,29 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Where each of `definitions` is named.
+    fn uses_of(&self, definitions: impl Iterator<Item = DefId>) -> FastMap<DefId, Vec<Span>> {
+        let mut uses: FastMap<_, Vec<_>> = definitions.map(|id| (id, Vec::new())).collect();
+        for (span, id) in &self.out.uses {
+            if let Some(uses) = uses.get_mut(id) {
+                uses.push(*span);
+            }
+        }
+        uses
+    }
+
     /// Report imports nothing referenced (W-P005), skipping standard-library
     /// files so a user is never linted for what std imports.
     fn lint_unused_imports(&mut self, std_files: &std::collections::HashSet<crate::diag::FileId>) {
         let sites = std::mem::take(&mut self.import_sites);
+        let uses = self.uses_of(sites.iter().map(|site| site.id));
         for site in sites {
             let imp_span = site.span;
             let id = site.id;
             if std_files.contains(&imp_span.file) || site.exempt {
                 continue;
             }
-            let used = self
-                .out
-                .uses
-                .iter()
-                .any(|(s, d)| *d == id && self.same_module(*s, imp_span) && *s != imp_span);
+            let used = (uses[&id].iter()).any(|s| self.same_module(*s, imp_span) && *s != imp_span);
             if !used {
                 let name = self.out.def(id).map(|d| d.name.clone()).unwrap_or_default();
                 self.sink.emit(
@@ -1670,16 +1681,13 @@ impl<'a> Resolver<'a> {
     /// parameters through `decl_params`/`impl_used_decl_params`.
     fn lint_unused_params(&mut self, std_files: &std::collections::HashSet<crate::diag::FileId>) {
         let sites = std::mem::take(&mut self.param_sites);
+        let uses = self.uses_of(sites.iter().map(|(_, id)| *id));
         for (span, id) in sites {
             if std_files.contains(&span.file) {
                 continue;
             }
             let used = self.impl_used_decl_params.contains(&id)
-                || self
-                    .out
-                    .uses
-                    .iter()
-                    .any(|(s, d)| *d == id && s.file == span.file && *s != span);
+                || (uses[&id].iter()).any(|s| s.file == span.file && *s != span);
             if !used {
                 let name = self.out.def(id).map(|d| d.name.clone()).unwrap_or_default();
                 self.sink.emit(
@@ -1765,6 +1773,7 @@ impl<'a> Resolver<'a> {
                                 accessible,
                                 exempt: import.expanded || u.is_pub,
                             });
+                            self.imported_at.entry(id).or_default().push(local.span);
                             self.out.uses.insert(n.span, id);
                             self.out.uses.insert(local.span, id);
                             progress = true;
@@ -3872,11 +3881,8 @@ impl<'a> Resolver<'a> {
         // A private import is diagnosed at the import itself. Keep resolving
         // uses through that binding so one mistake does not cascade onto every
         // later reference in the importing module.
-        if self
-            .import_sites
-            .iter()
-            .any(|site| site.id == id && self.same_module(site.span, use_span))
-        {
+        let imported = self.imported_at.get(&id).into_iter().flatten();
+        if { imported }.any(|name| self.same_module(*name, use_span)) {
             self.record_use(use_span, id);
             return;
         }

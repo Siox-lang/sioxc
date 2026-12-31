@@ -454,11 +454,7 @@ impl<'a> Lowering<'a> {
     /// Test storage can acquire non-binary packed elements at runtime, even
     /// when its reset initializer is clean. Register connected input planes
     /// before normalizing hardware so dependent drivers carry those planes.
-    pub(super) fn prepare_test_input_metavalues(
-        &mut self,
-        modules: &[Module],
-        hierarchy: &Hierarchy,
-    ) {
+    pub(super) fn prepare_test_input_metavalues(&mut self, hierarchy: &Hierarchy) {
         let mut inputs = std::collections::BTreeSet::new();
         for &root in &hierarchy.roots {
             let entity = hierarchy.instance(root).entity_id;
@@ -472,6 +468,12 @@ impl<'a> Lowering<'a> {
             let Some(implementations) = self.impls.get(&entity) else {
                 continue;
             };
+            let ports = super::source_processes::ConnectedPorts::new(
+                hierarchy,
+                root,
+                &self.free_fns,
+                &self.out,
+            );
             for implementation in implementations {
                 for item in &implementation.items {
                     let ast::ImplItem::Let(storage) = item else {
@@ -486,10 +488,7 @@ impl<'a> Lowering<'a> {
                     }
                     for binding in super::source_processes::testbench_bindings(
                         &storage.name.text,
-                        modules,
-                        self.resolved,
-                        hierarchy,
-                        root,
+                        &ports,
                         &root_path,
                         &self.out,
                     ) {

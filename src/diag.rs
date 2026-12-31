@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
+use std::sync::OnceLock;
 
 mod json;
 pub mod lints;
@@ -113,6 +114,9 @@ impl Span {
 pub struct SourceMap {
     /// Loaded files, indexed by [`FileId`].
     files: Vec<SourceFile>,
+    /// Where each line of a file starts, by its index, once a position in it was asked
+    /// for: a build asks for the position of every statement it can report.
+    lines: Vec<OnceLock<Vec<u32>>>,
 }
 
 /// One loaded source file: the name diagnostics print, and its full text.
@@ -134,7 +138,7 @@ impl SourceMap {
     /// Registers a file's text and returns its id.
     pub fn add(&mut self, name: impl Into<String>, text: impl Into<String>) -> FileId {
         let id = FileId(self.files.len() as u32);
-        self.files.push(SourceFile {
+        self.push(SourceFile {
             name: name.into(),
             text: text.into(),
             path: None,
@@ -147,6 +151,7 @@ impl SourceMap {
     pub fn replace_text(&mut self, id: FileId, text: impl Into<String>) {
         if let Some(file) = self.files.get_mut(id.0 as usize) {
             file.text = text.into();
+            self.lines[id.0 as usize] = OnceLock::new();
         }
     }
 
@@ -165,6 +170,16 @@ impl SourceMap {
     /// Register a file of a compiled library, with the name and path it had.
     pub(crate) fn push(&mut self, file: SourceFile) {
         self.files.push(file);
+        self.lines.push(OnceLock::new());
+    }
+
+    /// The offset each line of `file` starts at. There is at least one.
+    fn line_starts(&self, file: FileId) -> &[u32] {
+        self.lines[file.0 as usize].get_or_init(|| {
+            let text = &self.files[file.0 as usize].text;
+            let next = text.match_indices('\n').map(|(at, _)| at as u32 + 1);
+            std::iter::once(0).chain(next).collect()
+        })
     }
 
     /// Every loaded source file, in registration order, without copying its text.
@@ -187,7 +202,8 @@ impl SourceMap {
     pub fn snippet(&self, file: FileId, offset: u32) -> Option<String> {
         let source = self.get(file)?;
         let (line, column) = self.line_col(file, offset);
-        let text = source.text.lines().nth(line as usize - 1)?;
+        let start = self.line_starts(file)[line as usize - 1];
+        let text = source.text[start as usize..].lines().next()?;
         // A tab occupies one column in `line_col` but renders wider, so it is
         // carried into the caret row to keep the two aligned.
         let indent: String = text
@@ -228,18 +244,10 @@ impl SourceMap {
         let Some(src) = self.get(file) else {
             return (1, 1);
         };
-        let offset = (offset as usize).min(src.text.len());
-        let mut line = 1u32;
-        let mut col = 1u32;
-        for &b in &src.text.as_bytes()[..offset] {
-            if b == b'\n' {
-                line += 1;
-                col = 1;
-            } else {
-                col += 1;
-            }
-        }
-        (line, col)
+        let offset = offset.min(src.text.len() as u32);
+        let starts = self.line_starts(file);
+        let line = starts.partition_point(|start| *start <= offset);
+        (line as u32, offset - starts[line - 1] + 1)
     }
 }
 
@@ -994,6 +1002,25 @@ mod tests {
             indent, "\t\t^",
             "tabs should be reproduced, not replaced by spaces: {caret:?}"
         );
+    }
+
+    /// Every offset, those past the end too, has the line and column that counting gives.
+    #[test]
+    fn line_starts_agree_with_counting() {
+        for text in ["", "\n", "a", "a\n", "\n\nab\r\nc\n\n", "é\nx"] {
+            let mut sources = SourceMap::new();
+            let file = sources.add("t.siox", text);
+            for offset in 0..text.len() as u32 + 2 {
+                let before = &text.as_bytes()[..text.len().min(offset as usize)];
+                let line = before.iter().filter(|byte| **byte == b'\n').count();
+                let column = before.iter().rev().take_while(|byte| **byte != b'\n');
+                assert_eq!(
+                    sources.line_col(file, offset),
+                    (line as u32 + 1, column.count() as u32 + 1),
+                    "{text:?} at {offset}"
+                );
+            }
+        }
     }
 
     /// A span whose file is not in the map has nothing to show.

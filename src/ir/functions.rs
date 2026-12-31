@@ -102,6 +102,8 @@ pub struct FunctionIndex<'a> {
     /// Each enum's stored code by its source number (`ir::storage`), once
     /// lowering has chosen them. The evaluator keeps reading the numbers.
     enum_codes: std::cell::OnceCell<HashMap<DefId, std::collections::BTreeMap<u64, u64>>>,
+    /// [`Self::family_element_enum`] of the families asked for: every value of one asks.
+    element_enums: std::cell::RefCell<crate::diag::FastMap<DefId, Option<DefId>>>,
     /// Folded constant words by resolved owner and member projection (`""`,
     /// `.a`, `[3]`), an enum's as its source number. Lowering scopes an
     /// implementation's constants to the instance being lowered; every width
@@ -148,6 +150,7 @@ impl<'a> FunctionIndex<'a> {
             waiting: Default::default(),
             namesakes: std::sync::OnceLock::new(),
             enum_codes: std::cell::OnceCell::new(),
+            element_enums: Default::default(),
             constant_words: HashMap::new(),
         }
     }
@@ -425,6 +428,7 @@ impl<'a> FunctionIndex<'a> {
     }
 
     pub(crate) fn insert_declaration(&mut self, item: &'a ast::Item) {
+        self.element_enums.get_mut().clear();
         self.declarations.insert_item(item);
     }
 
@@ -1135,6 +1139,15 @@ impl<'a> FunctionIndex<'a> {
     /// The element enum of an array family (`Logic` of `struct Word([Logic])`,
     /// through nested newtypes), so companions can render variants.
     pub(crate) fn family_element_enum(&self, family: DefId) -> Option<DefId> {
+        if let Some(known) = self.element_enums.borrow().get(&family) {
+            return *known;
+        }
+        let found = self.find_element_enum(family);
+        self.element_enums.borrow_mut().insert(family, found);
+        found
+    }
+
+    fn find_element_enum(&self, family: DefId) -> Option<DefId> {
         let mut current = family;
         let mut seen = std::collections::HashSet::new();
         while seen.insert(current) {

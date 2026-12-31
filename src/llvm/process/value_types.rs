@@ -2,6 +2,7 @@
 //! Process values.
 
 use super::*;
+use siox::diag::FastMap;
 use siox::ir::logic_planes::Elementwise;
 
 /// How many bits wider a cached contextual value may be and still be
@@ -15,27 +16,27 @@ const WIDER_CONTEXT_SEARCH: u32 = 64;
 pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// Captured call results are values, not mutable state loads. Clearing
     /// state-dependent expressions must not execute a captured call again.
-    pub(super) evaluated_calls: HashMap<(ProcessValueId, Option<IntValue<'ctx>>), IntValue<'ctx>>,
+    pub(super) evaluated_calls: FastMap<(ProcessValueId, Option<IntValue<'ctx>>), IntValue<'ctx>>,
     pub(super) emitted:
-        HashMap<(ProcessValueId, Option<IntValue<'ctx>>, Option<u32>), IntValue<'ctx>>,
+        FastMap<(ProcessValueId, Option<IntValue<'ctx>>, Option<u32>), IntValue<'ctx>>,
     /// Contextually widened arithmetic is not a layout conversion. Keep its
     /// width/signedness cache separate, so one shared node is evaluated once
     /// per consumer format without colliding with packed-layout entries.
     pub(super) contextual:
-        HashMap<(ProcessValueId, Option<IntValue<'ctx>>, u32, bool), IntValue<'ctx>>,
+        FastMap<(ProcessValueId, Option<IntValue<'ctx>>, u32, bool), IntValue<'ctx>>,
     /// Metadata depends on the complete consumer layout (including its
     /// source-owned element encoding), not just the number of value bits.
     pub(super) metadata:
-        HashMap<(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout), IntValue<'ctx>>,
+        FastMap<(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout), IntValue<'ctx>>,
     /// Distinct arena leaves can refer to the same physical state. Reuse its
     /// assembled ABI words until an immediate write or foreign call occurs.
-    pub(super) signals: HashMap<(SignalId, ProcessSignalState, u32), IntValue<'ctx>>,
+    pub(super) signals: FastMap<(SignalId, ProcessSignalState, u32), IntValue<'ctx>>,
     /// The stored element an index of an array of vectors or structs reads,
     /// read once for its values and its codes.
     pub(super) composite_elements:
-        HashMap<(ProcessValueId, Option<IntValue<'ctx>>), IntValue<'ctx>>,
+        FastMap<(ProcessValueId, Option<IntValue<'ctx>>), IntValue<'ctx>>,
     /// What a value gives per element, the same wherever it is emitted.
-    pub(super) elementwise: HashMap<(ProcessValueId, SourceLayout), Elementwise<ElementInput>>,
+    pub(super) elementwise: FastMap<(ProcessValueId, SourceLayout), Elementwise<ElementInput>>,
     pub(super) activity_sensitive: &'checks [bool],
     pub(super) meta_free: &'checks [bool],
     pub(super) debug: Option<&'checks DebugInfo<'ctx, 'checks>>,
@@ -44,7 +45,7 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     pub(super) value_frames: Vec<debug::ValueFrame<'ctx>>,
     pub(super) source_location: Option<inkwell::debug_info::DILocation<'ctx>>,
     /// A shared function's `Parameter` values, bound to its LLVM arguments.
-    pub(super) parameters: HashMap<ProcessValueId, IntValue<'ctx>>,
+    pub(super) parameters: FastMap<ProcessValueId, IntValue<'ctx>>,
     /// Native debug parameters retain each actual consumer format as SSA.
     pub(super) debug_arguments: Option<debug::ValueArguments<'ctx>>,
     /// Selected source-call results and their SSA availability predicates.
@@ -58,7 +59,7 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
     /// narrower, and read what was built.
     pub(super) given: Vec<(ProcessValueId, Option<IntValue<'ctx>>)>,
     /// Memoized [`exact_width`](Self::exact_width) of arena values.
-    exact_widths: HashMap<ProcessValueId, Option<u32>>,
+    exact_widths: FastMap<ProcessValueId, Option<u32>>,
     /// Where set, a value holding checks and no effect is built once, and its
     /// checks latch when the statement ends ([`super::checks`]).
     pub(super) deferred: Option<Deferred<'ctx, 'checks>>,
@@ -70,7 +71,7 @@ pub(super) struct ProcessValueCache<'ctx, 'checks> {
 }
 
 /// Values by key, each with the block that computed it.
-type ByBlock<K, V> = HashMap<K, Vec<(usize, V)>>;
+type ByBlock<K, V> = FastMap<K, Vec<(usize, V)>>;
 
 /// The values of a process that read no mutable place, for the blocks that the
 /// block computing them dominates. Each is held once: a copy per block took
@@ -111,9 +112,9 @@ impl<'ctx> DominatedValues<'ctx> {
         }
         Self {
             walk,
-            emitted: HashMap::new(),
-            contextual: HashMap::new(),
-            metadata: HashMap::new(),
+            emitted: FastMap::default(),
+            contextual: FastMap::default(),
+            metadata: FastMap::default(),
         }
     }
 
@@ -140,25 +141,25 @@ pub(super) type Inherited<'ctx> = (
 impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
     pub(super) fn new(activity_sensitive: &'checks [bool], meta_free: &'checks [bool]) -> Self {
         Self {
-            evaluated_calls: HashMap::new(),
-            emitted: HashMap::new(),
-            contextual: HashMap::new(),
-            metadata: HashMap::new(),
-            signals: HashMap::new(),
-            composite_elements: HashMap::new(),
-            elementwise: HashMap::new(),
+            evaluated_calls: FastMap::default(),
+            emitted: FastMap::default(),
+            contextual: FastMap::default(),
+            metadata: FastMap::default(),
+            signals: FastMap::default(),
+            composite_elements: FastMap::default(),
+            elementwise: FastMap::default(),
             activity_sensitive,
             meta_free,
             debug: None,
             debug_root: None,
             value_frames: Vec::new(),
             source_location: None,
-            parameters: HashMap::new(),
+            parameters: FastMap::default(),
             debug_arguments: None,
-            source_results: HashMap::new(),
-            failing_arguments: HashMap::new(),
+            source_results: Default::default(),
+            failing_arguments: Default::default(),
             inherited: None,
-            exact_widths: HashMap::new(),
+            exact_widths: FastMap::default(),
             given: Vec::new(),
             deferred: None,
             tested: latches_emitted(),
@@ -365,7 +366,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
         values: &mut DominatedValues<'ctx>,
     ) {
         fn hand<K: Eq + std::hash::Hash, V>(
-            from: &mut HashMap<K, V>,
+            from: &mut FastMap<K, V>,
             to: &mut ByBlock<K, V>,
             block: usize,
             free: impl Fn(&K, &V) -> bool,
@@ -527,8 +528,8 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
     /// were taken out again, so a reader must build them itself.
     pub(super) fn restore_checked(&mut self, held: HeldValues<'ctx>) {
         fn restore<K: Eq + std::hash::Hash, V: PartialEq>(
-            values: &mut HashMap<K, V>,
-            held: &HashMap<K, V>,
+            values: &mut FastMap<K, V>,
+            held: &FastMap<K, V>,
             checked: impl Fn(&K) -> bool,
         ) {
             values.retain(|key, value| !checked(key) || held.get(key) == Some(value));
@@ -551,10 +552,10 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
 
 /// What a cache held when [`ProcessValueCache::held_values`] was called.
 pub(super) struct HeldValues<'ctx> {
-    emitted: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, Option<u32>), IntValue<'ctx>>,
-    contextual: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, u32, bool), IntValue<'ctx>>,
-    metadata: HashMap<(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout), IntValue<'ctx>>,
-    composite_elements: HashMap<(ProcessValueId, Option<IntValue<'ctx>>), IntValue<'ctx>>,
+    emitted: FastMap<(ProcessValueId, Option<IntValue<'ctx>>, Option<u32>), IntValue<'ctx>>,
+    contextual: FastMap<(ProcessValueId, Option<IntValue<'ctx>>, u32, bool), IntValue<'ctx>>,
+    metadata: FastMap<(ProcessValueId, Option<IntValue<'ctx>>, SourceLayout), IntValue<'ctx>>,
+    composite_elements: FastMap<(ProcessValueId, Option<IntValue<'ctx>>), IntValue<'ctx>>,
     source_results: debug::ValueResults<'ctx>,
 }
 
@@ -1161,28 +1162,7 @@ pub(super) fn layout_for_type<'a>(
     design: &'a Design,
     ty: &siox::types::Ty,
 ) -> Option<&'a SourceLayout> {
-    let mut candidates = design
-        .process_ir
-        .storages
-        .iter()
-        .filter(|storage| storage.ty.as_ref() == Some(ty))
-        .filter_map(|storage| storage.layout.as_ref())
-        .chain(
-            design
-                .process_ir
-                .processes
-                .iter()
-                .flat_map(|process| &process.locals)
-                .filter(|local| local.ty.as_ref() == Some(ty))
-                .filter_map(|local| local.layout.as_ref()),
-        );
-    let first = candidates.next()?;
-    // Same shape, declared in different places (`v: unsigned<8>` and a
-    // function's `-> unsigned<8>`), is one layout: spans only anchor
-    // diagnostics (#483).
-    candidates
-        .all(|candidate| candidate.kind == first.kind)
-        .then_some(first)
+    design.layout_for_type(ty)
 }
 
 pub(super) fn signal_layout<'a>(
@@ -1190,59 +1170,35 @@ pub(super) fn signal_layout<'a>(
     signals: &[SignalId],
 ) -> Option<&'a SourceLayout> {
     let first = design.signals.get(signals.first()?.0 as usize)?;
-    let mut candidates = design
-        .source_layouts
-        .iter()
-        .filter(|(path, _)| {
-            first.path == **path
-                || first
-                    .path
-                    .strip_prefix(path.as_str())
-                    .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
+    // The names above it, itself first.
+    let roots = (first.path.char_indices().rev())
+        .filter(|(_, character)| matches!(character, '.' | '['))
+        .map(|(at, _)| &first.path[..at]);
+    std::iter::once(first.path.as_str())
+        .chain(roots)
+        .find_map(|root| {
+            let layout = design.source_layouts.get(root)?;
+            let suffix = first.path.strip_prefix(root)?;
+            let mut prefixes = vec![""];
+            let mut offset = 0usize;
+            while offset < suffix.len() {
+                let rest = &suffix[offset..];
+                let consumed = if let Some(field) = rest.strip_prefix('.') {
+                    1 + field.find(['.', '[']).unwrap_or(field.len())
+                } else if let Some(index) = rest.strip_prefix('[') {
+                    1 + index.find(']')? + 1
+                } else {
+                    return None;
+                };
+                offset = offset.checked_add(consumed)?;
+                prefixes.push(&suffix[..offset]);
+            }
+            prefixes.into_iter().rev().find_map(|projection| {
+                (design.signals_of(&format!("{root}{projection}")) == signals)
+                    .then(|| projection_slice(layout, projection).map(|slice| slice.layout))
+                    .flatten()
+            })
         })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
-    candidates.into_iter().find_map(|(root, layout)| {
-        let suffix = first.path.strip_prefix(root)?;
-        let mut prefixes = vec![""];
-        let mut offset = 0usize;
-        while offset < suffix.len() {
-            let rest = &suffix[offset..];
-            let consumed = if let Some(field) = rest.strip_prefix('.') {
-                1 + field.find(['.', '[']).unwrap_or(field.len())
-            } else if let Some(index) = rest.strip_prefix('[') {
-                1 + index.find(']')? + 1
-            } else {
-                return None;
-            };
-            offset = offset.checked_add(consumed)?;
-            prefixes.push(&suffix[..offset]);
-        }
-        prefixes.into_iter().rev().find_map(|projection| {
-            let path = format!("{root}{projection}");
-            let field = format!("{path}.");
-            let element = format!("{path}[");
-            let leaves = design
-                .signals
-                .iter()
-                .enumerate()
-                .filter(|(_, signal)| {
-                    signal.path == path
-                        || signal.path.starts_with(&field)
-                        || signal.path.starts_with(&element)
-                })
-                .filter_map(|(index, _)| u32::try_from(index).ok())
-                .filter(|index| {
-                    !design.meta_of.values().any(|companion| companion == index)
-                        && !design.metavalue_temps.contains(index)
-                })
-                .map(SignalId)
-                .collect::<Vec<_>>();
-            (leaves == signals)
-                .then(|| projection_slice(layout, projection).map(|slice| slice.layout))
-                .flatten()
-        })
-    })
 }
 
 /// Recursive layout carried by one arena value. This is intentionally based
