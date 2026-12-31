@@ -22,6 +22,7 @@ src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current 
 src/ir/lower.rs:Lowering.cur_type_env | state | concrete argument bindings within the selected entity specialization
 src/ir/lower.rs:Lowering.instance_arrays | state | flattened runtime instance-array paths in the current hierarchy
 src/ir/lower.rs:Lowering.instance_ports | state | concrete instance paths with the ports and directions of the instances lowered so far
+src/ir/lower.rs:Lowering.item_places | state | procedural items already added, by concrete instance path, source span and loop values
 src/ir/lower.rs:Lowering.local_array | state | current instance's flattened array value paths and concrete indices
 src/ir/lower.rs:Lowering.locals | state | concrete flattened signal paths mapped to allocated SignalIds
 src/ir/lower.rs:Lowering.port_aliases | state | concrete instance paths and their inout ports sharing a parent net, as SignalIds
@@ -34,6 +35,7 @@ src/ir/lower/source_processes.rs:DeclaredTypes.parameters | state | borrowed sel
 src/ir/lower/source_processes.rs:LoweringContext.parameters | state | selected instance parameters only; source constants use borrowed DefId contracts
 src/ir/lower/source_processes.rs:LoweringContext.shared_functions | state | generated-function memo by concrete call signature, not declaration search
 src/ir/lower/source_processes.rs:LoweringContext.suffixes | symbol | affix symbol overload sets retain borrowed target and implementation identities
+src/ir/lower/source_processes.rs:Procedures.instances | state | the elaborated instance at each concrete hierarchical path, built once to avoid a walk per item
 src/ir/lower/source_processes.rs:Procedures.shared_functions | state | generated-function memo by concrete call signature, lent to each LoweringContext
 src/ir/lower/source_processes.rs:Procedures.suffixes | symbol | affix symbol overload sets retain borrowed target and implementation identities
 src/ir/lower/test_drivers.rs:Written.apart | state | names of the one test being read that have no driver of their own: written in part, by a generate, or declared anew

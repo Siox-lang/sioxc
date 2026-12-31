@@ -739,13 +739,8 @@ impl<'a> Lowering<'a> {
             _ => return,
         };
         let label = label.map(|label| format!("{}::{}", self.cur_instance_path, label.text));
-        let path = self.cur_instance_path.clone();
-        if self
-            .out
-            .procedural_items
-            .iter()
-            .any(|item| item.path == path && item.span == span && item.bindings == bindings)
-        {
+        let place = (self.cur_instance_path.clone(), span, bindings.clone());
+        if self.item_places.contains(&place) {
             return;
         }
         self.push_item(span, ItemBody::Source, label, bindings, instances);
@@ -1114,6 +1109,8 @@ impl<'a> Lowering<'a> {
         instances: Vec<(String, String)>,
     ) {
         let item = self.item(span, body, label, bindings, instances);
+        self.item_places
+            .insert((item.path.clone(), span, item.bindings.clone()));
         self.out.procedural_items.push(item);
         self.item_contexts.push(self.cur_ctx);
     }

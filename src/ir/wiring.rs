@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::ports::count_written;
+use super::ports::for_each_written;
 use super::{
     Design, LayoutDirection, ProcessActivation, ProcessCfg, ProcessId, ProcessInstruction,
     ProcessRegion, ProcessSensitivity, ProcessTerminator, SignalId,
@@ -97,17 +97,19 @@ impl Design {
 
     /// The signals `process` writes, with their companions of codes.
     pub(crate) fn written_signals(&self, process: &ProcessCfg) -> BTreeSet<u32> {
-        let mut writes = vec![0; self.signals.len()];
+        let mut written = BTreeSet::new();
         for instruction in process.blocks.iter().flat_map(|block| &block.instructions) {
             if let ProcessInstruction::Assign { target, .. }
             | ProcessInstruction::Schedule { target, .. } = instruction
             {
-                count_written(&self.process_ir, *target, &mut writes);
+                for_each_written(&self.process_ir, *target, &mut |signal| {
+                    written.insert(signal);
+                });
             }
         }
-        let written = (0u32..).zip(writes).filter(|(_, count)| *count > 0);
         written
-            .flat_map(|(signal, _)| [Some(signal), self.meta_of.get(&signal).copied()])
+            .into_iter()
+            .flat_map(|signal| [Some(signal), self.meta_of.get(&signal).copied()])
             .flatten()
             .map(|signal| self.stored(SignalId(signal)).0)
             .collect()
