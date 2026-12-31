@@ -302,6 +302,21 @@ const FOLDED: &[Row] = &[
 
 /// Rows that a constant is not computed for: read where they are used.
 const RUN: &[Row] = &[
+    // Shifted out entirely, by a constant count too.
+    (
+        &[("a", "signed<8>", "\"1111X000\"")],
+        "a >> -1",
+        "signed<8>",
+        "{}",
+        "-1",
+    ),
+    (
+        &[("a", "signed<8>", "\"1111X000\"")],
+        "a.checked_shr(-1)",
+        "Option<signed<8>>",
+        "{:?}",
+        "None",
+    ),
     // `{:x}` has the number, not the bits its range takes.
     (
         &[("a", "integer<-3..4>", "-3")],
