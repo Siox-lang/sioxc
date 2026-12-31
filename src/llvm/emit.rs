@@ -2650,6 +2650,25 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     /// the new word in, leaving the other words untouched. Widths within one
     /// word behave exactly like `sx_set`/`sx_read` at word 0.
     fn word_accessors(&self) {
+        // Nothing in a test executable sets a word: it would be left out.
+        if !self.test_executable {
+            self.set_word_accessor();
+        }
+        self.read_word_accessor("sx_read_word", "cur", None);
+        self.read_word_accessor("sx.process.read.old", "old", Some(Linkage::Internal));
+        self.read_word_accessor("sx.process.read.event", "event", Some(Linkage::Internal));
+        // The `bitpack` layout's word reader loads one word already.
+        #[cfg(not(feature = "bitpack"))]
+        {
+            self.part_accessor("sx.process.read.part", "cur");
+            self.part_accessor("sx.process.read.part.old", "old");
+            self.word_at_accessor("sx.process.read.at", "cur");
+            self.word_at_accessor("sx.process.read.at.old", "old");
+        }
+    }
+
+    /// The `sx_set_word` of [`Self::word_accessors`].
+    fn set_word_accessor(&self) {
         let i64 = self.ctx.i64_type();
         let i32 = self.ctx.i32_type();
         let void = self.ctx.void_type();
@@ -2719,18 +2738,6 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         }
         self.builder.position_at_end(done);
         self.builder.build_return(None).unwrap();
-
-        self.read_word_accessor("sx_read_word", "cur", None);
-        self.read_word_accessor("sx.process.read.old", "old", Some(Linkage::Internal));
-        self.read_word_accessor("sx.process.read.event", "event", Some(Linkage::Internal));
-        // The `bitpack` layout's word reader loads one word already.
-        #[cfg(not(feature = "bitpack"))]
-        {
-            self.part_accessor("sx.process.read.part", "cur");
-            self.part_accessor("sx.process.read.part.old", "old");
-            self.word_at_accessor("sx.process.read.at", "cur");
-            self.word_at_accessor("sx.process.read.at.old", "old");
-        }
     }
 
     /// `sx.process.read.at[.old]`: word `word`, a run-time index, of a
