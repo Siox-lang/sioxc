@@ -2487,11 +2487,9 @@ impl SignalPaths {
     fn new(design: &Design) -> Self {
         let mut sorted: Vec<u32> = (0..design.signals.len() as u32).collect();
         sorted.sort_by_key(|id| &design.signals[*id as usize].path);
-        let contributions = (design.procedural_items.iter()).flat_map(|item| &item.contributions);
         let hidden = (design.meta_of.values().copied())
             .chain(design.metavalue_temps.iter().copied())
-            .chain(contributions.map(|(_, contribution)| contribution.0))
-            .chain(design.test_drivers.iter().map(|driver| driver.signal.0))
+            .chain(design.contributions())
             .collect();
         let mut structs = std::collections::HashMap::<_, Vec<_>>::new();
         for (path, layout) in &design.source_layouts {
@@ -2546,8 +2544,9 @@ impl<'a> ConnectedPorts<'a> {
                     .push((child, connection));
             }
         }
+        let contributions: std::collections::HashSet<u32> = design.contributions().collect();
         let mut signals = design.by_path();
-        signals.retain(|signal| !design.is_contribution(*signal));
+        signals.retain(|signal| !contributions.contains(signal));
         Self {
             functions,
             connections,
