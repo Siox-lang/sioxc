@@ -2523,6 +2523,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         }
         self.builder.build_return(Some(&fault)).unwrap();
 
+        // Only a harness around an object calls the next two, with a case for
+        // each signal: the runtime of a test executable reads by the word.
+        if self.test_executable {
+            return self.word_accessors();
+        }
+
         // void sx_set(i32 sig, i64 val): cur[sig] = val  (bounded switch).
         let f = self.module.add_function(
             "sx_set",

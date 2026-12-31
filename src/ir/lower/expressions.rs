@@ -3,11 +3,11 @@
 use super::*;
 
 impl<'a> Lowering<'a> {
-    /// Map a vector's declared index labels onto its zero-based positions.
+    /// The zero-based position of the declared index `label` of a vector.
     /// The right label is the lowest and the left the highest, whichever way the range
     /// runs: `unsigned<15..8>` stores label 8 in bit 0, `unsigned<0..7>`
     /// label 7 (VHDL; #853).
-    pub(super) fn packed_positions(&self, path: &str) -> Option<Vec<(i64, u32)>> {
+    pub(super) fn packed_position(&self, path: &str, label: i64) -> Option<u32> {
         if matches!(
             self.persisted_layout(path).map(|layout| &layout.kind),
             Some(LayoutKind::Array { .. })
@@ -23,14 +23,7 @@ impl<'a> Lowering<'a> {
         if span != i128::from(count) {
             return None;
         }
-        let range = crate::ir::LayoutRange { left, right };
-        (low..=high)
-            .map(|logical| {
-                range
-                    .bit_position(logical)
-                    .map(|physical| (logical, physical))
-            })
-            .collect()
+        crate::ir::LayoutRange { left, right }.bit_position(label)
     }
 
     pub(super) fn alias_target(

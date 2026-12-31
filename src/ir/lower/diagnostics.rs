@@ -57,7 +57,7 @@ impl<'a> Lowering<'a> {
         let edges: Vec<BTreeSet<usize>> = (writes.iter())
             .map(|node| {
                 let mut next = BTreeSet::new();
-                for &(signal, hi, lo) in &node.write.reads {
+                for &(signal, hi, lo) in node.write.reads.iter() {
                     next.extend(
                         (writers.get(&signal).into_iter().flatten()).filter(|&&writer| {
                             let (h, l) = writes[writer].write.bits;

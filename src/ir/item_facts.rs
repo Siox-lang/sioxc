@@ -38,8 +38,9 @@ pub(crate) struct ItemWrite {
     /// Whether the write is under a clock edge.
     pub clocked: bool,
     /// What the value, the place's indices and the conditions it is written
-    /// under read of the signals' present values.
-    pub reads: Vec<Part>,
+    /// under read of the signals' present values: one set for all the elements
+    /// of an array written at once.
+    pub reads: Reads,
     /// The assignment.
     pub span: crate::diag::Span,
 }
@@ -96,7 +97,7 @@ impl ItemFacts {
                 bits,
                 exact: true,
                 clocked: false,
-                reads: vec![(from.0, signal_high(design, from.0), 0)],
+                reads: Rc::new(BTreeSet::from([(from.0, signal_high(design, from.0), 0)])),
                 span,
             }],
             always: written.clone(),
@@ -120,7 +121,11 @@ impl ItemFacts {
         let registers = self.registers();
         let written: BTreeSet<u32> = (self.writes.iter())
             .map(|write| write.signal.0)
-            .filter(|signal| !registers.contains(&SignalId(*signal)))
+            .filter(|signal| {
+                registers
+                    .binary_search_by_key(signal, |register| register.0)
+                    .is_err()
+            })
             .collect();
         written.into_iter().map(SignalId).collect()
     }
@@ -172,7 +177,7 @@ fn common_bits(a: &Bits, b: &Bits) -> Bits {
     common
 }
 
-type Reads = Rc<BTreeSet<Part>>;
+pub(crate) type Reads = Rc<BTreeSet<Part>>;
 
 /// What is left of `part` beside the bits `taken`.
 fn without(part: Part, taken: &[Part]) -> Vec<Part> {
@@ -508,9 +513,7 @@ pub(crate) fn item_facts(
         let key = (write.signal.0, write.bits, write.exact, write.clocked);
         match found.get(&key) {
             Some(&at) => {
-                let reads: BTreeSet<Part> =
-                    (writes[at].reads.iter().chain(&write.reads).copied()).collect();
-                writes[at].reads = reads.into_iter().collect();
+                writes[at].reads = union(&writes[at].reads, &write.reads);
             }
             None => {
                 found.insert(key, writes.len());
@@ -1219,7 +1222,7 @@ impl<'a> Walk<'a> {
                     bits: (high, low),
                     exact,
                     clocked,
-                    reads: reads.iter().copied().collect(),
+                    reads: reads.clone(),
                     span,
                 });
             }
