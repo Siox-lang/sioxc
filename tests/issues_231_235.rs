@@ -212,14 +212,13 @@ impl TestTb {
         let v: unsigned<8> = 0xAB; // 1010_1011 in binary; low nibble is 0xB (1011)
 
         let s_explicit: unsigned<4> = v[3..0];
-        let s_partial: unsigned<4> = v[..3];
+        let s_partial: unsigned<4> = v[3..];
 
-        print!("explicit v[3..0] = {:x}, partial v[..3] = {:x}\n", s_explicit, s_partial);
-        // explicit v[3..0] = b, partial v[..3] = d
-        assert!(s_partial == s_explicit); // FAILS: 0xd != 0xb
+        print!("explicit v[3..0] = {:x}, partial v[3..] = {:x}\n", s_explicit, s_partial);
+        assert!(s_partial == s_explicit);
 
         // Width mismatch bypasses Stage 4 typecheck due to len == 0:
-        let s_bad: unsigned<100> = v[..3]; // Compiles cleanly in testbench!
+        let s_bad: unsigned<100> = v[3..]; // Compiles cleanly in testbench!
     }
 }
 
@@ -231,7 +230,7 @@ entity TestHw {
 impl TestHw {
     // Passes Stage 4 typecheck, fails in Stage 6 hardware lowering:
     // error[E-P003]: width mismatch: `s_bad` is 100 bits but the assigned value is 4 bits
-    s_bad = v[..3];
+    s_bad = v[3..];
 }
 "#,
             &[r#"cannot initialize unsigned<100> with unsigned<4>"#],

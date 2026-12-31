@@ -92,11 +92,11 @@ impl T {
     process {
         await 1ns; clk = '1'; await 1ns;
         print!("{} {} {} {} {} {} {} {} {} {} {} {}\n", s314, i314[0], m314[1], s315, bit1, bit2, l1, l2[0], w319[3], w320[2][1], q320, w319[0]);
-        assert!(s314 == 50 and i314[0] == 30 and m314[1] == 40 and s315 == 30, "slices");
+        assert!(s314 == 50 and i314[0] == 30 and m314[1] == 40 and s315 == 20, "slices");
         assert!(bit1 == '1' and bit2 == '0' and l1 == 4 and l2[0] == 4 and l2[1] == 9, "computed and literals");
         assert!(w319[0] == 5 and w319[3] == 6 and w320[2][1] == 9 and q320 == 10, "slice writes");
         idx = 2; sel = 0; await 1ns;
-        assert!(s315 == 40 and i314[1] == 20 and bit1 == '1' and bit2 == '1' and l1 == 9, "changed indices");
+        assert!(s315 == 30 and i314[1] == 20 and bit1 == '1' and bit2 == '1' and l1 == 9, "changed indices");
     }
 }
 "#,
@@ -158,8 +158,8 @@ impl Tb {
         let lo: unsigned<2> = 1;
         let hi: unsigned<2> = 2;
         let sub: [unsigned<8>] = arr[lo..hi];
-        assert!(sub[0] == 20);
-        assert!(sub[1] == 30);
+        assert!(sub[1] == 20);
+        assert!(sub[2] == 30);
     }
 }
 "#,

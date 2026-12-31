@@ -202,7 +202,7 @@ use std::logic::Logic;
 fn narrow(u: unsigned<5>) -> unsigned<5> { return not u; }
 fn wide(u: unsigned<70>) -> unsigned<70> { return not u; }
 entity E { n: unsigned<5> in, w: unsigned<70> in, a: Logic out, b: Logic out, c: Logic out, d: Logic out, e: Logic out }
-impl E { a = narrow(n)[4]; b = narrow(n)[3..1][1]; c = wide(w)[68]; d = wide(w)[69..60][3]; e = wide(w)[0]; }
+impl E { a = narrow(n)[4]; b = narrow(n)[3..1][2]; c = wide(w)[68]; d = wide(w)[69..60][63]; e = wide(w)[0]; }
 #[test] entity T {}
 impl T {
     let n: unsigned<5> = 0; let w: unsigned<70> = 0;
@@ -210,7 +210,7 @@ impl T {
     check: process {
         n[4] = 'X'; n[2] = 'U'; w[68] = 'Z'; w[63] = 'U'; w[0] = 'H';
         await 1ns;
-        print!("|TB {} {} {} {} {}\n", narrow(n)[4], narrow(n)[3..1][1], wide(w)[68], wide(w)[69..60][3], wide(w)[0]);
+        print!("|TB {} {} {} {} {}\n", narrow(n)[4], narrow(n)[3..1][2], wide(w)[68], wide(w)[69..60][63], wide(w)[0]);
         print!("|HW {} {} {} {} {}\n", dut.a, dut.b, dut.c, dut.d, dut.e);
     }
 }

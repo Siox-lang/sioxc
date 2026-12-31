@@ -387,6 +387,9 @@ impl<'a> Checker<'a> {
             // Every unconstrained level takes its value's length:
             // `[[integer]] = [[1, 2], [3, 4]]` is an `[[integer; 2]; 2]` (#423).
             let mut sized = declared.clone();
+            if let Some(labels) = self.value_labels(declared, value, &names) {
+                (self.array_bounds.borrow_mut()).insert(declaration.name.text.clone(), labels);
+            }
             if self.fill_lengths(&mut sized, value, &names) {
                 names.insert(declaration.name.text.clone(), sized);
                 self.type_cache.borrow_mut().clear();

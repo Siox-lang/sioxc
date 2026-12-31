@@ -13,18 +13,18 @@ wire! {
         array_families, enum_values, expr_types, literal_elements, type_attr_reads,
         metadata_constants, promotions, conversions, array_from_calls, specialized_calls,
         covered_tuple_matches, stored_numbers, constructor_formats, partial_ranges, change_reads,
-        shared_calls, slice_constants, packed_slices, fn_callees,
+        shared_calls, slice_constants, slice_labels, fn_callees,
         instantiated_callees, testbench_only_fns, outside,
     }
     tables Outside {
         expr_types, literal_elements, type_attr_reads, metadata_constants, promotions,
         conversions, array_from_calls, specialized_calls, covered_tuple_matches,
-        stored_numbers, constructor_formats, partial_ranges, change_reads, slice_constants, packed_slices,
+        stored_numbers, constructor_formats, partial_ranges, change_reads, slice_constants,
     }
     struct Elsewhere {
         expr_types, literal_elements, type_attr_reads, metadata_constants, conversions,
         array_from_calls, specialized_calls, covered_tuple_matches, stored_numbers,
-        constructor_formats, partial_ranges, change_reads, slice_constants, packed_slices, callees,
+        constructor_formats, partial_ranges, change_reads, slice_constants, callees,
     }
     tables EnumValues { values }
     struct Conversion { source, target, function, target_key, source_key }
@@ -61,7 +61,6 @@ pub(crate) struct Elsewhere {
     partial_ranges: HashMap<Span, Option<(i64, i64)>>,
     change_reads: HashMap<Span, Option<()>>,
     slice_constants: HashMap<Span, Option<i64>>,
-    packed_slices: HashMap<Span, Option<()>>,
     callees: HashMap<DefId, Vec<DefId>>,
 }
 
@@ -155,7 +154,6 @@ impl Typed {
             partial_ranges: table!(partial_ranges),
             change_reads: set!(change_reads),
             slice_constants: table!(slice_constants),
-            packed_slices: set!(packed_slices),
             callees: (self.instantiated_callees.iter())
                 .filter(|(function, _)| function.is_own(numbers) == Some(false))
                 .map(|(function, callees)| (*function, callees.clone()))
@@ -188,8 +186,7 @@ impl Typed {
         merge!(constructor_formats, None);
         merge!(partial_ranges, None);
         merge_set!(change_reads);
-        merge!(slice_constants, None);
-        merge_set!(packed_slices);
+        merge!(slice_constants, Some(i64::eq));
         for (function, callees) in added.callees {
             let known = self.instantiated_callees.entry(function).or_default();
             for callee in callees {

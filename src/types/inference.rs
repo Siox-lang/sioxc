@@ -525,7 +525,8 @@ impl<'a> Checker<'a> {
                         // A fixed or float format's slice keeps its binary
                         // point: `x[0..-2]` of a `ufixed<8, 4>` is a
                         // `ufixed<3, 2>`, its lowest label `-2` (#301).
-                        let low = if *base_low < 0 && width > 0 {
+                        // An array's slice keeps its labels, as in VHDL.
+                        let low = if (*base_low < 0 || family.is_none()) && width > 0 {
                             let bounds = match index.as_ref() {
                                 Expr::Range { lo, hi, .. } => lit(lo).zip(lit(hi)),
                                 Expr::PartialRange { .. } => open(),

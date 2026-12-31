@@ -169,9 +169,11 @@ impl Ty {
                     low: other_low,
                 },
             ) => {
+                // Two parts of one array have the same type; the labels of a
+                // fixed-point number are its format.
                 len == other_len
                     && family == other_family
-                    && low == other_low
+                    && (family.is_none() || low == other_low)
                     && left.same_known_type(right)
             }
             _ => self == other,
@@ -296,7 +298,8 @@ pub struct Typed {
     /// span: its last arm needs no condition.
     covered_tuple_matches: HashSet<Span>,
     /// Each number stored in an `unsigned` or a `signed` without a written
-    /// conversion, by its span: it must fit.
+    /// conversion, by its span: it must fit. And each array stored in a `Vec`
+    /// or a `String`: see [`Typed::stored_counted`].
     stored_numbers: HashSet<Span>,
     /// Each unsized family constructor (`ufixed(x)`) whose declared target
     /// names its format (`let f: ufixed<8, 4> = ufixed(x);`), by the
@@ -316,9 +319,9 @@ pub struct Typed {
     /// The constant value of each bound and index in a slice chain
     /// (`arr[LO..HI][OOB]`), by span. See [`flatten_slice_chains`].
     slice_constants: HashMap<Span, i64>,
-    /// Each sliced range in a chain whose array is a packed vector (`v[5..2]`
-    /// of `unsigned<8>`), by the range's span: its index 0 is its right end.
-    packed_slices: HashSet<Span>,
+    /// The labels a run-time index into a slice (`arr[1..3][i]`) may name, by
+    /// the index's span: once the chain is `arr[i]`, only these still say so.
+    slice_labels: HashMap<Span, (i64, i64)>,
     /// The functions each function calls, and those that do what only a testbench
     /// can, with the operation: a call in hardware must reach none of them.
     fn_callees: HashMap<DefId, Vec<DefId>>,
@@ -347,7 +350,6 @@ struct Outside {
     partial_ranges: HashMap<Span, Option<(i64, i64)>>,
     change_reads: HashMap<Span, Option<()>>,
     slice_constants: HashMap<Span, Option<i64>>,
-    packed_slices: HashMap<Span, Option<()>>,
 }
 
 /// A value converted where it is stored, through `impl Assign<S> for T`.
@@ -413,8 +415,12 @@ impl Typed {
         );
         set(&mut typed.stored_numbers, &outside.stored_numbers);
         set(&mut typed.change_reads, &outside.change_reads);
-        set(&mut typed.packed_slices, &outside.packed_slices);
         typed
+    }
+
+    /// The labels of the slice the run-time index at `span` reads through.
+    pub(crate) fn slice_labels(&self, span: Span) -> Option<(i64, i64)> {
+        self.slice_labels.get(&span).copied()
     }
 
     pub(crate) fn specialized_calls(&self) -> &HashMap<Span, DefId> {
@@ -436,6 +442,13 @@ impl Typed {
     /// conversion, and so must fit it.
     pub fn stores_number(&self, span: Span) -> bool {
         self.stored_numbers.contains(&span)
+    }
+
+    /// Whether the value at `span` is an array or a text stored in a `Vec` or
+    /// a `String`, which counts from 0 whatever the labels it had.
+    pub(crate) fn stored_counted(&self, span: Span) -> bool {
+        self.stored_numbers.contains(&span)
+            && matches!(self.expr_type(span), Some(Ty::Array { .. }))
     }
 
     /// The type an operand widens to in a mixed numeric operation.
@@ -850,7 +863,9 @@ struct Checker<'a> {
     change_reads: Recorded<()>,
     /// Slice-chain constants and packed slices; handed on in [`Typed`].
     slice_constants: Recorded<i64>,
-    packed_slices: Recorded<()>,
+    /// The labels a test's signal of an open type (`[T]`) has from its value,
+    /// by its declaration.
+    open_labels: std::cell::RefCell<HashMap<Span, (i64, i64)>>,
     metadata_constants: Recorded<i64>,
     /// Operand promotions of mixed numeric operations; handed on in [`Typed`].
     promotions: Recorded<Ty>,

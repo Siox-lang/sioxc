@@ -485,6 +485,12 @@ impl<'a> Checker<'a> {
                     // shape in the statement environment so later writes are
                     // checked against that storage instead of treating `len=0`
                     // as a wildcard forever.
+                    let labels = (l.value.as_ref())
+                        .and_then(|value| self.value_labels(&ty, value, &sym))
+                        .filter(|_| l.ty.is_some());
+                    if let Some(labels) = labels {
+                        self.open_labels.borrow_mut().insert(l.span, labels);
+                    }
                     if let Ty::Array { len, .. } = &mut ty {
                         if *len == 0 {
                             *len = match l.value.as_ref() {
@@ -507,7 +513,8 @@ impl<'a> Checker<'a> {
                     if let Some(r) = l.ty.as_ref().and_then(|t| self.declared_range(t)) {
                         ranged.insert(l.name.text.clone(), r);
                     }
-                    if let Some(b) = l.ty.as_ref().and_then(|t| self.declared_index_bounds(t)) {
+                    let declared = l.ty.as_ref().and_then(|t| self.declared_index_bounds(t));
+                    if let Some(b) = declared.or(labels) {
                         self.array_bounds
                             .borrow_mut()
                             .insert(l.name.text.clone(), b);

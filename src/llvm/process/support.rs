@@ -836,7 +836,10 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
                         scalar(*handle) && scalar(*left) && scalar(*right)
                     }
                     (
-                        ProcessHostValueOp::ArrayWalk | ProcessHostValueOp::ArrayResize,
+                        ProcessHostValueOp::ArrayWalk
+                        | ProcessHostValueOp::ArrayResize
+                        | ProcessHostValueOp::ArrayRelabel
+                        | ProcessHostValueOp::ArrayBound,
                         arguments,
                     ) => arguments.iter().all(|argument| scalar(*argument)),
                     (ProcessHostValueOp::ArrayText, [handle, kind, width, debug]) => {

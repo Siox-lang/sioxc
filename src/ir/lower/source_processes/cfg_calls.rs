@@ -1226,6 +1226,8 @@ fn inline_selected_call(
             }
         }
         context.caller = None;
+        let at = (function, written);
+        ranges::labelled(at, receiver, &mut passed[count..], process, context);
         if let Some(result) = bodies::call_body(&called, &passed, process, *block, context) {
             return Some(result);
         }
@@ -1289,6 +1291,8 @@ fn inline_selected_call(
     let mut bindings = HashMap::new();
     let mut lowered_arguments = std::borrow::Cow::Borrowed(arguments);
     let held = arguments_to_hold(function, &parameters, arguments, receiver, context);
+    let layouts =
+        ranges::parameter_layouts((function, written), receiver, arguments, process, context);
     for (position, (parameter, original)) in parameters.iter().zip(arguments).enumerate() {
         let definition = context.resolved.declared(parameter.name.as_ref()?.span)?;
         let mut argument = normalize_value(*original, true, block, process, context, memo)?;
@@ -1316,6 +1320,8 @@ fn inline_selected_call(
             context.caller = None;
             argument
         };
+        let layout = layouts.get(position).and_then(Option::as_ref);
+        let argument = ranges::relabelled(argument, layout, process, context);
         let argument = if framed {
             frame_arguments.push(argument);
             let copy = frame_copy(argument, process, context, *block);
