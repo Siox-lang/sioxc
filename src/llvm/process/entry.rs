@@ -1664,15 +1664,16 @@ pub(super) fn emit_scheduled_apply<'ctx>(
 }
 
 /// Emit the opaque function-pointer table consumed by the native scheduler.
+/// The processes that run as part of another are returned.
 pub(super) fn process_entry_table<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
     bodies: &SharedBodies,
-    supported_values: &ProcessValueSupport,
-    activity_values: &[bool],
+    facts: &HardwareValueFacts,
     debug: Option<&DebugInfo<'ctx, '_>>,
-) {
+) -> std::collections::HashSet<ProcessId> {
+    let (supported_values, activity_values) = (&facts.supported, &facts.activity_sensitive);
     let pointer = context.ptr_type(AddressSpace::default());
     let index_sites = design.index_site_numbers();
     let range_sites = design
@@ -1735,16 +1736,17 @@ pub(super) fn process_entry_table<'ctx>(
         })
         .collect::<Vec<_>>();
     let shared = bodies.emit_entries(context, module);
-    let (mut values, mut contexts) = (Vec::new(), Vec::new());
+    let mut entries = together::Entries::new();
     for (process, own) in scheduled.iter().zip(own) {
-        let (entry, list) = match (own, shared.get(&process.id)) {
+        entries.push(match (own, shared.get(&process.id)) {
             (Some(entry), _) => (entry, pointer.const_null()),
             (None, Some(shared)) => *shared,
             (None, None) => unreachable!("a process has an entry of its own or a shared one"),
-        };
-        values.push(entry);
-        contexts.push(list);
+        });
     }
+    let wired = facts.wiring.all().collect();
+    let members = together::run_together(context, module, scheduled, &wired, &mut entries, debug);
+    let (values, contexts): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
     // What each entry is called with: the list of the signals of a process
     // that shares its entry, nothing for one that has its own.
     for (name, values) in [
@@ -1761,4 +1763,5 @@ pub(super) fn process_entry_table<'ctx>(
         global.set_initializer(&initializer);
         global.set_constant(true);
     }
+    members
 }
