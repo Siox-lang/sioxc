@@ -355,7 +355,12 @@ impl<'ctx> DebugInfo<'ctx, '_> {
                                 None
                             };
                             self.copy_logic_fields(
-                                builder, design, *buffer, value, metadata, layout,
+                                builder,
+                                design,
+                                buffer.as_pointer_value(),
+                                value,
+                                metadata,
+                                layout,
                             );
                             builder
                                 .build_store(parameter.reference, buffer.as_pointer_value())
