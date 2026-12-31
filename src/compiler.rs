@@ -207,6 +207,8 @@ pub struct CompileRequest {
     pub tests: bool,
     /// Which functions native code calls and which it runs in place.
     pub calls: crate::ir::Calls,
+    /// Run assignments as one process where no process can tell.
+    pub groups: bool,
     /// Keep every module as it was parsed, for a compiled library.
     pub keep_written: bool,
     /// Check `core` and `std` before the program, as a unit of their own.
@@ -237,6 +239,7 @@ impl CompileRequest {
             codegen_units: None,
             tests: false,
             calls: Default::default(),
+            groups: true,
             keep_written: false,
             separate_units: false,
         }
@@ -252,6 +255,12 @@ impl CompileRequest {
     /// Call functions, or run them in place, by `calls`.
     pub fn with_calls(mut self, calls: crate::ir::Calls) -> Self {
         self.calls = calls;
+        self
+    }
+
+    /// Whether assignments may run as one process.
+    pub fn with_groups(mut self, groups: bool) -> Self {
+        self.groups = groups;
         self
     }
 
@@ -1378,6 +1387,9 @@ impl Compiler {
         }
         #[cfg(feature = "llvm")]
         if let Some(design) = result.design.as_mut() {
+            if request.groups {
+                design.run_as_one = design.groups().groups;
+            }
             crate::llvm::choose_calls(design, request.calls, request.debug);
         }
         match request.emit {

@@ -12,9 +12,13 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
-- **`--emit groups`** lists which assignments of the tests can run as one block without a
-  process being able to tell, and for each other the process that would, or what else keeps
-  it apart. No program changes by it.
+- **Assignments run together across delta cycles where no process can tell.** They store
+  their values directly, publish nothing and wake nobody. 200 registers with 8 assignments
+  behind each take 20 ms for 5,000 clock cycles in place of 79, and 1,000 registers with one
+  behind each 45 in place of 68. What a test sees is the same, and so are the waveforms. A
+  debugger still steps through each assignment. What the compiler cannot decide runs as before.
+- **`--emit groups`** lists those groups, and for each other assignment the process that
+  would see it, or what else keeps it apart.
 - **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
   test the same numbers alone, with a filter, and after other tests. `seed` counts for the
   test that calls it.

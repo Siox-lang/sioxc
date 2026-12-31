@@ -801,7 +801,8 @@ pub(super) fn emit_source_locations<'ctx>(
 /// whose shape changes per test. Process sensitivity kinds are encoded as
 /// `0 = signal` and `1 = persistent storage`; process activation is `0 = once
 /// at time zero`, `1 = reactive`, `2 = reset initialization`, `4 =
-/// wiring`, which the commit runs. The counts make the sentinel elements of
+/// wiring`, which the commit runs, `5 = a group`, which runs its members from the
+/// second moment on. The counts make the sentinel elements of
 /// logically empty arrays unobservable.
 pub(in crate::llvm) fn emit_metadata<'ctx>(
     context: &'ctx Context,
@@ -811,7 +812,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     facts: &HardwareValueFacts,
     bodies: &SharedBodies,
     debug: Option<&DebugInfo<'ctx, '_>>,
-) {
+) -> Vec<BundleEntry<'ctx>> {
     let process_ir = &design.process_ir;
     let wired: std::collections::HashSet<_> = facts.wiring.all().collect();
     let supported_values = &facts.supported;
@@ -840,10 +841,20 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         process_ir.tests.len() as u32,
     );
     let (scheduled, _) = scheduled_processes(design);
-    u32_global(context, module, "sx_process_count", scheduled.len() as u32);
+    // The groups come after all processes, to run last in a delta cycle.
+    let groups = &design.run_as_one;
+    let bundles = grouped::bundles(design);
+    let numbered = (scheduled.len() as u32..).zip(&bundles);
+    u32_global(
+        context,
+        module,
+        "sx_process_count",
+        (scheduled.len() + bundles.len()) as u32,
+    );
     test_name_table(context, module, design);
     source_directory(context, module, design);
-    let members = process_entry_table(context, module, design, bodies, facts, debug);
+    let (members, bundle_entries) =
+        process_entry_table(context, module, design, bodies, facts, &bundles, debug);
     reset_process_stop(context, module);
 
     let test_flags = process_ir
@@ -862,6 +873,10 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     for test in &process_ir.tests {
         test_process_offsets.push(test_process_ids.len() as u32);
         test_process_ids.extend(test.processes.iter().map(|process| process.0));
+        let own = numbered
+            .clone()
+            .filter(|(_, bundle)| bundle.root == test.root);
+        test_process_ids.extend(own.map(|(number, _)| number));
     }
     test_process_offsets.push(test_process_ids.len() as u32);
     u32_table(context, module, "sx_test_roots", &test_roots);
@@ -876,10 +891,12 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     let roots = scheduled
         .iter()
         .map(|process| process.root.0)
+        .chain(bundles.iter().map(|bundle| bundle.root.0))
         .collect::<Vec<_>>();
     let initial_blocks = scheduled
         .iter()
         .map(|process| process.entry.0)
+        .chain(bundles.iter().map(|_| 0))
         .collect::<Vec<_>>();
     let activations = scheduled
         .iter()
@@ -890,7 +907,14 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
             ProcessActivation::Reactive { .. } => 1,
             ProcessActivation::Called { .. } => unreachable!("a body is not scheduled"),
         })
+        .chain(bundles.iter().map(|_| 5))
         .collect::<Vec<_>>();
+    let grouped = (groups.iter())
+        .flat_map(|group| (group.members.iter()).filter(|member| !group.wires.contains(member)))
+        .map(|member| member.0)
+        .collect::<Vec<_>>();
+    u32_global(context, module, "sx_grouped_count", grouped.len() as u32);
+    u32_table(context, module, "sx_grouped", &grouped);
     let signals = design.signals.len();
     let source = |item: &ProcessSensitivity| match item {
         ProcessSensitivity::Signal(signal) => design.stored(*signal).0 as usize,
@@ -906,6 +930,11 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         }
         for item in sensitivity {
             waiting[source(item)].push(waiter);
+        }
+    }
+    for (number, bundle) in numbered {
+        for &source in &bundle.sources {
+            waiting[source as usize].push(number);
         }
     }
     let (waiter_offsets, waiters) = flattened(&waiting);
@@ -977,6 +1006,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         &condition_processes,
     );
     u32_table(context, module, "sx_condition_blocks", &condition_blocks);
+    bundle_entries
 }
 
 /// `lists` end to end, and where each starts, with the end of the last.

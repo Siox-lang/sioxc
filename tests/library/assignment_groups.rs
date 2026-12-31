@@ -68,9 +68,9 @@ const CLOCK: &str = "process { d = 1; await 1ns; clk = '1'; await 1ns; clk = '0'
 #[test]
 fn what_ends_at_a_register_is_a_group() {
     let text = design(&format!("{LOGIC} {REGISTER}"), CLOCK);
-    assert_eq!(groups(&text), [vec!["o"], vec!["a", "b"]], "{text}");
-    assert!(text.contains("group 1 from `T.e.r`"), "{text}");
-    assert!(text.contains("group 2 from `d`"), "{text}");
+    assert_eq!(groups(&text), [vec!["a", "b"], vec!["o"]], "{text}");
+    assert!(text.contains("group 2 from `T.e.r`"), "{text}");
+    assert!(text.contains("group 1 from `T.e.d`"), "{text}");
     assert!(why(&text, "r").contains("an edge"), "{text}");
 }
 
@@ -173,7 +173,7 @@ fn a_time_held_in_the_test_is_followed() {
 fn a_clock_after_a_delay_is_no_loop() {
     let test = "clk = not clk after 5ns; process { d = 1; await clk.rising(); d = 2; await 20ns; }";
     let text = design(&format!("{LOGIC} {REGISTER}"), test);
-    assert_eq!(groups(&text), [vec!["o"], vec!["a", "b"]], "{text}");
+    assert_eq!(groups(&text), [vec!["a", "b"], vec!["o"]], "{text}");
 }
 
 /// A latch holds what it had: at another delta cycle that is another value.
@@ -193,6 +193,31 @@ fn what_may_keep_its_value_is_apart() {
         CLOCK,
     );
     assert_eq!(groups(&text), [["l", "o"]], "{text}");
+}
+
+/// The old value of what a group computes may be one it never computed.
+#[test]
+fn who_asks_what_was_before_keeps_it_apart() {
+    let text = design(
+        &format!(
+            "{LOGIC} let r: unsigned<8> = 0;\n\
+             process {{ if clk.rising() {{ r = b::old; }} }} o = r;"
+        ),
+        CLOCK,
+    );
+    let why = why(&text, "b");
+    assert!(why.contains("asks what `T.e.b` was before"), "{text}");
+}
+
+/// A variable of the test has the value of an output from the commit on.
+#[test]
+fn what_a_variable_of_the_test_carries_is_apart() {
+    let text = design(
+        &format!("{LOGIC} o = b;"),
+        "let x: unsigned<8>; x = o + 1; process { d = 1; await 1ns; assert!(x == 4); }",
+    );
+    assert!(text.contains("a variable of the test"), "{text}");
+    assert_eq!(groups(&text), [[""; 0]; 0], "{text}");
 }
 
 #[test]
@@ -225,4 +250,18 @@ fn a_design_without_tests_has_no_groups() {
          entity E { a: Bit in, o: Bit out } impl E { o = not a; }",
     );
     assert!(text.starts_with("no tests"), "{text}");
+}
+
+/// The result of a method is read when all has settled: how many delta cycles
+/// that takes decides when the test goes on.
+#[test]
+fn a_test_that_calls_a_method_of_an_entity_has_no_groups() {
+    let body =
+        format!("{LOGIC} o = b; pub fn next(by: unsigned<8>) -> unsigned<8> {{ return by + 1; }}");
+    let called = design(
+        &body,
+        "let r: unsigned<8>; process { d = 1; await 1ns; r = e.next(3); await 1ns; }",
+    );
+    assert!(called.contains("calls a method of an entity"), "{called}");
+    assert_eq!(groups(&called), [[""; 0]; 0], "{called}");
 }

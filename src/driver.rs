@@ -64,6 +64,10 @@ struct Cli {
     /// those it can, to check that it changes no result.
     #[arg(long, value_enum, default_value_t = CliCalls::Chosen, hide = true)]
     calls: CliCalls,
+    /// Run each assignment as a process of its own, to check that running
+    /// several as one changes no result.
+    #[arg(long, hide = true)]
+    no_groups: bool,
     /// Compiler artifact to emit. `object,metadata` writes the compiled library too,
     /// beside the object.
     #[arg(
@@ -423,6 +427,7 @@ pub fn run() -> ExitCode {
     }
     let mut request = CompileRequest::new(SourceInput::path(&file), emit.clone())
         .with_debug(cli.debug)
+        .with_groups(!cli.no_groups)
         .with_calls(match cli.calls {
             CliCalls::Chosen => siox::ir::Calls::Chosen,
             CliCalls::InPlace => siox::ir::Calls::InPlace,

@@ -169,3 +169,70 @@ assert int(gdb.parse_and_eval('$_exitcode')) == 0
 PYTHON
 gdb -nx -q --batch "$work/steps" -ex 'set debuginfod enabled off' -ex "python $steps"
 echo "steps: each of two registers that run together has its own"
+
+# Assignments of one group, across delta cycles, keep a step each too, and each
+# has its value before the next begins.
+cat > "$work/group.siox" <<'SIOX'
+module group;
+use std::logic::Bit;
+use std::bits::unsigned;
+entity E { clk: Bit in, d: unsigned<8> in }
+impl E {
+    let a: unsigned<8>;
+    let b: unsigned<8>;
+    let c: unsigned<8>;
+    let r: unsigned<8> = 0;
+    c = b + 3;
+    a = d + 1;
+    b = a + 2;
+    process {
+        if clk.rising() {
+            r = c;
+        }
+    }
+}
+#[test] entity T {}
+impl T {
+    let clk: Bit = '0';
+    let d: unsigned<8> = 10;
+    let e: E = { .clk = clk, .d = d };
+    process {
+        await 1ns; d = 20;
+        await 1ns; clk = '1';
+        await 1ns;
+    }
+}
+SIOX
+"$compiler" --std "$root/std" --test --debug "$work/group.siox" -o "$work/group"
+read -r -d '' group <<'PYTHON' || true
+import gdb
+def line():
+    return gdb.selected_frame().find_sal().line
+def values():
+    return tuple(int(gdb.parse_and_eval('T::e::' + name)) for name in 'abc')
+# In the first moment each runs by itself; from the second on as a group.
+gdb.Breakpoint('group.siox:26')
+gdb.execute('run')
+gdb.execute('delete')
+for at in (10, 11, 12):
+    gdb.Breakpoint('group.siox:%d' % at)
+# A breakpoint on a line stops where the group calls the assignment, and in it.
+gdb.execute('continue')
+assert line() == 11 and values() == (11, 13, 16), (line(), values())
+assert 'together' in gdb.execute('backtrace', to_string=True)
+gdb.execute('continue')
+assert line() == 11 and values() == (11, 13, 16), (line(), values())
+gdb.execute('continue')
+assert line() == 12 and values() == (21, 13, 16), (line(), values())
+gdb.execute('delete')
+gdb.execute('next')
+assert line() == 10 and values() == (21, 23, 16), (line(), values())
+gdb.Breakpoint('group.siox:15')
+gdb.execute('continue')
+assert line() == 15 and values() == (21, 23, 26), (line(), values())
+gdb.execute('delete')
+gdb.execute('continue')
+assert int(gdb.parse_and_eval('$_exitcode')) == 0
+PYTHON
+gdb -nx -q --batch "$work/group" -ex 'set debuginfod enabled off' -ex "python $group"
+echo "group: each assignment of a group has its own step and value"
