@@ -20,9 +20,17 @@ static int sx_outside_failed;
 static size_t sx_outside_words(uint64_t bits) { return (size_t)((bits + 63) / 64); }
 
 static int sx_outside_fail(void) {
+    /* The block is an instance of a generated test (src/cosim.rs), of which the
+     * user knows nothing. */
+    static const char instance[] = "SioxOutsideHost.siox_block";
     const char *error = sx_runtime_error();
-    if (!sx_outside_failed)
-        fprintf(stderr, "%s: %s\n", sx_outside_name, error ? error : "failed");
+    if (!sx_outside_failed) {
+        fprintf(stderr, "%s: ", sx_outside_name);
+        if (!error) error = "failed";
+        for (const char *at; (at = strstr(error, instance)); error = at + sizeof instance - 1)
+            fprintf(stderr, "%.*s%s", (int)(at - error), error, sx_outside_name);
+        fprintf(stderr, "%s\n", error);
+    }
     sx_outside_failed = 1;
     return 0;
 }

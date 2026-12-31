@@ -831,7 +831,7 @@ fn emit_outside_ports<'ctx>(
             &values,
         );
     };
-    texts("names", &|port| port.name.clone());
+    texts("names", &|port| siox::cosim::vhdl_name(&port.name));
     texts("symbols", &|port| port.symbols.clone());
 }
 

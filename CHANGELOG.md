@@ -12,10 +12,13 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
-- **A Siox block inside a VHDL simulation.** `sioxc block.siox --emit cosim --top Block -o
-  block.so` writes a library, and beside it `block.vhd` with an entity of the same ports. A VHDL
-  testbench instantiates that, and NVC runs it with `--load=./block.so`. The block shares the
-  simulator's delta cycles, so its signals change when those of the same block in VHDL would.
+- **A Siox block inside a VHDL or Verilog simulation.** `sioxc block.siox --emit cosim --top
+  Block -o block.so` writes a library, and beside it the entity `block.vhd` and the module
+  `block.v` with the same ports. A testbench instantiates one of these; NVC loads the library
+  with `--load=./block.so`, Icarus Verilog with `vvp -m./block.so`. In VHDL the block's signals
+  change in the delta cycles where those of the same block in VHDL would. In Verilog the block
+  is as one that assigns with `<=`: it reads its inputs at the clock's edge, before any `<=`
+  changes them. Verilog has `x` for `U`, `X`, `W` and `-`, and `0` and `1` for `L` and `H`.
   Ports can be `Logic`, `Bit`, `Bool`, vectors of them, `unsigned`, `signed`, `integer`, `real`
   and structs of these; not yet enums, arrays of vectors, `inout`, or a second instance.
 - **Assignments run together across delta cycles where no process can tell.** They store

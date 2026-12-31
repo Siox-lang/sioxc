@@ -26,12 +26,15 @@ const PROCESS_MAIN_C: &str = include_str!("../../runtime/main.c");
 const OUTSIDE_RUNTIME_C: &str = include_str!("../../runtime/outside.c");
 const OUTSIDE_RUNTIME_H: &str = include_str!("../../runtime/outside.h");
 const HOST_VHPI_C: &str = include_str!("../../runtime/host_vhpi.c");
+const HOST_VPI_C: &str = include_str!("../../runtime/host_vpi.c");
+const VPI_H: &str = include_str!("../../runtime/vpi.h");
 const VHPI_H: &str = include_str!("../../runtime/vhpi.h");
 const WAVE_RUNTIME_C: &str = include_str!("../../runtime/wave.c");
 const WAVE_RUNTIME_H: &str = include_str!("../../runtime/wave.h");
 const PROCESS_RUNTIME_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/process_runtime.o"));
 const PROCESS_MAIN_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/process_main.o"));
 const OUTSIDE_RUNTIME_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/outside_runtime.o"));
+const HOST_VPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_vpi.o"));
 const HOST_VHPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_vhpi.o"));
 const WAVE_RUNTIME_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wave_runtime.o"));
 
@@ -99,6 +102,7 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
             PROCESS_MAIN_O,
             OUTSIDE_RUNTIME_O,
             HOST_VHPI_O,
+            HOST_VPI_O,
             WAVE_RUNTIME_O,
             LIBFST_API_O,
             LIBFST_FASTLZ_O,
@@ -134,6 +138,7 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
                 &[
                     ("outside_runtime.o", OUTSIDE_RUNTIME_O),
                     ("host_vhpi.o", HOST_VHPI_O),
+                    ("host_vpi.o", HOST_VPI_O),
                 ]
             } else {
                 &[("process_main.o", PROCESS_MAIN_O)]
@@ -152,6 +157,8 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
                 ("outside.h", OUTSIDE_RUNTIME_H),
                 ("host_vhpi.c", HOST_VHPI_C),
                 ("vhpi.h", VHPI_H),
+                ("host_vpi.c", HOST_VPI_C),
+                ("vpi.h", VPI_H),
                 ("wave.c", WAVE_RUNTIME_C),
                 ("wave.h", WAVE_RUNTIME_H),
                 ("fstapi.c", LIBFST_API_C),
@@ -166,7 +173,7 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
                     .map_err(|error| error.to_string())?;
             }
             let entry: &[&str] = if plugin {
-                &["outside.c", "host_vhpi.c"]
+                &["outside.c", "host_vhpi.c", "host_vpi.c"]
             } else {
                 &["main.c"]
             };

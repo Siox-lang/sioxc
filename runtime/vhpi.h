@@ -64,17 +64,20 @@ typedef struct vhpiCbDataS {
     void *user_data;
 } vhpiCbDataT;
 
-extern int vhpi_assert(vhpiSeverityT severity, const char *format, ...);
-extern vhpiHandleT vhpi_register_cb(vhpiCbDataT *data, int32_t flags);
-extern vhpiHandleT vhpi_handle_by_name(const char *name, vhpiHandleT scope);
-extern vhpiHandleT vhpi_handle(vhpiOneToOneT type, vhpiHandleT reference);
-extern vhpiHandleT vhpi_iterator(vhpiOneToManyT type, vhpiHandleT reference);
-extern vhpiHandleT vhpi_scan(vhpiHandleT iterator);
-extern int32_t vhpi_get(vhpiIntPropertyT property, vhpiHandleT object);
-extern const unsigned char *vhpi_get_str(vhpiStrPropertyT property, vhpiHandleT object);
-extern vhpiPhysT vhpi_get_phys(vhpiPhysPropertyT property, vhpiHandleT object);
-extern int vhpi_get_value(vhpiHandleT object, vhpiValueT *value);
-extern int vhpi_put_value(vhpiHandleT object, vhpiValueT *value, vhpiPutValueModeT mode);
-extern void vhpi_get_time(vhpiTimeT *time, long *cycles);
+/* Weak, as a Verilog simulator that loads the same library has none of these. */
+#define SX_WEAK extern __attribute__((weak))
+SX_WEAK int vhpi_assert(vhpiSeverityT severity, const char *format, ...);
+SX_WEAK vhpiHandleT vhpi_register_cb(vhpiCbDataT *data, int32_t flags);
+SX_WEAK vhpiHandleT vhpi_handle_by_name(const char *name, vhpiHandleT scope);
+SX_WEAK vhpiHandleT vhpi_handle(vhpiOneToOneT type, vhpiHandleT reference);
+SX_WEAK vhpiHandleT vhpi_iterator(vhpiOneToManyT type, vhpiHandleT reference);
+SX_WEAK vhpiHandleT vhpi_scan(vhpiHandleT iterator);
+SX_WEAK int32_t vhpi_get(vhpiIntPropertyT property, vhpiHandleT object);
+SX_WEAK const unsigned char *vhpi_get_str(vhpiStrPropertyT property, vhpiHandleT object);
+SX_WEAK vhpiPhysT vhpi_get_phys(vhpiPhysPropertyT property, vhpiHandleT object);
+SX_WEAK int vhpi_get_value(vhpiHandleT object, vhpiValueT *value);
+SX_WEAK int vhpi_put_value(vhpiHandleT object, vhpiValueT *value, vhpiPutValueModeT mode);
+SX_WEAK void vhpi_get_time(vhpiTimeT *time, long *cycles);
+#undef SX_WEAK
 
 #endif
