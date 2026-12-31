@@ -750,6 +750,36 @@ fn constants_read_as_variables_do() {
     assert!(text.contains(&format!("8 0\n{row}\n{row}\n")), "{text}");
 }
 
+/// A number that leaves 64 bits stops the test, however long the vector is that
+/// it is used beside.
+#[test]
+fn a_product_past_an_integer_stops_beside_any_vector() {
+    for width in [8, 65, 200] {
+        for expression in ["b >> (n * n)", "b * (n * n)", "b + n * n"] {
+            let source = format!(
+                "#[test] entity T {{}}
+                 impl T {{ process {{
+                     let b: signed<{width}> = 1; let n: integer = 1099511627776;
+                     let r: signed<{width}> = {expression}; print!(\"{{}}\", r);
+                 }} }}"
+            );
+            let text = result("product", &source);
+            assert!(
+                text.contains("does not fit in 64 bits"),
+                "{width} {expression}: {text}"
+            );
+        }
+    }
+    let text = result(
+        "product_folded",
+        "fn f(b: unsigned<8>, n: integer) -> unsigned<8> { return b + n * n; }
+         const R: unsigned<8> = f(1, 1099511627776);
+         #[test] entity T {}
+         impl T { process { print!(\"{}\", R); } }",
+    );
+    assert!(text.contains("error["), "{text}");
+}
+
 /// A constant number that the vector beside it has not is an error wherever
 /// the two meet, also where both are constants.
 #[test]
