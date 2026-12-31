@@ -18,7 +18,9 @@ assertions, and VCD export — predates this changelog. See
   tool. For cocotb 2 `scripts/cocotb_siox.py` has the runner `Siox`, used as the others of
   `cocotb_tools.runner`. A tool finds signals by name in the instances, structs and arrays, reads
   and writes them, forces and releases them, and is called at changes, times and the phases of a
-  time step, in the order in which Icarus Verilog does it. `Logic` is `0`, `1`, `x` or `z` there.
+  time step, in the order in which Icarus Verilog does it. A write of a value that the type
+  does not have, and a force of what a connection computes, ends the run as failed, as an
+  assignment out of range does; cocotb by itself would go on. `Logic` is `0`, `1`, `x` or `z` there.
   Not yet: ports with a view, generic entities, VHPI.
 - **Tests of thousands of instances build in seconds**: 4,000 instances with ports in a
   test's array take 1.7 s and 170 MB in place of 14.9 s and 1.8 GB, and the time goes with

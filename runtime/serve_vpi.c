@@ -714,7 +714,7 @@ static void sx_vpi_forget_later(sx_later *later) {
 static void sx_vpi_put_later(sx_call *call) {
     sx_later *later = call->own;
     const char *error = sx_vpi_put(later->node, later->bits, later->text, SX_PUT_DEPOSIT);
-    if (error) fprintf(stderr, "%s: %s\n", sx_vpi_full_name(later->node), error);
+    if (error) sx_serve_refuse(sx_vpi_full_name(later->node), error);
     sx_vpi_forget_later(later);
 }
 
@@ -782,7 +782,11 @@ vpiHandle vpi_put_value(vpiHandle object, s_vpi_value *value, s_vpi_time *time, 
                                                    : SX_PUT_DEPOSIT);
     }
     free(text);
-    if (error) sx_vpi_fail(sx_vpi_full_name(node), error);
+    if (error) {
+        const char *name = sx_vpi_full_name(node);
+        sx_vpi_fail(name, error);
+        sx_serve_refuse(name, error);
+    }
     /* What was forced has this value once it is released. */
     if (!error && way == vpiReleaseFlag && value && value->format != vpiSuppressVal)
         vpi_get_value(object, value);
