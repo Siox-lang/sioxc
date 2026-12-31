@@ -646,8 +646,10 @@ pub(super) fn dynamic_place_offset<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<IntValue<'ctx>> {
+    // A bit offset fits a word, however many the root has.
+    let width = place.root_width.min(super::super::ABI_WORD_BITS);
     let ty = context
-        .custom_width_int_type(std::num::NonZeroU32::new(place.root_width)?)
+        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
         .ok()?;
     let mut offset = ty.const_int(u64::from(place.constant_offset), false);
     for projection in &place.indices {
@@ -663,7 +665,7 @@ pub(super) fn dynamic_place_offset<'ctx>(
             index_sites,
             cache,
         )?;
-        let position = fit(builder, position, place.root_width)?;
+        let position = fit(builder, position, width)?;
         let contribution = if projection.stride == 1 {
             position
         } else {
@@ -683,7 +685,7 @@ pub(super) fn dynamic_place_offset<'ctx>(
                 .ok()?
         };
     }
-    Some(offset)
+    fit(builder, offset, place.root_width)
 }
 
 /// Store `value` where it lies in the state `name` of several words: at its bytes, or in
@@ -712,6 +714,7 @@ fn store_place_alone<'ctx>(
         let (total, width) = (place.root_width, place.width);
         return words::store_window(builder, pointer, total, value, offset, width, straddle);
     }
+    let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
     let byte = builder
         .build_right_shift(
             offset,
@@ -720,7 +723,6 @@ fn store_place_alone<'ctx>(
             "process.place.byte",
         )
         .ok()?;
-    let byte = fit(builder, byte, super::super::ABI_WORD_BITS)?;
     // SAFETY: an index is brought within its dimension before it is scaled,
     // so the element lies in the state.
     let at = unsafe {

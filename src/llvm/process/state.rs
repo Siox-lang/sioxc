@@ -1147,6 +1147,26 @@ fn signal_in_place<'ctx>(
                     .into_int_value(),
             )
         };
+        // Its words lie side by side, as one integer of them does.
+        if super::super::wide::in_memory(bits) && cfg!(target_endian = "little") {
+            let whole = context
+                .custom_width_int_type(std::num::NonZeroU32::new(bits)?)
+                .ok()?;
+            // SAFETY: the signal's words lie within the plane.
+            let pointer = unsafe {
+                builder.build_in_bounds_gep(
+                    words,
+                    plane.as_pointer_value(),
+                    &[i64.const_zero(), first],
+                    "pv.word.ptr",
+                )
+            }
+            .ok()?;
+            let value = builder.build_load(whole, pointer, "pv.signal").ok()?;
+            let value = value.into_int_value();
+            value.as_instruction()?.set_alignment(8).ok()?;
+            return Some(value);
+        }
         let mut value = None;
         for chunk in 0..bits.div_ceil(64) {
             let part = fit(builder, word(chunk)?, bits.max(64))?;
