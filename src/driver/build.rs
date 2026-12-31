@@ -23,10 +23,16 @@ const LIBFST_LZ4_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lz4.o"));
 const PROCESS_RUNTIME_C: &str = include_str!("../../runtime/process.c");
 const PROCESS_RUNTIME_H: &str = include_str!("../../runtime/process.h");
 const PROCESS_MAIN_C: &str = include_str!("../../runtime/main.c");
+const OUTSIDE_RUNTIME_C: &str = include_str!("../../runtime/outside.c");
+const OUTSIDE_RUNTIME_H: &str = include_str!("../../runtime/outside.h");
+const HOST_VHPI_C: &str = include_str!("../../runtime/host_vhpi.c");
+const VHPI_H: &str = include_str!("../../runtime/vhpi.h");
 const WAVE_RUNTIME_C: &str = include_str!("../../runtime/wave.c");
 const WAVE_RUNTIME_H: &str = include_str!("../../runtime/wave.h");
 const PROCESS_RUNTIME_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/process_runtime.o"));
 const PROCESS_MAIN_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/process_main.o"));
+const OUTSIDE_RUNTIME_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/outside_runtime.o"));
+const HOST_VHPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_vhpi.o"));
 const WAVE_RUNTIME_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wave_runtime.o"));
 
 static NATIVE_BUILD_SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -43,31 +49,16 @@ pub(super) struct BuildRequest<'a> {
     /// Partitions optimized and compiled in parallel (rustc's
     /// `-C codegen-units`); ignored with `debug`.
     pub codegen_units: usize,
+    /// A library that another simulator loads, not a program.
+    pub plugin: bool,
 }
 
 pub(super) fn build(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, String> {
-    let BuildRequest {
-        design,
-        sources,
-        debug,
-        output,
-        link,
-        track_link_inputs,
-        codegen_units,
-    } = request;
-    let issues = design.validate();
+    let issues = request.design.validate();
     if !issues.is_empty() {
         return Err(issues.join("; "));
     }
-    link_process_runtime(
-        design,
-        sources,
-        output,
-        debug,
-        link,
-        track_link_inputs,
-        codegen_units,
-    )
+    link_process_runtime(request)
 }
 
 fn native_build_dir() -> PathBuf {
@@ -84,15 +75,17 @@ fn native_build_dir() -> PathBuf {
 /// Runtime sources are a fallback for cross builds or hosts where `build.rs`
 /// could not precompile them. They are copied verbatim and contain no design
 /// behavior, source statements, or generated dispatcher.
-fn link_process_runtime(
-    design: &Design,
-    sources: &siox::diag::SourceMap,
-    output_path: &Path,
-    debug: bool,
-    link: &[PathBuf],
-    track_link_inputs: bool,
-    codegen_units: usize,
-) -> Result<Vec<PathBuf>, String> {
+fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, String> {
+    let BuildRequest {
+        design,
+        sources,
+        debug,
+        output: output_path,
+        link,
+        track_link_inputs,
+        codegen_units,
+        plugin,
+    } = request;
     let temporary = std::path::absolute(native_build_dir()).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&temporary).map_err(|error| error.to_string())?;
     let result = (|| {
@@ -104,6 +97,8 @@ fn link_process_runtime(
         let precompiled = [
             PROCESS_RUNTIME_O,
             PROCESS_MAIN_O,
+            OUTSIDE_RUNTIME_O,
+            HOST_VHPI_O,
             WAVE_RUNTIME_O,
             LIBFST_API_O,
             LIBFST_FASTLZ_O,
@@ -129,13 +124,21 @@ fn link_process_runtime(
         if precompiled {
             let objects = [
                 ("process_runtime.o", PROCESS_RUNTIME_O),
-                ("process_main.o", PROCESS_MAIN_O),
                 ("wave_runtime.o", WAVE_RUNTIME_O),
                 ("fstapi.o", LIBFST_API_O),
                 ("fastlz.o", LIBFST_FASTLZ_O),
                 ("lz4.o", LIBFST_LZ4_O),
             ];
-            for (name, contents) in objects {
+            // A program has a main function, a plugin what its host calls.
+            let entry: &[(&str, &[u8])] = if plugin {
+                &[
+                    ("outside_runtime.o", OUTSIDE_RUNTIME_O),
+                    ("host_vhpi.o", HOST_VHPI_O),
+                ]
+            } else {
+                &[("process_main.o", PROCESS_MAIN_O)]
+            };
+            for (name, contents) in objects.iter().chain(entry) {
                 let path = temporary.join(name);
                 std::fs::write(&path, contents).map_err(|error| error.to_string())?;
                 clang.arg(path);
@@ -145,6 +148,10 @@ fn link_process_runtime(
                 ("process.c", PROCESS_RUNTIME_C),
                 ("process.h", PROCESS_RUNTIME_H),
                 ("main.c", PROCESS_MAIN_C),
+                ("outside.c", OUTSIDE_RUNTIME_C),
+                ("outside.h", OUTSIDE_RUNTIME_H),
+                ("host_vhpi.c", HOST_VHPI_C),
+                ("vhpi.h", VHPI_H),
                 ("wave.c", WAVE_RUNTIME_C),
                 ("wave.h", WAVE_RUNTIME_H),
                 ("fstapi.c", LIBFST_API_C),
@@ -158,9 +165,15 @@ fn link_process_runtime(
                 std::fs::write(temporary.join(name), contents)
                     .map_err(|error| error.to_string())?;
             }
+            let entry: &[&str] = if plugin {
+                &["outside.c", "host_vhpi.c"]
+            } else {
+                &["main.c"]
+            };
             clang
+                .arg("-fPIC")
+                .args(entry.iter().map(|name| temporary.join(name)))
                 .arg(temporary.join("process.c"))
-                .arg(temporary.join("main.c"))
                 .arg(temporary.join("wave.c"))
                 .arg(temporary.join("fstapi.c"))
                 .arg(temporary.join("fastlz.c"))
@@ -169,6 +182,10 @@ fn link_process_runtime(
                 .arg(&temporary);
         }
 
+        if plugin {
+            // Its own functions, also where the host has one of the same name.
+            clang.args(["-shared", "-Wl,-Bsymbolic"]);
+        }
         let output = clang
             .args(["-O2", "-lm", "-lz"])
             .arg("-o")

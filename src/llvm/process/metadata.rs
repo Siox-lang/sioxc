@@ -795,6 +795,46 @@ pub(super) fn emit_source_locations<'ctx>(
     );
 }
 
+/// The ports of a hosted block, as `runtime/outside.h` declares them.
+fn emit_outside_ports<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    block: &siox::ir::OutsideBlock,
+) {
+    let name = context.const_string(block.name.as_bytes(), true);
+    let global = module.add_global(name.get_type(), None, "sx_outside_name");
+    global.set_initializer(&name);
+    global.set_constant(true);
+    let ports = &block.ports;
+    u32_global(context, module, "sx_outside_port_count", ports.len() as u32);
+    let table = |name: &str, of: &dyn Fn(&siox::ir::OutsidePort) -> u32| {
+        let values: Vec<_> = ports.iter().map(of).collect();
+        u32_table(context, module, &format!("sx_outside_port_{name}"), &values);
+    };
+    table("inputs", &|port| u32::from(port.input));
+    table("kinds", &|port| port.kind as u32);
+    table("widths", &|port| port.elements);
+    table("fields", &|port| port.field);
+    table("vectors", &|port| u32::from(port.bounds.is_some()));
+    table("signals", &|port| port.signal.0);
+    table("companions", &|port| {
+        port.companion.map_or(u32::MAX, |signal| signal.0)
+    });
+    let texts = |name: &str, of: &dyn Fn(&siox::ir::OutsidePort) -> String| {
+        let values: Vec<_> = ports.iter().map(of).collect();
+        let private = format!("sx.outside.{name}");
+        string_table(
+            context,
+            module,
+            &format!("sx_outside_port_{name}"),
+            &private,
+            &values,
+        );
+    };
+    texts("names", &|port| port.name.clone());
+    texts("symbols", &|port| port.symbols.clone());
+}
+
 /// Materialize the runtime-facing test/process descriptor tables.
 ///
 /// All lists use offset + flattened-value tables, avoiding generated symbols
@@ -826,6 +866,9 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         activity_values,
     );
     emit_wave_metadata(context, module, design);
+    if let Some(block) = &design.outside {
+        emit_outside_ports(context, module, block);
+    }
     emit_source_locations(context, module, design, sources);
     emit_companion_layout(context, module);
     u32_global(

@@ -1,0 +1,18 @@
+//! Every kind of port another simulator can be given, each sent back.
+module kinds;
+use std::logic::{Logic, Bit};
+use std::bits::{unsigned, signed};
+struct Bus { pub valid: Logic, pub data: [Logic; 4] }
+
+entity Kinds {
+    a: Logic in, b: Bit in, c: [Logic; 9] in, d: [Bit; 5] in, u: unsigned<8> in,
+    s: signed<70> in, i: integer in, r: integer<0..9> in, t: Bool in, x: real in,
+    bus: Bus in, up: [Logic; 0..3] in, one: [Logic; 1] in,
+    a_o: Logic out, b_o: Bit out, c_o: [Logic; 9] out, d_o: [Bit; 5] out, u_o: unsigned<8> out,
+    s_o: signed<70> out, i_o: integer out, r_o: integer<0..9> out, t_o: Bool out, x_o: real out,
+    signal: Bus out, up_o: [Logic; 0..3] out, one_o: [Logic; 1] out
+}
+impl Kinds {
+    a_o = a; b_o = b; c_o = c; d_o = d; u_o = u; s_o = s; i_o = i; r_o = r; t_o = t; x_o = x;
+    signal = bus; up_o = up; one_o = one;
+}

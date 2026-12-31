@@ -39,6 +39,7 @@ pub(crate) mod logic_tables;
 mod lower;
 mod lower_helpers;
 // Asked by code generation, which only the `llvm` feature has.
+mod outside;
 #[cfg_attr(not(feature = "llvm"), allow(dead_code))]
 pub(crate) mod overflow;
 mod passes;
@@ -67,6 +68,7 @@ pub use lower_helpers::{
     array_families, derived_widths, enum_discriminants, enum_first_discriminants, eval_const_fns,
     eval_const_stmts, loop_range, subst_expr_paths, subst_stmt_paths,
 };
+pub use outside::*;
 pub use passes::call_fn_key;
 #[cfg(feature = "llvm")]
 pub(crate) use ports::remove_processes;

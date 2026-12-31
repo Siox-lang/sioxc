@@ -301,6 +301,8 @@ pub struct Design {
     /// has other sources too: the name is the net of `testbench_nets` they
     /// resolve on.
     pub test_drivers: Vec<TestDriver>,
+    /// The block that another simulator hosts, which writes its inputs.
+    pub outside: Option<super::OutsideBlock>,
     /// The assignments a test executable runs as one process, across delta
     /// cycles ([`groups`](super::groups)).
     #[cfg_attr(not(feature = "llvm"), allow(dead_code))]

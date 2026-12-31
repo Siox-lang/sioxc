@@ -3205,6 +3205,8 @@ int sx_sim_start(uint32_t test) {
     return 0;
 }
 
+void sx_sim_keep_on(void) { ++sx_this_run.foreground_running; }
+
 int sx_sim_settle(void) {
     char stack_base;
     sx_run *run = &sx_this_run;
@@ -3258,6 +3260,49 @@ int sx_sim_advance(uint64_t time) {
     }
     sx_now = time;
     return sx_apply_now(run) != SX_ENDED;
+}
+
+/* Publish what came from outside beside what the last delta cycle published:
+ * both changed in this one, so the events of both stay until the next. No
+ * signal is written by both. */
+static int sx_publish_beside(sx_run *run) {
+    uint32_t before = sx_process_change_count;
+    size_t bytes = before * sizeof(uint32_t);
+    uint32_t *changes = malloc(bytes + 1);
+    if (!changes) {
+        run->result = sx_not_run(sx_fail("cannot allocate what changed"));
+        return 0;
+    }
+    memcpy(changes, sx_process_changes, bytes);
+    sx_process_change_count = 0;
+    if (sx_apply_now(run) == SX_ENDED) {
+        free(changes);
+        return 0;
+    }
+    memcpy(sx_process_changes + sx_process_change_count, changes, bytes);
+    sx_process_change_count += before;
+    free(changes);
+    return 1;
+}
+
+int sx_sim_step(uint64_t time) {
+    char stack_base;
+    sx_run *run = &sx_this_run;
+    sx_stack_base = &stack_base;
+    if (time != sx_now) run->deltas = 0;
+    sx_now = time;
+    /* What came first is what the signals start with. */
+    while (run->initializing) {
+        sx_progress progress = sx_delta_cycle(run);
+        if (progress == SX_SETTLED) progress = sx_start_next(run);
+        if (progress == SX_ENDED) return -1;
+    }
+    if (!sx_publish_beside(run)) return -1;
+    sx_progress progress = sx_delta_cycle(run);
+    if (progress == SX_ENDED) return -1;
+    /* Nothing ran, so nothing ended the events of this delta cycle. */
+    if (progress == SX_SETTLED) (void)sx_publish();
+    return sx_set_next(run->schedule.ready, 0) < sx_process_count;
 }
 
 int sx_sim_finish(void) {
