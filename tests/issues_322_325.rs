@@ -55,8 +55,8 @@ impl Top {
     c2 = "hello"[idx];
     s = "hello"[1..3];
     row = m[i][0..1];
-    x = a and b;
-    o = a or b;
+    x = a and resize(b, 8);
+    o = a or resize(b, 8);
 }
 #[test] entity T {}
 impl T {
@@ -67,7 +67,7 @@ impl T {
     let t: Top = { .idx = idx, .i = i, .m = m, .a = a, .b = b, .c1 = c1, .c2 = c2, .s = s, .row = row, .x = x, .o = o };
     process {
         await 1ns;
-        let y: unsigned<8> = a xor b;
+        let y: unsigned<8> = a xor resize(b, 8);
         print!("{} {} {}{}{} {} {} {:x} {:x} {:x}\n", c1, c2, s[0], s[1], s[2], row[0], row[1], x, o, y);
         assert!(c1 == 'e' and c2 == 'o' and s[0] == 'e' and s[2] == 'l', "strings");
         assert!(row[0] == 5 and row[1] == 6, "row slice");
@@ -91,7 +91,7 @@ impl TestAnd {
     main: process {
         let a: unsigned<8> = 0xF5;
         let b: unsigned<4> = 0x5;
-        let c: unsigned<8> = a and b;
+        let c: unsigned<8> = a and resize(b, 8);
         assert!(c == 0x5);
     }
 }

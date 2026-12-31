@@ -552,6 +552,7 @@ pub(crate) fn evaluate_value(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     }
     .expression(expression, expected_enum, depth)
 }
@@ -566,6 +567,7 @@ pub(crate) fn evaluate_word(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     }
     .word_expression(expression, 0)
 }
@@ -590,6 +592,7 @@ pub(crate) fn evaluate_typed(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     }
     .declared_expression(expression, ty, None, depth)
 }
@@ -605,6 +608,7 @@ pub(crate) fn evaluate_default(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     }
     .default_value(ty, None, depth, crate::syntax::ast::type_span(ty))
 }
@@ -620,6 +624,7 @@ pub(crate) fn evaluate_condition(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     };
     let value = interpreter.expression(expression, None, depth)?;
     interpreter.condition(value, depth, expr_span(expression))
@@ -638,6 +643,7 @@ pub(crate) fn evaluate_range_order(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     };
     let a = interpreter.expression(left, expected_enum, depth)?;
     let b = interpreter.expression(right, expected_enum.or(a.enum_owner()), depth)?;
@@ -655,6 +661,7 @@ pub(crate) fn evaluate_value_statements(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     }
     .statements(statements, expected_enum, depth)
 }
@@ -670,6 +677,7 @@ pub(crate) fn evaluate_function(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     }
     .invoke(function, arguments, depth, function.name.span)
 }
@@ -695,6 +703,7 @@ pub(crate) fn evaluate_suffix(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     }
     .selected_suffix(text, selected, 0, span)
 }
@@ -742,6 +751,7 @@ fn evaluate_impl_function(
         locals: Vec::new(),
         operators: Vec::new(),
         returned: None,
+        wordless: None,
     }
     .invoke_selected(selected, arguments, depth, function.name.span)
 }
@@ -767,6 +777,9 @@ struct Interpreter<'a> {
     /// The format of what the last function returned, where its type does not
     /// say it (`-> unsigned`).
     returned: Option<aggregates::Word>,
+    /// The operand that is known to hold no packed word, since what it is in
+    /// has none: a chain of operators asked it anew at each level.
+    wordless: Option<*const Expr>,
 }
 
 impl<'a> Interpreter<'a> {
@@ -879,7 +892,10 @@ impl<'a> Interpreter<'a> {
                 rhs,
                 ..
             } if self.has_word(rhs) => self.word_expression(expression, depth)?,
-            Expr::Binary { lhs, rhs, .. } if self.has_word(lhs) || self.has_word(rhs) => {
+            Expr::Binary { lhs, rhs, .. }
+                if self.wordless != Some(std::ptr::from_ref(expression))
+                    && (self.has_word(lhs) || self.has_word(rhs)) =>
+            {
                 self.word_expression(expression, depth)?
             }
             Expr::Unary { op, rhs, .. } => {
@@ -941,6 +957,13 @@ impl<'a> Interpreter<'a> {
                     let right = self.expression(rhs, None, depth + 1)?;
                     (self.contextual_expression(lhs, &right, depth + 1)?, right)
                 } else {
+                    // `lhs` has no word, so neither have its own operands,
+                    // unless it compares them.
+                    let inner = matches!(lhs.as_ref(), Expr::Binary { op, .. } if !matches!(
+                        op,
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    ));
+                    self.wordless = inner.then(|| std::ptr::from_ref(lhs.as_ref()));
                     let left = self.expression(lhs, None, depth + 1)?;
                     let right = match self.contextual_expression(rhs, &left, depth + 1) {
                         // `Z != 0 and 4 / Z > 1` does not divide by a zero `Z`.

@@ -98,18 +98,13 @@ impl<'a> Checker<'a> {
         let plain = family.is_none() && other_family.is_none();
         let bits = elem == other && self.implements_role(&elem, "logic_encoding");
         let refused = match bitwise {
-            true => literal || plain,
+            true => literal || family == other_family,
             false => literal && plain && is_comparison(op),
         };
         if !bits || !refused || left == 0 || right == 0 || left == right {
             return false;
         }
-        self.error_with_help(
-            codes::TYPE_MISMATCH,
-            span,
-            format!("`{symbol}` takes bits of one length, found {left} and {right}"),
-            "write every bit of the literal, or slice the longer side".to_string(),
-        );
+        self.sink.emit(unequal_bits(symbol, left, right, span));
         true
     }
 
@@ -848,6 +843,17 @@ impl<'a> Checker<'a> {
         }
         let symbol = crate::syntax::pretty::bin_op(op);
         if self.operator_accepts_expr(symbol, &left, &right, rhs, sym) {
+            return;
+        }
+        // A vector's shift has a count: `a << 1.5` was 0.
+        let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+        if shift && matches!(right, Ty::Real) && self.is_packed_array_newtype(&left) {
+            self.error_with_help(
+                codes::TYPE_MISMATCH,
+                expr_span(rhs),
+                "a shift's count is a whole number, not a `real`".to_string(),
+                "convert it: `integer(x)`".to_string(),
+            );
             return;
         }
         // Nominal left operands are diagnosed by the trait-specific check
@@ -1690,6 +1696,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `message` and its place, unless it names one type twice: `[1, '1']` is a
+    /// `[integer; 2]` by its length, and an `Option` hides what it is of.
+    fn told_apart(
+        &self,
+        message: String,
+        target: &Ty,
+        value: &Expr,
+        sym: &HashMap<String, Ty>,
+    ) -> (String, Span) {
+        let own = self.type_of(value, sym);
+        if self.ty_display(target) != self.ty_display(&own) {
+            return (message, expr_span(value));
+        }
+        if let (Ty::Array { elem, .. }, Expr::Array { elems, .. }) = (target, value) {
+            let wrong = elems.iter().find(|part| !self.assignable(elem, part, sym));
+            if let Some(part) = wrong {
+                let of = self.type_of(part, sym);
+                let message = match self.ty_display(elem) == self.ty_display(&of) {
+                    true => return self.told_apart(message, elem, part, sym),
+                    false => format!(
+                        "this element is {}, and the array holds {}",
+                        self.ty_display(&of),
+                        self.ty_display(elem)
+                    ),
+                };
+                return (message, expr_span(part));
+            }
+        }
+        let [wanted, given] = [target, &own].map(|ty| self.applied_display(ty));
+        let message = match wanted == given || message.contains(&wanted) {
+            true => message,
+            false => format!("{wanted} is wanted here, and this is {given}"),
+        };
+        (message, expr_span(value))
+    }
+
     /// Report that `value` does not go into a `target` as it is: with `help`,
     /// or, between vector families, with the conversion to write.
     pub(super) fn report_store_mismatch(
@@ -1700,9 +1742,10 @@ impl<'a> Checker<'a> {
         help: Option<String>,
         sym: &HashMap<String, Ty>,
     ) {
+        let (message, at) = self.told_apart(message, target, value, sym);
         let mut error = Diagnostic::error(message)
             .with_code(codes::TYPE_MISMATCH)
-            .at(expr_span(value));
+            .at(at);
         let conflicts: Vec<_> = (self.family_conflicts(target, value, sym).into_iter())
             .map(|(part, to)| (part, to, self.type_of(part, sym)))
             .collect();
@@ -1989,4 +2032,15 @@ pub(super) fn comparison_symbol(op: &BinOp) -> &'static str {
     } else {
         "<"
     }
+}
+
+/// `a and b` of two lengths, found by the checker or, where a generic body
+/// leaves them open, when it is built.
+pub(crate) fn unequal_bits(symbol: &str, left: u32, right: u32, span: Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "`{symbol}` takes bits of one length, found {left} and {right}"
+    ))
+    .with_code(codes::TYPE_MISMATCH)
+    .at(span)
+    .help("write every bit of a literal, slice the longer side, or `resize` the shorter one")
 }

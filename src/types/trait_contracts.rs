@@ -96,7 +96,13 @@ impl<'a> Checker<'a> {
             .trait_
             .as_ref()
             .and_then(|path| self.resolved.resolved(path.span))
-            .and_then(|id| self.declarations.trait_decl(id))
+            .and_then(|id| {
+                // `Neg`, which no `use` names, is the compiler's own name for
+                // `core`'s.
+                (self.declarations.trait_decl(id)).or_else(|| {
+                    (self.declarations).trait_decl(self.resolved.canonical_lang_item(id))
+                })
+            })
         else {
             return;
         };
