@@ -21,6 +21,24 @@ static inline uint32_t sx_companion_bit(uint32_t total, uint32_t element,
  * test failed, 2 that it could not run. */
 int sx_runtime_run_test(uint32_t test);
 
+/* The same run in steps, for a scheduler outside: another simulator, or a tool
+ * that drives the design (docs/proposals/vpi-vhpi.md). `sx_runtime_run_test`
+ * is `start`, then `settle` and `advance` to what is due by turns, and
+ * `finish`. One run at a time. Times are in femtoseconds. */
+
+/* Reset the design and get test `test` ready to run. 0, or as
+ * `sx_runtime_run_test` why it cannot. `sx_sim_finish` follows either way. */
+int sx_sim_start(uint32_t test);
+/* Run every delta cycle of the present time. 0 once the run is over. */
+int sx_sim_settle(void);
+/* When something is due next, in `*time`; 0 if nothing is. */
+int sx_sim_next_due(uint64_t *time);
+/* Go on to `time`, after the present and no later than what is due next, and
+ * apply what is due then. 0 once the run is over. */
+int sx_sim_advance(uint64_t time);
+/* End the run. What `sx_runtime_run_test` returns. */
+int sx_sim_finish(void);
+
 /* Human-readable explanation for the most recent nonzero result. */
 const char *sx_runtime_error(void);
 

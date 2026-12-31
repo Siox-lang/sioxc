@@ -2627,3 +2627,9 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   shifted into an integer of the whole array: LLVM tries every amount of such a shift.
 - In `src/ir`, what was asked of all items or signals for each item or process is a set, a
   table or a sweep. `for_each_written` visits what a place names, without a vector of all signals.
+## 2026-12-31 - Bob: the simulation in steps (`feat/steppable-runtime`)
+
+- `sx_runtime_run_test` is a loop over `sx_sim_start`, `sx_sim_settle`, `sx_sim_next_due`,
+  `sx_sim_advance` and `sx_sim_finish` (`runtime/process.h`): step 2 of
+  `docs/proposals/vpi-vhpi.md`. No behavior and no ABI changes. The state of a run is `sx_run`,
+  no longer locals of one function.

@@ -2310,6 +2310,25 @@ signed main(void) {
     if (sx_runtime_run_test(4)) return 14;
     if (sx_runtime_now() != 5) return 15;
     if (sx_read(6) != 1) return 16;
+
+    /* Test 2 again, by an outside scheduler that also stops in between. */
+    uint64_t due = 0;
+    if (sx_sim_start(2)) return 17;
+    if (!sx_sim_settle() || !sx_sim_next_due(&due) || due != 42) return 18;
+    if (!sx_sim_advance(20) || !sx_sim_settle()) return 19;
+    if (sx_runtime_now() != 20 || sx_read_word(3, 0) == 0x0123456789abcdefULL) return 20;
+    if (!sx_sim_next_due(&due) || due != 42) return 21;
+    if (!sx_sim_advance(due)) return 22;
+    if (sx_sim_settle()) return 23;
+    if (sx_sim_finish() || sx_runtime_now() != 42) return 24;
+    if (sx_read_word(3, 0) != 0x0123456789abcdefULL) return 25;
+    /* A run that is left early, one that cannot start, and one that fails. */
+    if (sx_sim_start(2) || sx_sim_finish()) return 26;
+    if (sx_sim_start(99) != 2 || sx_sim_finish() != 2) return 27;
+    if (sx_sim_start(1) == 0) {
+        while (sx_sim_settle() && sx_sim_next_due(&due) && sx_sim_advance(due)) {}
+    }
+    if (sx_sim_finish() != 1) return 28;
     return 0;
 }
 "#,

@@ -2820,25 +2820,319 @@ uint8_t sx_runtime_frame_room(const char *function) {
 /* The failure of a test which could not run, unlike one a test may expect. */
 static int sx_not_run(int failed) { return 2 * failed; }
 
-int sx_runtime_run_test(uint32_t test) {
-    char stack_base;
-    struct rlimit stack_limit;
-    size_t stack_size = (size_t)8 << 20;
-    sx_schedule schedule = {0};
+/* One run of a test, from `sx_sim_start` to `sx_sim_finish`. What the design
+ * holds is in the globals of its object, so there is one at a time. */
+typedef struct {
+    sx_schedule schedule;
+    /* Its processes, in `sx_test_process_ids`. */
     uint32_t begin, end;
-    uint32_t initialization_cursor = 0, initializer = UINT32_MAX;
-    int initializing = 1;
-    int grouped = 0;
+    uint32_t initialization_cursor, initializer;
+    int initializing;
+    /* The groups run their members. */
+    int grouped;
     /* Stimulus processes of the test which have not ended. */
-    uint32_t foreground_running = 0;
+    uint32_t foreground_running;
     /* Delta cycles since time last advanced or the design last settled. */
-    uint64_t deltas = 0;
-    int result = 0;
-    if (getrlimit(RLIMIT_STACK, &stack_limit) == 0
-        && stack_limit.rlim_cur != RLIM_INFINITY)
-        stack_size = (size_t)stack_limit.rlim_cur;
-    sx_stack_base = &stack_base;
-    sx_stack_room = stack_size - stack_size / 4;
+    uint64_t deltas;
+    /* 0, or 1 for a test that failed, or 2 for one that could not run. */
+    int result;
+} sx_run;
+static sx_run sx_this_run;
+
+/* What a step of a run came to. */
+typedef enum {
+    /* There may be more to do at this time. */
+    SX_RAN,
+    /* There is not. */
+    SX_SETTLED,
+    /* The run is over; `result` says how. */
+    SX_ENDED
+} sx_progress;
+
+/* Run the processes that are ready, and publish what they wrote. */
+static sx_progress sx_delta_cycle(sx_run *run) {
+    sx_schedule *schedule = &run->schedule;
+    sx_process_state *state = schedule->state;
+    uint32_t *resume_blocks = schedule->resume_blocks;
+    int ran = 0;
+    int finish = 0;
+    uint64_t *ready = schedule->ready;
+    /* The ready set does not change while its members run: what they wake
+     * is ready in the next delta cycle. So a word of it is read once. */
+    for (uint32_t first = sx_set_next(ready, 0); first < sx_process_count;
+         first = sx_set_next(ready, (first | 63) + 1)) {
+      uint64_t members = ready[first / 64];
+      do {
+        uint32_t process =
+            (first & ~UINT32_C(63)) + (uint32_t)__builtin_ctzll(members);
+        members &= members - 1;
+        /* A process of hardware that may run takes none of the tests
+         * below, before its run or after it: one branch each. */
+        int plain = sx_plain(&state[process]);
+        if (!plain) {
+            if (state[process].stopped || state[process].suspended ||
+                state[process].settling)
+                continue;
+        /* A process whose time has come runs in the first delta cycle
+         * of that time, beside those an update due then wakes, as in
+         * VHDL: it reads what they read. What it writes to a signal is
+         * seen from the next delta cycle on, so the order changes
+         * nothing. */
+        }
+        ran = 1;
+        sx_current_process = process;
+        sx_suspension_kind = SX_SUSPENSION_NONE;
+        sx_process_entry entry = sx_process_entries[process];
+        if (!entry) {
+            run->result = sx_not_run(sx_fail_id("missing Process IR entry", process));
+            return SX_ENDED;
+        }
+        uint8_t status =
+            entry(resume_blocks[process], sx_process_contexts[process]);
+        sx_current_process = UINT32_MAX;
+        if (sx_design_failed()) {
+            run->result = 1;
+            return SX_ENDED;
+        }
+        /* Hardware that ran to its end is as it was: ready when woken. */
+        if (plain & (status == SX_PROCESS_COMPLETED) &
+            (sx_suspension_kind == SX_SUSPENSION_NONE))
+            continue;
+        if (status != SX_PROCESS_SUSPENDED && status != SX_PROCESS_SETTLING &&
+            sx_suspension_kind != SX_SUSPENSION_NONE) {
+            run->result = sx_not_run(sx_fail_id(
+                "process registered a suspension but returned status", process));
+            return SX_ENDED;
+        }
+        if (status == SX_PROCESS_COMPLETED) {
+            state[process].stopped = sx_process_activations[process] != 1;
+        } else if (status == SX_PROCESS_STOPPED) {
+            /* `stop()` halts the test, which passes so far: every
+             * process of it ends, not only the caller. A process
+             * looping forever (a monitor, a free-running counter) kept
+             * the test alive after the stimulus had stopped. */
+            state[process].stopped = 1;
+            finish = 1;
+        } else if (status == SX_PROCESS_FINISHED) {
+            state[process].stopped = 1;
+            printf("finish at %llu fs\n", (unsigned long long)sx_now);
+            finish = 1;
+        } else if (status == SX_PROCESS_SUSPENDED) {
+            if (sx_suspension_kind != SX_SUSPENSION_TIME &&
+                sx_suspension_kind != SX_SUSPENSION_CONDITION) {
+                run->result = sx_not_run(sx_fail_id(
+                    "process suspended without a runtime resume record",
+                    process));
+                return SX_ENDED;
+            }
+            state[process].suspended = sx_suspension_kind;
+            if (sx_suspension_kind == SX_SUSPENSION_CONDITION) {
+                resume_blocks[process] = sx_condition_recheck_block;
+            }
+        } else if (status == SX_PROCESS_SETTLING) {
+            if (sx_suspension_kind != SX_SUSPENSION_SETTLE) {
+                run->result = sx_not_run(sx_fail_id(
+                    "process settling without a settle runtime resume record",
+                    process));
+                return SX_ENDED;
+            }
+            sx_set_add(schedule->settling, process);
+            state[process].settling = 1;
+            resume_blocks[process] = sx_settle_resume_block;
+        } else if (status == SX_PROCESS_UNSUPPORTED) {
+            run->result = sx_not_run(sx_fail_process_block(
+                "direct Process IR lowering is incomplete for process",
+                process, resume_blocks[process]));
+            return SX_ENDED;
+        } else {
+            run->result = sx_not_run(sx_fail_id("invalid Process IR entry status from process", process));
+            return SX_ENDED;
+        }
+        sx_state_changed(schedule, process);
+        if (state[process].stopped && sx_process_activations[process] == 0)
+            --run->foreground_running;
+      } while (members);
+    }
+    if (ran) {
+        /* Most delta cycles have no transaction due. */
+        if (sx_events && sx_events->due == sx_now &&
+            sx_apply_due_events(schedule, schedule->next)) {
+            run->result = 1;
+            return SX_ENDED;
+        }
+        uint8_t changed = sx_publish();
+        if (sx_design_failed()) {
+            run->result = 1;
+            return SX_ENDED;
+        }
+        if (finish) {
+            sx_wave_sample(sx_now);
+            return SX_ENDED;
+        }
+        /* A no-change commit is the fixed point even if a reactive entry
+         * was conservatively queued once more from the previous delta.
+         * Release foreground observers here so a self-sensitive clock
+         * cannot keep them in the settling set forever. */
+        if (!changed) {
+            if (!run->initializing && sx_release_settling(schedule, schedule->next))
+                run->deltas = 0;
+        }
+        /* Initialization uses the same continuation queue, but hardware
+         * cannot observe a partially initialized root. A settle edge is
+         * satisfied by publication alone at this earlier boundary. */
+        if (run->initializing && run->initializer != UINT32_MAX &&
+            !state[run->initializer].stopped) {
+            if (sx_set_has(schedule->settling, run->initializer)) {
+                sx_set_remove(schedule->settling, run->initializer);
+                state[run->initializer].settling = 0;
+                sx_set_add(schedule->next, run->initializer);
+                run->deltas = 0;
+            }
+            if (changed && state[run->initializer].suspended == SX_SUSPENSION_CONDITION) {
+                state[run->initializer].suspended = SX_SUSPENSION_NONE;
+                sx_set_add(schedule->next, run->initializer);
+            }
+        }
+        if (changed && !run->initializing)
+            sx_wake(schedule, schedule->next);
+        schedule->ready = schedule->next;
+        schedule->next = ready;
+        sx_set_clear(schedule->next);
+        if (sx_delta_limit && ++run->deltas > sx_delta_limit) {
+            run->result = sx_fail_delta_limit(schedule->ready);
+            return SX_ENDED;
+        }
+        return SX_RAN;
+    }
+    return SX_SETTLED;
+}
+
+/* Go on with the start of the test: its next declaration, or after the last
+ * all its processes. */
+static sx_progress sx_start_next(sx_run *run) {
+    sx_schedule *schedule = &run->schedule;
+    sx_process_state *state = schedule->state;
+    uint32_t *resume_blocks = schedule->resume_blocks;
+    /* The declarations of the test that runs, one after the other in
+     * the order of the object. Those of the other tests of the file
+     * do not run, nor does their hardware: a test is a design of its
+     * own, as a testbench of VHDL is elaborated by itself. */
+    run->initializer = UINT32_MAX;
+    while (run->initialization_cursor < sx_process_count) {
+        uint32_t process = run->initialization_cursor++;
+        if (sx_process_activations[process] != 2 ||
+            state[process].unselected)
+            continue;
+        run->initializer = process;
+        resume_blocks[process] = sx_process_initial_blocks[process];
+        sx_set_add(schedule->ready, process);
+        break;
+    }
+    if (run->initializer != UINT32_MAX) return SX_RAN;
+    run->initializing = 0;
+    /* What the initializers stored are the values the signals start
+     * with, as VHDL's initial values: no event, and no old value
+     * before them. A commit of nothing leaves the last one behind;
+     * a clock declared high had a rising edge at time zero. */
+    (void)sx_publish();
+    if (sx_design_failed()) {
+        run->result = 1;
+        return SX_ENDED;
+    }
+    sx_process_start();
+    /* The hardware of the test starts only now, after all its
+     * declarations have run. */
+    for (uint32_t process = 0; process < sx_process_count; ++process) {
+        if (sx_process_activations[process] == 1 &&
+            !state[process].unselected) {
+            resume_blocks[process] = sx_process_initial_blocks[process];
+            sx_set_add(schedule->ready, process);
+        }
+    }
+    /* The processes of the test start with the hardware, in the
+     * first delta cycle of time zero, as every process of VHDL runs
+     * once at initialization: what one reads there is what the
+     * signals start with, not what the design settles to. */
+    for (uint32_t item = run->begin; item < run->end; ++item) {
+        uint32_t process = sx_test_process_ids[item];
+        if (sx_process_activations[process] == 0 && !state[process].stopped &&
+            !state[process].suspended)
+            sx_set_add(schedule->ready, process);
+    }
+    return SX_RAN;
+}
+
+/* Whether a test whose processes have ended has written all it scheduled.
+ * Free-running reactive clocks may still have events forever, but they are
+ * implementation support rather than a reason to keep the finished test
+ * alive. */
+static int sx_test_is_over(const sx_run *run) {
+    if (run->initializing || run->foreground_running) return 0;
+    for (sx_event *event = sx_events; event; event = event->next) {
+        if (event->kind == SX_EVENT_WRITE && event->process < sx_process_count &&
+            sx_process_activations[event->process] != 1)
+            return 0;
+    }
+    return 1;
+}
+
+/* Apply what is due now, publish it and wake what waits for it. */
+static sx_progress sx_apply_now(sx_run *run) {
+    sx_schedule *schedule = &run->schedule;
+    if (sx_apply_due_events(schedule, schedule->ready)) {
+        run->result = 1;
+        return SX_ENDED;
+    }
+    uint8_t changed = sx_publish();
+    if (sx_design_failed()) {
+        run->result = 1;
+        return SX_ENDED;
+    }
+    if (changed && run->initializing && run->initializer != UINT32_MAX &&
+        schedule->state[run->initializer].suspended == SX_SUSPENSION_CONDITION) {
+        schedule->state[run->initializer].suspended = SX_SUSPENSION_NONE;
+        sx_set_add(schedule->ready, run->initializer);
+    }
+    if (changed && !run->initializing) sx_wake(schedule, schedule->ready);
+    return SX_RAN;
+}
+
+/* No event is left. What still waits for a condition waits forever. */
+static void sx_out_of_events(sx_run *run) {
+    const sx_schedule *schedule = &run->schedule;
+    if (run->initializing) {
+        run->result = sx_fail_process_block(
+            "initializer has no future event for process", run->initializer,
+            schedule->resume_blocks[run->initializer]);
+        return;
+    }
+    for (uint32_t item = run->begin; item < run->end; ++item) {
+        uint32_t process = sx_test_process_ids[item];
+        if (schedule->state[process].suspended == SX_SUSPENSION_CONDITION) {
+            run->result = sx_fail_process_block(
+                "await condition has no future event for process", process,
+                schedule->resume_blocks[process]);
+            return;
+        }
+    }
+}
+
+/* Native code measures its recursion from the call into the simulator. */
+static void sx_measure_stack(char *base) {
+    struct rlimit limit;
+    size_t size = (size_t)8 << 20;
+    if (getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
+        size = (size_t)limit.rlim_cur;
+    sx_stack_base = base;
+    sx_stack_room = size - size / 4;
+}
+
+int sx_sim_start(uint32_t test) {
+    char stack_base;
+    sx_run *run = &sx_this_run;
+    sx_schedule *schedule = &run->schedule;
+    *run = (sx_run){.initializer = UINT32_MAX, .initializing = 1};
+    sx_measure_stack(&stack_base);
     sx_clear_events();
     sx_clear_strings();
     sx_clear_frames();
@@ -2851,37 +3145,38 @@ int sx_runtime_run_test(uint32_t test) {
     sx_condition_recheck_block = 0;
 
     if (sx_process_abi_version != SX_PROCESS_ABI)
-        return sx_not_run(sx_fail("unsupported Process IR runtime ABI"));
-    if (test >= sx_test_count) return sx_not_run(sx_fail_id("invalid test descriptor", test));
+        return run->result = sx_not_run(sx_fail("unsupported Process IR runtime ABI"));
+    if (test >= sx_test_count)
+        return run->result = sx_not_run(sx_fail_id("invalid test descriptor", test));
     sx_running = 1;
 
     size_t bytes = sx_process_count ? (size_t)sx_process_count : 1;
-    schedule.ready = sx_set_new();
-    schedule.next = sx_set_new();
-    schedule.settling = sx_set_new();
-    schedule.plain = sx_set_new();
-    schedule.state = calloc(bytes, sizeof(sx_process_state));
-    schedule.resume_blocks = calloc(bytes, sizeof(uint32_t));
-    if (!schedule.ready || !schedule.next || !schedule.settling ||
-        !schedule.plain || !schedule.state || !schedule.resume_blocks ||
+    schedule->ready = sx_set_new();
+    schedule->next = sx_set_new();
+    schedule->settling = sx_set_new();
+    schedule->plain = sx_set_new();
+    schedule->state = calloc(bytes, sizeof(sx_process_state));
+    schedule->resume_blocks = calloc(bytes, sizeof(uint32_t));
+    if (!schedule->ready || !schedule->next || !schedule->settling ||
+        !schedule->plain || !schedule->state || !schedule->resume_blocks ||
         !sx_group_waiters(sx_process_source_count)) {
-        result = sx_not_run(sx_fail("cannot allocate Process IR ready queue"));
-        goto done;
+        run->result = sx_not_run(sx_fail("cannot allocate Process IR ready queue"));
+        return run->result;
     }
-    sx_process_state *state = schedule.state;
+    sx_process_state *state = schedule->state;
     for (uint32_t process = 0; process < sx_process_count; ++process) {
         state[process].unselected = 1;
         state[process].foreground = sx_process_activations[process] != 1 &&
                                     sx_process_activations[process] != SX_GROUP;
     }
-    uint32_t *resume_blocks = schedule.resume_blocks;
+    uint32_t *resume_blocks = schedule->resume_blocks;
 
     /* A test draws the same numbers whichever ran before it. */
     sx_random_state = sx_random_start;
     sx_reset_test(sx_test_roots[test]);
     if (sx_error) {
-        result = 1;
-        goto done;
+        run->result = 1;
+        return run->result;
     }
     sx_wave_begin_test();
     /* Reset initializes process storage and stages its input bindings. Publish
@@ -2889,312 +3184,109 @@ int sx_runtime_run_test(uint32_t test) {
        starts, so no reactive process observes an uncommitted binding. */
     (void)sx_publish();
     if (sx_design_failed()) {
-        result = 1;
-        goto done;
+        run->result = 1;
+        return run->result;
     }
-    begin = sx_test_process_offsets[test];
-    end = sx_test_process_offsets[test + 1];
-    for (uint32_t item = begin; item < end; ++item) {
+    run->begin = sx_test_process_offsets[test];
+    run->end = sx_test_process_offsets[test + 1];
+    for (uint32_t item = run->begin; item < run->end; ++item) {
         uint32_t process = sx_test_process_ids[item];
         if (process >= sx_process_count) {
-            result = sx_not_run(sx_fail_id("test references invalid process", process));
-            goto done;
+            run->result = sx_not_run(sx_fail_id("test references invalid process", process));
+            return run->result;
         }
         /* A group waits for the second moment. */
         if (sx_process_activations[process] == SX_GROUP) continue;
         state[process].unselected = 0;
-        sx_state_changed(&schedule, process);
-        if (sx_process_activations[process] == 0) ++foreground_running;
+        sx_state_changed(schedule, process);
+        if (sx_process_activations[process] == 0) ++run->foreground_running;
         resume_blocks[process] = sx_process_initial_blocks[process];
     }
+    return 0;
+}
+
+int sx_sim_settle(void) {
+    char stack_base;
+    sx_run *run = &sx_this_run;
+    sx_schedule *schedule = &run->schedule;
+    sx_stack_base = &stack_base;
     for (;;) {
-        int ran = 0;
-        int finish = 0;
-        uint64_t *ready = schedule.ready;
-        /* The ready set does not change while its members run: what they wake
-         * is ready in the next delta cycle. So a word of it is read once. */
-        for (uint32_t first = sx_set_next(ready, 0); first < sx_process_count;
-             first = sx_set_next(ready, (first | 63) + 1)) {
-          uint64_t members = ready[first / 64];
-          do {
-            uint32_t process =
-                (first & ~UINT32_C(63)) + (uint32_t)__builtin_ctzll(members);
-            members &= members - 1;
-            /* A process of hardware that may run takes none of the tests
-             * below, before its run or after it: one branch each. */
-            int plain = sx_plain(&state[process]);
-            if (!plain) {
-                if (state[process].stopped || state[process].suspended ||
-                    state[process].settling)
-                    continue;
-            /* A process whose time has come runs in the first delta cycle
-             * of that time, beside those an update due then wakes, as in
-             * VHDL: it reads what they read. What it writes to a signal is
-             * seen from the next delta cycle on, so the order changes
-             * nothing. */
-            }
-            ran = 1;
-            sx_current_process = process;
-            sx_suspension_kind = SX_SUSPENSION_NONE;
-            sx_process_entry entry = sx_process_entries[process];
-            if (!entry) {
-                result = sx_not_run(sx_fail_id("missing Process IR entry", process));
-                goto done;
-            }
-            uint8_t status =
-                entry(resume_blocks[process], sx_process_contexts[process]);
-            sx_current_process = UINT32_MAX;
-            if (sx_design_failed()) {
-                result = 1;
-                goto done;
-            }
-            /* Hardware that ran to its end is as it was: ready when woken. */
-            if (plain & (status == SX_PROCESS_COMPLETED) &
-                (sx_suspension_kind == SX_SUSPENSION_NONE))
-                continue;
-            if (status != SX_PROCESS_SUSPENDED && status != SX_PROCESS_SETTLING &&
-                sx_suspension_kind != SX_SUSPENSION_NONE) {
-                result = sx_not_run(sx_fail_id(
-                    "process registered a suspension but returned status", process));
-                goto done;
-            }
-            if (status == SX_PROCESS_COMPLETED) {
-                state[process].stopped = sx_process_activations[process] != 1;
-            } else if (status == SX_PROCESS_STOPPED) {
-                /* `stop()` halts the test, which passes so far: every
-                 * process of it ends, not only the caller. A process
-                 * looping forever (a monitor, a free-running counter) kept
-                 * the test alive after the stimulus had stopped. */
-                state[process].stopped = 1;
-                finish = 1;
-            } else if (status == SX_PROCESS_FINISHED) {
-                state[process].stopped = 1;
-                printf("finish at %llu fs\n", (unsigned long long)sx_now);
-                finish = 1;
-            } else if (status == SX_PROCESS_SUSPENDED) {
-                if (sx_suspension_kind != SX_SUSPENSION_TIME &&
-                    sx_suspension_kind != SX_SUSPENSION_CONDITION) {
-                    result = sx_not_run(sx_fail_id(
-                        "process suspended without a runtime resume record",
-                        process));
-                    goto done;
-                }
-                state[process].suspended = sx_suspension_kind;
-                if (sx_suspension_kind == SX_SUSPENSION_CONDITION) {
-                    resume_blocks[process] = sx_condition_recheck_block;
-                }
-            } else if (status == SX_PROCESS_SETTLING) {
-                if (sx_suspension_kind != SX_SUSPENSION_SETTLE) {
-                    result = sx_not_run(sx_fail_id(
-                        "process settling without a settle runtime resume record",
-                        process));
-                    goto done;
-                }
-                sx_set_add(schedule.settling, process);
-                state[process].settling = 1;
-                resume_blocks[process] = sx_settle_resume_block;
-            } else if (status == SX_PROCESS_UNSUPPORTED) {
-                result = sx_not_run(sx_fail_process_block(
-                    "direct Process IR lowering is incomplete for process",
-                    process, resume_blocks[process]));
-                goto done;
-            } else {
-                result = sx_not_run(sx_fail_id("invalid Process IR entry status from process", process));
-                goto done;
-            }
-            sx_state_changed(&schedule, process);
-            if (state[process].stopped && sx_process_activations[process] == 0)
-                --foreground_running;
-          } while (members);
-        }
-        if (ran) {
-            /* Most delta cycles have no transaction due. */
-            if (sx_events && sx_events->due == sx_now &&
-                sx_apply_due_events(&schedule, schedule.next)) {
-                result = 1;
-                goto done;
-            }
-            uint8_t changed = sx_publish();
-            if (sx_design_failed()) {
-                result = 1;
-                goto done;
-            }
-            if (finish) {
-                sx_wave_sample(sx_now);
-                break;
-            }
-            /* A no-change commit is the fixed point even if a reactive entry
-             * was conservatively queued once more from the previous delta.
-             * Release foreground observers here so a self-sensitive clock
-             * cannot keep them in the settling set forever. */
-            if (!changed) {
-                if (!initializing && sx_release_settling(&schedule, schedule.next))
-                    deltas = 0;
-            }
-            /* Initialization uses the same continuation queue, but hardware
-             * cannot observe a partially initialized root. A settle edge is
-             * satisfied by publication alone at this earlier boundary. */
-            if (initializing && initializer != UINT32_MAX &&
-                !state[initializer].stopped) {
-                if (sx_set_has(schedule.settling, initializer)) {
-                    sx_set_remove(schedule.settling, initializer);
-                    state[initializer].settling = 0;
-                    sx_set_add(schedule.next, initializer);
-                    deltas = 0;
-                }
-                if (changed && state[initializer].suspended == SX_SUSPENSION_CONDITION) {
-                    state[initializer].suspended = SX_SUSPENSION_NONE;
-                    sx_set_add(schedule.next, initializer);
-                }
-            }
-            if (changed && !initializing)
-                sx_wake(&schedule, schedule.next);
-            schedule.ready = schedule.next;
-            schedule.next = ready;
-            sx_set_clear(schedule.next);
-            if (sx_delta_limit && ++deltas > sx_delta_limit) {
-                result = sx_fail_delta_limit(schedule.ready);
-                goto done;
-            }
+        sx_progress progress = sx_delta_cycle(run);
+        if (progress == SX_ENDED) return 0;
+        if (progress == SX_RAN) continue;
+
+        run->deltas = 0;
+        if (run->initializing && (run->initializer == UINT32_MAX ||
+                                  schedule->state[run->initializer].stopped)) {
+            if (sx_start_next(run) == SX_ENDED) return 0;
             continue;
         }
-
-        deltas = 0;
-
-        if (initializing && (initializer == UINT32_MAX || state[initializer].stopped)) {
-            /* The declarations of the test that runs, one after the other in
-             * the order of the object. Those of the other tests of the file
-             * do not run, nor does their hardware: a test is a design of its
-             * own, as a testbench of VHDL is elaborated by itself. */
-            initializer = UINT32_MAX;
-            while (initialization_cursor < sx_process_count) {
-                uint32_t process = initialization_cursor++;
-                if (sx_process_activations[process] != 2 ||
-                    state[process].unselected)
-                    continue;
-                initializer = process;
-                resume_blocks[process] = sx_process_initial_blocks[process];
-                sx_set_add(ready, process);
-                break;
-            }
-            if (initializer != UINT32_MAX) continue;
-            initializing = 0;
-            /* What the initializers stored are the values the signals start
-             * with, as VHDL's initial values: no event, and no old value
-             * before them. A commit of nothing leaves the last one behind;
-             * a clock declared high had a rising edge at time zero. */
-            (void)sx_publish();
-            if (sx_design_failed()) {
-                result = 1;
-                goto done;
-            }
-            sx_process_start();
-            /* The hardware of the test starts only now, after all its
-             * declarations have run. */
-            for (uint32_t process = 0; process < sx_process_count; ++process) {
-                if (sx_process_activations[process] == 1 &&
-                    !state[process].unselected) {
-                    resume_blocks[process] = sx_process_initial_blocks[process];
-                    sx_set_add(ready, process);
-                }
-            }
-            /* The processes of the test start with the hardware, in the
-             * first delta cycle of time zero, as every process of VHDL runs
-             * once at initialization: what one reads there is what the
-             * signals start with, not what the design settles to. */
-            for (uint32_t item = begin; item < end; ++item) {
-                uint32_t process = sx_test_process_ids[item];
-                if (sx_process_activations[process] == 0 && !state[process].stopped &&
-                    !state[process].suspended)
-                    sx_set_add(ready, process);
-            }
-            continue;
-        }
-
         /* A foreground drive resumes only after every reactive process it
          * awakened has reached quiescence at this simulation time. Keeping
          * this separate from a zero-delay event prevents the observer and DUT
          * from running in the same pre-commit batch. */
-        int released_settling = !initializing &&
-            sx_release_settling(&schedule, ready);
-        if (released_settling) continue;
+        if (!run->initializing && sx_release_settling(schedule, schedule->ready))
+            continue;
 
-        /* A waveform records what a moment ends with: not while a process
-         * goes on at the same time, after `await 0ns`. */
-        if (!initializing &&
-            (!foreground_running || !sx_events || sx_events->due != sx_now))
-            sx_wave_sample(sx_now);
-
-        /* A completed foreground stimulus defines the end of its test after
-         * its own queued transactions have drained. Free-running reactive
-         * clocks may still have events forever, but they are implementation
-         * support rather than a reason to keep the finished test alive. */
-        if (!initializing && !foreground_running) {
-            int foreground_transaction = 0;
-            for (sx_event *event = sx_events; event; event = event->next) {
-                if (event->kind == SX_EVENT_WRITE &&
-                    event->process < sx_process_count &&
-                    sx_process_activations[event->process] != 1) {
-                    foreground_transaction = 1;
-                    break;
-                }
-            }
-            if (!foreground_transaction) break;
+        int over = sx_test_is_over(run);
+        if (!over && sx_events && sx_events->due == sx_now) {
+            /* The moment goes on, after `await 0ns`. */
+            if (sx_apply_now(run) == SX_ENDED) return 0;
+            continue;
         }
-
-        if (!sx_events) {
-            if (initializing) {
-                result = sx_fail_process_block(
-                    "initializer has no future event for process", initializer,
-                    resume_blocks[initializer]);
-                goto done;
-            }
-            for (uint32_t item = begin; item < end; ++item) {
-                uint32_t process = sx_test_process_ids[item];
-                if (state[process].suspended == SX_SUSPENSION_CONDITION) {
-                    result = sx_fail_process_block(
-                        "await condition has no future event for process",
-                        process, resume_blocks[process]);
-                    goto done;
-                }
-            }
-            break;
-        }
-        if (!grouped && !initializing && sx_events->due != sx_now) {
-            /* In the first moment every process has run, and all have
-             * settled: from here on the groups run their members. */
-            grouped = 1;
-            sx_start_groups(&schedule, begin, end);
-        }
-        sx_now = sx_events->due;
-        if (sx_apply_due_events(&schedule, ready)) {
-            result = 1;
-            goto done;
-        }
-
-        uint8_t changed = sx_publish();
-        if (sx_design_failed()) {
-            result = 1;
-            goto done;
-        }
-        if (changed && initializing && initializer != UINT32_MAX &&
-            state[initializer].suspended == SX_SUSPENSION_CONDITION) {
-            state[initializer].suspended = SX_SUSPENSION_NONE;
-            sx_set_add(ready, initializer);
-        }
-        if (changed && !initializing) sx_wake(&schedule, ready);
+        /* A waveform records what a moment ends with. */
+        if (!run->initializing) sx_wave_sample(sx_now);
+        return !over;
     }
+}
 
-done:
+int sx_sim_next_due(uint64_t *time) {
+    if (!sx_events) return 0;
+    *time = sx_events->due;
+    return 1;
+}
+
+int sx_sim_advance(uint64_t time) {
+    char stack_base;
+    sx_run *run = &sx_this_run;
+    sx_stack_base = &stack_base;
+    if (!run->grouped && !run->initializing) {
+        /* In the first moment every process has run, and all have settled:
+         * from here on the groups run their members. */
+        run->grouped = 1;
+        sx_start_groups(&run->schedule, run->begin, run->end);
+    }
+    sx_now = time;
+    return sx_apply_now(run) != SX_ENDED;
+}
+
+int sx_sim_finish(void) {
+    sx_run *run = &sx_this_run;
+    sx_schedule *schedule = &run->schedule;
     sx_running = 0;
     sx_current_process = UINT32_MAX;
     sx_clear_events();
     sx_clear_strings();
-    free(schedule.resume_blocks);
-    free(schedule.state);
-    free(schedule.plain);
-    free(schedule.settling);
-    free(schedule.next);
-    free(schedule.ready);
-    return result;
+    free(schedule->resume_blocks);
+    free(schedule->state);
+    free(schedule->plain);
+    free(schedule->settling);
+    free(schedule->next);
+    free(schedule->ready);
+    *schedule = (sx_schedule){0};
+    return run->result;
+}
+
+int sx_runtime_run_test(uint32_t test) {
+    if (sx_sim_start(test) == 0) {
+        uint64_t due;
+        while (sx_sim_settle()) {
+            if (!sx_sim_next_due(&due)) {
+                sx_out_of_events(&sx_this_run);
+                break;
+            }
+            if (!sx_sim_advance(due)) break;
+        }
+    }
+    return sx_sim_finish();
 }

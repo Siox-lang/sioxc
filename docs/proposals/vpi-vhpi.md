@@ -1,6 +1,6 @@
 # Co-simulation with VHDL and Verilog, and the simulator interfaces
 
-Status: **proposal**. Nothing here is implemented. The cocotb integration it
+Status: **in progress** (2026-12-31). Step 2, the steppable runtime, is written; the rest is not. The cocotb integration it
 leads to was deferred when the API work was closed (October 2026). The owner has
 since said that VPI, VHPI and cocotb are still important (2026-12-31).
 
@@ -67,16 +67,20 @@ so an nvc design can contain VHDL, Verilog and, through this, siox.
 
 ## Part 1: the steppable runtime (shared)
 
-Today `sx_runtime_run_test` owns time and the whole loop. Split it into a
-small C API in `runtime/process.c`, with the test runner rewritten on top and
-no change in behavior:
+`sx_runtime_run_test` is a loop over these calls of `runtime/process.c` (written):
 
 ```c
-int      sx_sim_start(uint32_t root);           /* reset, initialize, settle at t=0 */
-int      sx_sim_settle(void);                   /* deltas at the current time to a fixed point */
-int      sx_sim_advance(uint64_t time_fs);      /* apply events due up to time_fs, set now */
-int      sx_sim_next_due(uint64_t *time_fs);    /* earliest pending event, if any */
-void     sx_sim_finish(void);
+int sx_sim_start(uint32_t test);         /* reset, and get the test ready to run */
+int sx_sim_settle(void);                 /* every delta cycle of the present time */
+int sx_sim_next_due(uint64_t *time_fs);  /* earliest pending event, if any */
+int sx_sim_advance(uint64_t time_fs);    /* set now, apply what is due then */
+int sx_sim_finish(void);                 /* end the run, and how it went */
+```
+
+`advance` may stop between two events, where the host has something to do. Still to come, with
+the ports of a design that is not a test:
+
+```c
 uint32_t sx_sim_port_count(void);               /* the root's ports, from a new table */
 const sx_port *sx_sim_port(uint32_t index);     /* name, direction, width, kind, signal */
 void     sx_sim_read(uint32_t signal, uint64_t *words, uint64_t *meta);
@@ -201,7 +205,7 @@ own from the standards' tables. nvc's copies are GPL-3 and are not used.
 1. **Facts.** Header licence settled; Icarus's VPI checked for the callbacks
    and puts the bridge uses; cocotb's call lists recorded; two minimal C test
    plugins written (one VPI, one VHPI) for later steps.
-2. **Steppable runtime.** `sx_sim_*` with the test runner on top. Gate: full
+2. **Steppable runtime** (written). `sx_sim_*` with the test runner on top. Gate: full
    CI with identical results and waveforms.
 3. **Ports and deposit.** The root port table, `sx_deposit` (ABI bump),
    `sx_sim_read`/`sx_sim_write`; unit-tested from C.
