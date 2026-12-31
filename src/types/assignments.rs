@@ -1379,7 +1379,8 @@ impl<'a> Checker<'a> {
                 part => part,
             };
             // A number has no count of bits: `{ 1, 0 }` was 0.
-            if let Expr::Int { text, .. } = one {
+            let whole = matches!(self.type_of(one, sym), Ty::Integer);
+            if let (Expr::Int { text, .. }, true) = (one, whole) {
                 self.error_with_help(
                     codes::TYPE_MISMATCH,
                     expr_span(part),

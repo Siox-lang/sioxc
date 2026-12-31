@@ -14,7 +14,7 @@ use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::diag::{codes, Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
+use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::elab::Hierarchy;
 use crate::ir::logic_tables::LogicTables;
 use crate::ir::Design;
@@ -1436,7 +1436,7 @@ impl Compiler {
         };
         result.diagnostics.emit(
             Diagnostic::error("the compiler has no native code for something here yet")
-                .with_code(codes::UNSUPPORTED_EXPR)
+                .with_code(crate::diag::codes::UNSUPPORTED_EXPR)
                 .at(place)
                 .help(
                     "split it: give each value a `let` with its type, and the message moves to \

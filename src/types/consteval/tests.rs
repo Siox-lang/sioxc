@@ -887,6 +887,7 @@ fn function_frames_are_restored_after_errors() {
         environment: &env,
         locals: Vec::new(),
         operators: Vec::new(),
+        wordless: None,
     };
     assert_eq!(
         interpreter

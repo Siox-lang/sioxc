@@ -19254,9 +19254,7 @@ fn inline_process_binary_operator(
     // Lengths a generic body leaves open are known here.
     if let (
         "and" | "or" | "xor" | "nand" | "nor" | "xnor",
-        crate::types::Ty::Array {
-            elem, len: 1.., ..
-        },
+        crate::types::Ty::Array { elem, len: 1.., .. },
         Some(crate::types::Ty::Array {
             elem: other,
             len: right @ 1..,

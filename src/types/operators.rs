@@ -1712,7 +1712,7 @@ impl<'a> Checker<'a> {
             }
         }
         let [wanted, given] = [target, &own].map(|ty| self.applied_display(ty));
-        let message = match wanted == given {
+        let message = match wanted == given || message.contains(&wanted) {
             true => message,
             false => format!("{wanted} is wanted here, and this is {given}"),
         };

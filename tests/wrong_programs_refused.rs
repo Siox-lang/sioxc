@@ -504,7 +504,11 @@ fn a_constant_outside_its_range() {
 #[test]
 fn bitwise_operands_of_two_lengths() {
     for operator in ["and", "or", "xor", "nand", "nor", "xnor"] {
-        for (name, ty) in [("unsigned", "unsigned<{}>"), ("signed", "signed<{}>"), ("plain", "[Bit; {}]")] {
+        for (name, ty) in [
+            ("unsigned", "unsigned<{}>"),
+            ("signed", "signed<{}>"),
+            ("plain", "[Bit; {}]"),
+        ] {
             let of = |length: &str| ty.replace("{}", length);
             let said = format!("`{operator}` takes bits of one length, found 5 and 3");
             let known = format!(
@@ -527,7 +531,10 @@ fn bitwise_operands_of_two_lengths() {
             for (at, source) in [known, open].iter().enumerate() {
                 let found = errors(&format!("{operator}_{name}_{at}"), source);
                 assert_eq!(found.len(), 1, "{found:?}:\n{source}");
-                assert!(found[0].starts_with("E-P003 2:") && found[0].ends_with(&said), "{found:?}:\n{source}");
+                assert!(
+                    found[0].starts_with("E-P003 2:") && found[0].ends_with(&said),
+                    "{found:?}:\n{source}"
+                );
             }
         }
     }
