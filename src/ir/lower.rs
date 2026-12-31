@@ -303,6 +303,9 @@ fn lower_hardware(
 /// `Lowering::constant_bits` gave, or `None` where it did not fold.
 type FoldedBits = HashMap<(ProcessValueId, u32), Option<Vec<u64>>>;
 
+/// The path, the source and the loop values of a procedural item.
+type ItemPlace = (String, crate::diag::Span, Vec<(String, i64)>);
+
 /// Lowers one elaborated hierarchy to a [`Design`].
 ///
 /// Most fields are registries built before the walk so lowering can
@@ -359,6 +362,8 @@ struct Lowering<'a> {
     /// The driver context of each procedural item, as
     /// `Design::procedural_items` has them.
     item_contexts: Vec<u32>,
+    /// Where each of them is, to add none twice.
+    item_places: HashSet<ItemPlace>,
     /// What each procedural item writes and reads, found from its process
     /// (`read_item_facts`), for the lints.
     item_facts: Vec<crate::ir::item_facts::ItemFacts>,

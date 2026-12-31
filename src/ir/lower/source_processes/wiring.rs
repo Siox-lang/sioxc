@@ -39,7 +39,7 @@ impl Procedures<'_> {
                 _ => continue,
             };
             // A resolved signal is of the instance that declares it.
-            let Some((path, root, owner)) = enclosing_instance(self.hierarchy, &item.path) else {
+            let Some((path, root, owner)) = self.enclosing_instance(&item.path) else {
                 continue;
             };
             let declared = &design.signals[written.0 as usize].path;
@@ -81,19 +81,19 @@ impl Procedures<'_> {
         }
         failed
     }
-}
 
-/// The instance at `path`, or the nearest around what is there: its path, its
-/// root and itself.
-fn enclosing_instance<'p>(
-    hierarchy: &Hierarchy,
-    mut path: &'p str,
-) -> Option<(&'p str, crate::elab::InstanceId, crate::elab::InstanceId)> {
-    loop {
-        if let Some((root, owner)) = instance_at(hierarchy, path) {
-            return Some((path, root, owner));
+    /// The instance at `path`, or the nearest around what is there: its path,
+    /// its root and itself.
+    fn enclosing_instance<'p>(
+        &self,
+        mut path: &'p str,
+    ) -> Option<(&'p str, crate::elab::InstanceId, crate::elab::InstanceId)> {
+        loop {
+            if let Some(&(root, owner)) = self.instances.get(path) {
+                return Some((path, root, owner));
+            }
+            path = path.rsplit_once('.')?.0;
         }
-        path = path.rsplit_once('.')?.0;
     }
 }
 

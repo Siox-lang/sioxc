@@ -362,19 +362,22 @@ fn source(copies: &HashMap<u32, u32>, signal: u32) -> Option<u32> {
 
 /// Count a write of each signal the place `target` names.
 pub(super) fn count_written(ir: &ProcessIr, target: ProcessValueId, writes: &mut [u32]) {
+    for_each_written(ir, target, &mut |signal| writes[signal as usize] += 1);
+}
+
+/// Call `each` with each signal the place `target` names.
+pub(super) fn for_each_written(ir: &ProcessIr, target: ProcessValueId, each: &mut impl FnMut(u32)) {
     match &ir.values[target.0 as usize].kind {
         ProcessValueKind::Signal { signals, .. } => {
-            for signal in signals {
-                writes[signal.0 as usize] += 1;
-            }
+            signals.iter().for_each(|signal| each(signal.0));
         }
         ProcessValueKind::Field { base, .. }
         | ProcessValueKind::Index { base, .. }
         | ProcessValueKind::BitSlice { base, .. }
-        | ProcessValueKind::PackedSlice { base, .. } => count_written(ir, *base, writes),
+        | ProcessValueKind::PackedSlice { base, .. } => for_each_written(ir, *base, each),
         ProcessValueKind::Concat(parts) => {
             for part in parts {
-                count_written(ir, *part, writes);
+                for_each_written(ir, *part, each);
             }
         }
         _ => {}
