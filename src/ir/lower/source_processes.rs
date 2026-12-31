@@ -19393,6 +19393,29 @@ fn number_as_vector(
     Some((number, ty))
 }
 
+/// An operand of a comparison with `vector`, of the type `expected`. A number
+/// that is computed is worked out as one before it is the vector's: with 8 bits
+/// of 2^40, `b == K % M` divided by 0.
+fn compared_operand(
+    operand: &ast::Expr,
+    (operator, vector): (&ast::BinOp, &crate::types::Ty),
+    expected: Option<&crate::types::Ty>,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let integer = crate::types::Ty::Integer;
+    let computed = is_word(vector, context)
+        && !matches!(operand, ast::Expr::Path(_))
+        && !crate::types::literals_only(operand)
+        && !(context.compared_wide).contains_key(&ast::expr_span(operand))
+        && operand_type(operand, process, context).as_ref() == Some(&integer);
+    if !computed {
+        return value_ref_with_type(operand, process, context, expected);
+    }
+    let number = value_ref_with_type(operand, process, context, Some(&integer));
+    number_as_vector(number, (operator, vector), context).map_or(number, |(number, _)| number)
+}
+
 /// Lower a binary operator as its selected source trait method
 /// ([`selected_operator_value`]). Inside that method its symbol is the
 /// kernel's operation, as in std wrappers such as `unsigned + unsigned`.
@@ -19525,10 +19548,23 @@ fn inline_process_binary_operator(
     let first_value = context.process_ir.values.len();
     let divides = matches!(operator, ast::BinOp::Div | ast::BinOp::Rem);
     let integer = crate::types::Ty::Integer;
-    let left_context = match divides && outside_vector(lhs, &left_type, context) {
+    let word = is_word(&left_type, context);
+    // A number is worked out as the number it is, and only then wraps into the
+    // vector: `u - integer(s) / n` divided in the bits of `u`.
+    let counts = |number: &ast::Expr, context: &mut LoweringContext<'_>| {
+        divides && outside_vector(number, &left_type, context)
+            || word
+                && !crate::types::literals_only(number)
+                && matches!(
+                    operand_type(number, process, context),
+                    Some(crate::types::Ty::Integer)
+                )
+    };
+    let left_context = match counts(lhs, context) {
         true => &integer,
         false => &left_type,
     };
+    let right_counts = counts(rhs, context);
     let mut left = value_ref_with_type(lhs, process, context, Some(left_context));
     let counted = number_as_vector(left, (operator, &left_type), context);
     if let Some((number, _)) = counted {
@@ -19577,16 +19613,14 @@ fn inline_process_binary_operator(
     } else {
         right_type.as_ref().or(Some(&left_type))
     };
-    let right_context = match divides && outside_vector(rhs, &left_type, context) {
+    let right_context = match right_counts && !declared_integer {
         true => Some(&integer),
         false => right_context,
     };
     let mut right = value_ref_with_type(rhs, process, context, right_context);
-    // `a xor n`: a body made of other operators reads `n` as a vector too.
-    let word = matches!(&left_type, crate::types::Ty::Array { family: Some(family), .. }
-        if crate::types::numeric_rung(context.resolved, *family)
-            .is_some_and(|(rung, _)| rung == 1));
-    if word && !declared_integer && matches!(operator, ast::BinOp::Custom { .. }) {
+    // `a xor n`: a body made of other operators reads `n` as a vector too,
+    // and so does a division's, for the sign and the length of `n`.
+    if word && !declared_integer && (divides || matches!(operator, ast::BinOp::Custom { .. })) {
         if let Some((number, _)) = number_as_vector(right, (operator, &left_type), context) {
             right = number;
         }
@@ -19975,7 +20009,13 @@ fn inline_process_comparison(
         return None;
     }
     let first_value = context.process_ir.values.len();
-    let left = value_ref_with_type(lhs, process, context, Some(left_type));
+    let left = compared_operand(
+        lhs,
+        (operator, left_type),
+        Some(left_type),
+        process,
+        context,
+    );
     // A method result's checked type is unsized (`-> signed`), but its value
     // carries the receiver's sized type; a literal on the right needs that
     // width to read as the same format.
@@ -19994,7 +20034,7 @@ fn inline_process_comparison(
     } else {
         right_type.or(Some(left_type))
     };
-    let right = value_ref_with_type(rhs, process, context, right_context);
+    let right = compared_operand(rhs, (operator, left_type), right_context, process, context);
     // An operand computed wider than its type (`min - 1` on `signed<8>`)
     // wraps to the type first, as the built-in comparison would.
     let left = narrow_to_type(left, Some(left_type), context);

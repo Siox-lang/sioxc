@@ -60,6 +60,13 @@ const FOLDED: &[Row] = &[
         "{}",
         "36893488147419103231",
     ),
+    (
+        &[("a", "signed<13>", "-900"), ("n", "integer", "-300")],
+        "a / (-n)",
+        "signed<13>",
+        "{}",
+        "-3",
+    ),
     // A written conversion of a number and of another vector.
     (
         &[("n", "integer", "200")],
@@ -464,6 +471,40 @@ const RUN: &[Row] = &[
         "{}",
         "false",
     ),
+    // A number is worked out as a number under every operator.
+    (
+        &[
+            ("a", "unsigned<8>", "128"),
+            ("s", "signed<13>", "-4096"),
+            ("n", "integer", "13"),
+        ],
+        "a - integer(s) / (n + n)",
+        "unsigned<8>",
+        "{}",
+        "29",
+    ),
+    (
+        &[("a", "unsigned<8>", "1"), ("n", "integer", "150")],
+        "a << (n + n)",
+        "unsigned<8>",
+        "{}",
+        "0",
+    ),
+    // What divides is worked out as the number it is, not in the vector.
+    (
+        &[("a", "unsigned<8>", "200"), ("n", "integer", "296")],
+        "a / (n + 4)",
+        "unsigned<8>",
+        "{}",
+        "0",
+    ),
+    (
+        &[("a", "unsigned<8>", "7"), ("n", "integer", "296")],
+        "(n + 4) / a",
+        "unsigned<8>",
+        "{}",
+        "42",
+    ),
     // Vectors past the kernel's word, as fixed-point numbers.
     (
         &[("a", "unsigned<64>", "0xFFFF_FFFF_FFFF_FFFF")],
@@ -821,6 +862,21 @@ fn constants_read_as_variables_do() {
     );
     let row = "1X0Z01HL 0b1X0Z01HL 192 0";
     assert!(text.contains(&format!("8 0\n{row}\n{row}\n")), "{text}");
+}
+
+/// Constants are worked out as numbers before a vector is compared with them.
+#[test]
+fn a_computed_constant_is_compared_as_a_number() {
+    let text = result(
+        "compared",
+        "const B: unsigned<8> = 0; const K: integer = 13; const M: integer = 1099511627776;
+         const C: Bool = B == K % M;
+         #[test] entity T {}
+         impl T { process {
+             let b: unsigned<8> = 13; print!(\"{} {} {} {}\", C, b == K % M, K % M == b, b < K % M);
+         } }",
+    );
+    assert!(text.contains("false true true false"), "{text}");
 }
 
 /// A choice between constants is one, also of more than 64 bits.
