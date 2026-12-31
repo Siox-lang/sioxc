@@ -12,6 +12,9 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **`--emit groups`** lists which assignments of the tests can run as one block without a
+  process being able to tell, and for each other the process that would, or what else keeps
+  it apart. No program changes by it.
 - **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
   test the same numbers alone, with a filter, and after other tests. `seed` counts for the
   test that calls it.

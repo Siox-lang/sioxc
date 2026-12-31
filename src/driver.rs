@@ -214,6 +214,7 @@ enum CliEmit {
     Ast,
     Tree,
     Ir,
+    Groups,
     LlvmIr,
 }
 
@@ -394,6 +395,7 @@ pub fn run() -> ExitCode {
             CliEmit::Ast => Emit::Ast,
             CliEmit::Tree => Emit::Tree,
             CliEmit::Ir => Emit::Ir,
+            CliEmit::Groups => Emit::Groups,
             CliEmit::LlvmIr => Emit::LlvmIr,
         }
     };
