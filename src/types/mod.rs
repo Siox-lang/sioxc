@@ -61,8 +61,8 @@ mod statements;
 mod trait_contracts;
 mod tuples;
 
-pub(crate) use helpers::is_radix_literal;
 use helpers::*;
+pub(crate) use helpers::{is_radix_literal, literals_only};
 use recorded::Recorded;
 
 /// A checked, interned type.

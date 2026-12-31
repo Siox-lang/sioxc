@@ -252,7 +252,11 @@ impl<'i, 'a: 'i> Source<'i, 'a> {
     }
 
     /// The method `name` that a packed word has of its own.
-    fn word_method(&self, name: &Ident, word: Word) -> Option<(&'a FnDecl, &'a ImplDecl)> {
+    pub(super) fn word_method(
+        &self,
+        name: &Ident,
+        word: Word,
+    ) -> Option<(&'a FnDecl, &'a ImplDecl)> {
         self.word_impls(word)
             .filter(|implementation| implementation.trait_.is_none())
             .find_map(|implementation| Some((method(implementation, &name.text)?, implementation)))

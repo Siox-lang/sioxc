@@ -393,6 +393,16 @@ pub(super) fn unsigned_lit_text(text: &str) -> Option<u64> {
     u64::try_from(unsigned_lit_magnitude(text)?).ok()
 }
 
+/// Whether `expression` is arithmetic on written numbers, `1 << 199` too.
+pub(crate) fn literals_only(expression: &Expr) -> bool {
+    match expression {
+        Expr::Int { .. } => true,
+        Expr::Unary { rhs, .. } => literals_only(rhs),
+        Expr::Binary { lhs, rhs, .. } => literals_only(lhs) && literals_only(rhs),
+        _ => false,
+    }
+}
+
 /// Whether `e` is a number written as its bits: `0xFB`, `0b101`.
 pub(crate) fn is_radix_literal(e: &Expr) -> bool {
     matches!(e, Expr::Int { text, .. }

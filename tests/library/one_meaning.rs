@@ -31,6 +31,35 @@ type Row = (
 /// Rows whose value the constant evaluator has too. There the expression is a
 /// function's, whose parameters no check knows the values of.
 const FOLDED: &[Row] = &[
+    // A written conversion of a number and of another vector.
+    (
+        &[("n", "integer", "200")],
+        "unsigned<8>(n)",
+        "unsigned<8>",
+        "{}",
+        "200",
+    ),
+    (
+        &[("n", "integer", "-300")],
+        "signed<13>(-n)",
+        "signed<13>",
+        "{}",
+        "300",
+    ),
+    (
+        &[("a", "signed<8>", "-128")],
+        "unsigned<65>(a)",
+        "unsigned<65>",
+        "{}",
+        "128",
+    ),
+    (
+        &[("a", "signed<8>", "-128")],
+        "signed<65>(a)",
+        "signed<65>",
+        "{}",
+        "-128",
+    ),
     // The numbers are compared: no `unsigned` is below a negative `integer`.
     (
         &[("a", "unsigned<8>", "0"), ("n", "integer", "-5")],

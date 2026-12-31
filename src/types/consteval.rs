@@ -882,6 +882,15 @@ impl<'a> Interpreter<'a> {
             Expr::Binary { lhs, rhs, .. } if self.has_word(lhs) || self.has_word(rhs) => {
                 self.word_expression(expression, depth)?
             }
+            // `integer(unsigned<13>(n))`.
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } if self.constructs_word(callee, type_args, args) => {
+                self.word_expression(expression, depth)?
+            }
             Expr::Unary { op, rhs, .. } => {
                 if matches!(op, UnOp::Neg)
                     && matches!(environment.domain(), IntegerDomain::Analysis)

@@ -1057,6 +1057,15 @@ impl<'a> Interpreter<'a> {
                     return self.word_operator(symbol, [&left, &right], word, depth + 1, span);
                 }
                 let value = word_operation(op, &left, &right, word).map_err(fail)?;
+                // Numbers are the kernel's: `n * n` past one stops the test
+                // beside a vector too. Literals alone are worked out exactly.
+                let kernel = i128::from(i64::MIN)..=i128::from(u64::MAX);
+                if word.is_none()
+                    && !crate::types::literals_only(expression)
+                    && !value.to_i128().is_some_and(|value| kernel.contains(&value))
+                {
+                    return Err(fail(Reason::Overflow));
+                }
                 return Ok((value, word));
             }
             Expr::IfExpr {
@@ -1101,24 +1110,27 @@ impl<'a> Interpreter<'a> {
                     .ok_or_else(|| fail(Reason::Unsupported))?;
                 return Ok((value, word));
             }
-            // A family constructor on a literal is the literal's number at
-            // the word's format, its raw resize: `unsigned<8>("1010")` is 10,
-            // `signed<4>("1010")` is -6.
+            // A family constructor on a number, a word or a literal is its
+            // number at the word's format, its raw resize: `unsigned<8>("1010")`
+            // is 10, `signed<4>("1010")` is -6, `unsigned<8>(n)` of 300 is 44.
             Expr::Call {
                 callee,
                 type_args,
                 args,
                 ..
-            } if matches!(args.as_slice(), [argument] if super::source::word_literal(argument))
-                && self.word_constructor(callee, type_args).is_some() =>
-            {
+            } if self.constructs_word(callee, type_args, args) => {
                 let ty = self
                     .word_constructor(callee, type_args)
                     .ok_or_else(|| fail(Reason::Unsupported))?;
-                let (value, _) = self.packed_operand(&args[0], depth + 1)?;
+                let (mut value, from) = self.packed_operand(&args[0], depth + 1)?;
                 let word = self
                     .word_of(&ty, depth + 1, expr_span(expression))?
                     .ok_or_else(|| fail(Reason::Unsupported))?;
+                // An `unsigned` of a `signed` is made of its bits, which a
+                // longer one has zeros before.
+                if let Some(from) = from.filter(|from| from.signed && !word.signed) {
+                    value = value.wrap(from.width, false);
+                }
                 return Ok((wrap_word(&value, word), Some(word)));
             }
             // A call's value is already its return type's: a packed
@@ -1249,6 +1261,69 @@ impl<'a> Interpreter<'a> {
             .word_constructor(callee, type_args)
     }
 
+    /// Whether `callee(args)` builds a word of a number: of an `integer`, of
+    /// another word or of a literal.
+    pub(in crate::types) fn constructs_word(
+        &self,
+        callee: &Expr,
+        type_args: &[GenericArg],
+        args: &[Expr],
+    ) -> bool {
+        matches!(args, [argument] if super::source::word_literal(argument)
+            || self.has_word(argument)
+            || self.is_number(argument))
+            && self.word_constructor(callee, type_args).is_some()
+    }
+
+    /// Whether `expression` is an `integer` or a `natural`, read from
+    /// declarations alone.
+    fn is_number(&self, expression: &Expr) -> bool {
+        let source = self.environment.source();
+        let number = |ty: &Type| {
+            source.is_some_and(|source| {
+                source.type_id(ty, None).is_some_and(|id| {
+                    [
+                        source.primitive_id("integer"),
+                        source.primitive_id("natural"),
+                    ]
+                    .contains(&Some(id))
+                })
+            })
+        };
+        match expression {
+            Expr::Int { text, .. } => !text.contains('.'),
+            Expr::Unary {
+                op: UnOp::Neg, rhs, ..
+            } => self.is_number(rhs),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                ) && self.is_number(lhs)
+                    && self.is_number(rhs)
+            }
+            Expr::IfExpr { then, els, .. } => self.is_number(then) && self.is_number(els),
+            Expr::Call { callee, .. } => {
+                matches!(callee.as_ref(), Expr::Path(path)
+                    if number(&Type::Path(path.clone())))
+                    || matches!(callee.as_ref(), Expr::Field { base, field, .. }
+                        if self.has_word(base) && self.counts_word(field, &number))
+                    || self.declared_type(expression).is_some_and(|ty| number(&ty))
+            }
+            _ => self.declared_type(expression).is_some_and(|ty| number(&ty)),
+        }
+    }
+
+    /// Whether the method `name` of a word gives a number: `count_ones`.
+    fn counts_word(&self, name: &Ident, number: &dyn Fn(&Type) -> bool) -> bool {
+        self.environment.source().is_some_and(|source| {
+            [false, true].into_iter().any(|signed| {
+                (source.word_method(name, Word { width: 1, signed }))
+                    .is_some_and(|(function, _)| function.ret.as_ref().is_some_and(number))
+            })
+        })
+    }
+
     /// The declared packed return type of a plain function call's callee.
     fn call_word_type(&self, callee: &Expr) -> Option<&'a Type> {
         let environment = self.environment;
@@ -1289,8 +1364,7 @@ impl<'a> Interpreter<'a> {
             } => {
                 self.call_word_type(callee).is_some()
                     || self.returns_open(callee)
-                    || (matches!(args.as_slice(), [argument] if super::source::word_literal(argument))
-                        && self.word_constructor(callee, type_args).is_some())
+                    || self.constructs_word(callee, type_args, args)
             }
             Expr::Index { base, index, .. } => {
                 matches!(

@@ -8763,16 +8763,6 @@ fn process_converted_value(
     Some(converted)
 }
 
-/// Whether `expression` is arithmetic on written numbers, `1 << 199` too.
-fn literals_only(expression: &ast::Expr) -> bool {
-    match expression {
-        ast::Expr::Int { .. } => true,
-        ast::Expr::Unary { rhs, .. } => literals_only(rhs),
-        ast::Expr::Binary { lhs, rhs, .. } => literals_only(lhs) && literals_only(rhs),
-        _ => false,
-    }
-}
-
 /// A number stored in an `unsigned` or a `signed` without a written
 /// conversion: worked out as the number it is, which must fit.
 fn stored_number(
@@ -8794,7 +8784,7 @@ fn stored_number(
         return None;
     }
     // Literals are exact in the vector they fill.
-    if literals_only(expression) {
+    if crate::types::literals_only(expression) {
         return None;
     }
     let (1, signed) = crate::types::numeric_rung(context.resolved, *family)? else {
