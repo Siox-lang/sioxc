@@ -3265,9 +3265,15 @@ fn host_call_value<'ctx>(
                 ],
             )
         }
-        ProcessHostValueOp::ArrayResize => (
-            "sx_runtime_array_resize",
-            i64.fn_type(&[i64.into(); 3], false),
+        ProcessHostValueOp::ArrayResize
+        | ProcessHostValueOp::ArrayRelabel
+        | ProcessHostValueOp::ArrayBound => (
+            match operation {
+                ProcessHostValueOp::ArrayResize => "sx_runtime_array_resize",
+                ProcessHostValueOp::ArrayRelabel => "sx_runtime_array_relabel",
+                _ => "sx_runtime_array_bound",
+            },
+            i64.fn_type(&vec![i64.into(); arguments.len()], false),
             (arguments.iter())
                 .map(|argument| scalar_argument(*argument, cache))
                 .collect::<Option<_>>()?,
@@ -3297,7 +3303,7 @@ fn host_call_value<'ctx>(
                 let index = scalar_argument(*index, cache)?.into_int_value();
                 stop_on_failure(context, module, builder, design, cache)?;
                 let element =
-                    emit_wide_handle_element(context, module, builder, handle, index, width)?;
+                    emit_wide_handle_element(context, module, builder, handle, index, true, width)?;
                 emit_host_read_check(context, module, builder, design, value.span)?;
                 return Some((element, true));
             }
@@ -3369,6 +3375,7 @@ fn host_call_value<'ctx>(
             | ProcessHostValueOp::ReadSymbols
             | ProcessHostValueOp::ArrayCopy
             | ProcessHostValueOp::ArraySlice
+            | ProcessHostValueOp::ArrayRelabel
             | ProcessHostValueOp::ArrayWalk
             | ProcessHostValueOp::ArrayResize
     ) {

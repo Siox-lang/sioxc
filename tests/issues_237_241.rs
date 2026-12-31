@@ -63,7 +63,7 @@ impl Top {
             r#"module test_slice_index;
 
 fn first(arr: [integer]) -> integer {
-    return arr[0];
+    return arr[1];
 }
 
 #[test]

@@ -556,22 +556,18 @@ pub fn fold_value_lengths(modules: &mut [Module], resolved: &Resolved, typed: &T
     });
 }
 
-/// `arr[1..3][0]` is `arr[1]` and `arr[1..3][0..1]` is `arr[1..2]`: an
-/// index into a slice counts positions from the slice's left end, as the
-/// slice's checked type does. Chained, neither had a hardware form, and a
-/// write through one did not lower (#262). Constant bounds only.
-pub fn flatten_slice_chains(
-    modules: &mut [Module],
-    typed: &mut Typed,
-    sink: &mut crate::diag::DiagnosticSink,
-) {
-    let mut outside: Vec<(Span, String)> = Vec::new();
-    let mut tables: Vec<(Span, u32)> = Vec::new();
+/// `arr[1..3][2]` is `arr[2]` and `arr[1..4][2..3]` is `arr[2..3]`: a slice
+/// keeps the labels of what it is taken from, as in VHDL, so an index into one
+/// names the same element, which must be one of the slice. Chained, neither
+/// had a hardware form, and a write through one did not lower (#262).
+/// Constant bounds only.
+pub fn flatten_slice_chains(modules: &mut [Module], typed: &mut Typed) {
+    let mut labels: HashMap<Span, (i64, i64)> = HashMap::new();
     let checked: &Typed = typed;
-    // Until nothing changes: `arr[0..5][1..3][0]` becomes `arr[0..5][1]`,
+    // Until nothing changes: `arr[0..5][1..3][2]` becomes `arr[1..3][2]`,
     // itself a chain, which one pass left (#655).
     let mut flatten = |e: &mut Expr| {
-        while flatten_once(e, checked, &mut outside, &mut tables) {}
+        while flatten_once(e, checked, &mut labels) {}
         true
     };
     for module in modules {
@@ -579,33 +575,13 @@ pub fn flatten_slice_chains(
             walk_item(item, &mut flatten);
         }
     }
-    for (span, len) in tables {
-        let ty = Ty::Array {
-            elem: Box::new(Ty::Integer),
-            len,
-            family: None,
-            low: 0,
-        };
-        typed.expr_types.insert(span, ty);
-    }
-    for (span, message) in outside {
-        sink.emit(
-            crate::diag::Diagnostic::error(message)
-                .with_code(crate::diag::codes::TYPE_MISMATCH)
-                .at(span),
-        );
-    }
+    typed.slice_labels.extend(labels);
 }
 
 /// One step of [`flatten_slice_chains`]: true when `e` was rewritten.
-/// `outside` takes the constant positions past a slice, `tables` the span and
-/// length of each position table a run-time index reads through.
-fn flatten_once(
-    e: &mut Expr,
-    typed: &Typed,
-    outside: &mut Vec<(Span, String)>,
-    tables: &mut Vec<(Span, u32)>,
-) -> bool {
+/// `labels` takes those the slice has, for each run-time index into it. A
+/// constant one it does not have was reported by the checker.
+fn flatten_once(e: &mut Expr, typed: &Typed, labels: &mut HashMap<Span, (i64, i64)>) -> bool {
     fn written(e: &Expr) -> Option<i64> {
         match e {
             Expr::Int { text, .. } => text.replace('_', "").parse().ok(),
@@ -627,12 +603,12 @@ fn flatten_once(
                 .copied()
         })
     };
-    let Expr::Index { base, index, span } = e else {
+    let Expr::Index { base, index, .. } = e else {
         return false;
     };
-    // The inner slices first: `arr[1..3][0..99][0]` checks `0..99`
+    // The inner slices first: `arr[1..3][0..99][1]` checks `0..99`
     // against `arr[1..3]` before the outer index replaces it (#695).
-    while flatten_once(base, typed, outside, tables) {}
+    while flatten_once(base, typed, labels) {}
     let Expr::Index {
         base: inner,
         index: range,
@@ -641,119 +617,33 @@ fn flatten_once(
     else {
         return false;
     };
-    let Expr::Range {
-        lo,
-        hi,
-        span: range_span,
-    } = range.as_ref()
-    else {
+    let Expr::Range { lo, hi, .. } = range.as_ref() else {
         return false;
     };
     let (Some(left), Some(right)) = (literal(lo), literal(hi)) else {
         return false;
     };
-    let len = left.abs_diff(right) + 1;
-    // An array's slice counts from its left end; a packed vector's from
-    // its right, its least significant element, as `let sub = v[5..2];
-    // sub[0]` reads `v[2]` (#714).
-    let (origin, step) = if typed.packed_slices.contains(range_span) {
-        (right, if left >= right { 1 } else { -1 })
-    } else {
-        (left, if left <= right { 1 } else { -1 })
-    };
-    // A position past the slice read past it into the array, or out of
-    // it altogether (#626).
-    let inside = |position: i64| u64::try_from(position).is_ok_and(|p| p < len);
-    let at = |position: i64| {
-        let value = origin + step * position;
-        let magnitude = Expr::Int {
-            text: value.unsigned_abs().to_string(),
-            span: *span,
-        };
-        if value < 0 {
-            Expr::Unary {
-                op: UnOp::Neg,
-                rhs: Box::new(magnitude),
-                span: *span,
+    let inside = |label: i64| (left.min(right)..=left.max(right)).contains(&label);
+    match index.as_ref() {
+        Expr::Range { lo, hi, .. } => {
+            if !literal(lo).is_some_and(inside) || !literal(hi).is_some_and(inside) {
+                return false;
             }
-        } else {
-            magnitude
         }
-    };
-    let mapped = match index.as_ref() {
-        Expr::Range {
-            lo,
-            hi,
-            span: range_span,
-        } => match (literal(lo), literal(hi)) {
-            (Some(a), Some(b)) => {
-                if !(inside(a) && inside(b)) {
-                    outside.push((
-                        *range_span,
-                        format!(
-                            "`{a}..{b}` is outside this {len}-element slice (`0..{}`)",
-                            len - 1
-                        ),
-                    ));
-                    return false;
-                }
-                Expr::Range {
-                    lo: Box::new(at(a)),
-                    hi: Box::new(at(b)),
-                    span: *range_span,
-                }
-            }
-            _ => return false,
-        },
-        // A runtime index counts the same way (#315), checked against the
-        // slice's bounds and not the array's (#956): the positions the slice
-        // covers are a table it reads, `arr[1..3][i]` as `arr[[1, 2, 3][i]]`.
-        // ponytail: past 4096 elements it is `arr[1 + i]`, checked against
-        // the array only; a table that long costs more than it guards.
+        // The array's own open ends would replace the slice's.
+        Expr::PartialRange { .. } => return false,
         single => match literal(single) {
-            Some(position) => {
-                if !inside(position) {
-                    outside.push((
-                        crate::syntax::ast::expr_span(single),
-                        format!(
-                            "index {position} is outside this {len}-element slice (`0..{}`)",
-                            len - 1
-                        ),
-                    ));
-                    return false;
-                }
-                at(position)
+            Some(label) if !inside(label) => return false,
+            Some(_) => {}
+            // A run-time index is checked against the slice's labels and not
+            // the array's (#956), in `arr[0..5][1..3][i]` the last slice's.
+            None => {
+                let span = crate::syntax::ast::expr_span(single);
+                labels.entry(span).or_insert((left, right));
             }
-            None if len <= 4096 => {
-                let at_bound = crate::syntax::ast::expr_span(lo);
-                let at_index = crate::syntax::ast::expr_span(single);
-                // A span of its own: the range's has the slice's type.
-                let table = at_bound.to(at_index);
-                tables.push((table, len as u32));
-                let elems = (0..len as i64)
-                    .map(|position| integer_literal((origin + step * position).into(), at_bound))
-                    .collect();
-                Expr::Index {
-                    base: Box::new(Expr::Array { elems, span: table }),
-                    index: Box::new(single.clone()),
-                    span: at_index,
-                }
-            }
-            None => Expr::Binary {
-                op: if step > 0 { BinOp::Add } else { BinOp::Sub },
-                lhs: Box::new(at(0)),
-                rhs: Box::new(single.clone()),
-                // The bound's span, so the sum is an integer as the bound is.
-                // With the read's own it had the width of an element.
-                span: crate::syntax::ast::expr_span(lo),
-            },
         },
-    };
-    *e = Expr::Index {
-        base: inner.clone(),
-        index: Box::new(mapped),
-        span: *span,
-    };
+    }
+    *base = inner.clone();
     true
 }
 

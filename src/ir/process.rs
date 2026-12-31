@@ -707,8 +707,15 @@ pub enum ProcessHostValueOp {
     /// when it was empty (zero).
     ArrayResize,
     /// `xs[left..right]` of a runtime string or array, as a new one: the
-    /// handle and the inclusive bounds; a descending range reverses.
+    /// handle and the inclusive bounds, which are its labels.
     ArraySlice,
+    /// A runtime string or array under other labels: the handle, the first
+    /// label, 1 where they count down, and 1 for a handle nothing else holds.
+    ArrayRelabel,
+    /// A bound of a runtime array's labels: the handle, and 0 for its left, 1
+    /// for its right, 2 for its low, 3 for its high one or 4 for whether they
+    /// count up.
+    ArrayBound,
     /// A runtime array after something was done with parts of its elements:
     /// the handle, which is the result, and a map of the parts. For each, the
     /// kind (0 an integer that must lie in a range, 1 an array to enter, 2 an
@@ -2531,6 +2538,7 @@ impl ProcessIr {
                         | ProcessHostValueOp::StringEquals
                         | ProcessHostValueOp::ReadArray
                         | ProcessHostValueOp::ArrayPush
+                        | ProcessHostValueOp::ArrayBound
                         | ProcessHostValueOp::ArrayCopy => 2,
                         // The path, the symbols, and a code for each.
                         ProcessHostValueOp::ReadSymbols => {
@@ -2546,7 +2554,7 @@ impl ProcessIr {
                         | ProcessHostValueOp::ArrayResize
                         | ProcessHostValueOp::ArrayFrom
                         | ProcessHostValueOp::ArraySlice => 3,
-                        ProcessHostValueOp::ArrayText => 4,
+                        ProcessHostValueOp::ArrayText | ProcessHostValueOp::ArrayRelabel => 4,
                         ProcessHostValueOp::ArrayWalk => arguments.len().max(2),
                     } =>
                 {

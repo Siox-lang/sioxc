@@ -360,6 +360,17 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A slice keeps the labels of what it is taken from**, as in VHDL: `v[1..3][1]` is `v[1]`,
+  and `v[1..3][0]` is an error, or a failure of the test where the index is not constant. It
+  counted from 0 for an array. The same holds for a slice of a slice, for one that is written,
+  and for one read with bounds known only at run time. A place with a range of its own gives new labels:
+  `let s: [integer; 0..2] = v[1..3];` has 0 to 2. A parameter or variable without one
+  (`x: [integer]`) keeps those of the slice, so a function over it reads `x[x::low]` for the
+  first element, not `x[0]`. A `Vec` and a `String` count from 0 always.
+- **A parameter has the labels it declares**: `x: [integer; 0..2]` of a call with `w[5..7]`, or
+  with a whole array from 5 to 7, counts from 0 to 2. It had those of its argument.
+- **A write through a slice of an array with bounds known only at run time is an error**
+  (E-P017): `n[k..k + 2][i] = 9` changed a copy and `n` kept its value. Write `n[i] = 9`.
 - **What a test declares is a signal, also where one process alone uses it.** `let n: integer = 0;`
   outside a process, then `n = 5; print!("{}", n);` in one, prints 0, and 5 after `await 0ns;`,
   as a signal of a VHDL testbench does. It printed 5 until a second process used `n`. A count

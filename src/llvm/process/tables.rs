@@ -538,12 +538,14 @@ pub(super) fn host_path<'ctx>(
 /// One element of a runtime array wider than a word, fetched through a word
 /// buffer (`sx_runtime_array_index_words`) and assembled into `width` bits.
 /// An out-of-range index sets the test's error; the caller checks it.
+/// `labelled`: `index` is one of the array's labels, not a position.
 pub(super) fn emit_wide_handle_element<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     handle: IntValue<'ctx>,
     index: IntValue<'ctx>,
+    labelled: bool,
     width: u32,
 ) -> Option<IntValue<'ctx>> {
     let i32 = context.i32_type();
@@ -556,9 +558,16 @@ pub(super) fn emit_wide_handle_element<'ctx>(
         .unwrap_or_else(|| {
             module.add_function(
                 "sx_runtime_array_index_words",
-                context
-                    .void_type()
-                    .fn_type(&[i64.into(), i64.into(), pointer.into(), i32.into()], false),
+                context.void_type().fn_type(
+                    &[
+                        i64.into(),
+                        i64.into(),
+                        pointer.into(),
+                        i32.into(),
+                        i32.into(),
+                    ],
+                    false,
+                ),
                 Some(Linkage::External),
             )
         });
@@ -570,6 +579,7 @@ pub(super) fn emit_wide_handle_element<'ctx>(
                 fit(builder, index, 64)?.into(),
                 buffer.into(),
                 i32.const_int(u64::from(word_count), false).into(),
+                i32.const_int(u64::from(labelled), false).into(),
             ],
             "",
         )

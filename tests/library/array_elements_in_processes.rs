@@ -144,8 +144,8 @@ fn elements_and_slices_are_read_and_written() {
             show("q", 0..6),
             "q[0..1] = [%2, %0];".into(),
             show("q", 0..6),
-            // An index into a slice counts from where the slice starts.
-            "print!(\"| {} {}\", a[1..4][i], a[4..1][i]);".into(),
+            // An index into a slice names the element it names in the array.
+            "print!(\"| {} {}\", a[1..4][i], a[4..1][i + 1]);".into(),
         ]
         .concat();
         let expected = [
@@ -157,7 +157,7 @@ fn elements_and_slices_are_read_and_written() {
             vec![START[5], START[4], START[3]],
             vec![2, 0, 1, 1, 0, 2],
             vec![2, 0, 1, 1, 0, 2],
-            vec![START[3], START[2]],
+            vec![START[2], START[3]],
         ];
         assert_eq!(
             run("access", element, "", &statements),

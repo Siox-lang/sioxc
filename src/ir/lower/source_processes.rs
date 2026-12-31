@@ -8,12 +8,12 @@
 
 use crate::elab::Hierarchy;
 use crate::ir::{
-    arena_constant_integer, integer_words_width, shifted_arena_width, Caller, Design, ItemBody,
-    LayoutDirection, LayoutKind, ProcessActivation, ProcessAggregateField, ProcessAssignment,
-    ProcessBinaryOp, ProcessBlock, ProcessBlockId, ProcessCfg, ProcessDisplayKind,
-    ProcessFormatPart, ProcessHostValueOp, ProcessId, ProcessInstruction, ProcessIr, ProcessLocal,
-    ProcessLocalId, ProcessMatchArm, ProcessNumber, ProcessPattern, ProcessRegion,
-    ProcessRuntimeOp, ProcessSensitivity, ProcessSignalState, ProcessStorage,
+    arena_constant_integer, int_literal, integer_words_width, shifted_arena_width, Caller, Design,
+    ItemBody, LayoutDirection, LayoutKind, ProcessActivation, ProcessAggregateField,
+    ProcessAssignment, ProcessBinaryOp, ProcessBlock, ProcessBlockId, ProcessCfg,
+    ProcessDisplayKind, ProcessFormatPart, ProcessHostValueOp, ProcessId, ProcessInstruction,
+    ProcessIr, ProcessLocal, ProcessLocalId, ProcessMatchArm, ProcessNumber, ProcessPattern,
+    ProcessRegion, ProcessRuntimeOp, ProcessSensitivity, ProcessSignalState, ProcessStorage,
     ProcessStorageBinding, ProcessStorageId, ProcessSuspendOp, ProcessTerminator, ProcessTest,
     ProcessUnaryOp, ProcessValue, ProcessValueId, ProcessValueKind, ProcessValueMatchArm, SignalId,
     SourceLayout,
@@ -2386,7 +2386,13 @@ fn register_test_storages(
             })
             .or(from_layout);
         let holds = crate::ir::storage::codes_held(&design.logic_encodings);
-        let layout = process_layout_with_type(layout, ty.as_ref(), &holds);
+        let mut layout = process_layout_with_type(layout, ty.as_ref(), &holds);
+        // `let part: [integer] = v[1..3];` has the labels of its value.
+        if let (LayoutKind::Array { range, .. }, Some((left, right))) =
+            (&mut layout.kind, typed.slice_labels(declaration.span))
+        {
+            *range = Some(crate::ir::LayoutRange { left, right });
+        }
         process_ir.storages.push(ProcessStorage {
             id,
             owner: root,
@@ -4147,6 +4153,17 @@ fn lower_statement_inner(
             process,
             block,
         ),
+        Stmt::Assign {
+            target: ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. },
+            ..
+        } if {
+            let refused = context.rejected.borrow().len();
+            reject_written_copy(base, process, context);
+            context.rejected.borrow().len() > refused
+        } =>
+        {
+            Some(block)
+        }
         // `regs[1] = v` on a struct's own `IndexAssign` contract is the call
         // `regs.index_assign(1, v)`; as an element write it did not lower.
         Stmt::Assign {
@@ -4570,6 +4587,26 @@ fn reject_runtime_slice(
             .at(span)
             .help("array slice bounds must be constant; copy the elements in a loop instead"),
         );
+    }
+}
+
+/// A write through a part of a fixed array with run-time bounds
+/// (`n[k..k + 2][i] = 9`) would change a copy of that part: it is refused, as
+/// a write of the whole part is.
+fn reject_written_copy(place: &ast::Expr, process: &ProcessCfg, context: &mut LoweringContext<'_>) {
+    let (ast::Expr::Index { base, .. } | ast::Expr::Field { base, .. }) = place else {
+        return;
+    };
+    reject_written_copy(base, process, context);
+    let ast::Expr::Index { index, span, .. } = place else {
+        return;
+    };
+    let fixed = matches!(
+        context.typed.expr_type(ast::expr_span(base)),
+        Some(crate::types::Ty::Array { len, family: None, .. }) if *len > 0
+    );
+    if fixed {
+        reject_runtime_slice(place, index, *span, process, context);
     }
 }
 
@@ -5619,6 +5656,11 @@ fn inline_process_procedure_call(
         return None;
     }
 
+    for (parameter, argument) in parameters.iter().zip(arguments) {
+        if function_writes_parameter(function, Some(parameter)) {
+            reject_written_copy(argument, process, context);
+        }
+    }
     if let Some(after) = cfg_calls::run_procedure_body(
         function, callee, arguments, call_span, block, process, context,
     ) {
@@ -5700,9 +5742,19 @@ fn inline_process_procedure_call(
     let formals: Vec<_> = (function.params.iter())
         .filter(|parameter| !parameter.is_self)
         .collect();
-    let given: Vec<_> = (bindings.iter().take(formals.len()))
+    let mut given: Vec<_> = (bindings.iter().take(formals.len()))
         .map(|(_, value)| *value)
         .collect();
+    ranges::labelled(
+        (function, call_span),
+        receiver,
+        &mut given,
+        process,
+        context,
+    );
+    for ((_, value), given) in bindings.iter_mut().zip(&given) {
+        *value = *given;
+    }
     let mut held = arguments_to_hold(function, &formals, &given, receiver, context).into_iter();
     for (name, value) in &mut bindings {
         let held = held.next().unwrap_or(false);
@@ -7759,15 +7811,7 @@ fn packed_slice_layout(
         return None;
     };
     let count = u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?;
-    // Part of a plain array is a `[T; N]`, labelled from zero.
-    let range = if family.is_empty() {
-        crate::ir::LayoutRange {
-            left: 0,
-            right: i64::from(count) - 1,
-        }
-    } else {
-        crate::ir::LayoutRange { left, right }
-    };
+    let range = crate::ir::LayoutRange { left, right };
     Some(crate::ir::SourceLayout {
         span,
         kind: LayoutKind::Packed {
@@ -7782,6 +7826,70 @@ fn packed_slice_layout(
             element_owner: *element_owner,
         },
     })
+}
+
+/// The array `slice` is a part of, and the labels of that part: an element of
+/// `self.data[1..N]` is one of `self.data`, whose bounds are constant in each
+/// instance only.
+fn sliced_array(
+    slice: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<(ProcessValueId, crate::ir::LayoutRange)> {
+    let ast::Expr::Index { base, index, .. } = slice else {
+        return None;
+    };
+    let ast::Expr::Range { lo, hi, .. } = index.as_ref() else {
+        return None;
+    };
+    let first = context.process_ir.values.len();
+    let integer = Some(&crate::types::Ty::Integer);
+    let left = value_ref_with_type(lo, process, context, integer);
+    let right = value_ref_with_type(hi, process, context, integer);
+    let bounds = constant_integer(left, context).zip(constant_integer(right, context));
+    truncate_process_values(context, first);
+    let (left, right) = bounds?;
+    let array = match sliced_array(base, process, context) {
+        Some((array, _)) => array,
+        None => value_ref(base, process, context),
+    };
+    let held = operand_source_layout(array, process, context)
+        .filter(|layout| matches!(layout.kind, LayoutKind::Array { .. }))
+        .and_then(|layout| layout.index_range());
+    let inside = held.is_some_and(|held| {
+        let labels = held.left.min(held.right)..=held.left.max(held.right);
+        labels.contains(&left) && labels.contains(&right)
+    });
+    if !inside {
+        truncate_process_values(context, first);
+        return None;
+    }
+    Some((array, crate::ir::LayoutRange { left, right }))
+}
+
+/// The `layout` of an array slice's type with the labels the other way, where
+/// the written range counts down.
+fn turned_to(
+    mut layout: crate::ir::SourceLayout,
+    index: &ast::Expr,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Option<crate::ir::SourceLayout> {
+    let ast::Expr::Range { lo, hi, .. } = index else {
+        return None;
+    };
+    let first = context.process_ir.values.len();
+    let integer = Some(&crate::types::Ty::Integer);
+    let left = value_ref_with_type(lo, process, context, integer);
+    let right = value_ref_with_type(hi, process, context, integer);
+    let bounds = constant_integer(left, context).zip(constant_integer(right, context));
+    truncate_process_values(context, first);
+    let (left, right) = bounds.filter(|(left, right)| left > right)?;
+    let LayoutKind::Array { range, .. } = &mut layout.kind else {
+        return None;
+    };
+    *range = Some(crate::ir::LayoutRange { left, right });
+    Some(layout)
 }
 
 /// Preserve the declared domain on a source-level runtime index: the index
@@ -12006,6 +12114,41 @@ fn apply_process_declared_ranges(
     Some(())
 }
 
+/// The written type `ty` with the labels of `layout`, which is of a value of
+/// it, at each level that has no range of its own.
+fn ranged_as(ty: &ast::Type, layout: &SourceLayout) -> Option<ast::Type> {
+    let ast::Type::Indexed {
+        base,
+        index,
+        vector,
+        span,
+    } = ty
+    else {
+        return Some(ty.clone());
+    };
+    let index = match index {
+        Some(index) => index.clone(),
+        None => {
+            let range = layout.index_range()?;
+            Box::new(ast::Expr::Range {
+                lo: Box::new(int_literal(range.left, *span)),
+                hi: Box::new(int_literal(range.right, *span)),
+                span: *span,
+            })
+        }
+    };
+    let base = match array_element_layout(layout) {
+        Some(element) => Box::new(ranged_as(base, &element)?),
+        None => base.clone(),
+    };
+    Some(ast::Type::Indexed {
+        base,
+        index: Some(index),
+        vector: *vector,
+        span: *span,
+    })
+}
+
 /// A declaration whose width reads a bound value (`let r:
 /// unsigned<value'length>` in an inlined body), with that width folded to a
 /// literal: declared types evaluate only module constants.
@@ -12017,34 +12160,22 @@ fn sized_by_value(
     // `let l: [Logic] = u;`: a `[T]` is never a runtime array (2026-11-05
     // ruling), so an unsized local is as long as its value (#542). It was
     // read as a runtime handle and the value's packed bits as one.
-    if let Some(ast::Type::Indexed {
-        base,
-        index: None,
-        vector,
-        span,
-    }) = declaration.ty.as_ref()
+    if let Some(
+        ty @ ast::Type::Indexed {
+            base, index: None, ..
+        },
+    ) = declaration.ty.as_ref()
     {
-        let text = is_kernel_char(base, context);
         let value = declaration.value.as_ref()?;
-        if text {
+        if is_kernel_char(base, context) {
             return None;
         }
         let first = context.process_ir.values.len();
         let lowered = value_ref(value, process, context);
-        let length = operand_source_layout(lowered, process, context)
-            .and_then(|layout| layout.index_range())
-            .and_then(|range| range.len());
+        let layout = operand_source_layout(lowered, process, context);
         truncate_process_values(context, first);
         let mut sized = declaration.clone();
-        sized.ty = Some(ast::Type::Indexed {
-            base: base.clone(),
-            index: Some(Box::new(ast::Expr::Int {
-                text: length?.to_string(),
-                span: *span,
-            })),
-            vector: *vector,
-            span: *span,
-        });
+        sized.ty = Some(ranged_as(ty, &layout?)?);
         return Some(sized);
     }
     let mut sized = declaration.clone();
@@ -12408,13 +12539,17 @@ fn push_local(
     // A sized declaration is the local's type: `let u: signed<8> = 0 - 100;`
     // is a `signed<8>`, not the `integer` its initializer computes in. A
     // width-generic one (`let r: unsigned = v;`) takes the initializer's.
-    // A `String` is growable whatever initializes it (alloc proposal).
+    // A `String` is growable whatever initializes it (alloc proposal), and so
+    // is a `Vec`: only a written `[T]` is as long as its value.
+    let written = matches!(declaration.ty, Some(ast::Type::Indexed { .. }));
     let ty = declared
         .clone()
         .filter(|ty| {
-            declares_string(declaration, context)
-                || !matches!(ty, crate::types::Ty::Array { len: 0, .. })
-                    && is_concrete_type(ty, context)
+            let open = match ty {
+                crate::types::Ty::Array { len: 0, family, .. } => written || family.is_some(),
+                _ => false,
+            };
+            declares_string(declaration, context) || !open && is_concrete_type(ty, context)
         })
         .or_else(|| match (&declared, declaration.value.as_ref()) {
             // `let xs: T[] = [a, b, c];` takes the literal's length.
@@ -15571,6 +15706,8 @@ fn lower_process_host_call(
         | ProcessHostValueOp::ArrayStore
         | ProcessHostValueOp::ArrayCopy
         | ProcessHostValueOp::ArraySlice
+        | ProcessHostValueOp::ArrayRelabel
+        | ProcessHostValueOp::ArrayBound
         | ProcessHostValueOp::ArrayWalk
         | ProcessHostValueOp::ArrayPush
         | ProcessHostValueOp::ArrayResize
@@ -16156,6 +16293,119 @@ fn string_store_element(
     true
 }
 
+fn runtime_number(
+    number: i64,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    push_value(
+        span,
+        Some(crate::types::Ty::Integer),
+        Some(64),
+        ProcessValueKind::Number(ProcessNumber::Integer(vec![number as u64])),
+        context,
+    )
+}
+
+/// The runtime array `value` with the labels from `left` on.
+fn counted_from(
+    value: ProcessValueId,
+    left: i64,
+    descending: bool,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let node = &context.process_ir.values[value.0 as usize];
+    let ty = node.ty.clone();
+    let (fresh, zero_based) = match node.kind {
+        ProcessValueKind::HostCall { operation, .. } => (
+            matches!(
+                operation,
+                ProcessHostValueOp::ArrayFrom
+                    | ProcessHostValueOp::StringFrom
+                    | ProcessHostValueOp::ArraySlice
+                    | ProcessHostValueOp::ArrayCopy
+            ),
+            matches!(
+                operation,
+                ProcessHostValueOp::ArrayFrom | ProcessHostValueOp::StringFrom
+            ),
+        ),
+        _ => (false, false),
+    };
+    if zero_based && (left, descending) == (0, false) {
+        return value;
+    }
+    let layout = context.process_ir.value_layouts[value.0 as usize].clone();
+    let mut arguments = vec![value];
+    for number in [left, i64::from(descending), i64::from(fresh)] {
+        arguments.push(runtime_number(number, span, context));
+    }
+    let kind = ProcessValueKind::HostCall {
+        operation: ProcessHostValueOp::ArrayRelabel,
+        arguments,
+    };
+    let labelled = push_value(span, ty, Some(64), kind, context);
+    context.process_ir.value_layouts[labelled.0 as usize] = layout;
+    labelled
+}
+
+/// The runtime array `made` of the elements of `fixed`, with its labels.
+fn labelled_as(
+    made: ProcessValueId,
+    fixed: ProcessValueId,
+    span: crate::diag::Span,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let labels = process_value_source_layout(fixed, context.process_ir)
+        .and_then(SourceLayout::index_range)
+        .unwrap_or(crate::ir::LayoutRange { left: 0, right: 0 });
+    counted_from(made, labels.left, labels.left > labels.right, span, context)
+}
+
+/// An array or a text stored in a `Vec` or a `String`, which counts from 0
+/// whatever the labels of what it takes.
+fn counted_value(
+    value: ProcessValueId,
+    span: crate::diag::Span,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    if process_value_is_runtime_string(value, process, context) {
+        return counted_from(value, 0, false, span, context);
+    }
+    let range = operand_source_layout(value, process, context)
+        .and_then(|layout| Some((layout.index_range()?, layout)));
+    let Some((range, layout)) = range.filter(|(range, _)| (range.left, range.right) != (0, 0))
+    else {
+        return value;
+    };
+    if range.left == 0 && range.right > 0 {
+        return value;
+    }
+    let (LayoutKind::Array { element, .. }
+    | LayoutKind::Packed {
+        element: Some(element),
+        ..
+    }) = &layout.kind
+    else {
+        return value;
+    };
+    let Some(element) = process_type_from_layout(element, context.functions) else {
+        return value;
+    };
+    let runtime = runtime_array_of(&element);
+    let made = runtime_array_copy(value, Some(&runtime), context);
+    // Made of a fixed array with labels of its own, it was given those.
+    match &context.process_ir.values[made.0 as usize].kind {
+        ProcessValueKind::HostCall {
+            operation: ProcessHostValueOp::ArrayRelabel,
+            arguments,
+        } => arguments[0],
+        _ => made,
+    }
+}
+
 fn runtime_array_copy(
     value: ProcessValueId,
     ty: Option<&crate::types::Ty>,
@@ -16343,7 +16593,7 @@ fn runtime_array_copy(
         ))
     {
         let span = context.process_ir.values[value.0 as usize].span;
-        return push_value(
+        let made = push_value(
             span,
             ty.cloned(),
             Some(64),
@@ -16353,6 +16603,7 @@ fn runtime_array_copy(
             },
             context,
         );
+        return labelled_as(made, value, span, context);
     }
     let Some(element) = runtime_array_element(ty).cloned() else {
         return value;
@@ -16477,6 +16728,7 @@ fn runtime_array_copy(
                 },
                 context,
             );
+            let made = labelled_as(made, value, span, context);
             // Its arrays are copies already.
             let stored = if handle_width.is_some() || elements::unshared(source, context) {
                 made
@@ -16498,7 +16750,7 @@ fn runtime_array_copy(
     let sliced = matches!(
         context.process_ir.values[fresh.0 as usize].kind,
         ProcessValueKind::HostCall {
-            operation: ProcessHostValueOp::ArraySlice,
+            operation: ProcessHostValueOp::ArraySlice | ProcessHostValueOp::ArrayRelabel,
             ..
         }
     );
@@ -16509,6 +16761,7 @@ fn runtime_array_copy(
                 | ProcessHostValueOp::ReadSymbols
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
+                | ProcessHostValueOp::ArrayRelabel
                 | ProcessHostValueOp::ArrayWalk
                 | ProcessHostValueOp::ArrayFrom,
             ..
@@ -16774,6 +17027,7 @@ fn process_value_is_runtime_string(
                 | ProcessHostValueOp::ReadArray
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
+                | ProcessHostValueOp::ArrayRelabel
                 | ProcessHostValueOp::ArrayWalk
                 | ProcessHostValueOp::ArrayPush
                 | ProcessHostValueOp::ArrayResize
@@ -17396,6 +17650,7 @@ fn inline_selected_function(
     for (argument, parameter) in arguments.iter_mut().zip(declared) {
         *argument = ranges::declared(*argument, parameter.ty.as_ref(), process, context);
     }
+    ranges::labelled((function, call), receiver, &mut arguments, process, context);
     let caller = context.caller_for(function, called_at.unwrap_or(call));
     let result = selected_function_value(
         selected,
@@ -21806,7 +22061,10 @@ fn value_ref_with_type_shared(
         true => Some(&crate::types::Ty::Integer),
         false => contextual_type,
     };
-    let value = value_ref_with_type_inner(expression, process, context, own_type);
+    let mut value = value_ref_with_type_inner(expression, process, context, own_type);
+    if context.typed.stored_counted(span) {
+        value = counted_value(value, span, process, context);
+    }
     if promoted {
         return promote_to_real(value, ast::expr_span(expression), context);
     }
@@ -22507,48 +22765,20 @@ fn value_ref_with_type_inner(
                     "low" | "left" | "high" | "right" | "ascending"
                 ) && process_value_is_runtime_string(base, process, context)
                 {
-                    // A runtime array counts from 0 up (vec phase 4, #471):
-                    // `'low`/`'left` are 0, `'high`/`'right` `'length - 1`.
-                    let number = |n: u64, context: &mut LoweringContext<'_>| {
-                        push_value(
-                            span,
-                            Some(crate::types::Ty::Integer),
-                            Some(64),
-                            ProcessValueKind::Number(ProcessNumber::Integer(vec![n])),
-                            context,
-                        )
+                    // A runtime array counts from 0 up (vec phase 4, #471),
+                    // or by the labels of the slice it was made from.
+                    let bounds = ["left", "right", "low", "high", "ascending"];
+                    let which = bounds.iter().position(|bound| *bound == attr.text);
+                    let which = runtime_number(which.unwrap_or(0) as i64, span, context);
+                    let (ty, width) = match attr.text.as_str() {
+                        "ascending" => (context.typed.expr_type(span).cloned(), 1),
+                        _ => (Some(crate::types::Ty::Integer), 64),
                     };
-                    match attr.text.as_str() {
-                        "low" | "left" => return number(0, context),
-                        "ascending" => {
-                            let truth = context.typed.expr_type(span).cloned();
-                            return push_value(
-                                span,
-                                truth,
-                                Some(1),
-                                ProcessValueKind::Number(ProcessNumber::Integer(vec![1])),
-                                context,
-                            );
-                        }
-                        _ => {
-                            let length = push_value(
-                                span,
-                                Some(crate::types::Ty::Integer),
-                                Some(64),
-                                ProcessValueKind::HostCall {
-                                    operation: ProcessHostValueOp::StringLength,
-                                    arguments: vec![base],
-                                },
-                                context,
-                            );
-                            let one = number(1, context);
-                            ProcessValueKind::Binary {
-                                operation: ProcessBinaryOp::SignedSub,
-                                left: length,
-                                right: one,
-                            }
-                        }
-                    }
+                    let kind = ProcessValueKind::HostCall {
+                        operation: ProcessHostValueOp::ArrayBound,
+                        arguments: vec![base, which],
+                    };
+                    return push_value(span, ty, Some(width), kind, context);
                 } else if let Some(number) = shape_attribute(base, &attr.text, process, context) {
                     // A bound is an integer; the direction is a truth value.
                     let (ty, width) = match attr.text.as_str() {
@@ -22632,7 +22862,22 @@ fn value_ref_with_type_inner(
                 process,
                 context,
             ) {
-                Some(elements) => ProcessValueKind::Array(elements),
+                Some(elements) => {
+                    // The type has the labels counting up, `arr[2..1]` has
+                    // them down.
+                    let layout = ty
+                        .as_ref()
+                        .and_then(|ty| process_layout_for_type(ty, span, context))
+                        .and_then(|layout| turned_to(layout, index, process, context));
+                    let kind = ProcessValueKind::Array(elements);
+                    if layout.is_some() {
+                        let width = layout.as_ref().and_then(SourceLayout::packed_width);
+                        let id = push_value(span, ty, width, kind, context);
+                        context.process_ir.value_layouts[id.0 as usize] = layout;
+                        return id;
+                    }
+                    kind
+                }
                 None => {
                     reject_runtime_slice(expression, index, span, process, context);
                     ProcessValueKind::Invalid
@@ -22652,7 +22897,14 @@ fn value_ref_with_type_inner(
                 }
             } else {
                 let base_source = &**base;
-                let base = value_ref(base, process, context);
+                let part = match index.as_ref() {
+                    ast::Expr::Range { .. } | ast::Expr::PartialRange { .. } => None,
+                    _ => sliced_array(base, process, context),
+                };
+                let (base, part) = match part {
+                    Some((array, labels)) => (array, Some(labels)),
+                    None => (value_ref(base, process, context), None),
+                };
                 // An element of a computed vector (`(not u)[2]`) decodes
                 // through the vector's layout, which an operator result
                 // does not record.
@@ -22955,6 +23207,14 @@ fn value_ref_with_type_inner(
                 let bit = packed
                     && (base_layout.as_ref())
                         .is_some_and(|layout| layout.composite_element().is_none());
+                // An index into a slice names one of the slice's labels.
+                let range = match (part, context.typed.slice_labels(index_span)) {
+                    (Some(part), _) => Some(part),
+                    (None, Some((left, right))) if range.is_some() => {
+                        Some(crate::ir::LayoutRange { left, right })
+                    }
+                    _ => range,
+                };
                 let index = range.map_or(index, |range| {
                     // The number of a vector is one of the values its bits
                     // hold, so a vector too short to leave the range needs
@@ -22983,6 +23243,29 @@ fn value_ref_with_type_inner(
                 // takes its element layout's, and that layout for the field
                 // read after it (#309, #312).
                 let element = base_layout.as_ref().and_then(array_element_layout);
+                // Part of an array has its element layout and its own labels.
+                let part = match (&context.process_ir.values[index.0 as usize].kind, &base_layout) {
+                    (
+                        ProcessValueKind::Range {
+                            left: Some(left),
+                            right: Some(right),
+                        },
+                        Some(SourceLayout {
+                            kind: LayoutKind::Array { element, .. },
+                            ..
+                        }),
+                    ) => (|| {
+                        let range = crate::ir::LayoutRange {
+                            left: constant_integer(*left, context)?,
+                            right: constant_integer(*right, context)?,
+                        };
+                        let holds =
+                            crate::ir::storage::codes_held(&context.design.logic_encodings);
+                        let element = element.as_ref().clone();
+                        Some(SourceLayout::array(span, Some(range), element, &holds))
+                    })(),
+                    _ => None,
+                };
                 // A scalar element is a place in its declaration's frame, as a
                 // variable is: an element of a testbench `[integer<0..3>; 2]`
                 // is 2 bits, not the 64 of its type, which its layout then
@@ -23007,8 +23290,14 @@ fn value_ref_with_type_inner(
                             .and_then(crate::ir::SourceLayout::bit_width)
                             .and_then(|width| u32::try_from(width).ok())
                     });
+                let width = match part.as_ref().and_then(SourceLayout::packed_width) {
+                    Some(part) => Some(part),
+                    None => width,
+                };
                 let id = push_value(span, ty, width, kind, context);
-                if composite.is_some() || context.process_ir.value_layouts[id.0 as usize].is_none()
+                if part.is_some() {
+                    context.process_ir.value_layouts[id.0 as usize] = part;
+                } else if composite.is_some() || context.process_ir.value_layouts[id.0 as usize].is_none()
                 {
                     context.process_ir.value_layouts[id.0 as usize] = element;
                 }
@@ -24879,6 +25168,8 @@ fn copy_runtime_into_fixed(
         },
         context,
     );
+    // Position by position, whatever the array's labels are.
+    let runtime = counted_from(runtime, 0, false, span, context);
     let expected = number(u64::from(length), context);
     let agree = push_value(
         span,

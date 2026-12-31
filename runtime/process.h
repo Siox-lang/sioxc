@@ -184,10 +184,13 @@ const char *sx_runtime_string_utf8(uint64_t handle);
 uint8_t sx_runtime_frame_room(const char *function);
 uint64_t sx_runtime_frame_push(const uint64_t *words, uint32_t count);
 uint64_t sx_runtime_frame_pop(uint64_t *words, uint32_t count);
-void sx_runtime_array_index_words(uint64_t handle, uint64_t index,
-                                  uint64_t *words, uint32_t count);
+void sx_runtime_array_index_words(uint64_t handle, uint64_t index, uint64_t *words,
+                                  uint32_t count, uint32_t labelled);
 uint64_t sx_runtime_array_copy(uint64_t handle, uint64_t depth);
 uint64_t sx_runtime_array_slice(uint64_t handle, uint64_t left, uint64_t right);
+uint64_t sx_runtime_array_relabel(uint64_t handle, uint64_t left,
+                                  uint64_t descending, uint64_t fresh);
+uint64_t sx_runtime_array_bound(uint64_t handle, uint64_t which);
 uint64_t sx_runtime_array_walk(uint64_t handle, const uint64_t *map, uint64_t length);
 uint64_t sx_runtime_array_text(uint64_t handle, uint32_t kind, uint32_t width,
                                uint32_t debug);

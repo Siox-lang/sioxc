@@ -2644,3 +2644,16 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   `ProcessStorage::is_variable` says what is left: a `static let`, a `Vec`, a `String`.
 - For a twin: a `variable` of the VHDL is a `let` inside the Siox process, a `signal` one outside it.
 - Needs siox-tests `feat/test-lets-are-signals`, which waits (`await 0ns;`) where a test reads back.
+
+## 2026-12-31 - Bob: a slice keeps its labels (`feat/slices-keep-their-range`)
+
+- The owner's decision: the range changes only where a new one is assigned. `arr[1..3][k]` is `arr[k]`;
+  `flatten_slice_chains` rewrites it so and records the labels a run-time index may name
+  (`Typed::slice_labels`). `packed_slices` and the renumbering are gone.
+- `ranges::relabelled` gives an argument the labels its parameter declares, `[T; N]` too. A parameter
+  without a range takes those of the argument.
+- A runtime array has labels (`sx_runtime_string.left`, `.descending`): new host calls
+  `sx_runtime_array_relabel` and `sx_runtime_array_bound`. Loops over one stay positional.
+  ABI 30.
+- `same_known_type` no longer compares the lowest label of arrays: two parts of one are of one type.
+  For a vector family it does, as the labels of a `ufixed` are its format.

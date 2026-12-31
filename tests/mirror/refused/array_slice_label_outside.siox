@@ -1,0 +1,10 @@
+// A constant index that is no label of the slice.
+module m;
+
+#[test] entity Outside {}
+impl Outside {
+    process {
+        let v: [integer; 0..4] = [10, 11, 12, 13, 14];
+        print!("none {}", v[1..3][0]);
+    }
+}
