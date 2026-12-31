@@ -391,6 +391,28 @@ const RUN: &[Row] = &[
         "{}",
         "false",
     ),
+    // Vectors past the kernel's word, as fixed-point numbers.
+    (
+        &[("a", "unsigned<64>", "0xFFFF_FFFF_FFFF_FFFF")],
+        "sfixed<70, 3>(a)",
+        "sfixed<70, 3>",
+        "{}",
+        "18446744073709552000",
+    ),
+    (
+        &[("a", "unsigned<65>", "18446744073709551616")],
+        "ufixed<8, 0>(a)",
+        "ufixed<8, 0>",
+        "{}",
+        "255",
+    ),
+    (
+        &[("a", "signed<65>", "-5")],
+        "sfixed<70, 2>(a)",
+        "sfixed<70, 2>",
+        "{}",
+        "-5",
+    ),
     // `{:x}` has the number, not the bits its range takes.
     (
         &[("a", "integer<-3..4>", "-3")],
