@@ -172,6 +172,7 @@ pub(super) fn emit_state_helpers<'ctx>(
         }
     }
     let mut cache = ProcessValueCache::new(activity_values, &supported_values.meta_free);
+    let planes = StatePlanes::new(design);
     for storage in &design.process_ir.storages {
         builder
             .build_store(
@@ -327,12 +328,22 @@ pub(super) fn emit_state_helpers<'ctx>(
         // Pure output fields are observations, not reset-time drivers. Read
         // their already-reset DUT leaves into the packed storage object.
         let observes = |direction: &LayoutDirection| matches!(direction, LayoutDirection::Out);
-        for (index, binding) in storage.bindings.iter().enumerate() {
-            if !observes(&binding.direction)
-                || observation_overwritten(design, storage, index, observes)
-            {
-                continue;
-            }
+        for moved in observed(&builder, design, storage, observes) {
+            let binding = match moved {
+                Moved::One(index) => &storage.bindings[index],
+                Moved::Rows(columns) => {
+                    // They are put into what the state has, and it is read back.
+                    let name = storage_state_name(storage.id);
+                    store_state(module, &builder, &name, width, value)
+                        .expect("declared process storage state");
+                    let state = (name.as_str(), width);
+                    observe_rows(context, module, &builder, design, &planes, state, &columns)
+                        .expect("validated observed storage bindings");
+                    value = state_value(context, module, &builder, &name, width)
+                        .expect("declared process storage state");
+                    continue;
+                }
+            };
             let (offset, binding_width) =
                 storage_binding_slice(design, storage.id, &binding.projection)
                     .expect("validated storage binding");
@@ -513,13 +524,24 @@ pub(super) fn emit_state_helpers<'ctx>(
             builder.position_at_end(write);
             next
         });
-        for binding in &storage.bindings {
-            if !matches!(
-                binding.direction,
-                LayoutDirection::In | LayoutDirection::InOut
-            ) {
-                continue;
-            }
+        for moved in driven(&builder, design, storage, &[]) {
+            let binding = match moved {
+                Moved::One(index) => &storage.bindings[index],
+                Moved::Rows(columns) => {
+                    let state = (&*storage_state_name(storage.id), width);
+                    stage_rows(
+                        context,
+                        module,
+                        &builder,
+                        design,
+                        state,
+                        &columns,
+                        (storage.span, &range_sites),
+                    )
+                    .expect("validated storage bindings");
+                    continue;
+                }
+            };
             let (offset, binding_width) =
                 storage_binding_slice(design, storage.id, &binding.projection)
                     .expect("validated storage binding");
@@ -627,12 +649,21 @@ pub(super) fn emit_state_helpers<'ctx>(
         let observes = |direction: &LayoutDirection| {
             matches!(direction, LayoutDirection::Out | LayoutDirection::InOut)
         };
-        for (index, binding) in storage.bindings.iter().enumerate() {
-            if !observes(&binding.direction)
-                || observation_overwritten(design, storage, index, observes)
-            {
-                continue;
-            }
+        for moved in observed(&builder, design, storage, observes) {
+            let binding = match moved {
+                Moved::One(index) => &storage.bindings[index],
+                Moved::Rows(columns) => {
+                    let name = storage_state_name(storage.id);
+                    store_state(module, &builder, &name, width, current)
+                        .expect("declared storage state");
+                    let state = (name.as_str(), width);
+                    observe_rows(context, module, &builder, design, &planes, state, &columns)
+                        .expect("validated observed storage bindings");
+                    current = state_value(context, module, &builder, &name, width)
+                        .expect("declared storage state");
+                    continue;
+                }
+            };
             let (offset, binding_width) =
                 storage_binding_slice(design, storage.id, &binding.projection)
                     .expect("validated storage binding");
@@ -1201,7 +1232,7 @@ pub(super) fn variant_tag(design: &Design, layout: &SourceLayout, variant: &str)
 /// For a binding projection traversing one or more payload-enum overlays
 /// (e.g. `.Big.v0` or `.Wrap.v0.Big.v0`), return each `(tag_signal, discriminant)`
 /// guard that must hold for this leaf to be active (#845).
-fn overlay_guards(
+pub(super) fn overlay_guards(
     design: &Design,
     storage: &crate::ir::ProcessStorage,
     projection: &str,
@@ -1306,34 +1337,4 @@ fn overlay_active_predicate<'ctx>(
         active = builder.build_and(active, matches, "overlay.active").ok()?;
     }
     Some(active)
-}
-
-/// Whether a later observed binding of `storage` covers every bit of binding
-/// `index`. Observations are inserted in order, so such a binding's read
-/// would be overwritten unseen; skipping it leaves no dead reads behind.
-/// Overlay variant bindings are conditional on `tag`, so they never
-/// statically overwrite or get overwritten by sibling variants (#845).
-fn observation_overwritten(
-    design: &Design,
-    storage: &crate::ir::ProcessStorage,
-    index: usize,
-    observes: impl Fn(&LayoutDirection) -> bool,
-) -> bool {
-    if !overlay_guards(design, storage, &storage.bindings[index].projection).is_empty() {
-        return false;
-    }
-    let Some((offset, width)) =
-        storage_binding_slice(design, storage.id, &storage.bindings[index].projection)
-    else {
-        return false;
-    };
-    storage.bindings[index + 1..].iter().any(|later| {
-        observes(&later.direction)
-            && overlay_guards(design, storage, &later.projection).is_empty()
-            && storage_binding_slice(design, storage.id, &later.projection).is_some_and(
-                |(later_offset, later_width)| {
-                    later_offset <= offset && offset + width <= later_offset + later_width
-                },
-            )
-    })
 }

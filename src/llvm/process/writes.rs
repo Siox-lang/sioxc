@@ -703,17 +703,30 @@ fn store_place_alone<'ctx>(
     let word = super::super::ABI_WORD_BITS;
     // The lowest bit of all of them: what every element's address divides by.
     let starts = (place.indices.iter()).fold(place.constant_offset, |all, i| all | i.stride);
-    let steps = starts | place.width;
-    let bytes = steps.is_multiple_of(8);
+    let bytes = (starts | place.width).is_multiple_of(8);
     if place.root_width <= word || (!bytes && place.width > word) {
         return None;
     }
     let pointer = state_slot(module, builder, name)?.0;
-    if !bytes {
-        let straddle = words::can_straddle(place.width, starts.trailing_zeros());
-        let (total, width) = (place.root_width, place.width);
-        return words::store_window(builder, pointer, total, value, offset, width, straddle);
-    }
+    store_bits(
+        context,
+        builder,
+        pointer,
+        place.root_width,
+        value,
+        offset,
+        starts,
+    )
+}
+
+/// Where in memory the byte is that has bit `offset`, a multiple of 8, of the
+/// state at `pointer`.
+fn byte_of<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    pointer: PointerValue<'ctx>,
+    offset: IntValue<'ctx>,
+) -> Option<PointerValue<'ctx>> {
     let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
     let byte = builder
         .build_right_shift(
@@ -725,16 +738,61 @@ fn store_place_alone<'ctx>(
         .ok()?;
     // SAFETY: an index is brought within its dimension before it is scaled,
     // so the element lies in the state.
-    let at = unsafe {
-        builder.build_in_bounds_gep(context.i8_type(), pointer, &[byte], "process.place.at")
+    unsafe { builder.build_in_bounds_gep(context.i8_type(), pointer, &[byte], "process.place.at") }
+        .ok()
+}
+
+/// Store `value` at bit `offset` of the state of `total` bits at `pointer`,
+/// more than a word. `starts` has each bit that is set in some offset the code
+/// is used with. A value above a word starts and ends with a byte.
+pub(super) fn store_bits<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    pointer: PointerValue<'ctx>,
+    total: u32,
+    value: IntValue<'ctx>,
+    offset: IntValue<'ctx>,
+    starts: u32,
+) -> Option<()> {
+    let width = value.get_type().get_bit_width();
+    let steps = starts | width;
+    if !steps.is_multiple_of(8) {
+        let straddle = words::can_straddle(width, starts.trailing_zeros());
+        return words::store_window(builder, pointer, total, value, offset, width, straddle);
     }
-    .ok()?;
+    let at = byte_of(context, builder, pointer, offset)?;
     builder
         .build_store(at, value)
         .ok()?
         .set_alignment((1 << steps.trailing_zeros() >> 3).min(4))
+        .ok()
+}
+
+/// The `width` bits from bit `offset` on that [`store_bits`] stores.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_bits<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    pointer: PointerValue<'ctx>,
+    total: u32,
+    width: u32,
+    offset: IntValue<'ctx>,
+    starts: u32,
+) -> Option<IntValue<'ctx>> {
+    let steps = starts | width;
+    if !steps.is_multiple_of(8) {
+        let straddle = words::can_straddle(width, starts.trailing_zeros());
+        let count = super::super::words_for(total);
+        let words = Words::Memory { pointer, count };
+        return read_window(builder, &words, offset, width, straddle, true);
+    }
+    let at = byte_of(context, builder, pointer, offset)?;
+    let load = builder.build_load(state_type(context, width), at, "process.place");
+    let value = load.ok()?.into_int_value();
+    (value.as_instruction()?)
+        .set_alignment((1 << steps.trailing_zeros() >> 3).min(4))
         .ok()?;
-    Some(())
+    Some(value)
 }
 
 /// Apply one captured runtime-selected write as a single root
@@ -775,22 +833,35 @@ pub(super) fn write_dynamic_place<'ctx>(
         }
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
-            // Nothing reads the whole of a storage that drives no port, keeps
-            // no snapshot and has no companion.
+            // Nothing reads the whole of a storage that keeps no snapshot, has
+            // no companion and drives what it does part by part.
+            let drives = driven(
+                builder,
+                design,
+                design.process_ir.storages.get(storage.0 as usize)?,
+                &[],
+            );
             let alone = !storage_snapshot(module, storage)
                 && storage_meta_width(design, storage).is_none()
-                && !(design.process_ir.storages.get(storage.0 as usize)?.bindings)
-                    .iter()
-                    .any(|binding| {
-                        matches!(
-                            binding.direction,
-                            LayoutDirection::In | LayoutDirection::InOut
-                        )
-                    });
+                && (drives.iter()).all(|moved| matches!(moved, Moved::Rows(_)));
             if alone
                 && store_place_alone(context, module, builder, &name, place, value, offset)
                     .is_some()
             {
+                for moved in &drives {
+                    if let Moved::Rows(columns) = moved {
+                        let state = (name.as_str(), place.root_width);
+                        stage_rows(
+                            context,
+                            module,
+                            builder,
+                            design,
+                            state,
+                            columns,
+                            (span, range_sites),
+                        )?;
+                    }
+                }
                 return Some(());
             }
             let current = state_value(context, module, builder, &name, place.root_width)?;
