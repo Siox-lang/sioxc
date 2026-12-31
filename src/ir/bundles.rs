@@ -16,9 +16,9 @@
 //! taken apart with it, and the connection is one of each element to its like.
 //! `docs/proposals/signal-aliases.md` has the measurements.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::ports::{copy, count_written};
+use super::ports::{copy, for_each_written};
 use super::process::{
     for_each_process_value_dependency, process_instruction_values, process_terminator_values,
     ProcessActivation, ProcessCfg, ProcessInstruction, ProcessIr, ProcessNumber,
@@ -474,22 +474,20 @@ fn name_elements_in_items(
         .collect();
     let ir = &design.process_ir;
     let mut assigned: HashMap<crate::diag::Span, Vec<u32>> = HashMap::new();
-    let mut writes = vec![0u32; design.signals.len()];
     for process in &ir.processes {
-        writes.iter_mut().for_each(|count| *count = 0);
+        let mut written = BTreeSet::new();
         for instruction in process.blocks.iter().flat_map(|block| &block.instructions) {
             if let ProcessInstruction::Assign { target, .. }
             | ProcessInstruction::Schedule { target, .. } = instruction
             {
-                count_written(ir, *target, &mut writes);
+                for_each_written(ir, *target, &mut |signal| {
+                    if of_array.contains_key(&signal) {
+                        written.insert(signal);
+                    }
+                });
             }
         }
-        let written = (0u32..).zip(&writes).filter(|(_, count)| **count > 0);
-        (assigned.entry(process.span).or_default()).extend(
-            written
-                .map(|(signal, _)| signal)
-                .filter(|signal| of_array.contains_key(signal)),
-        );
+        (assigned.entry(process.span).or_default()).extend(written);
     }
     for item in &mut design.procedural_items {
         let mut driven: HashMap<u32, Vec<SignalId>> = HashMap::new();
