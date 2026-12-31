@@ -2511,3 +2511,13 @@ Open on main: a large array register is slow to build in hardware
 (`[unsigned<8>; 4096]` over 35 s, a whole-array copy of `[integer; 1024]` does
 not finish in 40 s); `--emit source` prints `[Bit; 4]::length` in the retired
 syntax.
+
+## 2026-12-31 - Jeb: large arrays build in the time of small ones (`perf/array-registers`)
+
+- `src/llvm/wide.rs` runs on the finished module: a value above 1,024 bits is
+  copied, compared and put together in memory. Emit wide code as before; the
+  pass takes it from there. What it cannot follow stays an integer.
+- An element that is a signal of its own (`[integer; N]`) is found by its index:
+  a write `m[i] = v` stays one `Assign` whose target is an `Index` of the group
+  (`places::staged_element`), where `split_group_index_writes` made a chain of
+  tests. The chain is still made for elements of several signals.

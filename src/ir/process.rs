@@ -2674,7 +2674,28 @@ impl ProcessIr {
                 .as_ref()
                 .map(|ty| format!(" : {ty:?}"))
                 .unwrap_or_default();
-            output.push_str(&format!("value %v{index}{width}{ty} = {:?}\n", value.kind));
+            let kind = match &value.kind {
+                // `[v; N]` is one value, however many elements have it.
+                ProcessValueKind::Array(parts) | ProcessValueKind::Concat(parts)
+                    if parts.len() > 2 && parts.iter().all(|part| *part == parts[0]) =>
+                {
+                    let name = match value.kind {
+                        ProcessValueKind::Array(_) => "Array",
+                        _ => "Concat",
+                    };
+                    format!("{name}([{:?}; {}])", parts[0], parts.len())
+                }
+                // As is an array of a signal for each element.
+                ProcessValueKind::Signal { signals, state }
+                    if signals.len() > 2
+                        && (signals.windows(2)).all(|pair| pair[0].0 + 1 == pair[1].0) =>
+                {
+                    let (first, last) = (signals[0], signals[signals.len() - 1]);
+                    format!("Signal {{ signals: [{first:?}..={last:?}], state: {state:?} }}")
+                }
+                kind => format!("{kind:?}"),
+            };
+            output.push_str(&format!("value %v{index}{width}{ty} = {kind}\n"));
         }
         for function in &self.functions {
             let parameters = function
