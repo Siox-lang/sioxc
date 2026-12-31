@@ -2,9 +2,9 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
-entity bitwise_one_length is end entity;
+entity t is end entity;
 
-architecture t of bitwise_one_length is
+architecture a of t is
 begin
   process
     variable a : unsigned(4 downto 0) := to_unsigned(17, 5);
