@@ -689,7 +689,7 @@ pub(super) fn dynamic_place_offset<'ctx>(
 }
 
 /// Store `value` where it lies in the state `name` of several words: at its bytes, or in
-/// the one or two words that hold it. `None` where it is neither, and nothing is
+/// the words that hold it. `None` where it is neither, and nothing is
 /// written: the caller writes the root whole.
 fn store_place_alone<'ctx>(
     context: &'ctx Context,
@@ -700,11 +700,10 @@ fn store_place_alone<'ctx>(
     value: IntValue<'ctx>,
     offset: IntValue<'ctx>,
 ) -> Option<()> {
-    let word = super::super::ABI_WORD_BITS;
     // The lowest bit of all of them: what every element's address divides by.
     let starts = (place.indices.iter()).fold(place.constant_offset, |all, i| all | i.stride);
     let bytes = (starts | place.width).is_multiple_of(8);
-    if place.root_width <= word || (!bytes && place.width > word) {
+    if place.root_width <= super::super::ABI_WORD_BITS || (!bytes && place.width > PIECES_BITS) {
         return None;
     }
     let pointer = state_slot(module, builder, name)?.0;
@@ -742,9 +741,30 @@ fn byte_of<'ctx>(
         .ok()
 }
 
+/// The words of a value of `width` bits: the first bit and the number of each.
+fn pieces(width: u32) -> impl Iterator<Item = (u32, u32)> {
+    let word = super::super::ABI_WORD_BITS;
+    (0..width)
+        .step_by(word as usize)
+        .map(move |from| (from, word.min(width - from)))
+}
+
+/// Bit `from` of a value that starts at bit `offset`.
+fn piece_offset<'ctx>(
+    builder: &Builder<'ctx>,
+    offset: IntValue<'ctx>,
+    from: u32,
+) -> Option<IntValue<'ctx>> {
+    let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
+    let from = offset.get_type().const_int(u64::from(from), false);
+    builder
+        .build_int_add(offset, from, "process.place.piece")
+        .ok()
+}
+
 /// Store `value` at bit `offset` of the state of `total` bits at `pointer`,
 /// more than a word. `starts` has each bit that is set in some offset the code
-/// is used with. A value above a word starts and ends with a byte.
+/// is used with.
 pub(super) fn store_bits<'ctx>(
     context: &'ctx Context,
     builder: &Builder<'ctx>,
@@ -757,8 +777,13 @@ pub(super) fn store_bits<'ctx>(
     let width = value.get_type().get_bit_width();
     let steps = starts | width;
     if !steps.is_multiple_of(8) {
-        let straddle = words::can_straddle(width, starts.trailing_zeros());
-        return words::store_window(builder, pointer, total, value, offset, width, straddle);
+        for (from, bits) in pieces(width) {
+            let part = extract_region(builder, value, from, bits)?;
+            let at = piece_offset(builder, offset, from)?;
+            let straddle = words::can_straddle(bits, starts.trailing_zeros());
+            words::store_window(builder, pointer, total, part, at, bits, straddle)?;
+        }
+        return Some(());
     }
     let at = byte_of(context, builder, pointer, offset)?;
     builder
@@ -781,10 +806,16 @@ pub(super) fn load_bits<'ctx>(
 ) -> Option<IntValue<'ctx>> {
     let steps = starts | width;
     if !steps.is_multiple_of(8) {
-        let straddle = words::can_straddle(width, starts.trailing_zeros());
         let count = super::super::words_for(total);
         let words = Words::Memory { pointer, count };
-        return read_window(builder, &words, offset, width, straddle, true);
+        let mut value = state_type(context, width).const_zero();
+        for (from, bits) in pieces(width) {
+            let at = piece_offset(builder, offset, from)?;
+            let straddle = words::can_straddle(bits, starts.trailing_zeros());
+            let part = read_window(builder, &words, at, bits, straddle, true)?;
+            value = insert_region(builder, value, part, from, bits)?;
+        }
+        return Some(value);
     }
     let at = byte_of(context, builder, pointer, offset)?;
     let load = builder.build_load(state_type(context, width), at, "process.place");
@@ -896,8 +927,18 @@ pub(super) fn write_dynamic_place<'ctx>(
                     .build_store(dirty_pointer, context.i8_type().const_int(1, false))
                     .ok()?;
             }
-            let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
-            store_state(module, builder, &name, place.root_width, value)?;
+            // LLVM takes long over a wide value moved by a number of bits known
+            // only as the test runs, so a wide element is stored where it lies.
+            let stored = place.width > super::super::ABI_WORD_BITS
+                && store_place_alone(context, module, builder, &name, place, value, offset)
+                    .is_some();
+            let value = if stored {
+                state_value(context, module, builder, &name, place.root_width)?
+            } else {
+                let value = insert_dynamic_region(builder, current, value, offset, place.width)?;
+                store_state(module, builder, &name, place.root_width, value)?;
+                value
+            };
             stage_storage_value(
                 context,
                 module,

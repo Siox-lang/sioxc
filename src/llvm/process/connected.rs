@@ -226,7 +226,7 @@ fn copied<'ctx>(
         let Shape { width, bytes, .. } = shape(design, part);
         // One of a shared body may be another in each process.
         let known = (part.0).is_none_or(|signal| signal_operand(builder, signal).is_const());
-        known && (bytes || width <= super::super::ABI_WORD_BITS)
+        known && (bytes || width <= words::PIECES_BITS)
     });
     plain.then_some(parts)
 }

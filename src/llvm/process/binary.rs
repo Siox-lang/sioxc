@@ -1243,6 +1243,7 @@ pub(super) fn dynamic_index_region<'ctx>(
             .ok()
     };
     let aligned = element_width.trailing_zeros();
+    let whole_bytes = element_width.is_multiple_of(8);
     // An element of a wide signal is read from the words that hold it.
     let signal = signal_words(module, design, base, base_width).filter(|_| {
         base_width > NARROW_BITS
@@ -1254,7 +1255,7 @@ pub(super) fn dynamic_index_region<'ctx>(
     let words = signal.or_else(|| {
         memory_words(module, builder, design, base, layout, base_width).filter(|_| {
             base_width > NARROW_BITS
-                && element_width <= super::super::ABI_WORD_BITS
+                && (whole_bytes || element_width <= PIECES_BITS)
                 && cache.debug.is_none()
                 && !cache.parameters.contains_key(&base)
         })
@@ -1266,6 +1267,21 @@ pub(super) fn dynamic_index_region<'ctx>(
                 .build_int_truncate(safe_position, context.i32_type(), "pv.word.index")
                 .ok()?;
             return fit(builder, words.word(builder, index)?, result_width);
+        }
+        if let Words::Memory { pointer, .. } = words {
+            if element_width > super::super::ABI_WORD_BITS {
+                let (total, starts) = (base_width, element_width);
+                let element = load_bits(
+                    context,
+                    builder,
+                    pointer,
+                    total,
+                    element_width,
+                    offset()?,
+                    starts,
+                )?;
+                return fit(builder, element, result_width);
+            }
         }
         let straddle = can_straddle(element_width, aligned);
         let element = read_window(builder, &words, offset()?, element_width, straddle, true)?;
