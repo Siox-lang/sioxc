@@ -1004,48 +1004,17 @@ pub(in crate::llvm) fn observed_storages(design: &Design) -> Vec<bool> {
     observed
 }
 
-/// Which storages, by id, are signals: a variable of a test that the design
-/// or a second process sees, as a signal of a VHDL testbench is. What a
-/// process writes to one is seen from the next delta cycle on, by itself as
-/// by the others, so the order the processes of a delta cycle run in changes
-/// nothing. A storage that one process alone uses is that process's own
-/// variable, and its writes are seen at once.
+/// Which storages, by id, are signals that a process reads: a `let` of a
+/// test, as a signal of a VHDL testbench. What a process writes to one is seen
+/// from the next delta cycle on, by itself as by the others, so the order the
+/// processes of a delta cycle run in changes nothing.
 ///
-/// A signal that a process reads has a seen value beside the written one
-/// (`.seen`), which the commit brings up to date.
+/// Such a signal has a seen value beside the written one (`.seen`), which the
+/// commit brings up to date.
 pub(in crate::llvm) fn signal_storages(design: &Design) -> Vec<bool> {
     let ir = &design.process_ir;
-    let count = ir.storages.len();
-    // The one process that uses each, or more than one.
-    let mut users: Vec<Option<Option<ProcessId>>> = vec![None; count];
-    let mut read = vec![false; count];
-    let mut signal: Vec<bool> = (ir.storages.iter())
-        .map(|storage| !storage.bindings.is_empty())
-        .collect();
-    // A `static let` of a function or process is a variable whoever calls
-    // it, as a shared variable of VHDL: `<static:..>`, not a name of the
-    // test.
-    let declared: Vec<bool> = (ir.storages.iter())
-        .map(|storage| !storage.name.starts_with('<'))
-        .collect();
-    for value in &ir.values {
-        // Only a signal has an event or a value before.
-        if let ProcessValueKind::StorageState { storage, .. } = value.kind {
-            if let Some(slot) = signal.get_mut(storage.0 as usize) {
-                *slot = true;
-            }
-        }
-    }
+    let mut read = vec![false; ir.storages.len()];
     for process in &ir.processes {
-        if let ProcessActivation::Reactive { sensitivity } = &process.activation {
-            for item in sensitivity {
-                if let ProcessSensitivity::Storage(storage) = item {
-                    if let Some(slot) = signal.get_mut(storage.0 as usize) {
-                        *slot = true;
-                    }
-                }
-            }
-        }
         // The declarations give the values the storages start with.
         if matches!(process.activation, ProcessActivation::Initialization) {
             continue;
@@ -1069,19 +1038,13 @@ pub(in crate::llvm) fn signal_storages(design: &Design) -> Vec<bool> {
             let Some(node) = ir.values.get(value.0 as usize) else {
                 continue;
             };
-            let storage = match node.kind {
-                ProcessValueKind::Storage(storage) => Some(storage),
-                ProcessValueKind::StorageState { storage, .. } => Some(storage),
-                _ => None,
-            };
-            if let Some(slot) = storage.and_then(|storage| users.get_mut(storage.0 as usize)) {
-                *slot = match *slot {
-                    None => Some(Some(process.id)),
-                    Some(Some(user)) if user == process.id => Some(Some(user)),
-                    Some(_) => Some(None),
-                };
-                if !place {
-                    read[storage.unwrap().0 as usize] = true;
+            if let (
+                ProcessValueKind::Storage(storage) | ProcessValueKind::StorageState { storage, .. },
+                false,
+            ) = (&node.kind, place)
+            {
+                if let Some(read) = read.get_mut(storage.0 as usize) {
+                    *read = true;
                 }
             }
             // The base of a written place is written; a place read as well
@@ -1104,11 +1067,8 @@ pub(in crate::llvm) fn signal_storages(design: &Design) -> Vec<bool> {
             });
         }
     }
-    for (index, users) in users.iter().enumerate() {
-        signal[index] |= matches!(users, Some(None));
-    }
-    (signal.iter().zip(&read).zip(&declared))
-        .map(|((signal, read), declared)| *signal && *read && *declared)
+    (ir.storages.iter().zip(&read))
+        .map(|(storage, read)| *read && !storage.is_variable())
         .collect()
 }
 

@@ -236,6 +236,25 @@ pub struct ProcessStorage {
     pub bindings: Vec<ProcessStorageBinding>,
 }
 
+impl ProcessStorage {
+    /// Whether this is a variable, read as it was last written: a `static let`
+    /// of a function or process (`<static:..>`), as a shared variable of VHDL,
+    /// and what holds a list or a text of the run time, whose elements change
+    /// in place. Any other is a `let` of a test and a signal.
+    pub fn is_variable(&self) -> bool {
+        fn holds_handle(layout: &SourceLayout) -> bool {
+            match &layout.kind {
+                LayoutKind::Array { range, element } => range.is_none() || holds_handle(element),
+                LayoutKind::Struct { fields, .. } => {
+                    fields.iter().any(|field| holds_handle(&field.layout))
+                }
+                _ => false,
+            }
+        }
+        self.name.starts_with('<') || self.layout.as_ref().is_some_and(holds_handle)
+    }
+}
+
 /// One flattened DUT signal connected to persistent testbench storage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessStorageBinding {

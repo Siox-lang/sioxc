@@ -22,8 +22,9 @@ woken at 4000000 with 5
 timed out at 10000000
 -> ok
 == Own
-own 5
-own 6
+own s 0 v 5
+own s 0 v 6
+a delta later s 1 v 6
 -> ok
 == Called
 through the call y 7

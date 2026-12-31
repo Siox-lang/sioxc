@@ -66,11 +66,11 @@ fn a_plain_write_of_another_process_or_another_signal_stays_a_store() {
 }
 
 #[test]
-fn a_variable_of_one_process_is_written_at_once_as_before() {
+fn a_plain_write_of_a_signal_one_process_uses_is_queued_too() {
     let text = llvm_ir(
-        "variable",
+        "alone",
         "    let x: integer = 0;\n    \
          process { x = 1 after 5ns; await 1ns; x = 7; print!(\"{}\", x); await 9ns; print!(\"{}\", x); }",
     );
-    assert_eq!(queued(&text), 1, "{text}");
+    assert_eq!(queued(&text), 2, "{text}");
 }

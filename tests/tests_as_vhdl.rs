@@ -3,8 +3,7 @@
 //! - They start with the hardware, in the first delta cycle of time zero: an
 //!   output of the design holds what it starts with. The design had settled
 //!   before the test began.
-//! - A variable of the test that the design or a second process sees is a
-//!   signal: what a process writes to it is seen a delta cycle later, by the
+//! - What the test declares is a signal, whoever uses it: what a process writes to it is seen a delta cycle later, by the
 //!   design, by the other processes and by the writer itself. Each write
 //!   settled the design at once, so two writes without a wait between them
 //!   were a pulse, and what a process read depended on which ran first.
@@ -14,7 +13,7 @@
 //! - A condition is waited for, also one that holds already: the process
 //!   goes on when something it reads changes and it holds then. It went on
 //!   at once.
-//! - What only one process uses is its variable, written and read at once.
+//! - What a process declares is its variable, written and read at once.
 //! - A connection that calls a function follows what the test writes: its
 //!   wiring ran before the test's variables had their new values.
 //!
@@ -58,7 +57,10 @@ const REPORTED: [(&str, &[&str]); 7] = [
         "Held",
         &["woken at 4000000 with 5", "timed out at 10000000"],
     ),
-    ("Own", &["own 5", "own 6"]),
+    (
+        "Own",
+        &["own s 0 v 5", "own s 0 v 6", "a delta later s 1 v 6"],
+    ),
     ("Called", &["through the call y 7", "after the write y 11"]),
 ];
 
@@ -124,4 +126,38 @@ fn nvc_reports_the_same() {
             .collect();
         assert_eq!(reported, lines, "{test}:\n{out}");
     }
+}
+
+/// A list and a text of the test are variables for all its processes: each
+/// `push` goes on from the one before. Where a second process used the list,
+/// two of them in a row left one element.
+#[test]
+fn a_list_of_the_test_is_a_variable() {
+    let dir = scratch("list");
+    std::fs::write(
+        dir.join("m.siox"),
+        "module m;
+#[test] entity Tb {}
+impl Tb {
+    let xs: Vec<integer> = Vec(); let name: String = \"\";
+    process { await 1ns; xs.push(1); xs.push(2); name = \"b\"; print!(\"writer {} {}\", xs.len(), name); }
+    process { await 2ns; xs.push(3); print!(\"other {} {}\", xs.len(), name); }
+}
+",
+    )
+    .unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+        .args(["--test", "m.siox", "-o", "m"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new(dir.join("m")).output().unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout);
+    assert!(out.contains("writer 2 b\nother 3 b\n"), "{out}");
 }

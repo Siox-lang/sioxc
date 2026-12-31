@@ -365,6 +365,14 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **What a test declares is a signal, also where one process alone uses it.** `let n: integer = 0;`
+  outside a process, then `n = 5; print!("{}", n);` in one, prints 0, and 5 after `await 0ns;`,
+  as a signal of a VHDL testbench does. It printed 5 until a second process used `n`. A count
+  or a sum that is read back at once is declared inside the process: `process { let n: integer
+  = 0; .. }`. A test that writes and reads its values in statements outside a process waits
+  between the two: `await 0ns;`. A declared value still counts at once.
+- **A `Vec` or `String` that a test declares is a variable for all its processes.** Two `push`
+  calls without a wait between them left one element where a second process used the list.
 - **A negative number that divides, or is divided by, an `unsigned` is an error**
   (E-P003 for a constant, a stop at run time), as VHDL refuses it for NATURAL;
   convert the vector first: `integer(x)`.
@@ -495,13 +503,13 @@ assertions, and VCD export — predates this changelog. See
   - They start with the hardware, in the first delta cycle of time zero. The
     design had settled before a test began; at its first statement an output
     now holds what it starts with.
-  - A `let` of a test that the design or a second process sees is a signal: a
+  - A `let` of a test, outside its processes, is a signal: a
     write takes effect a delta cycle later, for the design, for the other
     processes and for the writer. Each write settled the design at once, so
     `p = '1'; p = '0';` was a pulse (it is one write now, the last), and what a
-    process read of another's write depended on which ran first. A `let` that
-    one process alone uses, a process-local `let` and a `static let` stay
-    variables, read at once.
+    process read of another's write depended on which ran first. A `let`
+    inside a process and a `static let` are variables, read at once, and so is
+    a `Vec` or `String` of the test, which VHDL has no signal of.
   - `await <time>` that ends where an edge is due runs in the first delta cycle
     of that time: the clock has changed, what it clocks has not. The hardware
     settled first.
@@ -739,7 +747,7 @@ assertions, and VCD export — predates this changelog. See
   where a vector port of that instance had its own metavalues ("no native
   lowering for this process code yet").
 - **A vector used as an index is its number, as `integer(v)` gives it**: with a metavalue in it the word 0, as VHDL's `mem(to_integer(addr))`. `mem[addr]` with an `addr` of `"X1"` read word 1 and `mem[v] = 99` with a `v` of `"1X"` wrote word 2, from the value bits alone, where `mem[integer(addr)]` read word 0; a test and a design alike. An index vector that cannot hold a metavalue costs what it did.
-- A plain write to a signal of a test that its process also writes with a delay is a write of no delay on the same waveform, as `x <= 7;` is `x <= 7 after 0 fs;` in VHDL: `x = 1 after 5ns; await 1ns; x = 7;` deletes the write for 5 ns (both showed), and `x = 7; x = 1 after 5ns;` in one step never shows the 7, by the inertial rule (it showed for 5 ns). So `rst = '1'; rst = '0' after 12ns;` without an `await` between them no longer gives a pulse, as in VHDL. Other plain writes, and a variable that one process alone uses, are written as before.
+- A plain write to a signal of a test that its process also writes with a delay is a write of no delay on the same waveform, as `x <= 7;` is `x <= 7 after 0 fs;` in VHDL: `x = 1 after 5ns; await 1ns; x = 7;` deletes the write for 5 ns (both showed), and `x = 7; x = 1 after 5ns;` in one step never shows the 7, by the inertial rule (it showed for 5 ns). So `rst = '1'; rst = '0' after 12ns;` without an `await` between them no longer gives a pulse, as in VHDL. Other plain writes are written as before.
 - A delayed write with a negative delay (`x = 1 after b - a;`) is an error where the assignment is made, as in VHDL and as a negative `await` already was: the test fails with "`after` was given a negative time" and the line of the write, and the process does not go on. The write was dropped silently. A literal delay is scheduled as before, with nothing tested.
 - `rotate_left` and `rotate_right` of `unsigned` only move the elements, as numeric_std's: a vector with a metavalue came out all `'X'`, and a weak `'L'`/`'H'` as `'0'`/`'1'`, because the two halves were added.
 - `integer(v)` and `natural(v)` of an `unsigned` or `signed` that holds a metavalue give 0, as numeric_std's `to_integer`: each metavalue was read as `'0'` and the other elements kept, so "01X1" was 5 and a memory read at address "1X" read word 2. A vector that cannot hold a metavalue is read as before, with nothing tested.

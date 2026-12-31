@@ -70,7 +70,7 @@ impl CustomOperatorTest {
     // loaded from the implementation attribute before this expression parses.
     result = left unless right and true;
     same = left ^^ left;
-    mixed = left unless other;
+    mixed = left unless other; await 0ns;
     assert!(result == true, "custom operator should dispatch through its impl");
     assert!(same == true, "punctuation custom operator should dispatch");
     assert!(mixed == true, "custom operator input template should select overload");
@@ -89,7 +89,7 @@ impl CustomOperatorTest {
     // The operands are signals of the test: the design sees them, and its
     // outputs follow, once the process waits.
     await 1ns;
-    local_not = not a;
+    local_not = not a; await 0ns;
     assert!(xor_y == 6, "std xor");
     assert!(nand_y == 7, "std nand");
     assert!(nor_y == 1, "std nor");

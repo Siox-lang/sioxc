@@ -151,8 +151,8 @@ This is all that is not, in today's compiler:
 | What | Who reaches it | Shared? |
 | --- | --- | --- |
 | Locals, loop state | the process | No. Private, whatever thread it runs on. |
-| A test variable that one process alone names (`own_variables`, `signal_storages`) | that process | No. |
-| A test variable the design or a second process sees | processes of the test | It is a signal: read as committed (`.seen`). But `storage.dirty` and the first `.old` are set by the writer, and two processes may write one. |
+| A `Vec` or `String` that a test declares (`ProcessStorage::is_variable`) | processes of the test | **Yes**, written at once and seen at once. |
+| Any other `let` a test declares | processes of the test | It is a signal: read as committed (`.seen`). But `storage.dirty` and the first `.old` are set by the writer, and two processes may write one. |
 | An `impl`-level `let` of an entity | processes of the instance | It is a signal. The old text called this immediate storage that several processes touch; it no longer is. |
 | **`static let` in a function** | every process that calls it | **Yes**, written at once and seen at once, in the order of the processes. Hardware cannot reach one (`E-P008`). |
 | **Several processes that write parts of one packed signal** | hardware too | **Yes**, see below. |

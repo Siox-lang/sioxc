@@ -105,9 +105,10 @@ impl OnWithMore {
 // A wait on a clock ends at edges of both directions.
 #[test] entity BothEdges {}
 impl BothEdges {
-    let clk: Bit = '0'; let edges: integer = 0;
+    let clk: Bit = '0';
     gen: process { for _ in 0..4 { await 3ns; clk = not clk; } }
     count: process {
+        let edges: integer = 0;
         while edges < 5 { await clk::event; edges = edges + 1; }
         print!("{} edges, the last at {} clk {}", edges, now(), clk);
     }
