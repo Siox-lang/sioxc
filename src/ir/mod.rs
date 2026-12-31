@@ -37,6 +37,7 @@ pub(crate) mod layout;
 pub(crate) mod logic_planes;
 pub(crate) mod logic_tables;
 mod lower;
+pub(crate) use lower::mentions_name;
 mod lower_helpers;
 // Asked by code generation, which only the `llvm` feature has.
 mod outside;

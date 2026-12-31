@@ -141,7 +141,7 @@ pub enum Emit {
     /// Standalone native executable containing all `#[test]` entities.
     TestExecutable,
     /// A library with which another simulator hosts one entity, and beside it
-    /// the VHDL entity that stands for it there.
+    /// the VHDL entity and the Verilog module that stand for it there.
     Outside {
         /// The entity, which may be left out if only one has ports.
         top: Option<String>,
@@ -1656,7 +1656,7 @@ impl Compiler {
 
     #[cfg(feature = "llvm")]
     /// Link the design and the runtime as a plugin for another simulator, and
-    /// write the VHDL entity that stands for it beside it.
+    /// write what stands for it in VHDL and in Verilog beside it.
     fn emit_plugin(
         &self,
         result: &mut Compilation,
@@ -1669,13 +1669,18 @@ impl Compiler {
         }
         let design = result.design.as_ref().expect("lowering completed");
         let block = design.outside.as_ref().expect("a hosted block");
-        let shell = output.with_extension("vhd");
-        if let Err(error) = std::fs::write(&shell, crate::cosim::vhdl_shell(block)) {
-            result.failure = Some(CompileFailure::new(
-                FailureKind::Output,
-                format!("cannot write {}: {error}", shell.display()),
-            ));
-            return;
+        for (extension, shell) in [
+            ("vhd", crate::cosim::vhdl_shell(block)),
+            ("v", crate::cosim::verilog_shell(block)),
+        ] {
+            let path = output.with_extension(extension);
+            if let Err(error) = std::fs::write(&path, shell) {
+                result.failure = Some(CompileFailure::new(
+                    FailureKind::Output,
+                    format!("cannot write {}: {error}", path.display()),
+                ));
+                return;
+            }
         }
         let built = build::build(build::BuildRequest {
             design,

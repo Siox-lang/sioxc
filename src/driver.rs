@@ -220,8 +220,9 @@ enum CliEmit {
     Ir,
     Groups,
     LlvmIr,
-    /// A library with which a VHDL simulator hosts the entity of `--top`, and
-    /// beside it the VHDL entity to instantiate there.
+    /// A library with which a VHDL or Verilog simulator hosts the entity of
+    /// `--top`, and beside it the entity (`.vhd`) or module (`.v`) to
+    /// instantiate there.
     Cosim,
 }
 
@@ -549,9 +550,10 @@ pub fn run() -> ExitCode {
                     path.display()
                 ),
                 FileArtifact::Plugin => eprintln!(
-                    "built {} and {} (load the first in the simulator, analyse the second)",
+                    "built {} for the simulator to load, and {} or {} to instantiate",
                     path.display(),
-                    path.with_extension("vhd").display()
+                    path.with_extension("vhd").display(),
+                    path.with_extension("v").display()
                 ),
                 FileArtifact::Metadata => {}
             },

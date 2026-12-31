@@ -1,7 +1,7 @@
 # Co-simulation with VHDL and Verilog, and the simulator interfaces
 
-Status: **in progress** (2026-12-31). Steps 2 to 4 are written: a Siox block runs
-in a VHDL simulation on NVC. The rest is not. The cocotb integration it leads to was deferred when the API work was closed (October 2026). The owner has
+Status: **in progress** (2026-12-31). Steps 2 to 5 are written: a Siox block runs
+in a VHDL simulation on NVC and in a Verilog one on Icarus. The rest is not. The cocotb integration it leads to was deferred when the API work was closed (October 2026). The owner has
 since said that VPI, VHPI and cocotb are still important (2026-12-31).
 
 ## Problem
@@ -109,17 +109,17 @@ them, so a build for co-simulation or with the interfaces has none (`with_groups
 **Build.** `sioxc block.siox --emit cosim --top Top -o top.so` writes:
 
 - `top.so`: the design object, the runtime and the bridge, which exports
-  `vhpi_startup_routines` (step 5 adds the VPI one, `vlog_startup_routines`);
+  `vhpi_startup_routines` for VHPI and `vlog_startup_routines` for VPI;
 - `top.vhd`: `entity Top is port (..); end;` and an architecture `siox` that is
   empty but for one signal, which the plugin fills;
-- with step 5, `top.v`: `module Top(..); endmodule`, outputs declared `reg` so a
-  deposit holds.
+- `top.v`: `module Top(..);`, which calls the library and assigns the outputs.
 
 The compiler puts the block in a generated test whose signals are its ports
 (`src/cosim.rs`). The host writes and reads those, so nothing after parsing
 knows of a host. `src/ir/outside.rs` lists the ports, `runtime/outside.c` turns
 their values into characters and back for any host, and `runtime/host_vhpi.c` is
-the bridge for VHDL.
+the bridge for VHDL,
+`runtime/host_vpi.c` the one for Verilog.
 
 **Wrapper ports.** Flattened by rule 11 (`bus.valid` → `bus_valid`,
 `down[2].ready` → `down_2_ready`, tuples by position: `pair_0`), with types:
@@ -132,7 +132,7 @@ the bridge for VHDL.
 | `integer` | `integer` when its range fits, else `signed(63 downto 0)` | `[63:0]` signed |
 | `real` | `real` | `real` |
 
-**The bridge** shares the host's delta cycles, one for one. An earlier plan let
+**The bridge for VHDL** shares the host's delta cycles, one for one. An earlier plan let
 the block settle within one cycle of the host. The comparison with the same
 block in VHDL showed that to be wrong: a register on a clock the block makes
 read an input before it had changed.
@@ -152,6 +152,32 @@ read an input before it had changed.
 The values the inputs have at the first call are what the block starts with, as
 in VHDL's initialization: no event. A block has no delays of its own (E-P003),
 so there are no timers.
+
+**The bridge for Verilog** makes the block one that assigns with `<=`. An
+earlier plan read the inputs once the simulator had settled
+(`cbReadWriteSynch`). By then the registers of Verilog have changed, so a
+register of the block read what the same edge had written. Now the module does
+it in Verilog:
+
+```verilog
+always begin
+  $siox_Top(clk, d, siox_next_q, siox_next_again);
+  q <= siox_next_q;
+  siox_again <= siox_next_again;
+  @(siox_again or clk or d);
+end
+```
+
+The process wakes with the edge, as a register does, and the call reads the
+inputs and runs one delta cycle. Its outputs change with every other `<=`. If
+the block has more to do, `siox_again` wakes the process after that.
+
+`U`, `X`, `W` and `-` are `x` in Verilog, `L` is `0` and `H` is `1`. The other
+way each has its own. A type without an unknown value takes `0` for `x` and
+`z`. Two things stay as they are between the two languages: a race of `=` in
+the Verilog code is one for the block too, and a clock that the block makes
+reaches Verilog later than the clock it is made from, as one assigned with `<=`
+does.
 
 **Not in the first version:** `inout` ports (a deposit is not a driver, and
 nvc rejects `inout` across its own mixed-language boundary too), several
@@ -202,8 +228,8 @@ design (cocotb first).
 
 Plugins and hosts use the standard headers, so every constant (object types,
 properties, value formats, callback reasons) must have the standard's value.
-`runtime/vhpi.h` declares the part the bridge calls, written for this project
-with the standard's names and numbers; the VPI one follows with step 5.
+`runtime/vhpi.h` and `runtime/vpi.h` declare the part the bridges call, written
+for this project with the standards' names and numbers.
 
 ## Delivery order
 
@@ -214,11 +240,11 @@ with the standard's names and numbers; the VPI one follows with step 5.
    CI with identical results and waveforms.
 3. **Ports and deposit** (written). The table of the block's ports, `sx_deposit`
    and `runtime/outside.c`; unit-tested from C.
-4. **VHDL co-simulation on nvc** (written, `tests/cosim_vhdl.rs`; without enum
+4. **VHDL co-simulation on nvc** (written, `tests/cosim.rs`; without enum
    ports). VHDL wrapper, VHPI bridge, `--emit cosim`.
    Milestone: a siox counter inside a VHDL testbench on nvc, its results
    equal to the same siox design's own test.
-5. **Verilog co-simulation on Icarus.** Verilog wrapper, VPI bridge.
+5. **Verilog co-simulation on Icarus** (written, `tests/cosim.rs`). Verilog wrapper, VPI bridge.
    Milestone: the same design inside a Verilog testbench.
 6. **VPI server and cocotb.** Plugin loading, design-only build, the VPI
    object model and callbacks. Milestone: a corpus design driven by a cocotb

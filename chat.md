@@ -2641,3 +2641,9 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - `runtime/process.c` has `sx_sim_step`, one delta cycle for a host with delta cycles, and
   `sx_sim_keep_on`. New: `runtime/outside.c` (any host), `runtime/host_vhpi.c`, `runtime/vhpi.h`.
   An object for a host has `sx_deposit` and no groups. Other objects and the ABI are unchanged.
+
+## 2026-12-31 - Bob: a Siox block inside a Verilog simulation (`feat/verilog-cosim`)
+
+- Step 5 of `docs/proposals/vpi-vhpi.md`: `runtime/host_vpi.c`, `runtime/vpi.h` and `verilog_shell` in
+  `src/cosim.rs`. One library serves both hosts. `tests/cosim_vhdl.rs` is now `tests/cosim.rs`.
+- `W-P014` leaves alone a write to a variable of a process that the next write reads.

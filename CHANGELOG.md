@@ -17,10 +17,13 @@ assertions, and VCD export — predates this changelog. See
   the number of instances, no longer with its square. The same holds for instances in an
   entity (16,000: 9 s in place of 49), for an instance array read by index, and for arrays
   of elements wider than 64 bits, which could take minutes.
-- **A Siox block inside a VHDL simulation.** `sioxc block.siox --emit cosim --top Block -o
-  block.so` writes a library, and beside it `block.vhd` with an entity of the same ports. A VHDL
-  testbench instantiates that, and NVC runs it with `--load=./block.so`. The block shares the
-  simulator's delta cycles, so its signals change when those of the same block in VHDL would.
+- **A Siox block inside a VHDL or Verilog simulation.** `sioxc block.siox --emit cosim --top
+  Block -o block.so` writes a library, and beside it the entity `block.vhd` and the module
+  `block.v` with the same ports. A testbench instantiates one of these; NVC loads the library
+  with `--load=./block.so`, Icarus Verilog with `vvp -m./block.so`. In VHDL the block's signals
+  change in the delta cycles where those of the same block in VHDL would. In Verilog the block
+  is as one that assigns with `<=`: it reads its inputs at the clock's edge, before any `<=`
+  changes them. Verilog has `x` for `U`, `X`, `W` and `-`, and `0` and `1` for `L` and `H`.
   Ports can be `Logic`, `Bit`, `Bool`, vectors of them, `unsigned`, `signed`, `integer`, `real`
   and structs of these; not yet enums, arrays of vectors, `inout`, or a second instance.
 - **Assignments run together across delta cycles where no process can tell.** They store
@@ -682,6 +685,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- `v = v + 10; v = v + 10;` of a variable in a process no longer warns that the first
+  assignment has no effect (`W-P014`): the second reads it.
 - **A number beside a vector is worked out as a number first**, then wraps or is
   compared: `a - integer(s) / (n + n)` was 128 for 29; an `integer` product past 64
   bits beside a long vector stops the test (it was 0).

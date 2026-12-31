@@ -9,7 +9,8 @@ use crate::ir::{LayoutKind, ScalarDomain};
 use crate::ir::{OutsideBlock, OutsideKind, OutsidePort};
 use crate::syntax::ast::{Direction, EntityDecl, Item};
 
-/// The generated test, and the instance of the block in it.
+/// The generated test, and the instance of the block in it: `runtime/outside.c`
+/// takes both out of a message.
 pub(crate) const HOST: &str = "SioxOutsideHost";
 const INSTANCE: &str = "siox_block";
 
@@ -90,17 +91,16 @@ impl Hosted {
 
     /// The hosted block in the design of the generated test.
     pub fn block(&self, design: &crate::ir::Design) -> Result<OutsideBlock, String> {
-        let mut ports = design.outside_ports(&format!("{HOST}.{INSTANCE}"), &self.ports)?;
+        let ports = design.outside_ports(&format!("{HOST}.{INSTANCE}"), &self.ports)?;
         // VHDL and its `foo_bar` for `foo.bar` can make one name of two.
         let mut taken = std::collections::HashSet::new();
-        for port in &mut ports {
+        for port in &ports {
             if !taken.insert(port.name.to_ascii_lowercase()) {
                 return Err(format!(
                     "two ports are both `{}` for another simulator",
                     port.name
                 ));
             }
-            port.name = vhdl_name(&port.name);
         }
         Ok(OutsideBlock {
             name: self.name.clone(),
@@ -121,7 +121,7 @@ const VHDL_WORDS: &str = "abs access after alias all and architecture array asse
     variable view vmode vpkg vprop vunit wait when while with xnor xor";
 
 /// `name` as a VHDL identifier, an extended one where a basic one cannot be it.
-fn vhdl_name(name: &str) -> String {
+pub(crate) fn vhdl_name(name: &str) -> String {
     let basic = name.starts_with(|first: char| first.is_ascii_alphabetic())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !name.ends_with('_')
@@ -190,7 +190,11 @@ pub fn vhdl_shell(block: &OutsideBlock) -> String {
     let ports: Vec<_> = (block.ports.iter())
         .map(|port| {
             let direction = if port.input { "in" } else { "out" };
-            format!("    {} : {direction} {}", port.name, vhdl_type(port))
+            format!(
+                "    {} : {direction} {}",
+                vhdl_name(&port.name),
+                vhdl_type(port)
+            )
         })
         .collect();
     format!(
@@ -203,5 +207,91 @@ pub fn vhdl_shell(block: &OutsideBlock) -> String {
          signal siox_again : bit;\nbegin\nend architecture;\n",
         block.name,
         ports.join(";\n")
+    )
+}
+
+/// The words Verilog-2005 and SystemVerilog-2017 do not allow as a name.
+const VERILOG_WORDS: &str = "accept_on alias always always_comb always_ff always_latch and assert \
+    assign assume automatic before begin bind bins binsof bit break buf bufif0 bufif1 byte case \
+    casex casez cell chandle checker class clocking cmos config const constraint context continue \
+    cover covergroup coverpoint cross deassign default defparam design disable dist do edge else \
+    end endcase endchecker endclass endclocking endconfig endfunction endgenerate endgroup \
+    endinterface endmodule endpackage endprimitive endprogram endproperty endsequence endspecify \
+    endtable endtask enum event eventually expect export extends extern final first_match for \
+    force foreach forever fork forkjoin function generate genvar global highz0 highz1 if iff \
+    ifnone ignore_bins illegal_bins implements implies import incdir include initial inout input \
+    inside instance int integer interconnect interface intersect join join_any join_none large \
+    let liblist library local localparam logic longint macromodule matches medium modport module \
+    nand negedge nettype new nexttime nmos nor noshowcancelled not notif0 notif1 null or output \
+    package packed parameter pmos posedge primitive priority program property protected pull0 \
+    pull1 pulldown pullup pulsestyle_ondetect pulsestyle_onevent pure rand randc randcase \
+    randsequence rcmos real realtime ref reg reject_on release repeat restrict return rnmos rpmos \
+    rtran rtranif0 rtranif1 s_always s_eventually s_nexttime s_until s_until_with scalared \
+    sequence shortint shortreal showcancelled signed small soft solve specify specparam static \
+    string strong strong0 strong1 struct super supply0 supply1 sync_accept_on sync_reject_on \
+    table tagged task this throughout time timeprecision timeunit tran tranif0 tranif1 tri tri0 \
+    tri1 triand trior trireg type typedef union unique unique0 unsigned until until_with untyped \
+    use uwire var vectored virtual void wait wait_order wand weak weak0 weak1 while wildcard wire \
+    with within wor xnor xor";
+
+/// `name` as a Verilog identifier, an escaped one where a plain one cannot be.
+fn verilog_name(name: &str) -> String {
+    let plain = name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !VERILOG_WORDS.split_whitespace().any(|word| word == name);
+    if plain {
+        name.to_owned()
+    } else {
+        format!("\\{name} ")
+    }
+}
+
+/// The Verilog module that stands for `block`. It calls the library when an
+/// input changed, and assigns the outputs with `<=`.
+pub fn verilog_shell(block: &OutsideBlock) -> String {
+    let (mut ports, mut next) = (Vec::new(), String::new());
+    let (mut arguments, mut assigned) = (Vec::new(), String::new());
+    let mut changes = vec!["siox_again".to_owned()];
+    for port in &block.ports {
+        let name = verilog_name(&port.name);
+        let of = match (port.kind, port.bounds) {
+            (OutsideKind::Real, _) => "real ".to_owned(),
+            (OutsideKind::Integer, _) => "signed [63:0] ".to_owned(),
+            (_, None) => String::new(),
+            (_, Some((left, right))) => {
+                let signed = matches!(&port.layout.kind, LayoutKind::Packed { signed: true, .. });
+                let signed = if signed { "signed " } else { "" };
+                format!("{signed}[{left}:{right}] ")
+            }
+        };
+        if port.input {
+            ports.push(format!("  input {of}{name}"));
+            changes.push(name.clone());
+            arguments.push(name);
+        } else {
+            let register = if port.kind == OutsideKind::Real {
+                ""
+            } else {
+                "reg "
+            };
+            let given = verilog_name(&format!("siox_next_{}", port.name));
+            ports.push(format!("  output {register}{of}{name}"));
+            next.push_str(&format!("  {register}{of}{given};\n"));
+            assigned.push_str(&format!("    {name} <= {given};\n"));
+            arguments.push(given);
+        }
+    }
+    arguments.push("siox_next_again".to_owned());
+    format!(
+        "// Written by sioxc. The Siox block `{name}` for a Verilog simulation, which\n\
+         // loads its library.\n\
+         module {name} (\n{ports}\n);\n\
+         \x20 reg siox_again = 0;\n  reg siox_next_again = 0;\n{next}\
+         \x20 always begin\n    $siox_{name}({arguments});\n{assigned}\
+         \x20   siox_again <= siox_next_again;\n    @({changes});\n  end\nendmodule\n",
+        name = block.name,
+        ports = ports.join(",\n"),
+        arguments = arguments.join(", "),
+        changes = changes.join(" or "),
     )
 }
