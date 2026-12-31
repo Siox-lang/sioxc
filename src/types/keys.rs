@@ -266,15 +266,12 @@ impl<'a> Checker<'a> {
         let Some(capability) = self.blanket_array_impls.get(key).copied() else {
             return false;
         };
-        if matches!(
+        // `xor` and the other operators named by their symbol are the vector's
+        // own to declare: only a plain array has its elements'.
+        !matches!(
             self.resolved.lang_of(capability),
             Some("binary_operator" | "unary_operator")
-        ) {
-            // Custom operator traits can represent several unrelated symbols.
-            !self.operator_contracts(key, &Ty::named(element)).is_empty()
-        } else {
-            self.directly_implements(element, capability)
-        }
+        ) && self.directly_implements(element, capability)
     }
 
     pub(super) fn has_operator_capability(&self, key: &str, ty: &Ty) -> bool {

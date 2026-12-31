@@ -134,8 +134,15 @@ fn normalize_block(
             } => {
                 has_call(*target, context) || has_call(*value, context) || has_call(*delay, context)
             }
-            ProcessInstruction::Runtime { arguments, .. } => {
+            // A `Display` body writes values that are no arguments.
+            ProcessInstruction::Runtime {
+                arguments, format, ..
+            } => {
                 arguments.iter().any(|value| has_call(*value, context))
+                    || format.iter().flatten().any(|part| {
+                        matches!(part, ProcessFormatPart::Value { value, .. }
+                            if has_call(*value, context))
+                    })
             }
         })
         || match &process.blocks[block.0 as usize].terminator {

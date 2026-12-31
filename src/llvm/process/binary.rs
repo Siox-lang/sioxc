@@ -651,8 +651,21 @@ pub(super) fn process_binary<'ctx>(
             true => ArithmeticFailure::NaturalRange,
             false => ArithmeticFailure::Overflow,
         };
-        let ty = left.get_type();
-        if ty.get_bit_width() > 64 {
+        let asked = left.get_type();
+        if asked.get_bit_width() > 64 {
+            let extended = |value: IntValue<'ctx>, ty| match natural {
+                true => builder.build_int_z_extend(value, ty, "pv.whole").ok(),
+                false => builder.build_int_s_extend(value, ty, "pv.whole").ok(),
+            };
+            // A product is exact in twice the bits: 2^40 * 2^40 was 0 in 65.
+            let (ty, left, right) = match name {
+                "add" | "sub" => (asked, left, right),
+                _ => {
+                    let bits = std::num::NonZeroU32::new(asked.get_bit_width() * 2)?;
+                    let ty = context.custom_width_int_type(bits).ok()?;
+                    (ty, extended(left, ty)?, extended(right, ty)?)
+                }
+            };
             let result = match name {
                 "add" => builder.build_int_add(left, right, "pv.add"),
                 "sub" => builder.build_int_sub(left, right, "pv.sub"),
@@ -662,17 +675,13 @@ pub(super) fn process_binary<'ctx>(
             let word = builder
                 .build_int_truncate(result, context.i64_type(), "pv.word")
                 .ok()?;
-            let whole = match natural {
-                true => builder.build_int_z_extend(word, ty, "pv.whole"),
-                false => builder.build_int_s_extend(word, ty, "pv.whole"),
-            }
-            .ok()?;
             let failed = builder
-                .build_int_compare(IntPredicate::NE, whole, result, "pv.outside")
+                .build_int_compare(IntPredicate::NE, extended(word, ty)?, result, "pv.outside")
                 .ok()?;
             fail(failed, kind)?;
-            return Some(result);
+            return fit(builder, result, asked.get_bit_width());
         }
+        let ty = asked;
         // Of two numbers, the result is one: LLVM's builder folds an `add` of
         // them, but not the intrinsic.
         let number = |value: IntValue<'ctx>| match natural {
