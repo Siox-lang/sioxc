@@ -47,6 +47,12 @@ int sx_sim_advance(uint64_t time);
  * what the signals start with. Instead of `sx_sim_settle` and
  * `sx_sim_advance`. */
 int sx_sim_step(uint64_t time);
+/* The same in two parts, for who looks at the signals in between: first what
+ * `sx_deposit` staged is published, beside what the last step wrote, 0 once the
+ * run is over; then the processes run. The first call before the first step
+ * gives the signals what they start with. */
+int sx_sim_publish(uint64_t time);
+int sx_sim_run(void);
 /* End the run. What `sx_runtime_run_test` returns. */
 int sx_sim_finish(void);
 /* Give signal `signal` the value in `words`, the lowest word first: at the next

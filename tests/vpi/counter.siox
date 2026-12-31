@@ -1,0 +1,15 @@
+//! What `test_counter.py` drives with cocotb.
+module counter;
+use std::logic::Logic;
+use std::bits::unsigned;
+
+entity Counter { clk: Logic in, rst: Logic in, step: unsigned<4> in, digit: integer<0..9> in, count: unsigned<8> out }
+impl Counter {
+    let held: unsigned<8>;
+    process {
+        if clk.rising() {
+            if rst == '1' { held = 0; } else { held = held + step; }
+        }
+    }
+    count = held;
+}

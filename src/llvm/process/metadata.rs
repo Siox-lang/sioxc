@@ -250,7 +250,11 @@ pub(super) fn collect_wave_scopes(
 /// signal that holds it: one for every payload enum the path goes through a
 /// variant of. The variants share their storage, so while another one is
 /// active the bits there are that one's.
-fn wave_guards(design: &Design, ids: &HashMap<&str, u32>, path: &str) -> Vec<(u32, u64)> {
+pub(super) fn wave_guards(
+    design: &Design,
+    ids: &HashMap<&str, u32>,
+    path: &str,
+) -> Vec<(u32, u64)> {
     path.match_indices('.')
         .filter_map(|(at, _)| {
             let (whole, rest) = (&path[..at], &path[at + 1..]);
@@ -260,6 +264,21 @@ fn wave_guards(design: &Design, ids: &HashMap<&str, u32>, path: &str) -> Vec<(u3
             let tag = SignalId(*ids.get(format!("{whole}.tag").as_str())?);
             Some((design.stored(tag).0, value))
         })
+        .collect()
+}
+
+/// The signals that only the lowering knows of: planes of codes, temporaries,
+/// and what one of several drivers contributes.
+pub(super) fn hidden_signals(design: &Design) -> std::collections::HashSet<u32> {
+    (design.meta_of.values())
+        .chain(design.metavalue_temps.iter())
+        .chain(
+            (design.procedural_items.iter()).flat_map(|item| {
+                (item.contributions.iter()).map(|(_, contribution)| &contribution.0)
+            }),
+        )
+        .chain(design.test_drivers.iter().map(|driver| &driver.signal.0))
+        .copied()
         .collect()
 }
 
@@ -284,23 +303,15 @@ pub(super) fn emit_wave_metadata<'ctx>(
     module: &Module<'ctx>,
     design: &Design,
 ) {
-    let hidden =
-        design
-            .meta_of
-            .values()
-            .chain(design.metavalue_temps.iter())
-            .chain((design.procedural_items.iter()).flat_map(|item| {
-                (item.contributions.iter()).map(|(_, contribution)| &contribution.0)
-            }))
-            .chain(design.test_drivers.iter().map(|driver| &driver.signal.0))
-            .copied()
-            .collect::<std::collections::HashSet<_>>();
+    let hidden = hidden_signals(design);
+    let block = served_block(design);
     let mut composite = WaveLeaves::new();
     let visible = design
         .signals
         .iter()
         .enumerate()
         .filter(|(id, _)| !hidden.contains(&(*id as u32)))
+        .filter(|(_, signal)| block.as_ref().is_none_or(|block| block.shows(&signal.path)))
         .flat_map(|(id, signal)| {
             if let Some(leaves) = wave_composite(design, signal) {
                 return (leaves.into_iter())
@@ -326,6 +337,10 @@ pub(super) fn emit_wave_metadata<'ctx>(
 
     let mut root = WaveScope::default();
     for (item, _, path) in &visible {
+        let path = match &block {
+            Some(block) => block.own_name(path),
+            None => path.clone(),
+        };
         let mut parts = path.split('.').collect::<Vec<_>>();
         let signal_name = parts.pop().unwrap_or("signal").to_string();
         if parts.is_empty() {
@@ -802,10 +817,7 @@ fn emit_outside_ports<'ctx>(
     module: &Module<'ctx>,
     block: &siox::ir::OutsideBlock,
 ) {
-    let name = context.const_string(block.name.as_bytes(), true);
-    let global = module.add_global(name.get_type(), None, "sx_outside_name");
-    global.set_initializer(&name);
-    global.set_constant(true);
+    public_string(context, module, "sx_outside_name", &block.name);
     let ports = &block.ports;
     u32_global(context, module, "sx_outside_port_count", ports.len() as u32);
     let table = |name: &str, of: &dyn Fn(&siox::ir::OutsidePort) -> u32| {
@@ -868,7 +880,10 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     );
     emit_wave_metadata(context, module, design);
     if let Some(block) = &design.outside {
-        emit_outside_ports(context, module, block);
+        match &block.served {
+            Some(instances) => emit_objects(context, module, design, &block.name, instances),
+            None => emit_outside_ports(context, module, block),
+        }
     }
     emit_source_locations(context, module, design, sources);
     emit_companion_layout(context, module);
@@ -1054,7 +1069,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
 }
 
 /// `lists` end to end, and where each starts, with the end of the last.
-fn flattened<T: Clone>(lists: &[Vec<T>]) -> (Vec<u32>, Vec<T>) {
+pub(super) fn flattened<T: Clone>(lists: &[Vec<T>]) -> (Vec<u32>, Vec<T>) {
     let mut offsets = vec![0];
     offsets.extend(lists.iter().scan(0, |end, list| {
         *end += list.len() as u32;

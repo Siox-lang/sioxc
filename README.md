@@ -149,6 +149,7 @@ timeline.
 | `./tests -o out.fst [filter]` | run generated tests and write compressed FST (any non-`.vcd` path) |
 | `sioxc file.siox` | compile the sole structural root to a native object (`--top` when ambiguous) |
 | `sioxc file.siox --emit cosim --top Top -o top.so` | a library with which NVC (`nvc -r --load=./top.so tb`) or Icarus Verilog (`vvp -m./top.so tb.vvp`) runs `Top` inside a simulation, and `top.vhd` and `top.v` to instantiate there |
+| `sioxc file.siox --emit sim --top Top -o top.sim` | a simulator of `Top` that a VPI tool drives: `./top.sim --vpi LIB`; `scripts/cocotb_siox.py` runs cocotb tests on it |
 | `sioxc -D warnings file.siox` | treat every warning as an error; `-A`/`-W`/`-D`/`-F <lint>` set one lint's level, as in rustc |
 | `sioxc --test --codegen-units 1 file.siox` | compile the test executable on one thread (default: one LLVM optimization and code generation thread per core, at most 4) |
 

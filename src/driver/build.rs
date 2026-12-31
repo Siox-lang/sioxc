@@ -27,6 +27,9 @@ const OUTSIDE_RUNTIME_C: &str = include_str!("../../runtime/outside.c");
 const OUTSIDE_RUNTIME_H: &str = include_str!("../../runtime/outside.h");
 const HOST_VHPI_C: &str = include_str!("../../runtime/host_vhpi.c");
 const HOST_VPI_C: &str = include_str!("../../runtime/host_vpi.c");
+const SERVE_C: &str = include_str!("../../runtime/serve.c");
+const SERVE_H: &str = include_str!("../../runtime/serve.h");
+const SERVE_VPI_C: &str = include_str!("../../runtime/serve_vpi.c");
 const VPI_H: &str = include_str!("../../runtime/vpi.h");
 const VHPI_H: &str = include_str!("../../runtime/vhpi.h");
 const WAVE_RUNTIME_C: &str = include_str!("../../runtime/wave.c");
@@ -36,6 +39,8 @@ const PROCESS_MAIN_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/process_
 const OUTSIDE_RUNTIME_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/outside_runtime.o"));
 const HOST_VPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_vpi.o"));
 const HOST_VHPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_vhpi.o"));
+const SERVE_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/serve.o"));
+const SERVE_VPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/serve_vpi.o"));
 const WAVE_RUNTIME_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wave_runtime.o"));
 
 static NATIVE_BUILD_SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -52,8 +57,35 @@ pub(super) struct BuildRequest<'a> {
     /// Partitions optimized and compiled in parallel (rustc's
     /// `-C codegen-units`); ignored with `debug`.
     pub codegen_units: usize,
-    /// A library that another simulator loads, not a program.
-    pub plugin: bool,
+    pub product: Product,
+}
+
+/// What the design is linked into.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Product {
+    /// A program that runs its tests.
+    Tests,
+    /// A library that another simulator loads.
+    Plugin,
+    /// A program that loads the tools which drive the design.
+    Simulator,
+}
+
+impl Product {
+    /// What the linker is told beside the objects.
+    fn link_arguments(self) -> &'static [&'static str] {
+        match self {
+            Self::Tests => &[],
+            // Its own functions, also where the host has one of the same name.
+            Self::Plugin => &["-shared", "-Wl,-Bsymbolic"],
+            // The functions the tools call, and a commit that forces values.
+            Self::Simulator => &[
+                "-Wl,--export-dynamic-symbol=vpi_*",
+                "-Wl,--wrap=sx_process_commit",
+                "-ldl",
+            ],
+        }
+    }
 }
 
 pub(super) fn build(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, String> {
@@ -87,7 +119,7 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
         link,
         track_link_inputs,
         codegen_units,
-        plugin,
+        product,
     } = request;
     let temporary = std::path::absolute(native_build_dir()).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&temporary).map_err(|error| error.to_string())?;
@@ -103,6 +135,8 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
             OUTSIDE_RUNTIME_O,
             HOST_VHPI_O,
             HOST_VPI_O,
+            SERVE_O,
+            SERVE_VPI_O,
             WAVE_RUNTIME_O,
             LIBFST_API_O,
             LIBFST_FASTLZ_O,
@@ -134,14 +168,14 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
                 ("lz4.o", LIBFST_LZ4_O),
             ];
             // A program has a main function, a plugin what its host calls.
-            let entry: &[(&str, &[u8])] = if plugin {
-                &[
+            let entry: &[(&str, &[u8])] = match product {
+                Product::Tests => &[("process_main.o", PROCESS_MAIN_O)],
+                Product::Plugin => &[
                     ("outside_runtime.o", OUTSIDE_RUNTIME_O),
                     ("host_vhpi.o", HOST_VHPI_O),
                     ("host_vpi.o", HOST_VPI_O),
-                ]
-            } else {
-                &[("process_main.o", PROCESS_MAIN_O)]
+                ],
+                Product::Simulator => &[("serve.o", SERVE_O), ("serve_vpi.o", SERVE_VPI_O)],
             };
             for (name, contents) in objects.iter().chain(entry) {
                 let path = temporary.join(name);
@@ -159,6 +193,9 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
                 ("vhpi.h", VHPI_H),
                 ("host_vpi.c", HOST_VPI_C),
                 ("vpi.h", VPI_H),
+                ("serve.c", SERVE_C),
+                ("serve.h", SERVE_H),
+                ("serve_vpi.c", SERVE_VPI_C),
                 ("wave.c", WAVE_RUNTIME_C),
                 ("wave.h", WAVE_RUNTIME_H),
                 ("fstapi.c", LIBFST_API_C),
@@ -172,10 +209,10 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
                 std::fs::write(temporary.join(name), contents)
                     .map_err(|error| error.to_string())?;
             }
-            let entry: &[&str] = if plugin {
-                &["outside.c", "host_vhpi.c", "host_vpi.c"]
-            } else {
-                &["main.c"]
+            let entry: &[&str] = match product {
+                Product::Tests => &["main.c"],
+                Product::Plugin => &["outside.c", "host_vhpi.c", "host_vpi.c"],
+                Product::Simulator => &["serve.c", "serve_vpi.c"],
             };
             clang
                 .arg("-fPIC")
@@ -189,11 +226,8 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
                 .arg(&temporary);
         }
 
-        if plugin {
-            // Its own functions, also where the host has one of the same name.
-            clang.args(["-shared", "-Wl,-Bsymbolic"]);
-        }
         let output = clang
+            .args(product.link_arguments())
             .args(["-O2", "-lm", "-lz"])
             .arg("-o")
             .arg(output_path)
