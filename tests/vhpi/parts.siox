@@ -1,0 +1,36 @@
+//! What `test_parts.py` drives with cocotb, through VHPI.
+module parts;
+use std::logic::{Logic, Bit};
+use std::bits::{unsigned};
+
+enum Mode { Idle, Load, Run }
+struct Link { pub valid: Logic, pub data: unsigned<4> }
+
+entity Stage { clk: Logic in, d: Link in, q: Link out }
+impl Stage {
+    let held: Link;
+    process { if clk.rising() { held = d; } }
+    q = held;
+}
+
+entity Parts {
+    clk: Logic in, link: Link in, address: unsigned<2> in, digit: integer<0..9> in, count: integer in,
+    // VHDL has one name for these two.
+    pin: Logic in, PIN: Logic in,
+    level: real in, enabled: Bool in, one: Bit in, mode: Mode in, up: [Logic; 0..3] in,
+    out_link: Link out, shown: Mode out
+}
+impl Parts {
+    let memory: [unsigned<4>; 4];
+    let links: [Link; 2];
+    let stage: Stage = { .clk = clk, .d = link, .q = out_link };
+    for n in 0..1 {
+        let copy: Stage = { .clk = clk, .d = link, .q = links[n] };
+    }
+    process {
+        if clk.rising() {
+            memory[address] = link.data;
+            shown = mode;
+        }
+    }
+}

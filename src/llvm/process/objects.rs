@@ -5,7 +5,7 @@
 
 use super::metadata::{flattened, hidden_signals, wave_guards};
 use super::*;
-use siox::ir::OutsideKind;
+use siox::ir::{LayoutDirection, OutsideKind, ServedInstance};
 
 /// The block a tool drives, in the design of the generated test.
 pub(super) struct ServedBlock<'d> {
@@ -70,6 +70,8 @@ struct Object {
     bounds: (i64, i64),
     signed: bool,
     symbols: String,
+    /// The name of its enum or its family of vectors, or empty.
+    named: String,
     guards: Vec<(u32, u64)>,
 }
 
@@ -128,6 +130,7 @@ impl Objects {
         let mut bounds = None;
         let mut numbers = (0, 0);
         let mut signed = false;
+        let mut named = "";
         let (kind, elements, field, symbols) = match &layout.kind {
             LayoutKind::Scalar {
                 width,
@@ -150,6 +153,7 @@ impl Objects {
                 }
                 ScalarDomain::Real => (Kind::Real, 1, *width, String::new()),
                 ScalarDomain::Enum(of) => {
+                    named = of;
                     let (kind, symbols) = enum_values(design, of);
                     (kind, 1, *width, symbols)
                 }
@@ -163,6 +167,7 @@ impl Objects {
                 field,
                 range: Some(range),
                 element_enum,
+                family,
                 signed: number,
                 ..
             } if *width > 0 => {
@@ -188,6 +193,7 @@ impl Objects {
                             bounds: (0, 0),
                             signed: false,
                             symbols: symbols.clone(),
+                            named: element_enum.clone().unwrap_or_default(),
                             guards: Vec::new(),
                         });
                     }
@@ -195,6 +201,7 @@ impl Objects {
                 }
                 bounds = Some((range.label_of_bit(elements - 1), range.label_of_bit(0)));
                 signed = *number;
+                named = family;
                 (kind, elements, *field, symbols)
             }
             _ => return,
@@ -210,6 +217,7 @@ impl Objects {
             bounds: bounds.unwrap_or(numbers),
             signed,
             symbols,
+            named: named.to_owned(),
             guards: Vec::new(),
         });
     }
@@ -235,13 +243,42 @@ fn enum_values(design: &Design, name: &str) -> (Kind, String) {
     (Kind::Enum, values.join(" "))
 }
 
+/// The signals, those of an instance in the order of their declarations: the
+/// design has the elements of its arrays after everything else.
+fn as_declared<'d>(
+    design: &'d Design,
+    instances: &[ServedInstance],
+) -> Vec<(u32, &'d siox::ir::Signal)> {
+    let paths: std::collections::HashSet<_> =
+        instances.iter().map(|all| all.path.as_str()).collect();
+    let mut seen = HashMap::new();
+    let mut signals: Vec<_> = (0u32..)
+        .zip(&design.signals)
+        .map(|(id, signal)| {
+            let mut owner = signal.path.as_str();
+            while !paths.contains(owner) {
+                owner = owner.rsplit_once('.').map_or("", |(outer, _)| outer);
+                if owner.is_empty() {
+                    break;
+                }
+            }
+            let next = seen.len();
+            let instance = *seen.entry(owner).or_insert(next);
+            (instance, signal.declaration_span.start, id, signal)
+        })
+        .collect();
+    signals.sort_by_key(|&(instance, start, id, _)| (instance, start, id));
+    let sorted = signals.into_iter();
+    sorted.map(|(_, _, id, signal)| (id, signal)).collect()
+}
+
 /// Write the tables of the block `name`, whose `instances` have these entities.
 pub(super) fn emit_objects<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
     name: &str,
-    instances: &[(String, String)],
+    instances: &[ServedInstance],
 ) {
     let block = served_block(design).expect("a block that tools drive");
     let hidden = hidden_signals(design);
@@ -251,7 +288,7 @@ pub(super) fn emit_objects<'ctx>(
         .collect();
     let mut objects = Objects::default();
     objects.scope(name);
-    for (id, signal) in (0u32..).zip(&design.signals) {
+    for (id, signal) in as_declared(design, instances) {
         if hidden.contains(&id) || !block.shows(&signal.path) {
             continue;
         }
@@ -272,14 +309,40 @@ pub(super) fn emit_objects<'ctx>(
             object.guards = guards.clone();
         }
     }
-    for (path, entity) in instances {
-        let own = path == &block.path || block.shows(path);
-        if own {
-            let scope = objects.scope(&block.own_name(path));
-            objects.scope_entities[scope as usize] = entity.clone();
+    let mut ports = Vec::new();
+    for instance in instances {
+        let path = &instance.path;
+        if path == &block.path || block.shows(path) {
+            let scope = objects.scope(&block.own_name(path)) as usize;
+            objects.scope_entities[scope] = instance.entity.clone();
+            ports.resize(ports.len().max(scope + 1), Vec::new());
+            ports[scope] = instance.ports.clone();
         }
     }
+    ports.resize(objects.scope_names.len(), Vec::new());
+    write_ports(context, module, &ports);
     write_tables(context, module, design, name, &objects);
+}
+
+/// Write the ports of each scope.
+fn write_ports<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    ports: &[Vec<(String, Option<LayoutDirection>)>],
+) {
+    let (offsets, ports) = flattened(ports);
+    let (names, directions): (Vec<_>, Vec<_>) = ports.into_iter().unzip();
+    let directions: Vec<_> = (directions.into_iter())
+        .map(|direction| match direction {
+            None => 0,
+            Some(LayoutDirection::In) => 1,
+            Some(LayoutDirection::Out) => 2,
+            Some(LayoutDirection::InOut) => 3,
+        })
+        .collect();
+    u32_table(context, module, "sx_scope_port_offsets", &offsets);
+    string_table(context, module, "sx_port_names", "sx.port_names", &names);
+    u32_table(context, module, "sx_port_directions", &directions);
 }
 
 fn write_tables<'ctx>(
@@ -311,6 +374,8 @@ fn write_tables<'ctx>(
     texts("object_names", &names);
     let symbols: Vec<_> = all.iter().map(|object| object.symbols.clone()).collect();
     texts("object_symbols", &symbols);
+    let types: Vec<_> = all.iter().map(|object| object.named.clone()).collect();
+    texts("object_types", &types);
     numbers("scopes", &|object| object.scope);
     numbers("kinds", &|object| object.kind as u32);
     numbers("signals", &|object| object.place.signal);

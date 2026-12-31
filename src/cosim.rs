@@ -5,8 +5,8 @@
 //! else in the compiler knows of a host. In the host's language the block is a
 //! shell with the same ports, which this module writes.
 
-use crate::ir::{LayoutKind, ScalarDomain};
-use crate::ir::{OutsideBlock, OutsideKind, OutsidePort};
+use crate::ir::{LayoutDirection, LayoutKind, ScalarDomain};
+use crate::ir::{OutsideBlock, OutsideKind, OutsidePort, ServedInstance};
 use crate::syntax::ast::{Direction, EntityDecl, Item};
 
 /// The generated test, and the instance of the block in it: `runtime/outside.c`
@@ -128,8 +128,13 @@ impl Hosted {
         })
     }
 
-    /// The block as a design that tools drive: `hierarchy` has its instances.
-    pub fn served(&self, hierarchy: &crate::elab::Hierarchy) -> OutsideBlock {
+    /// The block as a design that tools drive: `hierarchy` has its instances,
+    /// and `declarations` their entities.
+    pub fn served(
+        &self,
+        hierarchy: &crate::elab::Hierarchy,
+        declarations: &crate::resolve::declarations::DeclarationIndex<'_>,
+    ) -> OutsideBlock {
         let mut instances = Vec::new();
         let mut left: Vec<_> = (hierarchy.roots.iter())
             .map(|&root| (root, hierarchy.instance(root).name.clone()))
@@ -139,9 +144,24 @@ impl Hosted {
             for &child in &instance.children {
                 left.push((child, format!("{path}.{}", hierarchy.instance(child).name)));
             }
-            instances.push((path, instance.entity.clone()));
+            let declared = declarations.entity(instance.entity_id);
+            let ports = (declared.into_iter().flat_map(|entity| &entity.ports))
+                .map(|port| {
+                    let direction = port.dir.map(|direction| match direction {
+                        Direction::In => LayoutDirection::In,
+                        Direction::Out => LayoutDirection::Out,
+                        Direction::Inout => LayoutDirection::InOut,
+                    });
+                    (port.name.text.clone(), direction)
+                })
+                .collect();
+            instances.push(ServedInstance {
+                path,
+                entity: instance.entity.clone(),
+                ports,
+            });
         }
-        instances.sort();
+        instances.sort_by(|one, other| one.path.cmp(&other.path));
         OutsideBlock {
             name: self.name.clone(),
             ports: Vec::new(),

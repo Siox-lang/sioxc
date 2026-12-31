@@ -1,8 +1,8 @@
 # Co-simulation with VHDL and Verilog, and the simulator interfaces
 
-Status: **in progress** (2026-12-31). Steps 2 to 6 are written: a Siox block runs
-in a VHDL simulation on NVC and in a Verilog one on Icarus, and cocotb drives a
-Siox design through VPI. VHPI for tools (step 7) is not. The cocotb integration it leads to was deferred when the API work was closed (October 2026). The owner has
+Status: **steps 2 to 7 are written** (2026-12-31): a Siox block runs in a VHDL
+simulation on NVC and in a Verilog one on Icarus, and cocotb drives a Siox design
+through VPI and through VHPI. What is left is step 8 and the open questions. The cocotb integration it leads to was deferred when the API work was closed (October 2026). The owner has
 since said that VPI, VHPI and cocotb are still important (2026-12-31).
 
 ## Problem
@@ -197,23 +197,25 @@ entity without a test. `./top.sim --vpi LIB` loads the tool's library before the
 run, which lasts until the tool ends it or has nothing left to wait for. The exit
 code is 0, 1 when the design failed, or 2 when the run could not start.
 `runtime/serve.c` has the objects, their values and the loop, and nothing of VPI,
-so VHPI can use it; `runtime/serve_vpi.c` is VPI. Written, `tests/vpi.rs`.
+so both interfaces use it; `runtime/serve_vpi.c` is VPI and `runtime/serve_vhpi.c`
+VHPI, with `--vhpi LIB`. Written, `tests/vpi.rs` and `tests/vhpi.rs`.
 
 - **Objects** come from tables of their own (`src/llvm/process/objects.rs`), only in such
   a build. An earlier plan took the waveform tables. These have a `[Logic; N]` as one
   signal per element and no ranges. A name in the tables is the last part only; the
   whole name is put together from the scopes when a tool asks.
 
-  | Siox | VPI |
-  | --- | --- |
-  | instance | `vpiModule` |
-  | struct, tuple, element of an array of them | `vpiGenScope` |
-  | `Logic`, `Bit`, `Bool`, vectors of them, `unsigned`, `signed` | `vpiReg` |
-  | `integer`, and a range that does not fit in 32 bits | signed `vpiReg` of 64 bits |
-  | another range | `vpiIntegerVar` |
-  | enum | `vpiEnumVar`; `vpiStringVal` is the variant's name |
-  | `real` | `vpiRealVar` |
-  | array | `vpiRegArray` |
+  | Siox | VPI | VHPI |
+  | --- | --- | --- |
+  | instance | `vpiModule` | `vhpiCompInstStmtK`, the top `vhpiRootInstK` |
+  | struct, tuple, element of an array of them | `vpiGenScope` | a value of a `vhpiRecordTypeDeclK` |
+  | `Logic`, `Bit`, `Bool`, vectors of them, `unsigned`, `signed` | `vpiReg` | `std_logic`, `bit`, `boolean`, vectors of them |
+  | `integer`, and a range that does not fit in 32 bits | signed `vpiReg` of 64 bits | `integer`; `vhpiLongIntVal` has all 64 bits |
+  | another range | `vpiIntegerVar` | `integer` with that range |
+  | enum | `vpiEnumVar`; `vpiStringVal` is the variant's name | `vhpiEnumTypeDeclK`; the value is the position |
+  | `real` | `vpiRealVar` | `real` |
+  | array | `vpiRegArray` | `vhpiArrayTypeDeclK` |
+  | port | as any other | `vhpiPortDeclK` with its mode; none for one with a view |
 
 - **Values** are those of Part 2. A put out of the range of its type is refused with an
   error; the signal keeps its value, and the run ends as failed. cocotb does not look at the
@@ -223,14 +225,17 @@ so VHPI can use it; `runtime/serve_vpi.c` is VPI. Written, `tests/vpi.rs`.
   design sees it in the next delta cycle. A force replaces what processes write when the delta
   cycle publishes it; only this executable has that, by the linker's `--wrap`. A signal that a
   connection computes can be deposited to but not forced; a force of one ends the run too.
-- **Callbacks**, compared with Icarus Verilog:
+  Through VHPI a write is of the next delta cycle, together with what the processes of this
+  one assign, and is read as before until then. That is what a process of VHDL does, and NVC.
+- **Callbacks**, compared with Icarus Verilog and with NVC:
 
   | Callback | VPI | VHPI | Where |
   | --- | --- | --- | --- |
   | start / end of simulation | `cbStartOfSimulation`, `cbEndOfSimulation` | `vhpiCbStartOfSimulation`, `vhpiCbEndOfSimulation` | after the initial values, before a process runs; after the run |
   | value change | `cbValueChange` | `vhpiCbValueChange` | after a publish, before the processes it wakes |
-  | read/write sync | `cbReadWriteSynch` | `vhpiCbEndOfProcesses` | once the present time has settled; what it puts runs in the same time, and may ask for another |
-  | read-only sync | `cbReadOnlySynch` | `vhpiCbLastKnownDeltaCycle` | after the last of those; puts are refused |
+  | end of processes | | `vhpiCbEndOfProcesses` | in each delta cycle, before what the processes assigned is published |
+  | read/write sync | `cbReadWriteSynch` | `vhpiCbLastKnownDeltaCycle` | once the present time has settled; what it puts runs in the same time, and may ask for another |
+  | read-only sync | `cbReadOnlySynch` | `vhpiCbEndOfTimeStep` | after the last of those; puts are refused |
   | next time step | `cbNextSimTime` | `vhpiCbNextTimeStep` | when time has advanced, before the timers |
   | timer | `cbAfterDelay` | `vhpiCbAfterDelay` | a list of the server, not events of the design |
 
@@ -240,7 +245,12 @@ so VHPI can use it; `runtime/serve_vpi.c` is VPI. Written, `tests/vpi.rs`.
   `vlog_startup_routines` and need nothing of the simulator but the VPI calls;
   they differ in what they work around. The one for Icarus works around nothing that
   matters here. The list of runners in `cocotb_tools.runner` is fixed, so
-  `scripts/cocotb_siox.py` has one for Siox, until cocotb takes it.
+  `scripts/cocotb_siox.py` has one for Siox, until cocotb takes it. Its libraries for VHPI
+  need sixteen functions of the standard and nothing of a simulator. All that the one for NVC
+  expects of NVC is that names have no case: it asks for `:TOP:D`. A name in another case is
+  therefore found where only one matches. Of `d` and `D` in one entity it reaches only `D`,
+  and a write to `d` goes nowhere; so the runner takes the library for Active-HDL, which keeps
+  the case. Both are tested.
 
 **Differences from Icarus**, for the same design:
 
@@ -254,8 +264,27 @@ so VHPI can use it; `runtime/serve_vpi.c` is VPI. Written, `tests/vpi.rs`.
 
 - Of several callbacks on one signal the oldest is called first, in Icarus the newest.
 
-**Not yet:** ports with a view, generic entities, a tool's own `$` tasks
-(`vpi_register_systf`), and strengths.
+**Differences from NVC 1.23.1**, for the same design in VHDL. `tests/vhpi/probe.c` prints the
+same on both, with the number of each delta cycle. These are left out of it:
+
+- A deposit of the value a signal has already is an event in NVC: `'1'` on a clock that is
+  `'1'` calls for a change, and clocks the registers. In VHDL an event is a change of value.
+- NVC writes a value out of range, such as 12 into a `range 0 to 9`. An assignment in VHDL
+  stops there, and here the run ends as failed.
+- NVC runs one more delta cycle where a process assigned the value a signal already had.
+  Siox does not. What a tool reads is the same; only the number of delta cycles is not.
+- A concurrent `y <= x` took no delta cycle in NVC in one case, where VHDL has one, as Siox.
+- A `bit` written with the numbers of `std_ulogic`, 2 and 3 for `'0'` and `'1'`, is `'0'` and
+  `'1'` here. NVC keeps the 2 and the 3 in a `bit_vector`.
+- A callback that was removed still makes NVC stop at its time.
+- `vhpiNameP` has the case of the source, as NVC with `--preserve-case`. Two names can differ
+  in that only, so capitals would not tell them apart.
+- `integer` has 64 bits. Read as `vhpiIntVal`, a value that does not fit in 32 is an error.
+
+**Not yet:** ports of the top with a view, generic entities, a tool's own `$` tasks
+(`vpi_register_systf`), and strengths. In VHPI: `vhpi_schedule_transaction`, generics and
+constants, whole arrays of numbers or enums as one value, the names of struct and array types,
+and the callbacks at the start of a delta cycle or of its processes.
 
 ## Headers
 
@@ -282,7 +311,8 @@ for this project with the standards' names and numbers.
 6. **VPI server and cocotb** (written, `tests/vpi.rs`). Plugin loading, design-only build, the VPI
    object model and callbacks. Milestone: a corpus design driven by a cocotb
    test.
-7. **VHPI server.** The same core with exact `Logic`; cocotb's VHPI path.
+7. **VHPI server** (written, `tests/vhpi.rs`). The same core with exact `Logic`; cocotb's
+   VHPI path.
 8. **Later:** several instances (per-run frames), `inout`, foreign
    architectures on hosts that have them, Verilator, commercial hosts.
 
@@ -310,5 +340,5 @@ Steps 2–4 are the first usable result: siox and VHDL in one simulation.
 3. **Wrapper types.** Enums as generated VHDL enumerations or as plain
    vectors; `integer` as VHDL `integer` (32-bit in most tools) or always
    64-bit `signed`.
-4. **VHPI name case** (server): report `vhpiNameP` upper-cased as VHDL tools
-   do, with the exact case in `vhpiCaseNameP`?
+4. **VHPI name case** (server): settled, both `vhpiNameP` and `vhpiCaseNameP` have the case
+   of the source.

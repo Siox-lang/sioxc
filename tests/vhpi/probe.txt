@@ -1,0 +1,280 @@
+limit 0 1
+Probe vhpiRootInstK of vhpiArchBodyK of Probe vhpiEntityDeclK
+  clk :Probe:clk vhpiPortDeclK mode 1001 size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+  d :Probe:d vhpiPortDeclK mode 1001 size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+  wide :Probe:wide vhpiPortDeclK mode 1001 size 70 vhpiArrayTypeDeclK in 1 [69 downto 0]
+  up :Probe:up vhpiPortDeclK mode 1001 size 4 vhpiArrayTypeDeclK in 1 [0 to 3]
+  level :Probe:level vhpiPortDeclK mode 1001 size 1 vhpiFloatTypeDeclK
+  count :Probe:count vhpiPortDeclK mode 1001 size 1 vhpiIntTypeDeclK [-2147483648 to 2147483647]
+  digit :Probe:digit vhpiPortDeclK mode 1001 size 1 vhpiIntTypeDeclK [0 to 9]
+  enabled :Probe:enabled vhpiPortDeclK mode 1001 size 1 vhpiEnumTypeDeclK of 2 FALSE TRUE
+  bits :Probe:bits vhpiPortDeclK mode 1001 size 2 vhpiArrayTypeDeclK in 1 [1 downto 0]
+  link :Probe:link vhpiPortDeclK mode 1001 size -1 vhpiRecordTypeDeclK
+    link.valid :Probe:link.valid vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+    link.data :Probe:link.data vhpiSelectedNameK size 4 vhpiArrayTypeDeclK in 1 [3 downto 0]
+  q :Probe:q vhpiPortDeclK mode 1002 size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+  any :Probe:any vhpiPortDeclK mode 1002 size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+  first :Probe:first vhpiSigDeclK size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+  memory :Probe:memory vhpiSigDeclK size 32 vhpiArrayTypeDeclK in 1 [0 to 3]
+    memory(0) :Probe:memory(0) vhpiIndexedNameK size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+    memory(1) :Probe:memory(1) vhpiIndexedNameK size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+    memory(2) :Probe:memory(2) vhpiIndexedNameK size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+    memory(3) :Probe:memory(3) vhpiIndexedNameK size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+  table :Probe:table vhpiSigDeclK size 12 vhpiArrayTypeDeclK in 1 [0 to 1]
+    table(0) :Probe:table(0) vhpiIndexedNameK size 6 vhpiArrayTypeDeclK in 1 [0 to 1]
+      table(0)(0) :Probe:table(0)(0) vhpiIndexedNameK size 3 vhpiArrayTypeDeclK in 1 [2 downto 0]
+      table(0)(1) :Probe:table(0)(1) vhpiIndexedNameK size 3 vhpiArrayTypeDeclK in 1 [2 downto 0]
+    table(1) :Probe:table(1) vhpiIndexedNameK size 6 vhpiArrayTypeDeclK in 1 [0 to 1]
+      table(1)(0) :Probe:table(1)(0) vhpiIndexedNameK size 3 vhpiArrayTypeDeclK in 1 [2 downto 0]
+      table(1)(1) :Probe:table(1)(1) vhpiIndexedNameK size 3 vhpiArrayTypeDeclK in 1 [2 downto 0]
+  buses :Probe:buses vhpiSigDeclK size -1 vhpiArrayTypeDeclK in 1 [0 to 1]
+    buses(0) :Probe:buses(0) vhpiIndexedNameK size -1 vhpiRecordTypeDeclK
+      buses(0).valid :Probe:buses(0).valid vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+      buses(0).data :Probe:buses(0).data vhpiSelectedNameK size 4 vhpiArrayTypeDeclK in 1 [3 downto 0]
+    buses(1) :Probe:buses(1) vhpiIndexedNameK size -1 vhpiRecordTypeDeclK
+      buses(1).valid :Probe:buses(1).valid vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+      buses(1).data :Probe:buses(1).data vhpiSelectedNameK size 4 vhpiArrayTypeDeclK in 1 [3 downto 0]
+  mode :Probe:mode vhpiSigDeclK size 1 vhpiEnumTypeDeclK of 3 Idle Load Run
+  modes :Probe:modes vhpiSigDeclK size 2 vhpiArrayTypeDeclK in 1 [0 to 1]
+  numbers :Probe:numbers vhpiSigDeclK size 3 vhpiArrayTypeDeclK in 1 [0 to 2]
+    numbers(0) :Probe:numbers(0) vhpiIndexedNameK size 1 vhpiIntTypeDeclK [0 to 9]
+    numbers(1) :Probe:numbers(1) vhpiIndexedNameK size 1 vhpiIntTypeDeclK [0 to 9]
+    numbers(2) :Probe:numbers(2) vhpiIndexedNameK size 1 vhpiIntTypeDeclK [0 to 9]
+  u0 :Probe:u0 vhpiCompInstStmtK
+    clk :Probe:u0:clk vhpiPortDeclK mode 1001 size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+    d :Probe:u0:d vhpiPortDeclK mode 1001 size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+    q :Probe:u0:q vhpiPortDeclK mode 1002 size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+    held :Probe:u0:held vhpiSigDeclK size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+  u1 :Probe:u1 vhpiCompInstStmtK
+    clk :Probe:u1:clk vhpiPortDeclK mode 1001 size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+    d :Probe:u1:d vhpiPortDeclK mode 1001 size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+    q :Probe:u1:q vhpiPortDeclK mode 1002 size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+    held :Probe:u1:held vhpiSigDeclK size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+found :Probe:u0:held
+found :Probe:u0:held
+same 1
+no Probe.nothing
+nothing refused
+element up(1) of up
+element none
+0 +0 values
+Probe.clk: 0 as 7 0 "U" binary 0 U
+Probe.d: 0 as 17 of 8 0 0 0 0 0 0 0 0 "UUUUUUUU" binary 9 none
+Probe.up: 0 as 17 of 4 0 0 0 0 "UUUU" binary 5 none
+Probe.wide: 0 as 17 of 70 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 "UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU" binary 71 none
+Probe.level: 0 as 8 0 binary -1 none
+Probe.count: 0 as 6 0 binary -1 none
+Probe.digit: 0 as 6 0 binary -1 none
+Probe.enabled: 0 as 23 0 "FALSE" binary -1 none
+Probe.bits: 0 as 17 of 2 0 0 "00" binary 3 none
+Probe.mode: 0 as 23 1 "Load" binary -1 none
+Probe.any: 0 as 7 0 "U" binary 0 U
+valid: 0 as 7 0 "U" binary 0 U
+buses(1).valid: 0 as 7 0 "U" binary 0 U
+memory(3): 0 as 17 of 8 0 0 0 0 0 0 0 0 "UUUUUUUU" binary 9 none
+d(7): 0 as 7 0 "U" binary 0 U
+modes(0): 0 as 23 0 "Idle" binary -1 none
+numbers(1): 0 as 6 0 binary -1 none
+not yet UUUUUUUU
+0 +0 next time: clk U first UUUUUUUU q UUUUUUUU any U
+0 +0 put
+0 +0 changed Probe.up to UW-L
+0 +0 processes once: clk 0 first UUUUUUUU q UUUUUUUU any U
+0 +1 last known once: clk 0 first 00000000 q 00000000 any 0
+0 +1 values
+Probe.clk: 0 as 7 2 "0" binary 0 0
+Probe.d: 0 as 17 of 8 2 2 2 2 2 2 3 3 "00000011" binary 9 none
+Probe.up: 0 as 17 of 4 0 5 8 6 "UW-L" binary 5 none
+Probe.wide: 0 as 17 of 70 3 3 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 4 3 "11010000000000000000000000000000000100000000000000000000000000000000Z1" binary 71 none
+Probe.level: 0 as 8 -2.5 binary -1 none
+Probe.count: 0 as 6 -77 binary -1 none
+Probe.digit: 0 as 6 7 binary -1 none
+Probe.enabled: 0 as 23 1 "TRUE" binary -1 none
+Probe.bits: 0 as 17 of 2 0 1 "01" binary 3 none
+Probe.mode: 0 as 23 2 "Run" binary -1 none
+Probe.any: 0 as 7 2 "0" binary 0 0
+valid: 0 as 7 7 "H" binary 0 H
+buses(1).valid: 0 as 7 0 "U" binary 0 U
+memory(3): 0 as 17 of 8 0 0 0 0 0 0 0 0 "UUUUUUUU" binary 9 none
+d(7): 0 as 7 2 "0" binary 0 0
+modes(0): 0 as 23 0 "Idle" binary -1 none
+numbers(1): 0 as 6 0 binary -1 none
+6 +0 next time: clk 1 first 00000011 q 00000000 any 0
+6 +0 values
+Probe.clk: 0 as 7 3 "1" binary 0 1
+Probe.d: 0 as 17 of 8 2 2 2 2 2 2 3 3 "00000011" binary 9 none
+Probe.up: 0 as 17 of 4 0 5 8 6 "UW-L" binary 5 none
+Probe.wide: 0 as 17 of 70 3 3 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 4 3 "11010000000000000000000000000000000100000000000000000000000000000000Z1" binary 71 none
+Probe.level: 0 as 8 -2.5 binary -1 none
+Probe.count: 0 as 6 -77 binary -1 none
+Probe.digit: 0 as 6 7 binary -1 none
+Probe.enabled: 0 as 23 1 "TRUE" binary -1 none
+Probe.bits: 0 as 17 of 2 0 1 "01" binary 3 none
+Probe.mode: 0 as 23 2 "Run" binary -1 none
+Probe.any: 0 as 7 2 "0" binary 0 0
+valid: 0 as 7 7 "H" binary 0 H
+buses(1).valid: 0 as 7 7 "H" binary 0 H
+memory(3): 0 as 17 of 8 2 2 2 2 2 2 3 3 "00000011" binary 9 none
+d(7): 0 as 7 2 "0" binary 0 0
+modes(0): 0 as 23 2 "Run" binary -1 none
+numbers(1): 0 as 6 7 binary -1 none
+10 +0 order
+10 +0 end of processes: clk 1 first 00000011 q 00000000 any 0
+10 +1 changed Probe.clk to 0
+10 +1 end of processes: clk 0 first 00000011 q 00000000 any 0
+10 +1 last known: clk 0 first 00000011 q 00000000 any 0
+10 +1 end of time: clk 0 first 00000011 q 00000000 any 0
+15 +0 each time: clk 0 first 00000011 q 00000000 any 0
+15 +0 next time: clk 0 first 00000011 q 00000000 any 0
+15 +0 end of processes: clk 0 first 00000011 q 00000000 any 0
+15 +1 changed Probe.clk to 1
+15 +1 end of processes: clk 1 first 00000011 q 00000000 any 0
+15 +2 end of processes: clk 1 first 00000011 q 00000000 any 0
+15 +3 changed Probe.q to 00000011
+15 +3 end of processes: clk 1 first 00000011 q 00000011 any 0
+15 +3 last known: clk 1 first 00000011 q 00000011 any 0
+15 +3 end of time: clk 1 first 00000011 q 00000011 any 0
+20 +0 each time: clk 1 first 00000011 q 00000011 any 0
+20 +0 next time: clk 1 first 00000011 q 00000011 any 0
+20 +0 end of processes: clk 1 first 00000011 q 00000011 any 0
+20 +1 changed Probe.clk to 0
+20 +1 end of processes: clk 0 first 00000011 q 00000011 any 0
+20 +1 last known: clk 0 first 00000011 q 00000011 any 0
+20 +1 end of time: clk 0 first 00000011 q 00000011 any 0
+22 +0 each time: clk 0 first 00000011 q 00000011 any 0
+22 +0 next time: clk 0 first 00000011 q 00000011 any 0
+22 +0 end of processes: clk 0 first 00000011 q 00000011 any 0
+22 +0 last known: clk 0 first 00000011 q 00000011 any 0
+22 +0 end of time: clk 0 first 00000011 q 00000011 any 0
+25 +0 each time: clk 0 first 00000011 q 00000011 any 0
+25 +0 put
+25 +0 changed Probe.up to 1111
+25 +0 end of processes: clk 0 first 00000011 q 00000011 any 0
+25 +1 changed Probe.clk to 1
+25 +1 end of processes: clk 1 first 00000011 q 00000011 any 0
+25 +2 changed Probe.d to 00001010
+25 +2 end of processes: clk 1 first 00000011 q 00000011 any 0
+25 +2 last known: clk 1 first 00000011 q 00000011 any 0
+25 +2 end of time: clk 1 first 00000011 q 00000011 any 0
+30 +0 each time: clk 1 first 00000011 q 00000011 any 0
+30 +0 next time: clk 1 first 00000011 q 00000011 any 0
+30 +0 each 20: clk 1 first 00000011 q 00000011 any 0
+30 +0 end of processes: clk 1 first 00000011 q 00000011 any 0
+30 +1 changed Probe.clk to 0
+30 +1 end of processes: clk 0 first 00000011 q 00000011 any 0
+30 +2 changed Probe.d to 00000101
+30 +2 end of processes: clk 0 first 00000011 q 00000011 any 0
+30 +2 last known: clk 0 first 00000011 q 00000011 any 0
+30 +2 end of time: clk 0 first 00000011 q 00000011 any 0
+32 +0 each time: clk 0 first 00000011 q 00000011 any 0
+32 +0 next time: clk 0 first 00000011 q 00000011 any 0
+32 forced 00000011
+32 +0 end of processes: clk 0 first 00000011 q 00000011 any 0
+32 +1 end of processes: clk 0 first 10101010 q 00000011 any 0
+32 +1 last known: clk 0 first 10101010 q 00000011 any 0
+32 +1 end of time: clk 0 first 10101010 q 00000011 any 0
+35 +0 each time: clk 0 first 10101010 q 00000011 any 0
+35 +0 end of processes: clk 0 first 10101010 q 00000011 any 0
+35 +1 changed Probe.clk to 1
+35 +1 end of processes: clk 1 first 10101010 q 00000011 any 0
+35 +2 changed Probe.d to 00001010
+35 +2 end of processes: clk 1 first 10101010 q 00000011 any 0
+35 +3 changed Probe.q to 10101010
+35 +3 end of processes: clk 1 first 10101010 q 10101010 any 0
+35 +3 last known: clk 1 first 10101010 q 10101010 any 0
+35 +3 end of time: clk 1 first 10101010 q 10101010 any 0
+40 +0 each time: clk 1 first 10101010 q 10101010 any 0
+40 +0 next time: clk 1 first 10101010 q 10101010 any 0
+40 +0 end of processes: clk 1 first 10101010 q 10101010 any 0
+40 +1 changed Probe.clk to 0
+40 +1 end of processes: clk 0 first 10101010 q 10101010 any 0
+40 +2 changed Probe.d to 00000101
+40 +2 end of processes: clk 0 first 10101010 q 10101010 any 0
+40 +2 last known: clk 0 first 10101010 q 10101010 any 0
+40 +2 end of time: clk 0 first 10101010 q 10101010 any 0
+45 +0 each time: clk 0 first 10101010 q 10101010 any 0
+45 +0 next time: clk 0 first 10101010 q 10101010 any 0
+45 +0 end of processes: clk 0 first 10101010 q 10101010 any 0
+45 +1 changed Probe.clk to 1
+45 +1 end of processes: clk 1 first 10101010 q 10101010 any 0
+45 +2 changed Probe.d to 00001010
+45 +2 end of processes: clk 1 first 10101010 q 10101010 any 0
+45 +2 last known: clk 1 first 10101010 q 10101010 any 0
+45 +2 end of time: clk 1 first 10101010 q 10101010 any 0
+50 +0 each time: clk 1 first 10101010 q 10101010 any 0
+50 +0 next time: clk 1 first 10101010 q 10101010 any 0
+50 +0 each 20: clk 1 first 10101010 q 10101010 any 0
+50 +0 end of processes: clk 1 first 10101010 q 10101010 any 0
+50 +1 changed Probe.clk to 0
+50 +1 end of processes: clk 0 first 10101010 q 10101010 any 0
+50 +2 changed Probe.d to 00000101
+50 +2 end of processes: clk 0 first 10101010 q 10101010 any 0
+50 +2 last known: clk 0 first 10101010 q 10101010 any 0
+50 +2 end of time: clk 0 first 10101010 q 10101010 any 0
+55 +0 each time: clk 0 first 10101010 q 10101010 any 0
+55 +0 next time: clk 0 first 10101010 q 10101010 any 0
+55 +0 end of processes: clk 0 first 10101010 q 10101010 any 0
+55 +1 changed Probe.clk to 1
+55 +1 end of processes: clk 1 first 10101010 q 10101010 any 0
+55 +2 changed Probe.d to 00001010
+55 +2 end of processes: clk 1 first 10101010 q 10101010 any 0
+55 +2 last known: clk 1 first 10101010 q 10101010 any 0
+55 +2 end of time: clk 1 first 10101010 q 10101010 any 0
+60 +0 each time: clk 1 first 10101010 q 10101010 any 0
+60 +0 next time: clk 1 first 10101010 q 10101010 any 0
+60 +0 end of processes: clk 1 first 10101010 q 10101010 any 0
+60 +1 changed Probe.clk to 0
+60 +1 end of processes: clk 0 first 10101010 q 10101010 any 0
+60 +2 changed Probe.d to 00000101
+60 +2 end of processes: clk 0 first 10101010 q 10101010 any 0
+60 +2 last known: clk 0 first 10101010 q 10101010 any 0
+60 +2 end of time: clk 0 first 10101010 q 10101010 any 0
+65 +0 each time: clk 0 first 10101010 q 10101010 any 0
+65 +0 next time: clk 0 first 10101010 q 10101010 any 0
+65 +0 end of processes: clk 0 first 10101010 q 10101010 any 0
+65 +1 changed Probe.clk to 1
+65 +1 end of processes: clk 1 first 10101010 q 10101010 any 0
+65 +2 changed Probe.d to 00001010
+65 +2 end of processes: clk 1 first 10101010 q 10101010 any 0
+65 +2 last known: clk 1 first 10101010 q 10101010 any 0
+65 +2 end of time: clk 1 first 10101010 q 10101010 any 0
+70 +0 each time: clk 1 first 10101010 q 10101010 any 0
+70 +0 next time: clk 1 first 10101010 q 10101010 any 0
+70 +0 each 20: clk 1 first 10101010 q 10101010 any 0
+70 +0 end of processes: clk 1 first 10101010 q 10101010 any 0
+70 +1 changed Probe.clk to 0
+70 +1 end of processes: clk 0 first 10101010 q 10101010 any 0
+70 +2 changed Probe.d to 00000101
+70 +2 end of processes: clk 0 first 10101010 q 10101010 any 0
+70 +2 last known: clk 0 first 10101010 q 10101010 any 0
+70 +2 end of time: clk 0 first 10101010 q 10101010 any 0
+72 +0 each time: clk 0 first 10101010 q 10101010 any 0
+72 +0 next time: clk 0 first 10101010 q 10101010 any 0
+72 released 10101010
+removed 0
+removed 0
+removed 0
+removed 0
+removed 0
+72 +1 last known: clk 0 first 00000101 q 10101010 any 0
+72 +1 end of time: clk 0 first 00000101 q 10101010 any 0
+75 +1 changed Probe.clk to 1
+75 +3 last known: clk 1 first 00000101 q 00000101 any 0
+75 +3 end of time: clk 1 first 00000101 q 00000101 any 0
+80 +0 next time: clk 1 first 00000101 q 00000101 any 0
+80 +0 timer: clk 1 first 00000101 q 00000101 any 0
+80 +1 changed Probe.clk to 0
+80 +2 last known: clk 0 first 00000101 q 00000101 any 0
+80 +3 last known: clk 0 first 00000101 q 00000101 any 0
+80 +4 last known: clk 0 first 00000101 q 00000101 any 0
+80 +4 end of time: clk 0 first 00000101 q 00000101 any 0
+put 1 refused
+90 +0 next time: clk 0 first 00000101 q 00000101 any 0
+90 +0 each 20: clk 0 first 00000101 q 00000101 any 0
+removed 0
+90 +0 last known: clk 0 first 00000101 q 00000101 any 0
+90 +0 end of time: clk 0 first 00000101 q 00000101 any 0
+100 finish 0
+100 +0 last known: clk 0 first 00000101 q 00000101 any 0
+100 +0 end of time: clk 0 first 00000101 q 00000101 any 0
+100 +0 ended: clk 0 first 00000101 q 00000101 any 0
