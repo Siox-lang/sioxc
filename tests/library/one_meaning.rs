@@ -306,6 +306,21 @@ const FOLDED: &[Row] = &[
 
 /// Rows that a constant is not computed for: read where they are used.
 const RUN: &[Row] = &[
+    // One element is the scalar itself; more count its number.
+    (
+        &[("l", "Logic", "'X'")],
+        "unsigned<1>(l)",
+        "unsigned<1>",
+        "{:?}",
+        "X",
+    ),
+    (
+        &[("l", "Logic", "'X'")],
+        "unsigned<8>(l)",
+        "unsigned<8>",
+        "{}",
+        "3",
+    ),
     // Shifted out entirely, by a constant count too.
     (
         &[("a", "signed<8>", "\"1111X000\"")],

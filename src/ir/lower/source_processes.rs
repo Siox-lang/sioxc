@@ -14386,6 +14386,19 @@ fn numeric_operand(
             ..
         }
     );
+    // `unsigned<1>(l)` is the one element `l`, an `'X'` too.
+    if let crate::types::Ty::Array {
+        elem,
+        len: 1,
+        family: Some(_),
+        ..
+    } = target
+    {
+        if process_value_type(operand, context).as_ref() == Some(elem.as_ref()) {
+            let kind = ProcessValueKind::Concat(vec![operand]);
+            return push_converted(span, target.clone(), 1, kind, context);
+        }
+    }
     if vector {
         let number = enum_number(operand, None, span, context);
         if number != operand {
