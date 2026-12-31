@@ -1214,6 +1214,19 @@ pub(super) fn dynamic_index_region<'ctx>(
             return fit(builder, element, result_width);
         }
     }
+    if let Some(element) = element_signals_value(
+        context,
+        module,
+        builder,
+        design,
+        cache.planes,
+        base,
+        layout,
+        safe_position,
+        false,
+    ) {
+        return fit(builder, element, result_width);
+    }
     // The element's first bit.
     let offset = || {
         if element_width == 1 {

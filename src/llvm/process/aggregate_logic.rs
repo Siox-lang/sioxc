@@ -370,6 +370,20 @@ impl<'ctx> MetadataEmitter<'_, 'ctx, '_> {
                         self.index_sites,
                         self.cache,
                     )?;
+                    let alone = element_signals_value(
+                        self.context,
+                        self.module,
+                        self.builder,
+                        self.design,
+                        self.cache.planes,
+                        *base,
+                        source,
+                        position,
+                        true,
+                    );
+                    if alone.is_some() {
+                        return alone;
+                    }
                     let offset = self
                         .builder
                         .build_int_mul(

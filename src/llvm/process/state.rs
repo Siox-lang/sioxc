@@ -1253,14 +1253,36 @@ pub(super) fn element_operand<'ctx>(
     }
     // Connected elsewhere, each may be any signal: these ids are the same in
     // every process that shares the body, and none is an argument.
-    let ids: Vec<_> = (signals.iter())
-        .map(|signal| signal_operand(builder, *signal))
-        .collect();
-    if !ids.iter().all(|id| id.is_const()) {
+    if !(signals.iter()).all(|signal| signal_operand(builder, *signal).is_const()) {
         return None;
     }
-    let ty = first.get_type();
-    let table = ty.const_array(&ids);
+    let ids: Vec<u32> = signals.iter().map(|signal| signal.0).collect();
+    entry_of(module, builder, &ids, position)
+}
+
+/// The one of `entries` at `position`: computed where each is as far from the
+/// one before, as the same signal of each instance is, or else from a table.
+pub(super) fn entry_of<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    entries: &[u32],
+    position: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let i32 = position.get_type();
+    let number = |entry: u32| i32.const_int(u64::from(entry), false);
+    let first = *entries.first()?;
+    let step = entries.get(1).map_or(0, |next| next.wrapping_sub(first));
+    if (entries.windows(2)).all(|pair| pair[1].wrapping_sub(pair[0]) == step) {
+        let from_first = builder.build_int_mul(position, number(step), "pv.element.step");
+        let from_first = from_first.ok()?;
+        return (builder.build_int_add(number(first), from_first, "pv.element.at")).ok();
+    }
+    let table = i32.const_array(
+        &entries
+            .iter()
+            .map(|&entry| number(entry))
+            .collect::<Vec<_>>(),
+    );
     let global = module.add_global(table.get_type(), None, "sx.elements");
     global.set_initializer(&table);
     global.set_constant(true);
@@ -1287,6 +1309,94 @@ pub(super) fn element_signal_value<'ctx>(
     signal_in_place(
         context, module, builder, design, planes, first, operand, state,
     )
+}
+
+/// Read all of the element at `position` of the array `base`, laid out as
+/// `layout`, where each element is several signals, as the ports of an instance
+/// are: each of them alone, where it lies. The companion of the element with
+/// `companion`. `None` where they are not such signals; nothing is written then.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn element_signals_value<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    planes: Option<&StatePlanes>,
+    base: ProcessValueId,
+    layout: &SourceLayout,
+    position: IntValue<'ctx>,
+    companion: bool,
+) -> Option<IntValue<'ctx>> {
+    let planes = planes?;
+    let value = design.process_ir.values.get(base.0 as usize)?;
+    let ProcessValueKind::Signal { signals, state } = &value.kind else {
+        return None;
+    };
+    let LayoutKind::Array {
+        range: Some(range),
+        element,
+    } = &layout.kind
+    else {
+        return None;
+    };
+    let count = usize::try_from(range.len()?).ok()?;
+    let width = layout_width(element)?;
+    if count < 2
+        || signals.is_empty()
+        || !signals.len().is_multiple_of(count)
+        || *state == ProcessSignalState::Event
+        || layout_width(layout)? <= NARROW_BITS
+        || layout.holds_overlay()
+        // The signals of a process that shares its body are its own.
+        || !(signals.iter()).all(|signal| signal_operand(builder, *signal).is_const())
+    {
+        return None;
+    }
+    let each = signals.len() / count;
+    let mut parts = Vec::with_capacity(each);
+    let mut offset = 0u32;
+    for first in 0..each {
+        let mut like: Vec<SignalId> = signals[first..].iter().copied().step_by(each).collect();
+        let bits = design.signal_width(like[0])?;
+        let at = offset;
+        offset = offset.checked_add(bits)?;
+        if companion {
+            let codes: Vec<SignalId> = (like.iter())
+                .filter_map(|signal| design.meta_of.get(&signal.0).copied().map(SignalId))
+                .collect();
+            match codes.len() {
+                0 => continue,
+                all if all == count => like = codes,
+                _ => return None,
+            }
+        }
+        let held = design.signal_width(like[0]);
+        if (like.iter()).any(|signal| design.signal_width(*signal) != held)
+            || companion && held != companion_width(bits)
+        {
+            return None;
+        }
+        parts.push((at, like));
+    }
+    if offset != width {
+        return None;
+    }
+    let whole = if companion {
+        companion_width(width)?
+    } else {
+        width
+    };
+    let mut read = state_type(context, whole).const_zero();
+    for (at, like) in parts {
+        let part = element_signal_value(
+            context, module, builder, design, planes, &like, *state, position,
+        )?;
+        read = match companion {
+            true => insert_companion(builder, read, part, at)?,
+            false => insert_region(builder, read, part, at, part.get_type().get_bit_width())?,
+        };
+    }
+    Some(read)
 }
 
 /// Read a signal once per state epoch, even when different canonical leaves
