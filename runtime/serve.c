@@ -389,6 +389,13 @@ static int sx_enum_has(const char *list, uint64_t code) {
     return 0;
 }
 
+static const char *sx_outside_range(uint32_t object, int64_t number) {
+    static char why[96];
+    snprintf(why, sizeof why, "%lld is outside its range %lld..%lld", (long long)number,
+             (long long)sx_object_lefts[object], (long long)sx_object_rights[object]);
+    return why;
+}
+
 const char *sx_serve_put_word(sx_node *node, uint64_t value, sx_put_how how) {
     uint32_t object = node->entry;
     const char *error = sx_cannot_put(node, how);
@@ -398,7 +405,7 @@ const char *sx_serve_put_word(sx_node *node, uint64_t value, sx_put_how how) {
     if (sx_object_kinds[object] == SX_INTEGER || sx_object_kinds[object] == SX_SMALL) {
         int64_t number = (int64_t)value;
         if (number < sx_object_lefts[object] || number > sx_object_rights[object])
-            return "the value is outside the range of its type";
+            return sx_outside_range(object, number);
     }
     for (uint32_t bit = 0; bit < sx_object_fields[object]; ++bit)
         sx_put_bit(sx_object_signals[object], sx_object_lows[object] + (uint64_t)bit,
@@ -534,6 +541,14 @@ static void sx_run_changed(uint32_t count) {
 uint64_t sx_serve_now(void) { return sx_time; }
 void sx_serve_stop(void) { sx_stopping = 1; }
 
+static char sx_refused[320];
+
+void sx_serve_refuse(const char *what, const char *why) {
+    if (sx_read_only || *sx_refused) return;
+    snprintf(sx_refused, sizeof sx_refused, "cannot write %s: %s", what, why);
+    sx_stopping = 1;
+}
+
 /* Everything of the present time. 0 once the run is over. `more`: the
  * processes have something to do. */
 static int sx_moment(int more) {
@@ -587,6 +602,7 @@ static int sx_simulate(void) {
         going = !sx_stopping && sx_moment(1);
     }
     const char *error = sx_runtime_error();
+    if (!error && *sx_refused) error = sx_refused;
     if (error) sx_outside_report(error);
     sx_run_all(SX_WHEN_ENDED);
     return sx_sim_finish() || error;

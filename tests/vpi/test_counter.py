@@ -56,4 +56,8 @@ async def forces(dut):
 @cocotb.test()
 async def fails_when_asked(dut):
     await Timer(1, "ns")
+    if "range" in cocotb.plusargs:
+        dut.digit.value = 12
+        await Timer(1, "ns")
+        print("not reached")
     assert "fail" not in cocotb.plusargs

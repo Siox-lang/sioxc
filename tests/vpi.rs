@@ -104,6 +104,49 @@ fn a_tool_sees_what_only_siox_has() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Each half of `q` is what one connection computes.
+const HALVES: &str = "module halves;
+use std::bits::unsigned;
+entity Half { a: unsigned<4> in, y: unsigned<4> out }
+impl Half { y = a; }
+entity Probe { d: unsigned<8> in, q: unsigned<8> out }
+impl Probe {
+    let low: Half = { .a = d[3..0], .y = q[3..0] };
+    let high: Half = { .a = d[7..4], .y = q[7..4] };
+}
+";
+
+/// A tool that does not ask for the error would go on with a value it did not
+/// write, as cocotb does.
+#[test]
+fn a_write_that_cannot_be_done_ends_the_run() {
+    let dir = scratch("refused");
+    probe(&dir);
+    for (which, last, why) in [
+        ("range", 1, "Probe.digit: 30 is outside its range -9..9"),
+        ("enum", 1, "Probe.mode: its type has no such value"),
+        ("later", 2, "Probe.digit: -30 is outside its range -9..9"),
+        ("force", 1, "Probe.q: a connection computes it"),
+    ] {
+        if which == "force" {
+            let source = dir.join("halves.siox");
+            std::fs::write(&source, HALVES).unwrap();
+            let (built, said) = simulator(&source, "Probe", &dir.join("probe.sim"));
+            assert!(built, "{said}");
+        }
+        let ran = run(&dir, &["--vpi", "./probe.vpi"])
+            .env("PROBE", which)
+            .output()
+            .unwrap();
+        let said = text(&ran);
+        assert_eq!(ran.status.code(), Some(1), "{said}");
+        assert!(said.contains(&format!("cannot write {why}")), "{said}");
+        assert_eq!(said.matches(" writes\n").count(), 1, "{said}");
+        assert!(said.contains(&format!("{last} ended\n")), "{said}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_run_that_cannot_start_says_why() {
     let dir = scratch("usage");
@@ -176,5 +219,14 @@ fn cocotb_drives_a_design() {
         "{}",
         text(&ran)
     );
+    // cocotb does not look at the error of a write; the run ends there.
+    let ran = test(&["+range"]);
+    let said = text(&ran);
+    assert!(!ran.status.success(), "{said}");
+    assert!(
+        said.contains("cannot write Counter.digit: 12 is outside its range 0..9"),
+        "{said}"
+    );
+    assert!(!said.contains("not reached"), "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }

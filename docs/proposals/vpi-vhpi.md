@@ -216,11 +216,13 @@ so VHPI can use it; `runtime/serve_vpi.c` is VPI. Written, `tests/vpi.rs`.
   | array | `vpiRegArray` |
 
 - **Values** are those of Part 2. A put out of the range of its type is refused with an
-  error; the signal keeps its value.
+  error; the signal keeps its value, and the run ends as failed. cocotb does not look at the
+  error of a write, so a test went on, and passed, with a value that was never written. NVC
+  1.23.1 writes such a value (12 into a `range 0 to 9`); an assignment in VHDL stops there.
 - **Writes** are deposits (`sx_deposit`). A put without delay can be read back at once, and the
   design sees it in the next delta cycle. A force replaces what processes write when the delta
   cycle publishes it; only this executable has that, by the linker's `--wrap`. A signal that a
-  connection computes can be deposited to but not forced.
+  connection computes can be deposited to but not forced; a force of one ends the run too.
 - **Callbacks**, compared with Icarus Verilog:
 
   | Callback | VPI | VHPI | Where |

@@ -244,12 +244,10 @@ static int32_t own(s_cb_data *data) {
     tree(named("Probe"), 0);
     vpi_put_value(named("Probe.level"), &value, 0, vpiNoDelay);
     put_number("Probe.digit", -7);
-    put_number("Probe.digit", 30);
     put("Probe.count", "1000000000000000000000000000000000000000001", vpiNoDelay, 0);
     put("Probe.on", "1", vpiNoDelay, 0);
     put("Probe.bus.valid", "H", vpiNoDelay, 0);
     put("Probe.bus.data", "UWL-", vpiNoDelay, 0);
-    put_number("Probe.mode", 6);
     put_number("Probe.mode", 1);
     put_number("Probe.d", 7);
     put("Probe.d[3]", "1", vpiNoDelay, 0);
@@ -258,6 +256,23 @@ static int32_t own(s_cb_data *data) {
     error_of("nothing");
     put("Probe.clk", "0", vpiNoDelay, 0);
     later(cbAfterDelay, 1, own_clock, "own clock");
+    return 0;
+}
+
+/* What cannot be written, by PROBE: the run ends there, and fails. */
+static int32_t refused(s_cb_data *data) {
+    (void)data;
+    vpi_printf("%llu writes\n", now());
+    const char *which = getenv("PROBE");
+    if (!strcmp(which, "range")) put_number("Probe.digit", 30);
+    if (!strcmp(which, "enum")) put_number("Probe.mode", 6);
+    if (!strcmp(which, "force")) put("Probe.q", "1", vpiForceFlag, 0);
+    if (!strcmp(which, "later")) {
+        s_vpi_value value = {.format = vpiIntVal, .value.integer = -30};
+        s_vpi_time time = {.type = vpiSimTime, .low = 1};
+        vpi_put_value(named("Probe.digit"), &value, &time, vpiInertialDelay);
+    }
+    if (now() < 5) later(cbAfterDelay, 2, refused, "went on");
     return 0;
 }
 
@@ -278,6 +293,10 @@ static int32_t start(s_cb_data *data) {
     vpi_printf("nothing %d\n", vpi_handle_by_name("Probe.u0.nothing", 0) != 0);
     if (which && !strcmp(which, "siox")) {
         later(cbAfterDelay, 1, own, "own");
+        return 0;
+    }
+    if (which) {
+        later(cbAfterDelay, 1, refused, "refused");
         return 0;
     }
     put("Probe.clk", "0", vpiNoDelay, 0);

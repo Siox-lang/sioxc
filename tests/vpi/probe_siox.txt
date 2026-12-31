@@ -55,8 +55,6 @@ buses[0] Probe.buses[0] vpiGenScope 0
 buses[1] Probe.buses[1] vpiGenScope 0
   valid Probe.buses[1].valid vpiReg 1
   data Probe.buses[1].data vpiReg 4 [0:3]
-Probe.digit: error Probe.digit: the value is outside the range of its type
-Probe.mode: error Probe.mode: its type has no such value
 no Probe.nothing
 nothing: error vpi_put_value: it has no value
 Probe.table[1][0] 011

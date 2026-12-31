@@ -132,6 +132,10 @@ void sx_serve_remove(sx_call *call);
 uint64_t sx_serve_now(void);
 /* End the simulation after the present call. */
 void sx_serve_stop(void);
+/* `what` could not be put, for `why`: the run fails, as it does where the design
+ * assigns a value out of range. A tool may not look at the error, and would go
+ * on with a value it did not write. In a read-only call it is left to the tool. */
+void sx_serve_refuse(const char *what, const char *why);
 
 /* The arguments of the program. */
 extern int sx_serve_argc;
