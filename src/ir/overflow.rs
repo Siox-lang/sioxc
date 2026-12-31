@@ -106,6 +106,13 @@ pub(crate) fn number_fits(ir: &ProcessIr, value: ProcessValueId, width: u32, sig
     of_vector.0 <= number.0 && number.1 <= of_vector.1
 }
 
+/// Whether `value`, a number, is known to be one of `left` to `right`, in
+/// either order.
+pub(crate) fn number_within(ir: &ProcessIr, value: ProcessValueId, left: i64, right: i64) -> bool {
+    let number = range(ir, value, 0);
+    i128::from(left.min(right)) <= number.0 && number.1 <= i128::from(left.max(right))
+}
+
 /// Note the numbers each loop counter of `design` can be, for the arithmetic
 /// on it ([`ProcessLocal::range`]).
 pub(crate) fn mark_counter_ranges(design: &mut Design) {

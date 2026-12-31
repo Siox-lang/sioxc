@@ -1,6 +1,6 @@
 # Running assignments as one group
 
-Status: **in progress** (2026-12-31). Step 1 is written. The gains of the others are
+Status: **in progress** (2026-12-31). Steps 1 and 2 are written. The gains of the others are
 measured on designs grouped by hand, the counts with a throwaway analysis in the compiler.
 
 `q = r + 7;` and `o = q xor 3;` are two processes. When `r` changes, the first
@@ -81,6 +81,9 @@ An assignment, or a process that is one in effect, is a **candidate** if it
 - wakes on everything it reads, and reads no `.old` or `.event`;
 - is the only one to write its target, and does not read it;
 - writes without a delay, and does not wait;
+- writes all of its target on every path: one that may leave it as it was, as a latch does,
+  is no function of what it reads;
+- is in no loop of assignments;
 - cannot fail, and calls no C function (see below).
 
 A candidate may be in a group if every process that reads its target is
@@ -219,12 +222,19 @@ goes from one to the next. Each still tests the edge itself.
 | 50 registers with an assignment behind each, 20 times, 5,000 | 89.3 ms | 68.7 ms | 1.3 |
 | 10 registers with 8 assignments behind each, 20 times, 5,000 | 82.6 ms | 78.8 ms | 1.05 |
 
-### Step 2: the analysis
+### Step 2: the analysis (written)
 
-*What.* The rule, with a listing (`--emit groups`) that says for each assignment
-which group it is in, or which reader keeps it out. It changes no program.
+*What.* The rule (`src/ir/groups.rs`), with a listing (`--emit groups`) that says for each
+assignment which group it is in, or which reader keeps it out. It changes no program.
 
-*Tests.* Each line of the tables above, both ways. The counts of this proposal.
+*Tests.* Each line of the tables above, both ways (`tests/library/assignment_groups.rs`).
+
+*Found.* In the corpus 1,074 assignments are in 519 groups, in the mirror suite 219 in 178.
+In the corpus 102 are apart since they can fail and 18 since a process may see them, in the
+mirror suite 186 and 221. Of the two designs above, the one with 8 assignments behind each register has 200
+groups of 8. The other has 1,000 groups of one, since each assignment reads another
+register. Groups by source gain nothing there: step 3 must also run together the groups whose
+sources change at the same time.
 
 ### Step 3: groups
 

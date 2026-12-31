@@ -127,6 +127,9 @@ pub enum Emit {
     Tree,
     /// Normalized digital IR.
     Ir,
+    /// Which assignments of the tests can run as one block without a process
+    /// being able to tell, and what keeps the others apart.
+    Groups,
     /// LLVM textual IR.
     LlvmIr,
     /// Native object exposing the `sx_*` design ABI.
@@ -273,7 +276,11 @@ impl CompileRequest {
 
     /// Whether the `#[test]` entities are the roots, under `cfg(test)`.
     fn builds_tests(&self) -> bool {
-        self.tests || matches!(self.emit, Emit::TestExecutable | Emit::TestPlan)
+        self.tests
+            || matches!(
+                self.emit,
+                Emit::TestExecutable | Emit::TestPlan | Emit::Groups
+            )
     }
 
     /// Compile a library (`--crate-type lib`): no single top is required.
@@ -1339,6 +1346,13 @@ impl Compiler {
                 .map(|design| Artifact::Text(design.to_ir_string()));
             return result;
         }
+        if request.emit == Emit::Groups {
+            if !result.diagnostics.has_errors() {
+                result.artifact = (result.design.as_ref())
+                    .map(|design| Artifact::Text(design.groups_text(&result.sources)));
+            }
+            return result;
+        }
         if !result.diagnostics.has_errors() {
             if let (Some(output), Some(library)) = (request.library_file(), library) {
                 let library = library.map_err(|error| std::io::Error::other(error.to_string()));
@@ -1394,7 +1408,8 @@ impl Compiler {
             | Emit::Tokens
             | Emit::Ast
             | Emit::Tree
-            | Emit::Ir => {}
+            | Emit::Ir
+            | Emit::Groups => {}
         }
         result
     }

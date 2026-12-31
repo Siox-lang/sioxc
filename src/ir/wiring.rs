@@ -186,7 +186,7 @@ fn sort(wires: &mut Vec<Wire>) -> Vec<usize> {
 }
 
 /// The nodes that can go one by one once all in `before` of them have gone.
-fn peel(before: &[Vec<usize>], after: &[Vec<usize>]) -> Vec<usize> {
+pub(super) fn peel(before: &[Vec<usize>], after: &[Vec<usize>]) -> Vec<usize> {
     let mut waits: Vec<usize> = before.iter().map(Vec::len).collect();
     let mut order: Vec<usize> = (0..waits.len()).filter(|&at| waits[at] == 0).collect();
     let mut next = 0;
