@@ -180,6 +180,7 @@ impl TestDirectives {
 }
 
 mod identity;
+mod orphans;
 pub use identity::{
     CrateIdentity, DefinitionNamespace, DefinitionPath, PersistentDefId, PersistentReference,
 };
@@ -879,6 +880,7 @@ fn resolve_names(
     }
     r.out.scope_ids.extend(imported_scopes);
     r.out.definition_parameters = r.decl_param_order;
+    orphans::check(&r.out, modules, crate_identity, r.sink);
     (r.out, vector_families)
 }
 
