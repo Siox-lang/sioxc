@@ -1,8 +1,8 @@
 # Co-simulation with VHDL and Verilog, and the simulator interfaces
 
 Status: **proposal**. Nothing here is implemented. The cocotb integration it
-leads to was deferred by the owner when the API work was closed (October 2026);
-this stays the design for when it resumes.
+leads to was deferred when the API work was closed (October 2026). The owner has
+since said that VPI, VHPI and cocotb are still important (2026-12-31).
 
 ## Problem
 
@@ -95,6 +95,10 @@ companions.
 loaded library holds one siox instance. The first version rejects a second
 instance of the same wrapper with a clear error; several instances follow when
 per-run design frames exist.
+
+**Groups of assignments** ([assignment-grouping.md](assignment-grouping.md)) are proved safe for the
+processes of the design. An outside tool that reads or writes between delta cycles is not one of
+them, so a build for co-simulation or with the interfaces has none (`with_groups(false)`).
 
 ## Part 2: co-simulation (siox inside a host)
 

@@ -40,6 +40,7 @@ mod entry;
 mod flags;
 mod frames;
 mod functions;
+pub(super) mod grouped;
 mod hardware;
 mod instructions;
 mod logic;
@@ -78,6 +79,7 @@ pub(super) use flags::{declare_changes, record_change};
 use frames::*;
 use functions::*;
 pub(super) use functions::{failing_call, parameter_metadata, ParameterMetadata};
+use grouped::BundleEntry;
 pub(super) use hardware::HardwareValueFacts;
 use instructions::*;
 pub(super) use logic::meta_free_process_values;
@@ -107,7 +109,7 @@ use writes::*;
 /// This is deliberately a data version rather than the compiler package
 /// version: the reusable native runtime only needs to change when one of the
 /// exported table layouts, encodings or runtime call signatures changes.
-const PROCESS_ABI_VERSION: u32 = 28;
+const PROCESS_ABI_VERSION: u32 = 29;
 
 /// A process returned normally and has no pending resume.
 const PROCESS_COMPLETED: u8 = 0;

@@ -966,7 +966,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
 
     /// The scope of `function`, which runs processes one after the other: a
     /// step out of one of them stops at the next.
-    pub(super) fn together(
+    pub fn together(
         &self,
         first: &ProcessCfg,
         function: FunctionValue<'ctx>,

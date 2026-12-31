@@ -17,6 +17,7 @@ use inkwell::IntPredicate;
 
 use siox::ir::{Design, SignalId};
 
+mod groups;
 mod wiring;
 
 /// LLVM's `IntegerType::MAX_INT_BITS` (from `llvm/IR/DerivedTypes.h`).
@@ -233,7 +234,7 @@ pub(crate) fn build_module_guarded<'ctx>(
     };
     cg.build();
     let debug_info = cg.debug.borrow();
-    super::process::emit_metadata(
+    let groups = super::process::emit_metadata(
         ctx,
         &cg.module,
         design,
@@ -243,6 +244,7 @@ pub(crate) fn build_module_guarded<'ctx>(
         debug_info.as_ref(),
     );
     cg.emit_wiring();
+    cg.emit_groups(&groups);
     if !test_executable {
         cg.settle();
     }
@@ -267,6 +269,10 @@ pub(crate) fn build_module_guarded<'ctx>(
         super::process::promote_activation_locals(&cg.module, design);
     }
     super::wide::move_wide_values(ctx, &cg.module);
+    if !debug {
+        let entries = groups.iter().map(|entry| entry.function);
+        super::direct::store_directly(ctx, &cg.module, entries);
+    }
     remove_unused_internal_functions(&cg.module);
     // LLVM's own verifier — a well-formedness net beyond textual checks.
     if let Err(e) = cg.module.verify() {
@@ -1278,6 +1284,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         global.set_initializer(&word.const_zero());
         global.set_linkage(Linkage::Internal);
         self.declare_wiring();
+        self.declare_groups();
     }
 
     /// The entry of `signal` in one of the arrays of what is staged.
@@ -1657,6 +1664,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.commit_signal(commit, signal, Publish::Staged);
         });
         self.builder.build_store(staged_count, none).unwrap();
+        self.commit_groups(commit);
         self.commit_storages_and_wiring();
         self.keep_values_whole(commit);
         let count = self

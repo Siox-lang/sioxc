@@ -251,3 +251,17 @@ fn a_design_without_tests_has_no_groups() {
     );
     assert!(text.starts_with("no tests"), "{text}");
 }
+
+/// The result of a method is read when all has settled: how many delta cycles
+/// that takes decides when the test goes on.
+#[test]
+fn a_test_that_calls_a_method_of_an_entity_has_no_groups() {
+    let body =
+        format!("{LOGIC} o = b; pub fn next(by: unsigned<8>) -> unsigned<8> {{ return by + 1; }}");
+    let called = design(
+        &body,
+        "let r: unsigned<8>; process { d = 1; await 1ns; r = e.next(3); await 1ns; }",
+    );
+    assert!(called.contains("calls a method of an entity"), "{called}");
+    assert_eq!(groups(&called), [[""; 0]; 0], "{called}");
+}

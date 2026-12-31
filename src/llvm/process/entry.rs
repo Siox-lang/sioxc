@@ -1671,8 +1671,9 @@ pub(super) fn process_entry_table<'ctx>(
     design: &Design,
     bodies: &SharedBodies,
     facts: &HardwareValueFacts,
+    bundles: &[grouped::Bundle],
     debug: Option<&DebugInfo<'ctx, '_>>,
-) -> std::collections::HashSet<ProcessId> {
+) -> (std::collections::HashSet<ProcessId>, Vec<BundleEntry<'ctx>>) {
     let (supported_values, activity_values) = (&facts.supported, &facts.activity_sensitive);
     let pointer = context.ptr_type(AddressSpace::default());
     let index_sites = design.index_site_numbers();
@@ -1744,8 +1745,11 @@ pub(super) fn process_entry_table<'ctx>(
             (None, None) => unreachable!("a process has an entry of its own or a shared one"),
         });
     }
-    let wired = facts.wiring.all().collect();
-    let members = together::run_together(context, module, scheduled, &wired, &mut entries, debug);
+    // One that is in a group runs by itself in the first moment alone.
+    let grouped = (design.run_as_one.iter()).flat_map(|group| group.members.iter().copied());
+    let apart = facts.wiring.all().chain(grouped).collect();
+    let members = together::run_together(context, module, scheduled, &apart, &mut entries, debug);
+    let groups = grouped::bundle_entries(context, module, design, facts, bundles, &mut entries);
     let (values, contexts): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
     // What each entry is called with: the list of the signals of a process
     // that shares its entry, nothing for one that has its own.
@@ -1763,5 +1767,5 @@ pub(super) fn process_entry_table<'ctx>(
         global.set_initializer(&initializer);
         global.set_constant(true);
     }
-    members
+    (members, groups)
 }

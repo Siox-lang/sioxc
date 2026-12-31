@@ -78,6 +78,9 @@ pub(crate) enum Apart {
     Fails,
     /// What it reads depends on what it writes.
     Loop,
+    /// This process of the test waits until all has settled: how many delta
+    /// cycles that takes decides when it goes on.
+    Settles(ProcessId),
     /// This process wakes on the place it writes.
     Wakes(ProcessId, Place),
     /// It is not known when this process reads the place.
@@ -135,6 +138,8 @@ struct Node {
     delayed: Vec<Place>,
     /// When it runs other than for what it wakes on.
     runs: When,
+    /// It waits until all has settled.
+    settles: bool,
     /// Why it is no candidate, or later why it is in no group.
     apart: Option<Apart>,
 }
@@ -144,6 +149,7 @@ impl Design {
     pub(crate) fn groups(&self) -> Groups {
         let places = Places::new(self);
         let mut nodes = places.nodes();
+        self.refuse_settling(&mut nodes);
         let graph = Graph::new(&nodes, places.count);
         graph.refuse_shared(&mut nodes);
         graph.refuse_loops(&mut nodes);
@@ -151,6 +157,23 @@ impl Design {
         let times = Times::new(&nodes, &graph);
         graph.refuse_observed(&mut nodes, &times);
         self.collect(&nodes, &graph)
+    }
+
+    /// No groups in a test one of whose processes waits until all has settled.
+    fn refuse_settling(&self, nodes: &mut [Node]) {
+        let root = |process: ProcessId| self.process_ir.processes[process.0 as usize].root;
+        let settling: HashMap<InstanceId, ProcessId> = (nodes.iter())
+            .filter(|node| node.settles)
+            .filter_map(|node| Some((root(node.process?), node.process?)))
+            .collect();
+        for node in nodes.iter_mut().filter(|node| !node.wire) {
+            let settles = node
+                .process
+                .and_then(|process| settling.get(&root(process)));
+            if let (None, Some(&process)) = (node.apart, settles) {
+                node.apart = Some(Apart::Settles(process));
+            }
+        }
     }
 
     /// Those that nothing keeps apart, by what they are computed from.
@@ -275,6 +298,10 @@ impl Design {
                 "the process at {} asks what {} was before",
                 process(*reader),
                 place(of)
+            ),
+            Apart::Settles(waiting) => format!(
+                "the process at {} calls a method of an entity, and waits until all has settled",
+                process(*waiting)
             ),
             Apart::Wakes(reader, of) => {
                 format!("the process at {} wakes on {}", process(*reader), place(of))
@@ -517,7 +544,10 @@ impl<'a> Places<'a> {
                     let runs = match operation {
                         // It goes on in the delta cycle it is in.
                         ProcessSuspendOp::AwaitMet => None,
-                        ProcessSuspendOp::Settle => ANY,
+                        ProcessSuspendOp::Settle => {
+                            node.settles = true;
+                            ANY
+                        }
                         // Where a function waits is not followed.
                         _ if body != process.id => ANY,
                         ProcessSuspendOp::AwaitTime => self.after(arguments),
