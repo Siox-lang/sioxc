@@ -1215,15 +1215,16 @@ pub(super) fn layout_for_type<'a>(
     // Nor does an `unsigned` of no length say which: `unsigned<16>(k) xor e`
     // was cut to the 8 bits of another function's.
     let open = matches!(ty, siox::types::Ty::Array { len: 0, .. });
-    design.layout_for_type(ty).filter(|layout| {
-        !matches!(
-            layout.kind,
+    design
+        .layout_for_type(ty)
+        .filter(|layout| match layout.kind {
             LayoutKind::Scalar {
                 value_range: Some(_),
                 ..
-            }
-        ) && !(open && matches!(layout.kind, LayoutKind::Packed { .. }))
-    })
+            } => false,
+            LayoutKind::Packed { .. } => !open,
+            _ => true,
+        })
 }
 
 pub(super) fn signal_layout<'a>(
