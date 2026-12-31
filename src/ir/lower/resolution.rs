@@ -364,10 +364,7 @@ impl<'a> Lowering<'a> {
             {
                 continue;
             }
-            let overlaps: Vec<_> = (items.iter())
-                .map(|&index| self.bits_others_write(signal, index, &items))
-                .collect();
-            if overlaps.iter().all(Option::is_none) {
+            if !self.written_together(signal, &items) {
                 continue;
             }
             let mut driven = Vec::new();
@@ -484,37 +481,25 @@ impl<'a> Lowering<'a> {
         self.out.procedural_items.push(item);
     }
 
-    /// The bits `(high, low)` of `signal` that the procedural item `index`,
-    /// one of the `items` that write it, writes beside another: empty for all
-    /// of it, and `None` where it writes alone.
-    fn bits_others_write(
-        &self,
-        signal: SignalId,
-        index: usize,
-        items: &[usize],
-    ) -> Option<Vec<(u32, u32)>> {
-        let width = self.out.signals[signal.0 as usize].width;
-        let others: Vec<_> = (items.iter().filter(|&&other| other != index))
-            .flat_map(|&other| self.item_bits(signal, other))
+    /// Whether two of `items` write a bit of `signal` in common.
+    fn written_together(&self, signal: SignalId, items: &[usize]) -> bool {
+        let mut written: Vec<_> = (items.iter())
+            .flat_map(|&item| {
+                let bits = self.item_bits(signal, item).into_iter();
+                bits.map(move |(high, low)| (low, high, item))
+            })
             .collect();
-        let own = self.item_bits(signal, index);
-        let mut shared = Vec::new();
-        for (high, low) in others {
-            for &(own_high, own_low) in &own {
-                let (high, low) = (high.min(own_high), low.max(own_low));
-                if low <= high {
-                    add_bits(&mut shared, (high, low));
-                }
+        written.sort_unstable();
+        // By their first bits, one that shares a bit with any before it shares
+        // its first with the one that reaches furthest, or those two do.
+        let mut furthest: Option<(u32, usize)> = None;
+        for (low, high, item) in written {
+            if furthest.is_some_and(|(reach, other)| low <= reach && other != item) {
+                return true;
             }
+            furthest = furthest.max(Some((high, item)));
         }
-        match shared.as_slice() {
-            [] => None,
-            [(high, 0)] if high + 1 == width => Some(Vec::new()),
-            _ => {
-                shared.sort_unstable();
-                Some(shared)
-            }
-        }
+        false
     }
 
     /// The parts of every element of `signal`, an array of vectors or structs
