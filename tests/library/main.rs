@@ -19,6 +19,7 @@ mod array_fill;
 mod array_methods;
 mod ascending_vectors;
 mod assertion_macros;
+mod assignment_groups;
 mod bit_methods;
 mod bits_checked;
 mod borrowed_aliases;

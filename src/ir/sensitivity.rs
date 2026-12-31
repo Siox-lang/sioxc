@@ -150,7 +150,7 @@ pub(crate) fn of_condition(
 }
 
 /// The values `blocks` read directly.
-fn block_reads<'a>(
+pub(super) fn block_reads<'a>(
     blocks: impl IntoIterator<Item = &'a ProcessBlock>,
     ir: &ProcessIr,
 ) -> Vec<ProcessValueId> {
