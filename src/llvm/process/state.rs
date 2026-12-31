@@ -1270,6 +1270,9 @@ pub(super) fn entry_of<'ctx>(
 ) -> Option<IntValue<'ctx>> {
     let i32 = position.get_type();
     let number = |entry: u32| i32.const_int(u64::from(entry), false);
+    if let Some(at) = position.get_zero_extended_constant() {
+        return Some(number(*entries.get(at as usize)?));
+    }
     let first = *entries.first()?;
     let step = entries.get(1).map_or(0, |next| next.wrapping_sub(first));
     if (entries.windows(2)).all(|pair| pair[1].wrapping_sub(pair[0]) == step) {

@@ -982,7 +982,8 @@ fn place_metadata<'ctx>(
 /// A ranged port and a number written to it, as wide as it was worked out.
 pub(super) type ExactNumber<'ctx> = (SignalId, IntValue<'ctx>);
 
-/// Stage what `storage` drives, from `value`, which its state has been given.
+/// Stage what `storage` drives, from `value`, which its state has been given:
+/// all of it, or what the bits `written` of it drive.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage_storage_value<'ctx>(
     context: &'ctx Context,
@@ -990,7 +991,7 @@ pub(super) fn stage_storage_value<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
     storage: ProcessStorageId,
-    (value, exact): (IntValue<'ctx>, &[ExactNumber<'ctx>]),
+    (value, exact, written): (IntValue<'ctx>, &[ExactNumber<'ctx>], Option<Written<'ctx>>),
     span: siox::diag::Span,
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
@@ -1009,12 +1010,15 @@ pub(super) fn stage_storage_value<'ctx>(
                     builder,
                     design,
                     state,
-                    &columns,
+                    (&columns, written),
                     (span, range_sites),
                 )?;
                 continue;
             }
         };
+        if !touches(design, metadata, binding, written) {
+            continue;
+        }
         let signal = binding.signal;
         let (offset, binding_width) = storage_binding_slice(design, storage, &binding.projection)?;
         let signal_width = design.signal_width(signal)?;
@@ -1065,7 +1069,7 @@ pub(super) fn stage_storage_metadata<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
     storage: ProcessStorageId,
-    metadata: IntValue<'ctx>,
+    (metadata, written): (IntValue<'ctx>, Option<Written<'ctx>>),
 ) -> Option<()> {
     let storage = design.process_ir.storages.get(storage.0 as usize)?;
     for binding in &storage.bindings {
@@ -1078,6 +1082,9 @@ pub(super) fn stage_storage_metadata<'ctx>(
         let Some(companion) = design.meta_of.get(&binding.signal.0).copied() else {
             continue;
         };
+        if !touches(design, storage, binding, written) {
+            continue;
+        }
         let (offset, width) = storage_binding_slice(design, storage.id, &binding.projection)?;
         let value = extract_companion(builder, metadata, offset, width)?;
         stage_signal(module, builder, SignalId(companion), value)?;
