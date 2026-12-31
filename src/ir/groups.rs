@@ -71,6 +71,9 @@ pub(crate) enum Apart {
     Shared(Place),
     /// On some path, or in part, this place keeps the value it had.
     Keeps(Place),
+    /// It reads or writes this variable of a test, which has its value from a
+    /// commit alone.
+    Variable(Place),
     /// It can fail, on a value that lasts one delta cycle.
     Fails,
     /// What it reads depends on what it writes.
@@ -81,6 +84,9 @@ pub(crate) enum Apart {
     Anytime(ProcessId, Place),
     /// This process may read the place while it changes.
     Between(ProcessId, Place),
+    /// This process asks for the value the place had before, or whether it
+    /// changed: a value that is not computed is missing there.
+    Past(ProcessId, Place),
 }
 
 /// What is known of one process that assigns.
@@ -93,7 +99,7 @@ pub(crate) struct Assignment {
     pub group: Result<usize, Apart>,
 }
 
-/// Assignments that can run as one block.
+/// Assignments that can run as one block, with the connections between them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Group {
     /// The test it is of.
@@ -102,9 +108,12 @@ pub(crate) struct Group {
     pub sources: Vec<Place>,
     /// Its processes, each after those that write what it reads.
     pub members: Vec<ProcessId>,
+    /// Those of them that are connections.
+    pub wires: HashSet<ProcessId>,
 }
 
-/// The groups of a design and what each assignment has to do with them.
+/// The groups of a design and what each assignment has to do with them. A
+/// group comes after those that write what it reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Groups {
     pub groups: Vec<Group>,
@@ -119,6 +128,8 @@ struct Node {
     /// It takes no delta cycle.
     wire: bool,
     reads: HashSet<Place>,
+    /// What it reads the old value or the event of.
+    past: HashSet<Place>,
     wakes: HashSet<Place>,
     writes: Vec<Place>,
     delayed: Vec<Place>,
@@ -136,6 +147,7 @@ impl Design {
         let graph = Graph::new(&nodes, places.count);
         graph.refuse_shared(&mut nodes);
         graph.refuse_loops(&mut nodes);
+        graph.refuse_behind_variables(&mut nodes, self.signals.len() as Place);
         let times = Times::new(&nodes, &graph);
         graph.refuse_observed(&mut nodes, &times);
         self.collect(&nodes, &graph)
@@ -143,22 +155,29 @@ impl Design {
 
     /// Those that nothing keeps apart, by what they are computed from.
     fn collect(&self, nodes: &[Node], graph: &Graph) -> Groups {
-        let mut found = Groups::default();
+        // What a connection carries that no group writes is there when the
+        // group runs. The others run with the groups.
         let free = |at: usize| nodes[at].apart.is_none();
-        let (before, after) = graph.links(nodes, free);
+        let (_, after) = graph.links(nodes, free);
+        let behind = graph.behind(nodes, &after);
+        let inside = |at: usize| free(at) && behind[at];
+        let (before, after) = graph.links(nodes, inside);
+        let order = peel(&before, &after);
+        // Of the connections, those that a group reads from.
+        let mut used: Vec<bool> = nodes.iter().map(|node| !node.wire).collect();
+        for &at in order.iter().rev() {
+            used[at] |= after[at].iter().any(|&next| used[next]);
+        }
         // The sources of each node, as a number: many nodes have the same.
         let mut known: HashMap<Vec<Place>, usize> = HashMap::new();
         let mut lists: Vec<Vec<Place>> = Vec::new();
         let mut sources = vec![0; nodes.len()];
         let mut number: HashMap<(InstanceId, usize), usize> = HashMap::new();
-        let mut group_of = HashMap::new();
-        for at in peel(&before, &after) {
-            if !free(at) {
-                continue;
-            }
+        let mut groups: Vec<Group> = Vec::new();
+        for at in order.into_iter().filter(|&at| inside(at) && used[at]) {
             let node = &nodes[at];
             let mut list: Vec<Place> = (node.wakes.iter().copied())
-                .filter(|&place| !graph.writers(place).iter().any(|&writer| free(writer)))
+                .filter(|&place| !graph.writers(place).iter().any(|&writer| inside(writer)))
                 .collect();
             let mut inner: Vec<usize> = before[at].iter().map(|&writer| sources[writer]).collect();
             inner.sort_unstable();
@@ -171,21 +190,29 @@ impl Design {
                 lists.len() - 1
             });
             sources[at] = same;
-            let Some(process) = node.process.filter(|_| !node.wire) else {
-                continue;
-            };
+            let process = (node.process).expect("what reads a variable is in no group");
             let root = self.process_ir.processes[process.0 as usize].root;
             let group = *number.entry((root, same)).or_insert_with(|| {
-                found.groups.push(Group {
+                groups.push(Group {
                     root,
                     sources: lists[same].clone(),
                     members: Vec::new(),
+                    wires: HashSet::new(),
                 });
-                found.groups.len() - 1
+                groups.len() - 1
             });
-            found.groups[group].members.push(process);
-            group_of.insert(process, group);
+            groups[group].members.push(process);
+            if node.wire {
+                groups[group].wires.insert(process);
+            }
         }
+        // One that reads what another writes has all the sources of that one,
+        // and more.
+        groups.sort_by_key(|group| group.sources.len());
+        let group_of: HashMap<ProcessId, usize> = (groups.iter().enumerate())
+            .flat_map(|(at, group)| group.members.iter().map(move |&member| (member, at)))
+            .collect();
+        let mut assignments = Vec::new();
         for node in nodes {
             let Some(process) = node.process.filter(|_| !node.wire) else {
                 continue;
@@ -193,7 +220,7 @@ impl Design {
             if node.writes.is_empty() && node.delayed.is_empty() {
                 continue;
             }
-            found.assignments.push(Assignment {
+            assignments.push(Assignment {
                 process,
                 writes: node.writes.iter().chain(&node.delayed).copied().collect(),
                 group: match node.apart {
@@ -202,7 +229,10 @@ impl Design {
                 },
             });
         }
-        found
+        Groups {
+            groups,
+            assignments,
+        }
     }
 
     /// The listing of `--emit groups`.
@@ -240,6 +270,12 @@ impl Design {
             Apart::ReadsItself(of) => format!("reads {}, which it writes", place(of)),
             Apart::Shared(of) => format!("another process writes {} too", place(of)),
             Apart::Keeps(of) => format!("may leave {} as it was", place(of)),
+            Apart::Variable(of) => format!("reads or writes {}, a variable of the test", place(of)),
+            Apart::Past(reader, of) => format!(
+                "the process at {} asks what {} was before",
+                process(*reader),
+                place(of)
+            ),
             Apart::Wakes(reader, of) => {
                 format!("the process at {} wakes on {}", process(*reader), place(of))
             }
@@ -264,7 +300,11 @@ impl Design {
             let of_test = found.groups.iter().filter(|group| group.root == test.root);
             for (number, group) in of_test.enumerate() {
                 let _ = writeln!(text, "  group {} from {}", number + 1, list(&group.sources));
-                for member in &group.members {
+                for member in group
+                    .members
+                    .iter()
+                    .filter(|member| !group.wires.contains(member))
+                {
                     let writes = list(&written[member].writes);
                     let _ = writeln!(text, "    {} {writes}", process(*member));
                 }
@@ -504,9 +544,10 @@ impl<'a> Places<'a> {
                 let kind = &ir.values[id.0 as usize].kind;
                 match kind {
                     ProcessValueKind::Signal { signals, state } => {
-                        node.reads
-                            .extend(signals.iter().map(|signal| self.signal(*signal)));
+                        let places = signals.iter().map(|signal| self.signal(*signal));
+                        node.reads.extend(places.clone());
                         if *state != ProcessSignalState::Current {
+                            node.past.extend(places);
                             note(Apart::History);
                         }
                     }
@@ -515,6 +556,7 @@ impl<'a> Places<'a> {
                     }
                     ProcessValueKind::StorageState { storage, .. } => {
                         node.reads.insert(self.storage(*storage));
+                        node.past.insert(self.storage(*storage));
                         note(Apart::History);
                     }
                     ProcessValueKind::BodyCall { body, .. } => {
@@ -553,6 +595,14 @@ impl<'a> Places<'a> {
             }
             if let Some(place) = node.writes.iter().find(|place| node.reads.contains(place)) {
                 return Some(Apart::ReadsItself(*place));
+            }
+            let signals = self.design.signals.len() as Place;
+            let mut touched = node.reads.iter().chain(&node.writes);
+            if let Some(place) = least(&mut touched.by_ref().filter(|place| **place >= signals)) {
+                // A connection to one is followed as any.
+                if !node.wire {
+                    return Some(Apart::Variable(place));
+                }
             }
             if let Some(place) = self.kept(process) {
                 return Some(Apart::Keeps(place));
@@ -825,6 +875,40 @@ impl Graph {
         }
     }
 
+    /// Which connections carry on what a candidate writes, and the candidates.
+    fn behind(&self, nodes: &[Node], after: &[Vec<usize>]) -> Vec<bool> {
+        let mut behind: Vec<bool> = (nodes.iter())
+            .map(|node| node.apart.is_none() && !node.wire)
+            .collect();
+        let mut pending: Vec<usize> = (0..nodes.len()).filter(|&at| behind[at]).collect();
+        while let Some(at) = pending.pop() {
+            for &next in &after[at] {
+                if nodes[next].wire && !std::mem::replace(&mut behind[next], true) {
+                    pending.push(next);
+                }
+            }
+        }
+        behind
+    }
+
+    /// A variable of a test, a place from `variables` on, has the value of an
+    /// output from the commit on. So what reads one through a connection is
+    /// not computed in one go with what the output is.
+    fn refuse_behind_variables(&self, nodes: &mut [Node], variables: Place) {
+        let (_, after) = self.links(nodes, |_| true);
+        let behind = self.behind(nodes, &after);
+        for at in 0..nodes.len() {
+            if !(behind[at] && nodes[at].wire) {
+                continue;
+            }
+            let of = nodes[at].reads.iter().find(|place| **place >= variables);
+            let Some(&of) = of else { continue };
+            for &reader in &after[at] {
+                nodes[reader].apart.get_or_insert(Apart::Variable(of));
+            }
+        }
+    }
+
     /// Refuse what a process may see at another value than as written, and what
     /// is read by what is refused, until nothing more is.
     fn refuse_observed(&self, nodes: &mut [Node], times: &Times) {
@@ -873,6 +957,9 @@ impl Graph {
         };
         if node.wakes.contains(&place) {
             return Some(Apart::Wakes(process, place));
+        }
+        if node.past.contains(&place) {
+            return Some(Apart::Past(process, place));
         }
         let earliest = times.earliest[place as usize].unwrap_or(changes.0);
         if looks.1 < earliest || looks.0 >= changes.1 {
@@ -964,18 +1051,7 @@ fn earliest(
 ) -> Vec<Option<u32>> {
     let candidate = |at: usize| nodes[at].apart.is_none();
     // A connection has what a group writes if one stands before it.
-    let mut behind: Vec<bool> = (0..nodes.len())
-        .map(|at| candidate(at) && !nodes[at].wire)
-        .collect();
-    let mut pending: Vec<usize> = (0..nodes.len()).filter(|&at| behind[at]).collect();
-    while let Some(at) = pending.pop() {
-        for &next in &after[at] {
-            if nodes[next].wire && !behind[next] {
-                behind[next] = true;
-                pending.push(next);
-            }
-        }
-    }
+    let behind = graph.behind(nodes, after);
     let moves = |at: usize| candidate(at) || nodes[at].wire;
     let takes = |at: usize| u32::from(!nodes[at].wire);
     let start = (0..nodes.len()).map(|at| {
