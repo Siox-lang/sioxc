@@ -1585,6 +1585,9 @@ pub(crate) struct Procedures<'a> {
     resolved: &'a Resolved,
     typed: &'a Typed,
     hierarchy: &'a Hierarchy,
+    /// The root and the instance at each hierarchical path.
+    instances:
+        std::collections::HashMap<String, (crate::elab::InstanceId, crate::elab::InstanceId)>,
     /// A debug build keeps each source call a call a debugger stops in, even
     /// of a function of constants.
     keep_calls: bool,
@@ -1618,6 +1621,7 @@ impl<'a> Procedures<'a> {
             resolved,
             typed,
             hierarchy,
+            instances: instances_by_path(hierarchy),
             keep_calls,
             suffixes: constant_suffixes(modules, functions),
             functions,
@@ -1765,7 +1769,7 @@ impl<'a> Procedures<'a> {
                 // Lowered once it is known what else drives them.
                 ItemBody::Copy { .. } | ItemBody::Resolution(_) => continue,
             };
-            let Some((root, owner)) = instance_at(hierarchy, &item.path) else {
+            let Some(&(root, owner)) = self.instances.get(&item.path) else {
                 continue;
             };
             let entity = hierarchy.instance(owner).entity_id;
@@ -25892,31 +25896,23 @@ fn builtin_callee_is(callee: &ast::Expr, expected: &str, context: &LoweringConte
             })
 }
 
-/// The root and the instance at hierarchical `path`.
-fn instance_at(
+/// The root and the instance at each hierarchical path, the first in the order
+/// of the tree where several have one.
+fn instances_by_path(
     hierarchy: &Hierarchy,
-    path: &str,
-) -> Option<(crate::elab::InstanceId, crate::elab::InstanceId)> {
-    fn find(
-        hierarchy: &Hierarchy,
-        id: crate::elab::InstanceId,
-        at: &str,
-        path: &str,
-    ) -> Option<crate::elab::InstanceId> {
-        if at == path {
-            return Some(id);
+) -> std::collections::HashMap<String, (crate::elab::InstanceId, crate::elab::InstanceId)> {
+    let mut known = std::collections::HashMap::with_capacity(hierarchy.instances.len());
+    for &root in &hierarchy.roots {
+        let mut below = vec![(root, hierarchy.root_path(root))];
+        while let Some((id, path)) = below.pop() {
+            for &child in hierarchy.instance(id).children.iter().rev() {
+                let name = &hierarchy.instance(child).name;
+                below.push((child, format!("{path}.{name}")));
+            }
+            known.entry(path).or_insert((root, id));
         }
-        let rest = path.strip_prefix(at)?.strip_prefix('.')?;
-        hierarchy.instance(id).children.iter().find_map(|&child| {
-            let name = &hierarchy.instance(child).name;
-            rest.starts_with(name.as_str())
-                .then(|| find(hierarchy, child, &format!("{at}.{name}"), path))
-                .flatten()
-        })
     }
-    hierarchy.roots.iter().find_map(|&root| {
-        find(hierarchy, root, &hierarchy.root_path(root), path).map(|id| (root, id))
-    })
+    known
 }
 
 #[cfg(test)]
