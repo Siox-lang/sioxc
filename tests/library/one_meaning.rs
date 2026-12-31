@@ -660,6 +660,8 @@ fn what_has_no_meaning_is_a_type_error() {
     for (declared, value) in [
         ("let a: Word<4>; let b: Word<4>;", "a xor b"),
         ("let a: ufixed<8, 4>; let b: ufixed<8, 4>;", "a xor b"),
+        ("let a: [Bit; 8];", "Num(a)"),
+        ("let a: [Logic; 8];", "Bit(a)"),
     ] {
         let source = format!(
             "#[vector] struct Word([Logic]);
