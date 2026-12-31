@@ -23,10 +23,6 @@ impl<'a> Checker<'a> {
                 .or_else(|| Self::fit_literal(e))
         };
         for (operand, lit) in [(lhs, rhs), (rhs, lhs)] {
-            // Only flag a bare constant against a sized runtime operand.
-            if constant(self, operand).is_some() {
-                continue;
-            }
             let Some(v) = constant(self, lit).filter(|_| !self.packed_value(lit)) else {
                 continue;
             };

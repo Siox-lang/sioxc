@@ -750,6 +750,23 @@ fn constants_read_as_variables_do() {
     assert!(text.contains(&format!("8 0\n{row}\n{row}\n")), "{text}");
 }
 
+/// A constant number that the vector beside it has not is an error wherever
+/// the two meet, also where both are constants.
+#[test]
+fn a_constant_number_fits_the_vector_beside_it() {
+    for item in [
+        "const R: unsigned<8> = 300 + K;",
+        "entity E { y: unsigned<8> out } impl E { let c: unsigned<8> = 300 + K; y = c; }",
+        "fn f(k: unsigned<8>) -> unsigned<8> { return 300 + k; }",
+    ] {
+        let text = result(
+            "constant_fits",
+            &format!("const K: unsigned<8> = 5; {item} #[test] entity T {{}} impl T {{}}"),
+        );
+        assert!(text.contains("`300` does not fit"), "{item}: {text}");
+    }
+}
+
 /// What the rules refuse is an error of the type checker, not of the backend.
 #[test]
 fn what_has_no_meaning_is_a_type_error() {
