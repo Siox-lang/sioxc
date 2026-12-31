@@ -2591,3 +2591,10 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   a write `m[i] = v` stays one `Assign` whose target is an `Index` of the group
   (`places::staged_element`), where `split_group_index_writes` made a chain of
   tests. The chain is still made for elements of several signals.
+
+## 2026-12-31 - Bob: processes that wake together run together (`perf/clocked-groups`)
+
+- `src/llvm/process/together.rs`: reactive processes of a test with the same sensitivity, that
+  can neither fail nor call C, have one entry, that of the first. The rest have activation
+  4, as wiring has: the scheduler neither starts nor wakes them. The ABI is unchanged.
+- `scripts/test-gdb.sh` steps through two of them.

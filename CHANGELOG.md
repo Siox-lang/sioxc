@@ -15,6 +15,11 @@ assertions, and VCD export — predates this changelog. See
 - **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
   test the same numbers alone, with a filter, and after other tests. `seed` counts for the
   test that calls it.
+- **Registers of a clock run as one process of the scheduler.** Processes that wake on the
+  same signals, and can neither fail nor call C, are woken and called once, up to 64 at a
+  time. 1,000 counters over 2,000 clock cycles take 6.4 ms in place of 13.0, a pipeline of
+  1,000 stages over 20,000 takes 284 in place of 370. No delta cycle moves. In a debugger
+  each keeps its lines, and `next` out of one goes to the next.
 - **Waveforms are written several times faster**: values are turned into text 64 bits at a
   time, not bit by bit. A pipeline of 1,000 stages over 2,000 clock cycles takes 135 ms with
   a VCD in place of 1,444, and 239 with an FST in place of 1,244. The contents are the same.

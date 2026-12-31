@@ -263,3 +263,69 @@ fn an_array_of_connections_changes_as_one() {
     ];
     assert_eq!(shown, expected, "{printed}");
 }
+
+/// The LLVM IR of `source`, built as a test.
+fn native(name: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("siox_wakeup_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, out) = (
+        dir.join(format!("{name}.siox")),
+        dir.join(format!("{name}.ll")),
+    );
+    std::fs::write(&file, source).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_sioxc"))
+        .args(["--std", concat!(env!("CARGO_MANIFEST_DIR"), "/std")])
+        .args(["--test", "--emit", "llvm-ir"])
+        .args([file.as_os_str(), "-o".as_ref(), out.as_os_str()])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{errors}");
+    std::fs::read_to_string(out).unwrap()
+}
+
+/// The registers of a clock run as one process of the scheduler. One that can
+/// fail stays by itself, as does one that wakes on something else too: what
+/// they do, and which failure is reported, is what it was.
+#[test]
+fn processes_that_wake_together_run_together() {
+    let design = |index: &str| {
+        format!(
+            "module m;\n\
+             use std::logic::Bit;\n\
+             use std::bits::unsigned;\n\
+             entity E {{ clk: Bit in, rst: Bit in, o: unsigned<8> out }}\n\
+             impl E {{\n\
+             let a: unsigned<8> = 1; let b: unsigned<8> = 2; let c: unsigned<8> = 3;\n\
+             let m: [unsigned<8>; 4] = [0, 0, 0, 0];\n\
+             process {{ if clk.rising() {{ a = b; }} }}\n\
+             process {{ if clk.rising() {{ m[{index}] = a; }} }}\n\
+             process {{ if clk.rising() {{ b = a; }} }}\n\
+             process {{ if rst == '1' {{ c = 0; }} else if clk.rising() {{ c = b; }} }}\n\
+             o = c;\n\
+             }}\n\
+             #[test] entity T {{}}\n\
+             impl T {{\n\
+             let clk: Bit = '0'; let rst: Bit = '0'; let o: unsigned<8>;\n\
+             let e: E = {{ .clk = clk, .rst = rst, .o = o }};\n\
+             process {{\n\
+             for i in 0..2 {{ clk = '1'; await 1ns; clk = '0'; await 1ns; print!(\"o {{}}\", o); }}\n\
+             rst = '1'; await 1ns; print!(\"reset {{}}\", o);\n\
+             }}\n}}\n"
+        )
+    };
+    let members = |ir: &str| {
+        (ir.lines())
+            .filter(|line| line.starts_with("@sx.process.given.together."))
+            .map(|line| line.matches("ptr null").count() + line.matches("ptr @").count())
+            .collect::<Vec<_>>()
+    };
+    // `a` and `b` exchange their values: neither sees what the other wrote.
+    let printed = run("together", &design("0"));
+    for line in ["o 2", "o 1", "reset 0"] {
+        assert!(printed.contains(line), "no `{line}` in\n{printed}");
+    }
+    assert_eq!(members(&native("together", &design("0"))), [3]);
+    let checked = native("apart", &design("integer(b)"));
+    assert_eq!(members(&checked), [2]);
+}
