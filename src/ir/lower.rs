@@ -23,6 +23,7 @@ mod enum_facts_tests;
 mod expressions;
 mod hardware;
 mod initializers;
+mod inouts;
 mod item_writes;
 mod layout;
 mod metavalue;
@@ -272,6 +273,7 @@ fn lower_hardware(
     let mut item_ir = ProcessIr::default();
     let mut items = procedures.lower_items(&l.out, &mut item_ir);
     l.read_item_facts(&item_ir, &items, procedures);
+    l.drive_part_ports();
     l.report_unresolved_names();
     l.report_unsupported_exprs();
     l.lint_possible_latches();
@@ -371,6 +373,8 @@ struct Lowering<'a> {
     /// own signal and that net's: its procedural items write and read the
     /// net, as its drivers do.
     port_aliases: HashMap<String, Vec<(SignalId, SignalId)>>,
+    /// The `inout` ports that are connected to a part of a signal.
+    part_ports: Vec<inouts::PartPort>,
     /// The ports of each instance lowered so far, by its path, with their
     /// directions.
     instance_ports: HashMap<String, HashMap<String, Option<ast::Direction>>>,

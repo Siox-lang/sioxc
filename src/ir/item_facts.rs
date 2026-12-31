@@ -107,6 +107,18 @@ impl ItemFacts {
         }
     }
 
+    /// What it writes of `from` it writes of `to`, a signal like it.
+    pub(crate) fn redirect(&mut self, from: SignalId, to: SignalId) {
+        for write in self.writes.iter_mut().filter(|write| write.signal == from) {
+            write.signal = to;
+        }
+        for written in [&mut self.always, &mut self.reached] {
+            if let Some(bits) = written.remove(&from.0) {
+                written.insert(to.0, bits);
+            }
+        }
+    }
+
     /// The signals written under a clock edge.
     pub(crate) fn registers(&self) -> Vec<SignalId> {
         let registers: BTreeSet<u32> = (self.writes.iter())

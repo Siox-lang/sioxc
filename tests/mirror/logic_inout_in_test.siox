@@ -1,12 +1,5 @@
-// OPEN: an `inout` wire between two instances of a test is rejected.
-// VHDL: a testbench may declare the wire and connect the inout ports of its instances to it.
-// NVC reports
-//   none drives: 'Z' / a drives: '1' / both drive: 'X' / b drives: '0'
-// Siox does not build:
-//   error[E-P008]: `wire` connects an `inout` port between testbench instances
-//   = help: a shared tristate net is built inside an entity - wire the instances there and
-//     drive that entity from the testbench
-// With the wire inside an entity the two agree (logic_inout).
+// An `inout` wire that a test declares, between two instances. VHDL: a testbench may
+// declare the wire and connect the inout ports of its instances to it.
 module m;
 use std::logic::Logic;
 

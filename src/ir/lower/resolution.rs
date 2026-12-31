@@ -604,8 +604,12 @@ impl<'a> Lowering<'a> {
         // What an item writes through an `inout` port is the port's driver:
         // it starts with what the port does, not with what the net it is
         // connected to is declared with (IEEE 1076, 14.7.3.2).
-        let aliases = &self.out.procedural_items[index].aliases;
-        let port = aliases.iter().find(|(_, net)| *net == signal);
+        // The driver of a port on a part of a signal is one of what the item
+        // writes as the port.
+        let item = &mut self.out.procedural_items[index];
+        let written = (item.contributions.iter()).position(|(_, drive)| *drive == signal);
+        let written = written.map_or(signal, |at| item.contributions.remove(at).0);
+        let port = item.aliases.iter().find(|(_, net)| *net == written);
         let start = port.map_or(signal, |(port, _)| *port);
         contribution.init = self.out.signals[start.0 as usize].init.clone();
         self.out.signals.push(contribution);
@@ -616,7 +620,7 @@ impl<'a> Lowering<'a> {
                 companion.map(|&companion| self.out.signals[companion as usize].init.clone());
             self.ensure_meta_companion(id, init.unwrap_or_else(|| vec![0]));
         }
-        (self.out.procedural_items[index].contributions).push((signal, id));
+        (self.out.procedural_items[index].contributions).push((written, id));
         id
     }
 

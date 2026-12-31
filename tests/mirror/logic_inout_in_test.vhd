@@ -1,4 +1,3 @@
--- OPEN: the twin of logic_inout_in_test.siox; see there for what the two report.
 library ieee; use ieee.std_logic_1164.all;
 entity pad is port (drive, en : in std_logic; pin : inout std_logic); end;
 architecture x of pad is begin pin <= drive when en = '1' else 'Z'; end;

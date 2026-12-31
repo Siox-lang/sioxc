@@ -1,0 +1,25 @@
+// An `inout` port on an element or a slice of a vector in an entity: one more source of
+// that part, also through a port of the entity between, from a clocked process, and
+// where the entity never assigns it.
+module m;
+use std::logic::Logic;
+entity D { p: Logic inout, en: Logic in, v: Logic in, seen: Logic out } impl D { p = if en == '1' { v } else { 'Z' }; seen = p; }
+entity Outer { q: Logic inout, en: Logic in, v: Logic in, seen: Logic out } impl Outer { let d: D = { .p = q, .en = en, .v = v, .seen = seen }; }
+entity Quiet { p: Logic inout, seen: Logic out } impl Quiet { seen = p; }
+entity Reg { clk: Logic in, p: Logic inout, v: Logic in } impl Reg { process { if clk.rising() { p = v; } } }
+entity Wide { p: [Logic; 1..0] inout, en: Logic in, seen: [Logic; 1..0] out } impl Wide { p = if en == '1' { "10" } else { "ZZ" }; seen = p; }
+entity W { clk: Logic in, ea: Logic in, eb: Logic in, ew: Logic in, m: Logic in, va: Logic in, o: [Logic; 7..0] out, sa: Logic out, sb: Logic out, sq: Logic out, sw: [Logic; 1..0] out } impl W {
+  let b: [Logic; 7..0];
+  let one: D = { .p = b[1], .en = ea, .v = va, .seen = sa };
+  let two: Outer = { .q = b[1], .en = eb, .v = '0', .seen = sb };
+  let quiet: Quiet = { .p = b[2], .seen = sq };
+  let reg: Reg = { .clk = clk, .p = b[3], .v = va };
+  let wide: Wide = { .p = b[5..4], .en = ew, .seen = sw };
+  b[5] = m; b[6] = m;
+  o = b; }
+#[test] entity InEntity {}
+impl InEntity { let clk: Logic = '0'; let ea: Logic = '0'; let eb: Logic = '0'; let ew: Logic = '0'; let m: Logic = 'Z'; let va: Logic = '1';
+  let o: [Logic; 7..0]; let sa: Logic; let sb: Logic; let sq: Logic; let sw: [Logic; 1..0];
+  let w: W = { .clk = clk, .ea = ea, .eb = eb, .ew = ew, .m = m, .va = va, .o = o, .sa = sa, .sb = sb, .sq = sq, .sw = sw };
+  process { await 1ns; print!("none: {} {}{}{} {}", o, sa, sb, sq, sw); ea = '1'; await 1ns; print!("one: {} {}{}{} {}", o, sa, sb, sq, sw); eb = '1'; await 1ns; print!("both: {} {}{}{} {}", o, sa, sb, sq, sw); ea = '0'; await 1ns; print!("two: {} {}{}{} {}", o, sa, sb, sq, sw);
+    clk = '1'; await 1ns; print!("clocked: {} {}{}{} {}", o, sa, sb, sq, sw); ew = '1'; await 1ns; print!("wide: {} {}{}{} {}", o, sa, sb, sq, sw); m = '0'; await 1ns; print!("against: {} {}{}{} {}", o, sa, sb, sq, sw); ew = '0'; await 1ns; print!("m: {} {}{}{} {}", o, sa, sb, sq, sw); m = '1'; await 1ns; print!("m1: {} {}{}{} {}", o, sa, sb, sq, sw); } }
