@@ -2471,16 +2471,13 @@ struct SignalPaths {
 
 impl SignalPaths {
     fn parts(design: &Design) -> [usize; 5] {
-        let contributions = design
-            .procedural_items
-            .iter()
-            .map(|item| item.contributions.len());
+        // A contribution is a signal added for it: they need no count.
         [
             design.signals.len(),
             design.source_layouts.len(),
             design.meta_of.len(),
             design.metavalue_temps.len(),
-            contributions.sum::<usize>() + design.test_drivers.len(),
+            design.test_drivers.len(),
         ]
     }
 
