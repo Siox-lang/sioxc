@@ -29,15 +29,30 @@ int sx_runtime_run_test(uint32_t test);
 /* Reset the design and get test `test` ready to run. 0, or as
  * `sx_runtime_run_test` why it cannot. `sx_sim_finish` follows either way. */
 int sx_sim_start(uint32_t test);
+/* Do not end when the processes of the test have: whoever drives the design from
+ * outside is one more, which never does. */
+void sx_sim_keep_on(void);
 /* Run every delta cycle of the present time. 0 once the run is over. */
 int sx_sim_settle(void);
 /* When something is due next, in `*time`; 0 if nothing is. */
 int sx_sim_next_due(uint64_t *time);
-/* Go on to `time`, after the present and no later than what is due next, and
- * apply what is due then. 0 once the run is over. */
+/* Go on to `time`, no later than what is due next, and apply what is due then.
+ * It may be the present, to publish what `sx_deposit` staged. 0 once the run
+ * is over. */
 int sx_sim_advance(uint64_t time);
+/* One delta cycle at `time`, for a scheduler that has delta cycles too: the
+ * processes run on what `sx_deposit` staged and on what the last step wrote,
+ * and what they write is published. 1 if the next delta cycle has more to do,
+ * 0 if not, -1 once the run is over. What was staged before the first step is
+ * what the signals start with. Instead of `sx_sim_settle` and
+ * `sx_sim_advance`. */
+int sx_sim_step(uint64_t time);
 /* End the run. What `sx_runtime_run_test` returns. */
 int sx_sim_finish(void);
+/* Give signal `signal` the value in `words`, the lowest word first: at the next
+ * `sx_sim_advance`, together with what is due then. Only an object that is
+ * driven from outside has it. */
+void sx_deposit(uint32_t signal, const uint64_t *words);
 
 /* Human-readable explanation for the most recent nonzero result. */
 const char *sx_runtime_error(void);

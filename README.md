@@ -148,6 +148,7 @@ timeline.
 | `./tests -o out.vcd [filter]` | run generated tests and write text VCD |
 | `./tests -o out.fst [filter]` | run generated tests and write compressed FST (any non-`.vcd` path) |
 | `sioxc file.siox` | compile the sole structural root to a native object (`--top` when ambiguous) |
+| `sioxc file.siox --emit cosim --top Top -o top.so` | a library with which NVC runs `Top` inside a VHDL simulation (`nvc -r --load=./top.so tb`), and the VHDL entity `top.vhd` to instantiate |
 | `sioxc -D warnings file.siox` | treat every warning as an error; `-A`/`-W`/`-D`/`-F <lint>` set one lint's level, as in rustc |
 | `sioxc --test --codegen-units 1 file.siox` | compile the test executable on one thread (default: one LLVM optimization and code generation thread per core, at most 4) |
 

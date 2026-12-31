@@ -244,6 +244,9 @@ pub(crate) fn build_module_guarded<'ctx>(
         debug_info.as_ref(),
     );
     cg.emit_wiring();
+    if design.outside.is_some() {
+        cg.emit_deposit();
+    }
     cg.emit_groups(&groups);
     if !test_executable {
         cg.settle();
@@ -1758,6 +1761,57 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         self.builder.build_store(stopped, one).unwrap();
         self.builder.build_unconditional_branch(done).unwrap();
 
+        self.builder.position_at_end(done);
+        self.builder.build_return(None).unwrap();
+    }
+
+    /// `void sx_deposit(i32 signal, ptr words)`: stage a value from outside for
+    /// the next commit, as a process does. The words are those that
+    /// `sx_read_word` gives, the lowest first.
+    fn emit_deposit(&self) {
+        let word = self.ctx.i32_type();
+        let pointer = self.ctx.ptr_type(Default::default());
+        let ty = (self.ctx.void_type()).fn_type(&[word.into(), pointer.into()], false);
+        let function = self.module.add_function("sx_deposit", ty, None);
+        let entry = self.ctx.append_basic_block(function, "entry");
+        self.builder.position_at_end(entry);
+        self.builder.unset_current_debug_location();
+        let parameter = |at| function.get_nth_param(at).expect("a parameter");
+        let signal = parameter(0).into_int_value();
+        let words = parameter(1).into_pointer_value();
+        // Signals of other widths may be held alike, so by width and not by
+        // shape: a block for each, and which one from the signal.
+        let done = self.ctx.append_basic_block(function, "done");
+        let mut blocks = std::collections::BTreeMap::new();
+        let mut cases = Vec::new();
+        for id in self.stored_signals() {
+            let width = self.signal_width(SignalId(id));
+            let block = *(blocks.entry(width))
+                .or_insert_with(|| self.ctx.append_basic_block(function, "width"));
+            cases.push((word.const_int(u64::from(id), false), block));
+        }
+        self.builder.build_switch(signal, done, &cases).unwrap();
+        for (width, block) in blocks {
+            self.builder.position_at_end(block);
+            let bits = std::num::NonZeroU32::new(width.max(1).div_ceil(64) * 64);
+            let held = (self.ctx)
+                .custom_width_int_type(bits.expect("some bits"))
+                .expect("a width LLVM has");
+            let value = self.builder.build_load(held, words, "value").unwrap();
+            let value = value.into_int_value();
+            (value.as_instruction().expect("a load"))
+                .set_alignment(8)
+                .unwrap();
+            let value = self.fit(value, self.value_ty(width));
+            let value = self.mask_to_width(value, width, self.value_ty(width));
+            let stage = (self.module)
+                .get_function(&format!("sx.process.stage.i{width}"))
+                .expect("a staging helper for each width");
+            (self.builder)
+                .build_call(stage, &[signal.into(), value.into()], "")
+                .unwrap();
+            self.builder.build_unconditional_branch(done).unwrap();
+        }
         self.builder.position_at_end(done);
         self.builder.build_return(None).unwrap();
     }

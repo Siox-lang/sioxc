@@ -189,6 +189,7 @@ mod operator_literals;
 mod operator_operands;
 mod operator_result_constraints;
 mod option_result;
+mod outside_scheduler;
 mod packed_arrays;
 mod packed_composites;
 mod packed_hardware;

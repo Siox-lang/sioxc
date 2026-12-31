@@ -84,10 +84,31 @@ pub fn elaborate_selected(
     sink: &mut DiagnosticSink,
     sources: Option<&HashSet<FileId>>,
 ) -> (Hierarchy, TestPlan) {
-    let discovered: Vec<_> = discover(modules, resolved)
-        .into_iter()
-        .filter(|test| sources.is_none_or(|files| files.contains(&test.module_file)))
-        .collect();
+    let mut discovered = discover(modules, resolved);
+    discovered.retain(|test| sources.is_none_or(|files| files.contains(&test.module_file)));
+    elaborate_discovered(modules, resolved, typed, sink, discovered)
+}
+
+/// The same for the test entity `name` alone.
+pub(crate) fn elaborate_named(
+    modules: &[Module],
+    resolved: &Resolved,
+    typed: &Typed,
+    sink: &mut DiagnosticSink,
+    name: &str,
+) -> (Hierarchy, TestPlan) {
+    let mut discovered = discover(modules, resolved);
+    discovered.retain(|test| test.qualified_name.rsplit("::").next() == Some(name));
+    elaborate_discovered(modules, resolved, typed, sink, discovered)
+}
+
+fn elaborate_discovered(
+    modules: &[Module],
+    resolved: &Resolved,
+    typed: &Typed,
+    sink: &mut DiagnosticSink,
+    discovered: Vec<DiscoveredTest>,
+) -> (Hierarchy, TestPlan) {
     let selected: HashSet<DefId> = discovered.iter().map(|test| test.entity).collect();
     let hierarchy = crate::elab::elaborate_entities(modules, resolved, typed, sink, &selected);
 

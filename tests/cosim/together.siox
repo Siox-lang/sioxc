@@ -1,0 +1,22 @@
+//! A block that tells which inputs changed together, and one clock made of
+//! another, beside the same block in VHDL.
+module together;
+use std::logic::Logic;
+use std::bits::unsigned;
+
+entity Together {
+    clk: Logic in, d: Logic in, e: Logic in, enable: Logic in,
+    q: Logic out, slow_q: Logic out, both: unsigned<8> out, sum: unsigned<8> out
+}
+impl Together {
+    let slow: Logic = '0';
+    let seen: unsigned<8> = 0;
+    let total: unsigned<8> = 0;
+    process {
+        if clk.rising() and enable == '1' { q = d; slow = not slow; total = total + 1; }
+    }
+    process { if slow.rising() { slow_q = d xor e; } }
+    process { if d.edge() and e.edge() { seen = seen + 1; } }
+    both = seen;
+    sum = total + seen;
+}

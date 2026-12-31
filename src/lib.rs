@@ -68,6 +68,7 @@
 extern crate self as siox;
 
 pub mod compiler;
+pub mod cosim;
 pub mod diag;
 pub mod elab;
 pub mod ir;
