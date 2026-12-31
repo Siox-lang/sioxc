@@ -429,7 +429,16 @@ impl<'a> Checker<'a> {
             return;
         }
         let source_ty = self.type_of(argument, sym);
-        let Some(source) = self.type_kind_name(&source_ty) else {
+        // A newtype over a number is made of what the number is made of, and
+        // `integer(bits)` has no `From`: by its bits or by its value?
+        // Nor is an array one `Bit`.
+        let bits = matches!(&source_ty, Ty::Array { family: None, elem, .. } if **elem != Ty::Char)
+            && (self.is_enum_ty(&target_ty) || self.is_number_newtype(&target_ty));
+        let source = match bits {
+            true => Some(self.ty_display(&source_ty)),
+            false => self.type_kind_name(&source_ty),
+        };
+        let Some(source) = source else {
             return;
         };
         if self.conversion_exists(&target_ty, &source_ty) {
@@ -571,6 +580,24 @@ impl<'a> Checker<'a> {
             || self.has_explicit_conversion(target, source, true)
             || self.enum_conversion_is_total(target, source)
             || self.struct_conversion_is_total(target, source)
+    }
+
+    /// Whether `ty` is a newtype over `integer`, `natural` or `real`, however
+    /// deep.
+    fn is_number_newtype(&self, ty: &Ty) -> bool {
+        let mut current = ty.clone();
+        let mut seen = HashSet::new();
+        while let Ty::Named(owner, _) = current {
+            let base = self
+                .declarations
+                .structure(owner)
+                .and_then(super::keys::newtype_base);
+            let Some(base) = base.filter(|_| seen.insert(owner)) else {
+                return false;
+            };
+            current = self.ast_ty(base);
+        }
+        matches!(current, Ty::Integer | Ty::Natural | Ty::Real)
     }
 
     /// A chain-connected enum conversion is total only when every source

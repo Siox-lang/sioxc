@@ -71,6 +71,18 @@ impl Rem<unsigned, unsigned> for unsigned {
     }
 }
 
+// The number that divides an `unsigned`, or that one divides: numeric_std's
+// NATURAL. The compiler calls it where an `integer` that may be negative and an
+// `unsigned` meet in `/` or `%`.
+#[track_caller]
+fn counted(n: integer) -> natural {
+    if n < 0 {
+        error!("`{}` is negative, and an `unsigned` divides only by, or into, a number from 0", n);
+    }
+    return natural(n);
+}
+attr lang for counted = "unsigned_count";
+
 impl Shl<unsigned, unsigned> for unsigned {
     fn shl(rhs: unsigned) -> unsigned { return self << rhs; }
 }

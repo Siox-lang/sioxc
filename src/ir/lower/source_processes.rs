@@ -6726,7 +6726,23 @@ fn capture_into_local(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> ProcessValueId {
-    let node = context.process_ir.values[value.0 as usize].clone();
+    let mut node = context.process_ir.values[value.0 as usize].clone();
+    // A step of a body over an open `unsigned` is as long as its bits: with no
+    // length it had no layout, and `b xor (b / a)` did not lower.
+    if let (
+        Some(crate::types::Ty::Array {
+            len: len @ 0,
+            family: Some(family),
+            ..
+        }),
+        Some(width),
+    ) = (&mut node.ty, node.bit_width)
+    {
+        if crate::types::numeric_rung(context.resolved, *family).is_some() {
+            *len = width;
+        }
+    }
+    let node = node;
     let local = ProcessLocalId(process.locals.len() as u32);
     // A checked runtime index is the label it passed with, a plain word: as
     // the index's own `unsigned<2>` it needed metavalue planes it has none
@@ -8858,16 +8874,6 @@ fn process_converted_value(
     Some(converted)
 }
 
-/// Whether `expression` is arithmetic on written numbers, `1 << 199` too.
-fn literals_only(expression: &ast::Expr) -> bool {
-    match expression {
-        ast::Expr::Int { .. } => true,
-        ast::Expr::Unary { rhs, .. } => literals_only(rhs),
-        ast::Expr::Binary { lhs, rhs, .. } => literals_only(lhs) && literals_only(rhs),
-        _ => false,
-    }
-}
-
 /// A number stored in an `unsigned` or a `signed` without a written
 /// conversion: worked out as the number it is, which must fit.
 fn stored_number(
@@ -8889,7 +8895,7 @@ fn stored_number(
         return None;
     }
     // Literals are exact in the vector they fill.
-    if literals_only(expression) {
+    if crate::types::literals_only(expression) {
         return None;
     }
     let (1, signed) = crate::types::numeric_rung(context.resolved, *family)? else {
@@ -14481,25 +14487,75 @@ fn numeric_operand(
             ..
         }
     );
+    // `unsigned<1>(l)` is the one element `l`, an `'X'` too.
+    if let crate::types::Ty::Array {
+        elem,
+        len: 1,
+        family: Some(_),
+        ..
+    } = target
+    {
+        if process_value_type(operand, context).as_ref() == Some(elem.as_ref()) {
+            let kind = ProcessValueKind::Concat(vec![operand]);
+            return push_converted(span, target.clone(), 1, kind, context);
+        }
+    }
     if vector {
         let number = enum_number(operand, None, span, context);
         if number != operand {
             return number;
         }
     }
-    if !vector || !process_value_is_real(operand, context) {
+    if !vector {
         return operand;
     }
-    push_value(
-        span,
-        Some(crate::types::Ty::Integer),
-        Some(64),
-        ProcessValueKind::Unary {
-            operation: ProcessUnaryOp::RealToInteger,
-            operand,
-        },
-        context,
-    )
+    let number = match process_value_is_real(operand, context) {
+        true => push_value(
+            span,
+            Some(crate::types::Ty::Integer),
+            Some(64),
+            ProcessValueKind::Unary {
+                operation: ProcessUnaryOp::RealToInteger,
+                operand,
+            },
+            context,
+        ),
+        false => operand,
+    };
+    // `unsigned<65>(n)` is `n` modulo 2^65, as beside an operator: a number
+    // reaches past the kernel's word by its sign.
+    let ty = &context.process_ir.values[number.0 as usize].ty;
+    match target {
+        crate::types::Ty::Array { len: 65.., .. }
+            if matches!(ty, Some(crate::types::Ty::Integer)) && is_word(target, context) =>
+        {
+            by_sign(number, target, context)
+        }
+        _ => number,
+    }
+}
+
+/// Whether `ty` is an `unsigned` or a `signed`, or derives from one.
+fn is_word(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> bool {
+    matches!(ty, crate::types::Ty::Array { family: Some(family), .. }
+        if crate::types::numeric_rung(context.resolved, *family)
+            .is_some_and(|(rung, _)| rung == 1))
+}
+
+/// The number `value` as a `signed` of the length of `vector`.
+fn by_sign(
+    value: ProcessValueId,
+    vector: &crate::types::Ty,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let mut signed = vector.clone();
+    let crate::types::Ty::Array { len, family, .. } = &mut signed else {
+        return value;
+    };
+    *family = crate::types::numeric_family(context.resolved, 1, true);
+    let (len, span) = (*len, context.process_ir.values[value.0 as usize].span);
+    let kind = ProcessValueKind::RawResize { operand: value };
+    push_value(span, Some(signed), Some(len), kind, context)
 }
 
 /// A conversion's result with its target's vector layout, which a method on
@@ -19413,6 +19469,53 @@ fn outside_vector(
     !(least..above).contains(&value)
 }
 
+/// The number `value` that divides or is divided by `vector`: beside an
+/// `unsigned` it is a `natural`, as numeric_std has it, and a negative one
+/// stops the test.
+fn natural_beside(
+    value: ProcessValueId,
+    (vector, at): (&crate::types::Ty, crate::diag::Span),
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let crate::types::Ty::Array {
+        family: Some(family),
+        ..
+    } = vector
+    else {
+        return value;
+    };
+    let node = &context.process_ir.values[value.0 as usize];
+    if !matches!(node.ty, Some(crate::types::Ty::Integer))
+        || crate::types::numeric_rung(context.resolved, *family) != Some((1, false))
+        || crate::ir::overflow::number_fits(context.process_ir, value, 64, false)
+    {
+        return value;
+    }
+    let natural = Some(crate::types::Ty::Natural);
+    // std's check names the number; its body is no value, so the CFG runs it.
+    let count = (context.resolved.lang("unsigned_count"))
+        .filter(|function| context.functions.get_definition(*function).is_some());
+    let kind = match count {
+        Some(function) => ProcessValueKind::Call {
+            callee: push_value(
+                at,
+                None,
+                None,
+                ProcessValueKind::Definition(function),
+                context,
+            ),
+            type_arguments: Vec::new(),
+            arguments: vec![value],
+            bang: false,
+        },
+        None => ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::IntegerToNatural,
+            operand: value,
+        },
+    };
+    push_value(at, natural, Some(64), kind, context)
+}
+
 /// The kernel number `value`, on the left of `operator`, as the vector its body
 /// reads, `vector` being the other operand's type; and that type. What is
 /// divided counts in full, as numeric_std's: `300 / a` is not `44 / a`.
@@ -19451,13 +19554,34 @@ fn number_as_vector(
     let mut operand = value;
     if len > 64 {
         // Past the kernel's word it is extended by its sign.
-        let signed = crate::types::numeric_family(context.resolved, 1, true);
-        let kind = ProcessValueKind::RawResize { operand };
-        operand = push_value(span, Some(word(signed)), Some(len), kind, context);
+        operand = by_sign(operand, &word(*family), context);
     }
     let (ty, kind) = (word(*family), ProcessValueKind::RawResize { operand });
     let number = push_value(span, Some(ty.clone()), Some(len), kind, context);
     Some((number, ty))
+}
+
+/// An operand of a comparison with `vector`, of the type `expected`. A number
+/// that is computed is worked out as one before it is the vector's: with 8 bits
+/// of 2^40, `b == K % M` divided by 0.
+fn compared_operand(
+    operand: &ast::Expr,
+    (operator, vector): (&ast::BinOp, &crate::types::Ty),
+    expected: Option<&crate::types::Ty>,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let integer = crate::types::Ty::Integer;
+    let computed = is_word(vector, context)
+        && !matches!(operand, ast::Expr::Path(_))
+        && !crate::types::literals_only(operand)
+        && !(context.compared_wide).contains_key(&ast::expr_span(operand))
+        && operand_type(operand, process, context).as_ref() == Some(&integer);
+    if !computed {
+        return value_ref_with_type(operand, process, context, expected);
+    }
+    let number = value_ref_with_type(operand, process, context, Some(&integer));
+    number_as_vector(number, (operator, vector), context).map_or(number, |(number, _)| number)
 }
 
 /// Lower a binary operator as its selected source trait method
@@ -19613,11 +19737,27 @@ fn inline_process_binary_operator(
     let first_value = context.process_ir.values.len();
     let divides = matches!(operator, ast::BinOp::Div | ast::BinOp::Rem);
     let integer = crate::types::Ty::Integer;
-    let left_context = match divides && outside_vector(lhs, &left_type, context) {
+    let word = is_word(&left_type, context);
+    // A number is worked out as the number it is, and only then wraps into the
+    // vector: `u - integer(s) / n` divided in the bits of `u`.
+    let counts = |number: &ast::Expr, context: &mut LoweringContext<'_>| {
+        divides && outside_vector(number, &left_type, context)
+            || word
+                && !crate::types::literals_only(number)
+                && matches!(
+                    operand_type(number, process, context),
+                    Some(crate::types::Ty::Integer)
+                )
+    };
+    let left_context = match counts(lhs, context) {
         true => &integer,
         false => &left_type,
     };
+    let right_counts = counts(rhs, context);
     let mut left = value_ref_with_type(lhs, process, context, Some(left_context));
+    if divides {
+        left = natural_beside(left, (&left_type, at), context);
+    }
     let counted = number_as_vector(left, (operator, &left_type), context);
     if let Some((number, _)) = counted {
         left = number;
@@ -19665,16 +19805,17 @@ fn inline_process_binary_operator(
     } else {
         right_type.as_ref().or(Some(&left_type))
     };
-    let right_context = match divides && outside_vector(rhs, &left_type, context) {
+    let right_context = match right_counts && !declared_integer {
         true => Some(&integer),
         false => right_context,
     };
     let mut right = value_ref_with_type(rhs, process, context, right_context);
-    // `a xor n`: a body made of other operators reads `n` as a vector too.
-    let word = matches!(&left_type, crate::types::Ty::Array { family: Some(family), .. }
-        if crate::types::numeric_rung(context.resolved, *family)
-            .is_some_and(|(rung, _)| rung == 1));
-    if word && !declared_integer && matches!(operator, ast::BinOp::Custom { .. }) {
+    if divides && !declared_integer {
+        right = natural_beside(right, (&left_type, at), context);
+    }
+    // `a xor n`: a body made of other operators reads `n` as a vector too,
+    // and so does a division's, for the sign and the length of `n`.
+    if word && !declared_integer && (divides || matches!(operator, ast::BinOp::Custom { .. })) {
         if let Some((number, _)) = number_as_vector(right, (operator, &left_type), context) {
             right = number;
         }
@@ -20063,7 +20204,13 @@ fn inline_process_comparison(
         return None;
     }
     let first_value = context.process_ir.values.len();
-    let left = value_ref_with_type(lhs, process, context, Some(left_type));
+    let left = compared_operand(
+        lhs,
+        (operator, left_type),
+        Some(left_type),
+        process,
+        context,
+    );
     // A method result's checked type is unsized (`-> signed`), but its value
     // carries the receiver's sized type; a literal on the right needs that
     // width to read as the same format.
@@ -20082,7 +20229,7 @@ fn inline_process_comparison(
     } else {
         right_type.or(Some(left_type))
     };
-    let right = value_ref_with_type(rhs, process, context, right_context);
+    let right = compared_operand(rhs, (operator, left_type), right_context, process, context);
     // An operand computed wider than its type (`min - 1` on `signed<8>`)
     // wraps to the type first, as the built-in comparison would.
     let left = narrow_to_type(left, Some(left_type), context);
@@ -20154,12 +20301,6 @@ fn metavalue_comparison<const N: usize>(
     let own = lhs.file == written.file
         || !(context.inline_functions.last())
             .is_some_and(|active| context.functions.is_operator_body(active.declaration));
-    // ponytail: an operand holding a call with an unsized result (`s.
-    // saturating_sub(100)`, `-> signed`) keeps the plain comparison: the
-    // CFG expands that call once, for the inner comparison, and the rule's
-    // second reference had no layout to read its companion through. A call
-    // with a sized result (`-> unsigned<4>`) takes the rule (#629); giving
-    // the unsized one its receiver's layout would retire this.
     // A call with an unsized family result whose width is known (`s.
     // saturating_sub(0)` of a `signed<4>`) is that sized family, laid out
     // as one, so the rule can read its companion (#709).
@@ -20201,26 +20342,6 @@ fn metavalue_comparison<const N: usize>(
             pending.extend(crate::ir::process_value_dependencies(&node.kind));
         }
     }
-    let holds_unsized_call = |root: ProcessValueId| {
-        let mut seen = std::collections::HashSet::new();
-        let mut pending = vec![root];
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(node) = context.process_ir.values.get(id.0 as usize) else {
-                continue;
-            };
-            if matches!(node.kind, ProcessValueKind::Call { .. })
-                && !matches!(node.ty, Some(crate::types::Ty::Array { len, .. }) if len > 0)
-            {
-                return true;
-            }
-            pending.extend(crate::ir::process_value_dependencies(&node.kind));
-        }
-        false
-    };
-    let own = own && !operands.into_iter().any(holds_unsized_call);
     let numeric_family = own
         && matches!(left_type, crate::types::Ty::Array { family: Some(family), .. }
         if context.design.array_element_of_family.contains_key(family));
@@ -22796,6 +22917,15 @@ fn value_ref_with_type_inner(
                     // leaves are.
                     .or_else(|| {
                         let layout = signal_group_layout(base, context)?;
+                        context.process_ir.value_layouts[base.0 as usize] = Some(layout.clone());
+                        Some(layout)
+                    })
+                    // A worked-out argument (`if c { a } else { not b }`) has
+                    // no declaration, only its type.
+                    .or_else(|| {
+                        let ty = process_value_type(base, context)?;
+                        let layout = process_layout_for_type(&ty, span, context)
+                            .filter(|_| is_word(&ty, context))?;
                         context.process_ir.value_layouts[base.0 as usize] = Some(layout.clone());
                         Some(layout)
                     });
