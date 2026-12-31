@@ -653,3 +653,20 @@ fn constants_read_as_variables_do() {
     let row = "1X0Z01HL 0b1X0Z01HL 192 0";
     assert!(text.contains(&format!("8 0\n{row}\n{row}\n")), "{text}");
 }
+
+/// What the rules refuse is an error of the type checker, not of the backend.
+#[test]
+fn what_has_no_meaning_is_a_type_error() {
+    for (declared, value) in [
+        ("let a: Word<4>; let b: Word<4>;", "a xor b"),
+        ("let a: ufixed<8, 4>; let b: ufixed<8, 4>;", "a xor b"),
+    ] {
+        let source = format!(
+            "#[vector] struct Word([Logic]);
+             #[test] entity T {{}}
+             impl T {{ process {{ {declared} print!(\"{{:?}}\", {value}); }} }}"
+        );
+        let text = result("refused", &source);
+        assert!(text.contains("E-P003"), "{value}: {text}");
+    }
+}
