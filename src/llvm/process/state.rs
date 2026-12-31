@@ -996,6 +996,27 @@ pub(super) fn signal_value<'ctx>(
     Some(value)
 }
 
+/// All of a signal of several words as it lies in memory now.
+#[cfg(not(feature = "bitpack"))]
+pub(super) fn signal_whole<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    signal: SignalId,
+) -> Option<IntValue<'ctx>> {
+    let plane = module.get_global("cur")?;
+    let inkwell::types::AnyTypeEnum::StructType(planes) = plane.get_value_type() else {
+        return None;
+    };
+    let slot = planes.get_field_type_at_index(signal.0)?.into_int_type();
+    let pointer = builder
+        .build_struct_gep(planes, plane.as_pointer_value(), signal.0, "pv.slot")
+        .ok()?;
+    let value = builder.build_load(slot, pointer, "pv.signal").ok()?;
+    let value = value.into_int_value();
+    value.as_instruction()?.set_alignment(1).ok()?;
+    Some(value)
+}
+
 /// Where each signal's state lies in the state planes, for a process to read
 /// it in place rather than through the object ABI's word accessors.
 pub(in crate::llvm) struct StatePlanes {
