@@ -4,6 +4,7 @@
 //! runtime discovers tests and scheduled processes from immutable tables and
 //! invokes the emitted Process IR entry points beside them.
 
+use crate::diag::FastMap;
 use std::collections::{BTreeMap, HashMap};
 
 use inkwell::basic_block::BasicBlock;

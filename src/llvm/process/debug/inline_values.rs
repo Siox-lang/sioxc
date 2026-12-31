@@ -2503,7 +2503,7 @@ fn merge_results<'ctx>(
     builder: &Builder<'ctx>,
     arms: [(&ValueResults<'ctx>, BasicBlock<'ctx>); 2],
 ) -> Option<ValueResults<'ctx>> {
-    let mut results = HashMap::new();
+    let mut results = FastMap::default();
     for key in arms[0].0.keys().chain(arms[1].0.keys()) {
         if results.contains_key(key) {
             continue;

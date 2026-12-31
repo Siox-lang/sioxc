@@ -2161,7 +2161,7 @@ fn first_check(
 ) -> First {
     // ponytail: a larger value is not told apart.
     const NODES: usize = 256;
-    let mut known = HashMap::from([(value, First::Value)]);
+    let mut known = FastMap::from_iter([(value, First::Value)]);
     let mut pending = vec![from];
     while let Some(id) = pending.last().copied() {
         if known.contains_key(&id) {
