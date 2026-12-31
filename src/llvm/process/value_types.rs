@@ -1230,7 +1230,11 @@ pub(super) fn layout_for_type<'a>(
             ..
         }
     );
-    (!ranged && candidates.all(|candidate| candidate.kind == first.kind)).then_some(first)
+    // Nor does an `unsigned` of no length say which: `unsigned<16>(k) xor e`
+    // was cut to the 8 bits of another function's.
+    let open = matches!(ty, siox::types::Ty::Array { len: 0, .. })
+        && matches!(first.kind, LayoutKind::Packed { .. });
+    (!ranged && !open && candidates.all(|candidate| candidate.kind == first.kind)).then_some(first)
 }
 
 pub(super) fn signal_layout<'a>(
