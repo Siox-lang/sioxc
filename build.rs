@@ -20,13 +20,15 @@ const LIBFST: &str = "third_party/libfst/src/fstapi.c";
 /// `(source path, object file name)` pairs. Order is irrelevant; the
 /// list is the whole contract between this script and the linker in
 /// `driver::build`.
-const RUNTIME_SOURCES: [(&str, &str); 6] = [
+const RUNTIME_SOURCES: [(&str, &str); 8] = [
     ("third_party/libfst/src/fstapi.c", "fstapi.o"),
     ("third_party/libfst/src/fastlz.c", "fastlz.o"),
     ("third_party/libfst/src/lz4.c", "lz4.o"),
     ("runtime/process.c", "process_runtime.o"),
     ("runtime/main.c", "process_main.o"),
     ("runtime/wave.c", "wave_runtime.o"),
+    ("runtime/outside.c", "outside_runtime.o"),
+    ("runtime/host_vhpi.c", "host_vhpi.o"),
 ];
 
 /// Everything the runtime objects are made from.
@@ -34,7 +36,17 @@ fn runtime_inputs() -> impl Iterator<Item = String> {
     let fst = [
         "fstapi.c", "fstapi.h", "fastlz.c", "fastlz.h", "lz4.c", "lz4.h",
     ];
-    let runtime = ["process.c", "process.h", "main.c", "wave.c", "wave.h"];
+    let runtime = [
+        "process.c",
+        "process.h",
+        "main.c",
+        "wave.c",
+        "wave.h",
+        "outside.c",
+        "outside.h",
+        "host_vhpi.c",
+        "vhpi.h",
+    ];
     fst.map(|name| format!("third_party/libfst/src/{name}"))
         .into_iter()
         .chain(runtime.map(|name| format!("runtime/{name}")))

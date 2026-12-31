@@ -140,6 +140,12 @@ pub enum Emit {
     },
     /// Standalone native executable containing all `#[test]` entities.
     TestExecutable,
+    /// A library with which another simulator hosts one entity, and beside it
+    /// the VHDL entity that stands for it there.
+    Outside {
+        /// The entity, which may be left out if only one has ports.
+        top: Option<String>,
+    },
 }
 
 impl Emit {
@@ -209,9 +215,6 @@ pub struct CompileRequest {
     pub calls: crate::ir::Calls,
     /// Run assignments as one process where no process can tell.
     pub groups: bool,
-    /// A scheduler outside the runtime writes signals of the test. What it does
-    /// between two delta cycles no analysis sees, so there are no groups.
-    pub driven_from_outside: bool,
     /// Keep every module as it was parsed, for a compiled library.
     pub keep_written: bool,
     /// Check `core` and `std` before the program, as a unit of their own.
@@ -243,7 +246,6 @@ impl CompileRequest {
             tests: false,
             calls: Default::default(),
             groups: true,
-            driven_from_outside: false,
             keep_written: false,
             separate_units: false,
         }
@@ -265,12 +267,6 @@ impl CompileRequest {
     /// Whether assignments may run as one process.
     pub fn with_groups(mut self, groups: bool) -> Self {
         self.groups = groups;
-        self
-    }
-
-    /// Whether a scheduler outside the runtime writes signals of the test.
-    pub fn with_driven_from_outside(mut self, driven: bool) -> Self {
-        self.driven_from_outside = driven;
         self
     }
 
@@ -419,6 +415,8 @@ pub enum FileArtifact {
     Object,
     /// A self-contained executable that runs the design's `#[test]` entities.
     TestExecutable,
+    /// A library that a simulator loads to host an entity.
+    Plugin,
     /// The record of a successful check (`--emit metadata`), like rustc's
     /// `.rmeta`: build tools key check freshness on it.
     Metadata,
@@ -430,6 +428,7 @@ impl FileArtifact {
         input.with_extension(match self {
             Self::Object => "o",
             Self::TestExecutable => "test",
+            Self::Plugin => "so",
             Self::Metadata => "smeta",
         })
     }
@@ -763,13 +762,26 @@ impl Compiler {
             }
         };
         let path = request.input.name().to_path_buf();
-        let source = match request.input.read() {
+        let mut source = match request.input.read() {
             Ok(source) => source,
             Err(failure) => {
                 result.failure = Some(failure);
                 return result;
             }
         };
+        let mut hosted = None;
+        if let Emit::Outside { top } = &request.emit {
+            match crate::cosim::Hosted::new(&source, top.as_deref()) {
+                Ok(block) => {
+                    source = block.source.clone();
+                    hosted = Some(block);
+                }
+                Err(error) => {
+                    result.failure = Some(CompileFailure::new(FailureKind::Selection, error));
+                    return result;
+                }
+            }
+        }
         // The program's own module goes before a library of that name, which a build tool
         // names for any program of the package.
         let own = request
@@ -1248,6 +1260,16 @@ impl Compiler {
                 }
                 (hierarchy, None)
             }
+            Emit::Outside { .. } => {
+                let (hierarchy, plan) = crate::testbench::elaborate_named(
+                    &result.modules,
+                    resolved,
+                    typed,
+                    &mut result.diagnostics,
+                    crate::cosim::HOST,
+                );
+                (hierarchy, Some(plan))
+            }
             _ if request.builds_tests() => {
                 let selected = request.test_sources.as_ref().map(|paths| {
                     let key = |path: &Path| {
@@ -1395,10 +1417,25 @@ impl Compiler {
         if request.emit == Emit::Metadata || result.diagnostics.has_errors() {
             return result;
         }
+        let hosted = match (hosted, result.design.as_mut()) {
+            (Some(hosted), Some(design)) => match hosted.block(design) {
+                Ok(block) => {
+                    design.outside = Some(block);
+                    true
+                }
+                Err(error) => {
+                    result.failure = Some(CompileFailure::new(FailureKind::Selection, error));
+                    return result;
+                }
+            },
+            _ => false,
+        };
+        #[cfg(not(feature = "llvm"))]
+        let _ = hosted;
         #[cfg(feature = "llvm")]
         if let Some(design) = result.design.as_mut() {
-            design.driven_from_outside = request.driven_from_outside;
-            if request.groups && !request.driven_from_outside {
+            // What a host does between two delta cycles no analysis sees.
+            if request.groups && !hosted {
                 design.run_as_one = design.groups().groups;
             }
             crate::llvm::choose_calls(design, request.calls, request.debug);
@@ -1410,6 +1447,12 @@ impl Compiler {
                     .output
                     .unwrap_or_else(|| FileArtifact::Object.default_path(&path));
                 self.emit_object(&mut result, output, request.debug);
+            }
+            Emit::Outside { .. } => {
+                let output = request
+                    .output
+                    .unwrap_or_else(|| FileArtifact::Plugin.default_path(&path));
+                self.emit_plugin(&mut result, output, request.debug, &request.link);
             }
             Emit::TestExecutable => {
                 let output = request
@@ -1596,6 +1639,7 @@ impl Compiler {
             link,
             track_link_inputs,
             codegen_units: units.unwrap_or_else(crate::llvm::default_codegen_units),
+            plugin: false,
         }) {
             Ok(inputs) => {
                 result.native_link_inputs = inputs;
@@ -1608,6 +1652,62 @@ impl Compiler {
                 Self::backend_failed(result, error);
             }
         }
+    }
+
+    #[cfg(feature = "llvm")]
+    /// Link the design and the runtime as a plugin for another simulator, and
+    /// write the VHDL entity that stands for it beside it.
+    fn emit_plugin(
+        &self,
+        result: &mut Compilation,
+        output: PathBuf,
+        debug: bool,
+        link: &[PathBuf],
+    ) {
+        if !Self::validate_design(result) {
+            return;
+        }
+        let design = result.design.as_ref().expect("lowering completed");
+        let block = design.outside.as_ref().expect("a hosted block");
+        let shell = output.with_extension("vhd");
+        if let Err(error) = std::fs::write(&shell, crate::cosim::vhdl_shell(block)) {
+            result.failure = Some(CompileFailure::new(
+                FailureKind::Output,
+                format!("cannot write {}: {error}", shell.display()),
+            ));
+            return;
+        }
+        let built = build::build(build::BuildRequest {
+            design,
+            sources: &result.sources,
+            debug,
+            output: &output,
+            link,
+            track_link_inputs: false,
+            codegen_units: crate::llvm::default_codegen_units(),
+            plugin: true,
+        });
+        match built {
+            Ok(_) => {
+                result.artifact = Some(Artifact::File {
+                    kind: FileArtifact::Plugin,
+                    path: output,
+                })
+            }
+            Err(error) => Self::backend_failed(result, error),
+        }
+    }
+
+    #[cfg(not(feature = "llvm"))]
+    /// Stub for builds without the `llvm` feature.
+    fn emit_plugin(
+        &self,
+        result: &mut Compilation,
+        _output: PathBuf,
+        _debug: bool,
+        _link: &[PathBuf],
+    ) {
+        result.failure = Some(backend_unavailable());
     }
 
     #[cfg(not(feature = "llvm"))]

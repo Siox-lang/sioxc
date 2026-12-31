@@ -2622,3 +2622,11 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   `sx_sim_advance` and `sx_sim_finish` (`runtime/process.h`): step 2 of
   `docs/proposals/vpi-vhpi.md`. No behavior and no ABI changes. The state of a run is `sx_run`,
   no longer locals of one function.
+
+## 2026-12-31 - Bob: a Siox block inside a VHDL simulation (`feat/root-ports`)
+
+- `--emit cosim`: steps 3 and 4 of `docs/proposals/vpi-vhpi.md`. `src/cosim.rs` puts the block in a
+  generated test and writes the VHDL entity; `src/ir/outside.rs` lists the ports (`Design::outside`).
+- `runtime/process.c` has `sx_sim_step`, one delta cycle for a host with delta cycles, and
+  `sx_sim_keep_on`. New: `runtime/outside.c` (any host), `runtime/host_vhpi.c`, `runtime/vhpi.h`.
+  An object for a host has `sx_deposit` and no groups. Other objects and the ABI are unchanged.

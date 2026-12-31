@@ -106,7 +106,10 @@ fn a_host_writes_inputs_and_reads_outputs() {
         compilation.failure
     );
     let mut design = compilation.design.expect("digital IR");
-    design.driven_from_outside = true;
+    design.outside = Some(siox::ir::OutsideBlock {
+        name: "Counter".to_owned(),
+        ports: Vec::new(),
+    });
     let objects =
         siox::llvm::emit_link_objects(&design, &compilation.sources, &dir, false, 1).unwrap();
     let (host, binary) = (dir.join("host.c"), dir.join("host"));

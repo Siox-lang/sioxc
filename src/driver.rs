@@ -220,6 +220,9 @@ enum CliEmit {
     Ir,
     Groups,
     LlvmIr,
+    /// A library with which a VHDL simulator hosts the entity of `--top`, and
+    /// beside it the VHDL entity to instantiate there.
+    Cosim,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -401,6 +404,7 @@ pub fn run() -> ExitCode {
             CliEmit::Ir => Emit::Ir,
             CliEmit::Groups => Emit::Groups,
             CliEmit::LlvmIr => Emit::LlvmIr,
+            CliEmit::Cosim => Emit::Outside { top: cli.top },
         }
     };
     let mut modules = cli.modules;
@@ -543,6 +547,11 @@ pub fn run() -> ExitCode {
                 FileArtifact::TestExecutable => eprintln!(
                     "built test binary {} (run it to execute the testbench)",
                     path.display()
+                ),
+                FileArtifact::Plugin => eprintln!(
+                    "built {} and {} (load the first in the simulator, analyse the second)",
+                    path.display(),
+                    path.with_extension("vhd").display()
                 ),
                 FileArtifact::Metadata => {}
             },

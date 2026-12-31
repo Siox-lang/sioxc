@@ -1,0 +1,128 @@
+#include "outside.h"
+#include "process.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern const uint32_t sx_outside_port_signals[];
+/* The signal with the higher bits of each element's code, or UINT32_MAX. */
+extern const uint32_t sx_outside_port_companions[];
+/* The bits an element has in the port's own signal. */
+extern const uint32_t sx_outside_port_fields[];
+extern uint64_t sx_read_word(uint32_t signal, uint32_t word);
+
+/* Room for the value and for the companion of the widest port. */
+static uint64_t *sx_outside_value;
+static uint64_t *sx_outside_rest;
+static int sx_outside_failed;
+
+static size_t sx_outside_words(uint64_t bits) { return (size_t)((bits + 63) / 64); }
+
+static int sx_outside_fail(void) {
+    const char *error = sx_runtime_error();
+    if (!sx_outside_failed)
+        fprintf(stderr, "%s: %s\n", sx_outside_name, error ? error : "failed");
+    sx_outside_failed = 1;
+    return 0;
+}
+
+int sx_outside_start(void) {
+    size_t most = 1;
+    for (uint32_t port = 0; port < sx_outside_port_count; ++port) {
+        uint32_t field = sx_outside_port_fields[port];
+        uint32_t each = field > sx_companion_bits() ? field : sx_companion_bits();
+        size_t words = sx_outside_words((uint64_t)sx_outside_port_widths[port] * each);
+        if (words > most) most = words;
+    }
+    sx_outside_value = malloc(most * sizeof(uint64_t));
+    sx_outside_rest = malloc(most * sizeof(uint64_t));
+    if (!sx_outside_value || !sx_outside_rest) {
+        fprintf(stderr, "%s: no memory for its ports\n", sx_outside_name);
+        return 1;
+    }
+    sx_outside_failed = 0;
+    if (sx_sim_start(0)) return !sx_outside_fail();
+    sx_sim_keep_on();
+    return 0;
+}
+
+int sx_outside_step(uint64_t time) {
+    int more = sx_outside_failed ? -1 : sx_sim_step(time);
+    if (more < 0) (void)sx_outside_fail();
+    return more;
+}
+
+int sx_outside_finish(void) {
+    int result = sx_sim_finish();
+    free(sx_outside_value);
+    free(sx_outside_rest);
+    sx_outside_value = 0;
+    sx_outside_rest = 0;
+    return result || sx_outside_failed;
+}
+
+static uint64_t sx_outside_bit(const uint64_t *words, uint64_t at) {
+    return words[at / 64] >> (at % 64) & 1u;
+}
+
+static void sx_outside_read(uint32_t signal, uint64_t bits, uint64_t *words) {
+    for (uint32_t word = 0; word < sx_outside_words(bits); ++word)
+        words[word] = sx_read_word(signal, word);
+}
+
+void sx_outside_get(uint32_t port, char *symbols) {
+    uint32_t width = sx_outside_port_widths[port];
+    uint32_t field = sx_outside_port_fields[port];
+    uint32_t companion = sx_outside_port_companions[port];
+    uint32_t groups = companion == UINT32_MAX ? 0 : sx_companion_bits();
+    const char *known = sx_outside_port_symbols[port];
+    size_t codes = strlen(known);
+    sx_outside_read(sx_outside_port_signals[port], (uint64_t)width * field, sx_outside_value);
+    if (groups) sx_outside_read(companion, (uint64_t)width * groups, sx_outside_rest);
+    for (uint32_t element = 0; element < width; ++element) {
+        uint64_t code = 0;
+        for (uint32_t bit = 0; bit < field; ++bit)
+            code |= sx_outside_bit(sx_outside_value, (uint64_t)element * field + bit) << bit;
+        for (uint32_t group = 0; group < groups; ++group)
+            code |= sx_outside_bit(sx_outside_rest, sx_companion_bit(width, element, group))
+                    << (field + group);
+        symbols[width - 1 - element] = code < codes ? known[code] : known[0];
+    }
+}
+
+int sx_outside_put(uint32_t port, const char *symbols) {
+    uint32_t width = sx_outside_port_widths[port];
+    uint32_t field = sx_outside_port_fields[port];
+    uint32_t companion = sx_outside_port_companions[port];
+    uint32_t groups = companion == UINT32_MAX ? 0 : sx_companion_bits();
+    const char *known = sx_outside_port_symbols[port];
+    memset(sx_outside_value, 0, sx_outside_words((uint64_t)width * field) * sizeof(uint64_t));
+    memset(sx_outside_rest, 0, sx_outside_words((uint64_t)width * groups) * sizeof(uint64_t));
+    for (uint32_t element = 0; element < width; ++element) {
+        char symbol = symbols[width - 1 - element];
+        const char *found = symbol ? strchr(known, symbol) : 0;
+        if (!found) return 0;
+        uint64_t code = (uint64_t)(found - known);
+        if (code >> (field + groups)) return 0;
+        for (uint32_t bit = 0; bit < field; ++bit) {
+            uint64_t at = (uint64_t)element * field + bit;
+            sx_outside_value[at / 64] |= (code >> bit & 1u) << (at % 64);
+        }
+        for (uint32_t group = 0; group < groups; ++group) {
+            uint64_t at = sx_companion_bit(width, element, group);
+            sx_outside_rest[at / 64] |= (code >> (field + group) & 1u) << (at % 64);
+        }
+    }
+    sx_deposit(sx_outside_port_signals[port], sx_outside_value);
+    if (groups) sx_deposit(companion, sx_outside_rest);
+    return 1;
+}
+
+uint64_t sx_outside_get_word(uint32_t port) {
+    return sx_read_word(sx_outside_port_signals[port], 0);
+}
+
+void sx_outside_put_word(uint32_t port, uint64_t value) {
+    sx_deposit(sx_outside_port_signals[port], &value);
+}

@@ -1,7 +1,7 @@
 # Co-simulation with VHDL and Verilog, and the simulator interfaces
 
-Status: **in progress** (2026-12-31). Step 2, the steppable runtime, is written; the rest is not. The cocotb integration it
-leads to was deferred when the API work was closed (October 2026). The owner has
+Status: **in progress** (2026-12-31). Steps 2 to 4 are written: a Siox block runs
+in a VHDL simulation on NVC. The rest is not. The cocotb integration it leads to was deferred when the API work was closed (October 2026). The owner has
 since said that VPI, VHPI and cocotb are still important (2026-12-31).
 
 ## Problem
@@ -106,15 +106,20 @@ them, so a build for co-simulation or with the interfaces has none (`with_groups
 
 ## Part 2: co-simulation (siox inside a host)
 
-**Build.** `sioxc --cosim --top Top -o top` (flag names open) writes:
+**Build.** `sioxc block.siox --emit cosim --top Top -o top.so` writes:
 
-- `top.so`: the design object, the runtime and both bridges, exporting
-  `vlog_startup_routines` (VPI) and a `vhpi_startup_routines`/bootstrap
-  function (VHPI);
-- `top.vhd`: `entity Top is port (..); end; architecture siox of Top is begin
-  end;`, an empty shell the plugin fills;
-- `top.v`: `module Top(..); endmodule`, outputs declared `reg` so a deposit
-  holds.
+- `top.so`: the design object, the runtime and the bridge, which exports
+  `vhpi_startup_routines` (step 5 adds the VPI one, `vlog_startup_routines`);
+- `top.vhd`: `entity Top is port (..); end;` and an architecture `siox` that is
+  empty but for one signal, which the plugin fills;
+- with step 5, `top.v`: `module Top(..); endmodule`, outputs declared `reg` so a
+  deposit holds.
+
+The compiler puts the block in a generated test whose signals are its ports
+(`src/cosim.rs`). The host writes and reads those, so nothing after parsing
+knows of a host. `src/ir/outside.rs` lists the ports, `runtime/outside.c` turns
+their values into characters and back for any host, and `runtime/host_vhpi.c` is
+the bridge for VHDL.
 
 **Wrapper ports.** Flattened by rule 11 (`bus.valid` → `bus_valid`,
 `down[2].ready` → `down_2_ready`, tuples by position: `pair_0`), with types:
@@ -127,25 +132,26 @@ them, so a build for co-simulation or with the interfaces has none (`with_groups
 | `integer` | `integer` when its range fits, else `signed(63 downto 0)` | `[63:0]` signed |
 | `real` | `real` | `real` |
 
-**The bridge**, per host:
+**The bridge** shares the host's delta cycles, one for one. An earlier plan let
+the block settle within one cycle of the host. The comparison with the same
+block in VHDL showed that to be wrong: a register on a clock the block makes
+read an input before it had changed.
 
-1. At start of simulation (nvc: end of elaboration) find the wrapper
-   instance, resolve each port to a host handle, `sx_sim_start`, deposit the
-   initial outputs, register value-change callbacks on the inputs and a timer
-   at `sx_sim_next_due`.
-2. An input change marks the block dirty and registers one read/write-sync
-   callback (`cbReadWriteSynch`, `vhpiCbEndOfProcesses`) for that host delta,
-   so several inputs changing together are evaluated once.
-3. At that callback or at the timer: `sx_sim_advance(host now)`, write every
-   input (converted by rule 1), `sx_sim_settle`, read the outputs and deposit
-   the changed ones (`vpi_put_value(.., vpiNoDelay)`,
-   `vhpi_put_value(.., vhpiDepositPropagate)`), re-arm the timer.
+1. At the start of the simulation find the one instance of the shell and its
+   ports, and have a change of an input call back.
+2. A change asks for a call at the end of the processes of that delta cycle
+   (`vhpiCbEndOfProcesses`), once however many inputs change.
+3. There, give the block all inputs and run one delta cycle of it
+   (`sx_sim_step`). What it wrote to an output is deposited
+   (`vhpiDepositPropagate`), so the host has it in its next delta cycle.
+4. If the block has more to do in the next delta cycle, the bridge changes a
+   signal of the shell. That makes the host have one, and calls back in it. (A
+   callback after a delay of zero does not: nvc has none before the next delta
+   cycle.)
 
-The siox block thus behaves like any process in the host: inputs settle, the
-block evaluates all its own deltas, outputs appear in the next host delta.
-Clocks generated inside siox, `after` delays and `await` in siox code all
-become host timers. Host time units convert to femtoseconds; a siox event
-between two host ticks is reported once and rounded up.
+The values the inputs have at the first call are what the block starts with, as
+in VHDL's initialization: no event. A block has no delays of its own (E-P003),
+so there are no timers.
 
 **Not in the first version:** `inout` ports (a deposit is not a driver, and
 nvc rejects `inout` across its own mixed-language boundary too), several
@@ -196,9 +202,8 @@ design (cocotb first).
 
 Plugins and hosts use the standard headers, so every constant (object types,
 properties, value formats, callback reasons) must have the standard's value.
-Use the IEEE-published `vpi_user.h`/`sv_vpi_user.h` and `vhpi_user.h` if their
-licence allows redistribution in an MIT/Apache project; otherwise write our
-own from the standards' tables. nvc's copies are GPL-3 and are not used.
+`runtime/vhpi.h` declares the part the bridge calls, written for this project
+with the standard's names and numbers; the VPI one follows with step 5.
 
 ## Delivery order
 
@@ -207,9 +212,10 @@ own from the standards' tables. nvc's copies are GPL-3 and are not used.
    plugins written (one VPI, one VHPI) for later steps.
 2. **Steppable runtime** (written). `sx_sim_*` with the test runner on top. Gate: full
    CI with identical results and waveforms.
-3. **Ports and deposit.** The root port table, `sx_deposit` (ABI bump),
-   `sx_sim_read`/`sx_sim_write`; unit-tested from C.
-4. **VHDL co-simulation on nvc.** VHDL wrapper, VHPI bridge, `sioxc --cosim`.
+3. **Ports and deposit** (written). The table of the block's ports, `sx_deposit`
+   and `runtime/outside.c`; unit-tested from C.
+4. **VHDL co-simulation on nvc** (written, `tests/cosim_vhdl.rs`; without enum
+   ports). VHDL wrapper, VHPI bridge, `--emit cosim`.
    Milestone: a siox counter inside a VHDL testbench on nvc, its results
    equal to the same siox design's own test.
 5. **Verilog co-simulation on Icarus.** Verilog wrapper, VPI bridge.
@@ -238,14 +244,12 @@ Steps 2–4 are the first usable result: siox and VHDL in one simulation.
 
 ## Open questions
 
-1. **Headers.** Redistribute the IEEE headers, or write our own from the
-   standards' constant tables?
-2. **Flag names.** `--cosim`, `--sim`, `--vpi`/`--vhpi` (or one `--load` as
+1. **Flag names.** `--sim`, `--vpi`/`--vhpi` (or one `--load` as
    nvc).
-3. **Several instances.** Wait for per-run design frames, or load one copy of
+2. **Several instances.** Wait for per-run design frames, or load one copy of
    the library per instance (`dlmopen`) in the meantime?
-4. **Wrapper types.** Enums as generated VHDL enumerations or as plain
+3. **Wrapper types.** Enums as generated VHDL enumerations or as plain
    vectors; `integer` as VHDL `integer` (32-bit in most tools) or always
    64-bit `signed`.
-5. **VHPI name case** (server): report `vhpiNameP` upper-cased as VHDL tools
+4. **VHPI name case** (server): report `vhpiNameP` upper-cased as VHDL tools
    do, with the exact case in `vhpiCaseNameP`?

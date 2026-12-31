@@ -244,7 +244,7 @@ pub(crate) fn build_module_guarded<'ctx>(
         debug_info.as_ref(),
     );
     cg.emit_wiring();
-    if design.driven_from_outside {
+    if design.outside.is_some() {
         cg.emit_deposit();
     }
     cg.emit_groups(&groups);

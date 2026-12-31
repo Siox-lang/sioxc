@@ -12,6 +12,12 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **A Siox block inside a VHDL simulation.** `sioxc block.siox --emit cosim --top Block -o
+  block.so` writes a library, and beside it `block.vhd` with an entity of the same ports. A VHDL
+  testbench instantiates that, and NVC runs it with `--load=./block.so`. The block shares the
+  simulator's delta cycles, so its signals change when those of the same block in VHDL would.
+  Ports can be `Logic`, `Bit`, `Bool`, vectors of them, `unsigned`, `signed`, `integer`, `real`
+  and structs of these; not yet enums, arrays of vectors, `inout`, or a second instance.
 - **Assignments run together across delta cycles where no process can tell.** They store
   their values directly, publish nothing and wake nobody. 200 registers with 8 assignments
   behind each take 20 ms for 5,000 clock cycles in place of 79, and 1,000 registers with one
