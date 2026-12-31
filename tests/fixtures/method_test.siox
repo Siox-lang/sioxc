@@ -22,11 +22,11 @@ impl MethodTest {
 
     let p: Pkt;
     p.a = 10;
-    p.b = 20;
+    p.b = 20; await 0ns;
 
     // Copy through a scalar (a method call result driving stimulus).
     let s: unsigned<8>;
-    s = p.sum();
+    s = p.sum(); await 0ns;
     assert!(s == 30, "method result read back");
 
     x = p.sum();

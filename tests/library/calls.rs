@@ -511,7 +511,7 @@ fn what_a_called_function_writes_reaches_its_arguments() {
     let debug = run("written_debug", Calls::Chosen, true);
     for part in [
         "63 2 '1'\n21 6\n54 2 'Z'\n111 6\n6 6\nsame place 12\n4 9 11 2\n42 9 2 2 12\n",
-        "3 '1' 'X' '0'\n4 '1' 'X' 'X'\n7755 9\n12 72 5\n1 3 6 72\n0\n16 8\n3 9\n6 4 3 3\n",
+        "3 '1' 'X' '0'\n4 '1' 'X' 'X'\n7755 9\n12 72 5\n1 3 6 72\n0\n5 6\n3 7\n6 4 3 3\n",
         "7 7\n",
         "too much\n",
         "1 passed; 1 failed",

@@ -150,11 +150,12 @@ impl Tb {{
 "
     );
     prints("sequence", &source, "10 20 4\n");
-    // Also with no `await` among them.
+    // Also with no `await` among them: the names keep their values meanwhile,
+    // as signals in a process of VHDL do.
     let source = "module m; #[test] entity Tb {}
 impl Tb { let x: integer; let y: integer; x = 1; y = x; x = 4; print!(\"{} {}\", x, y); }
 ";
-    prints("no_await", source, "\n4 1\n");
+    prints("no_await", source, "\n0 0\n");
 }
 
 /// One statement that is not an assignment makes all of them a sequence, in
@@ -165,7 +166,7 @@ fn one_await_makes_a_sequence() {
         (
             "await_between",
             "x = 1; y = x + 1; await 1ns; x = 5; await 1ns; print!(\"{} {}\", x, y);",
-            "\n5 2\n",
+            "\n5 1\n",
         ),
         (
             "await_alone",

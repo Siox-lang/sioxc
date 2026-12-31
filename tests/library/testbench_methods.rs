@@ -309,7 +309,9 @@ fn delayed_dynamic_composites_keep_scalar_masks_and_packed_metadata() {
                 bus[0] = 'Z';
                 await 6ns;
                 assert!(bus[63] == '0' and bus[64] == 'Z' and bus[0] == 'Z', "captured bit target, metadata rejection and untouched lanes");
-                assert!(rows[3].data[63] == 'Z' and rows[2].data[64] == 'Z', "whole/dynamic scalar overlap uses one physical waveform");
+                // The later write of the whole takes the first one's
+                // transaction out, as it does in VHDL.
+                assert!(rows[3].data[63] == '0' and rows[2].data[64] == 'Z', "whole/dynamic scalar overlap uses one physical waveform");
                 assert!(rows[3].tag == 'Z' and rows[2].tag == 'X', "unwritten struct fields stay intact");
                 await 5ns;
                 assert!(bus[63] == 'Z' and bus[64] == 'Z' and bus[0] == 'Z', "metadata survives scheduled expiry");
@@ -398,14 +400,14 @@ fn procedural_calls_share_cfg_and_preserve_call_evaluation() {
                 let next: integer = self.n + delta;
                 self.n = next;
                 await 1ns;
-                for i in 2..0 { self.n = self.n + i; }
+                for i in 2..0 { self.n = self.n + i; await 0ns; }
                 return;
                 self.n = 999;
             }
         }
         fn forward(counter: Counter, delta: integer) { counter.update(delta); }
         fn select_once(counter: Counter, selector: integer) {
-            selector = 1;
+            selector = 1; await 0ns;
             if selector == 1 { forward(counter, 2); }
             match selector { 1 => { counter.bits = counter.bits + 1; } _ => { return; } }
         }
@@ -427,15 +429,15 @@ fn procedural_calls_share_cfg_and_preserve_call_evaluation() {
             let pulse: Bit = '0';
             let seen: Bit;
             let probe: Probe = { .pulse = pulse, .seen = seen };
-            select_once(rows[selector - 1], selector);
+            select_once(rows[selector - 1], selector); await 0ns;
             assert!(selector == 1 and rows[-1].n == 9 and rows[0].n == 20,
                     "receiver selection is captured before callee mutation");
             assert!(rows[-1].bits == 18446744073709551617, "wide alias writes");
-            rows[-1].update(3);
+            rows[-1].update(3); await 0ns;
             assert!(rows[-1].n == 15, "callee locals are fresh per inline");
-            rows[-1].update(0);
+            rows[-1].update(0); await 0ns;
             assert!(rows[-1].n == 15, "early return does not terminate the caller");
-            record(rows[-1], putchar(65), putchar(66));
+            record(rows[-1], putchar(65), putchar(66)); await 0ns;
             assert!(rows[-1].n == 131, "computed operands survive suspension");
             delayed(pulse);
             assert!(pulse == '1' and seen == '1', "delayed write settles");

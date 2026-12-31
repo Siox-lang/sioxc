@@ -22,9 +22,10 @@ impl OwnSignal {
 // A process that has ended leaves its last write standing; the others go on.
 #[test] entity EndsEarly {}
 impl EndsEarly {
-    let x: integer = 0; let y: integer = 0;
+    let x: integer = 0;
     short: process { await 1ns; x = 1; await 1ns; x = x + 10; }
     long: process {
+        let y: integer = 0;
         for i in 0..3 { await 1ns; y = y + 1; print!("at {} x {} y {}", now(), x, y); }
     }
 }
@@ -57,12 +58,13 @@ impl LoopWithWait {
     counter: process { for _ in 1..10 { await x::event; events = events + 1; } }
 }
 
-// A let one process alone uses is its variable; the same statements on a
-// let a second process reads are signal writes.
+// A let of a process is its variable; the same statements on a let of the
+// test are signal writes.
 #[test] entity VariableOrSignal {}
 impl VariableOrSignal {
-    let v: integer = 0; let s: integer = 0; let got: integer = 0;
+    let s: integer = 0; let got: integer = 0;
     alone: process {
+        let v: integer = 0;
         await 1ns;
         v = v + 1; v = v + 1; print!("variable reads {}", v);
         s = s + 1; s = s + 1; print!("signal reads {}", s);

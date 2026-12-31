@@ -272,7 +272,7 @@ pub(super) fn schedule_sites(design: &Design) -> Vec<ScheduleSite> {
     let mut sites = Vec::new();
     let mut waveforms = HashMap::new();
     let delayed = delayed_waveforms(design);
-    // A variable of a test that one process alone uses is written at once.
+    // A variable is written at once.
     let signals = match delayed.is_empty() {
         true => Vec::new(),
         false => signal_storages(design),

@@ -56,7 +56,7 @@ fn imported_operator_fixture(name: &str) -> (std::path::PathBuf, std::path::Path
                let left: Flag = Flag::On;
                let right: Flag = Flag::Off;
                let result: Bool;
-               result = left unless right and left ^^ left;
+               result = left unless right and left ^^ left; await 0ns;
                assert!(result == true, "imported operators execute");
            }"#,
     )

@@ -167,7 +167,7 @@ impl T {
         let b: integer = s[0];
         let c: integer<0..3> = u[0];
         print!("|b {} {} {} {} {}", a, b, c, u[k] + 1, s[k - 1] - 1);
-        u[k] = 1;
+        u[k] = 1; await 0ns;
         for i in 0..1 { print!("|c {} {}", u[i], s[i]); }
     }
 }
@@ -216,17 +216,16 @@ impl T {
         print!("|b {} {} {} {}", v == u, u == v, w != n, u != [0, 0]);
         v = [1, 2]; w = [1, -1, 0];
         u = v; n = w;
-        // `n` drives the design, so it is a signal: as in VHDL its write is
-        // seen a delta cycle later.
+        // Signals of the test: as in VHDL a write is seen a delta cycle later.
         await 0fs;
         v = [0, 0]; w = [0, 0, 0];
         v = u; w = n;
         print!("|c {} {} {} {} {} {} {} {} {} {}", u[0], u[1], n[0], n[1], n[2], v[0], v[1], w[0], w[1], w[2]);
         let row: [integer<0..3>; 2] = mm[1];
-        mm[0] = row;
+        mm[0] = row; await 0ns;
         let xs: [integer<0..3>; 2] = sa.xs;
         xs[1] = 2;
-        sa.xs = xs;
+        sa.xs = xs; await 0ns;
         print!("|d {} {} {} {} {} {}", row[0], row[1], mm[0][0], mm[0][1], sa.xs[0], sa.xs[1]);
         await 1ns;
         let lq: [integer<-2..1>; 3] = q;

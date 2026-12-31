@@ -68,11 +68,17 @@ impl Held {
     process { await 3ns; m = 6; await 1ns; m = 5; }
 }
 
-// What only one process uses is its variable.
+// What the test declares is a signal, also where one process alone uses it;
+// what the process declares is its variable.
 #[test] entity Own {}
 impl Own {
-    let v: integer = 0;
-    process { v = 5; print!("own {}", v); v = v + 1; print!("own {}", v); }
+    let s: integer = 0;
+    process {
+        let v: integer = 0;
+        s = 5; v = 5; print!("own s {} v {}", s, v);
+        s = s + 1; v = v + 1; print!("own s {} v {}", s, v);
+        await 0ns; print!("a delta later s {} v {}", s, v);
+    }
 }
 
 // A connection that calls a function follows what the test writes.

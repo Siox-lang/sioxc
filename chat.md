@@ -2636,3 +2636,11 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - Step 5 of `docs/proposals/vpi-vhpi.md`: `runtime/host_vpi.c`, `runtime/vpi.h` and `verilog_shell` in
   `src/cosim.rs`. One library serves both hosts. `tests/cosim_vhdl.rs` is now `tests/cosim.rs`.
 - `W-P014` leaves alone a write to a variable of a process that the next write reads.
+
+## 2026-12-31 - Bob: what a test declares is a signal (`feat/test-lets-are-signals`)
+
+- The owner's decision: a `let` outside the processes of a test is always a signal, also where one
+  process alone uses it. `signal_storages` no longer counts users and `own_variables` is gone.
+  `ProcessStorage::is_variable` says what is left: a `static let`, a `Vec`, a `String`.
+- For a twin: a `variable` of the VHDL is a `let` inside the Siox process, a `signal` one outside it.
+- Needs siox-tests `feat/test-lets-are-signals`, which waits (`await 0ns;`) where a test reads back.

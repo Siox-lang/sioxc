@@ -136,71 +136,19 @@ struct CalledBodies {
     known: std::collections::HashMap<String, Option<u32>>,
     /// Those being built, the innermost last: a call of one calls itself.
     building: Vec<bodies::Building>,
-    /// The variables of the tests that one process alone names: its own,
-    /// written and read at once. Any other variable of a test may be a
-    /// signal ([`own_variables`]).
-    own: std::collections::HashSet<ProcessStorageId>,
 }
 
-/// The variables of the test at `root` that are one process's own: named by
-/// that process and by nothing else of the test, bound to no port, and with
-/// no event or old value read. Every other may be a signal, which the design
-/// or a second process sees and whose value stays while it is written (the
-/// back end decides which are, once all processes are lowered:
-/// `signal_storages`). This errs to the side of the signal.
-fn own_variables(
-    items: &[&ImplItem],
-    root: crate::elab::InstanceId,
-    ir: &ProcessIr,
-) -> Vec<ProcessStorageId> {
-    // A method of the test may name any of them.
-    if items.iter().any(|item| matches!(item, ImplItem::Fn(_))) {
-        return Vec::new();
-    }
-    let text = |statement: Stmt| crate::syntax::pretty::print_stmts(&[statement]);
-    let mut processes = Vec::new();
-    let mut others = Vec::new();
-    for item in items {
-        match item {
-            ImplItem::Process(process) => processes.push(text(Stmt::Process(process.clone()))),
-            ImplItem::Let(declaration) => {
-                let own = declaration.name.text.as_str();
-                others.push((Some(own), text(Stmt::Let(declaration.clone()))));
-            }
-            ImplItem::Stmt(statement) => others.push((None, text(statement.clone()))),
-            _ => {}
-        }
-    }
-    let names = |text: &str, name: &str| super::block_locals::mentions_name(text, name);
-    (ir.storages.iter())
-        .filter(|storage| storage.owner == root && storage.bindings.is_empty())
-        .filter(|storage| {
-            let name = storage.name.as_str();
-            let mut users = processes.iter().filter(|text| names(text, name));
-            let user = users.next();
-            let alone = users.next().is_none()
-                && !(others.iter()).any(|(own, text)| *own != Some(name) && names(text, name));
-            let waited =
-                user.is_some_and(|text| text.contains("::event") || text.contains("::old"));
-            alone && !waited
-        })
-        .map(|storage| storage.id)
-        .collect()
-}
-
-/// Whether the place `value` is a variable that one process alone uses, or
-/// a part of one: a `static let`, or one of [`own_variables`].
-fn is_own_variable(value: ProcessValueId, context: &LoweringContext<'_>) -> bool {
+/// Whether the place `value` is a stored variable, or a part of one
+/// ([`ProcessStorage::is_variable`](crate::ir::ProcessStorage::is_variable)).
+fn is_stored_variable(value: ProcessValueId, context: &LoweringContext<'_>) -> bool {
     let ir = &*context.process_ir;
     match &ir.values[value.0 as usize].kind {
         ProcessValueKind::Storage(storage) => {
-            (ir.storages.get(storage.0 as usize))
-                .is_some_and(|storage| storage.name.starts_with('<'))
-                || context.called_bodies.borrow().own.contains(storage)
+            (ir.storages.get(storage.0 as usize)).is_some_and(|storage| storage.is_variable())
         }
         ProcessValueKind::Field { base, .. }
         | ProcessValueKind::Index { base, .. }
-        | ProcessValueKind::PackedSlice { base, .. } => is_own_variable(*base, context),
+        | ProcessValueKind::PackedSlice { base, .. } => is_stored_variable(*base, context),
         _ => false,
     }
 }
@@ -1931,9 +1879,6 @@ impl<'a> Procedures<'a> {
                 design,
                 &mut process_ir,
             );
-
-            let own = own_variables(&items, test.root, &process_ir);
-            self.called_bodies.borrow_mut().own.extend(own);
 
             // Legacy bare testbench statements and declarations form one
             // source-ordered implicit process. Keep a
@@ -6261,7 +6206,7 @@ fn place_root_locals(value: ProcessValueId, ir: &ProcessIr, roots: &mut Vec<Proc
 }
 
 /// Whether `value` reads a signal, of the design or one a test's variable
-/// may be: not a variable that one process alone uses.
+/// may be: not a variable.
 fn reads_signal(value: ProcessValueId, context: &LoweringContext<'_>) -> bool {
     let ir = &*context.process_ir;
     let mut seen = std::collections::HashSet::new();
@@ -6271,7 +6216,7 @@ fn reads_signal(value: ProcessValueId, context: &LoweringContext<'_>) -> bool {
             continue;
         }
         match &ir.values[value.0 as usize].kind {
-            ProcessValueKind::Storage(_) if is_own_variable(value, context) => {}
+            ProcessValueKind::Storage(_) if is_stored_variable(value, context) => {}
             ProcessValueKind::Storage(_)
             | ProcessValueKind::Signal {
                 state: ProcessSignalState::Current,

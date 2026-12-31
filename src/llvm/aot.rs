@@ -1550,7 +1550,7 @@ signed main(void) {
             storages: vec![ProcessStorage {
                 id: ProcessStorageId(0),
                 owner: InstanceId(0),
-                name: "persistent".into(),
+                name: "<static:persistent>".into(),
                 source: None,
                 span,
                 ty: None,

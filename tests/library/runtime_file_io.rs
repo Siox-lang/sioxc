@@ -179,7 +179,7 @@ fn native_tests_own_and_read_the_current_runtime_files() {
            let alias: Text = read<Text>(\"message.txt\");\n\
            let fixed: [Char; 4] = read<[Char; 4]>(\"fixed.txt\");\n\
            let total: integer = 0;\n\
-           for character in message { total = total + unicode(character); }\n\
+           for character in message { total = total + unicode(character); await 0ns; }\n\
            await 1ns;\n\
            assert!(baked == 17, \"hardware image remains compile-time data\");\n\
            assert!(baked_wide[63..0] == unsigned<64>(0x0706050403020100), \"hardware wide low word\");\n\

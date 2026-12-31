@@ -74,11 +74,14 @@ end;
 
 entity own is end;
 architecture t of own is
+  signal s : integer := 0;
 begin
   process
     variable v : integer := 0;
   begin
-    v := 5; report "own " & integer'image(v); v := v + 1; report "own " & integer'image(v);
+    s <= 5; v := 5; report "own s " & integer'image(s) & " v " & integer'image(v);
+    s <= s + 1; v := v + 1; report "own s " & integer'image(s) & " v " & integer'image(v);
+    wait for 0 ns; report "a delta later s " & integer'image(s) & " v " & integer'image(v);
     wait;
   end process;
 end;
