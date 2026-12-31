@@ -22,6 +22,7 @@ src/ir/lower.rs:Lowering.cur_env | state | bound numeric values for the current 
 src/ir/lower.rs:Lowering.cur_type_env | state | concrete argument bindings within the selected entity specialization
 src/ir/lower.rs:Lowering.instance_arrays | state | flattened runtime instance-array paths in the current hierarchy
 src/ir/lower.rs:Lowering.instance_ports | state | concrete instance paths with the ports and directions of the instances lowered so far
+src/ir/lower.rs:Lowering.item_places | state | procedural items already added, by concrete instance path, source span and loop values
 src/ir/lower.rs:Lowering.local_array | state | current instance's flattened array value paths and concrete indices
 src/ir/lower.rs:Lowering.locals | state | concrete flattened signal paths mapped to allocated SignalIds
 src/ir/lower.rs:Lowering.port_aliases | state | concrete instance paths and their inout ports sharing a parent net, as SignalIds

@@ -58,6 +58,7 @@ impl<'a> Lowering<'a> {
             parametric_unknown: std::cell::Cell::new(false),
             procedural_driven: HashSet::new(),
             item_contexts: Vec::new(),
+            item_places: HashSet::new(),
             item_facts: Vec::new(),
             port_aliases: HashMap::new(),
             instance_ports: HashMap::new(),
