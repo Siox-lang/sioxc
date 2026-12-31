@@ -8,6 +8,12 @@
 //! What divides a power of two of words also divides a word, so the vector
 //! gets lanes of zeros up to one before it is read as a number.
 //!
+//! LLVM does so once it finds the place, as of a signal that keeps its first
+//! value; a write at a place the compiler knows has no lane.
+//!
+//! Both forms here end in such a cast: `from_lanes`, of the writes of a
+//! process, and `set_wide_word`, of the words a tool sets.
+//!
 //! Run on the finished module, whoever emitted the code.
 
 use inkwell::context::Context;
