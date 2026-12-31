@@ -603,6 +603,15 @@ fn dead_assignment_warns_but_defaults_do_not() {
     let distinct = "module m;\nentity E { y: unsigned<8> out, z: unsigned<8> out, }\nimpl E {\n  y = 1;\n  z = 2;\n}\n";
     assert_eq!(warnings(distinct, codes::DEAD_ASSIGNMENT), 0);
 
+    // A variable of the process has its new value at once, so the second write
+    // reads the first. A signal has it only after the process.
+    let variable = "module m;\nentity E { y: unsigned<8> out, }\nimpl E {\n  process { let v: unsigned<8> = 1; v = v + 1; v = v + 1; y = v; }\n}\n";
+    assert_eq!(warnings(variable, codes::DEAD_ASSIGNMENT), 0);
+    let unread = "module m;\nentity E { y: unsigned<8> out, }\nimpl E {\n  process { let v: unsigned<8> = 1; v = 2; v = 3; y = v; }\n}\n";
+    assert_eq!(warnings(unread, codes::DEAD_ASSIGNMENT), 1);
+    let signal = "module m;\nentity E { y: unsigned<8> out, }\nimpl E {\n  let s: unsigned<8> = 1;\n  process { s = s + 1; s = s + 1; }\n  y = s;\n}\n";
+    assert_eq!(warnings(signal, codes::DEAD_ASSIGNMENT), 1);
+
     // Testbench stimulus settles after each connected-signal write. The
     // first half of a clock pulse is observable even with no `await`
     // between these statements, so neither it nor an unrolled repetition

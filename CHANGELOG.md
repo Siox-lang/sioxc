@@ -677,6 +677,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- `v = v + 10; v = v + 10;` of a variable in a process no longer warns that the first
+  assignment has no effect (`W-P014`): the second reads it.
 - **A number beside a vector is worked out as a number first**, then wraps or is
   compared: `a - integer(s) / (n + n)` was 128 for 29; an `integer` product past 64
   bits beside a long vector stops the test (it was 0).
