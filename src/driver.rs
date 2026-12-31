@@ -560,7 +560,7 @@ pub fn run() -> ExitCode {
                     path.with_extension("v").display()
                 ),
                 FileArtifact::Simulator => eprintln!(
-                    "built the simulator {0} (run it with --vpi LIB, the library of what drives it)",
+                    "built the simulator {0} (run it with --vpi LIB or --vhpi LIB, the library of what drives it)",
                     path.display()
                 ),
                 FileArtifact::Metadata => {}

@@ -30,6 +30,7 @@ const HOST_VPI_C: &str = include_str!("../../runtime/host_vpi.c");
 const SERVE_C: &str = include_str!("../../runtime/serve.c");
 const SERVE_H: &str = include_str!("../../runtime/serve.h");
 const SERVE_VPI_C: &str = include_str!("../../runtime/serve_vpi.c");
+const SERVE_VHPI_C: &str = include_str!("../../runtime/serve_vhpi.c");
 const VPI_H: &str = include_str!("../../runtime/vpi.h");
 const VHPI_H: &str = include_str!("../../runtime/vhpi.h");
 const WAVE_RUNTIME_C: &str = include_str!("../../runtime/wave.c");
@@ -41,6 +42,7 @@ const HOST_VPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_vpi.o")
 const HOST_VHPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_vhpi.o"));
 const SERVE_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/serve.o"));
 const SERVE_VPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/serve_vpi.o"));
+const SERVE_VHPI_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/serve_vhpi.o"));
 const WAVE_RUNTIME_O: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wave_runtime.o"));
 
 static NATIVE_BUILD_SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -81,6 +83,7 @@ impl Product {
             // The functions the tools call, and a commit that forces values.
             Self::Simulator => &[
                 "-Wl,--export-dynamic-symbol=vpi_*",
+                "-Wl,--export-dynamic-symbol=vhpi_*",
                 "-Wl,--wrap=sx_process_commit",
                 "-ldl",
             ],
@@ -137,6 +140,7 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
             HOST_VPI_O,
             SERVE_O,
             SERVE_VPI_O,
+            SERVE_VHPI_O,
             WAVE_RUNTIME_O,
             LIBFST_API_O,
             LIBFST_FASTLZ_O,
@@ -175,7 +179,11 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
                     ("host_vhpi.o", HOST_VHPI_O),
                     ("host_vpi.o", HOST_VPI_O),
                 ],
-                Product::Simulator => &[("serve.o", SERVE_O), ("serve_vpi.o", SERVE_VPI_O)],
+                Product::Simulator => &[
+                    ("serve.o", SERVE_O),
+                    ("serve_vpi.o", SERVE_VPI_O),
+                    ("serve_vhpi.o", SERVE_VHPI_O),
+                ],
             };
             for (name, contents) in objects.iter().chain(entry) {
                 let path = temporary.join(name);
@@ -196,6 +204,7 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
                 ("serve.c", SERVE_C),
                 ("serve.h", SERVE_H),
                 ("serve_vpi.c", SERVE_VPI_C),
+                ("serve_vhpi.c", SERVE_VHPI_C),
                 ("wave.c", WAVE_RUNTIME_C),
                 ("wave.h", WAVE_RUNTIME_H),
                 ("fstapi.c", LIBFST_API_C),
@@ -212,7 +221,7 @@ fn link_process_runtime(request: BuildRequest<'_>) -> Result<Vec<PathBuf>, Strin
             let entry: &[&str] = match product {
                 Product::Tests => &["main.c"],
                 Product::Plugin => &["outside.c", "host_vhpi.c", "host_vpi.c"],
-                Product::Simulator => &["serve.c", "serve_vpi.c"],
+                Product::Simulator => &["serve.c", "serve_vpi.c", "serve_vhpi.c"],
             };
             clang
                 .arg("-fPIC")

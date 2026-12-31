@@ -1,0 +1,19 @@
+// What VHDL has not, for `probe.c`.
+module own;
+use std::logic::Logic;
+use std::bits::unsigned;
+
+enum Mode { Idle, Load = 5, Run }
+struct Wire { valid: Logic, ready: Logic }
+view Source for Wire { valid out, ready in }
+
+entity Half { a: unsigned<4> in, y: unsigned<4> out, wire: Wire Source }
+impl Half { y = a; wire.valid = a[0]; }
+
+entity Own { d: unsigned<8> in, D: Logic in, Else: Logic in, big: integer in, digit: integer<-9..9> in, q: unsigned<8> out }
+impl Own {
+    let mode: Mode = Mode::Load;
+    let wires: [Wire; 2];
+    let low: Half = { .a = d[3..0], .y = q[3..0], .wire = wires[0] };
+    let high: Half = { .a = d[7..4], .y = q[7..4], .wire = wires[1] };
+}

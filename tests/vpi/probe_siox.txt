@@ -17,18 +17,24 @@ memory Probe.memory vpiRegArray 4 [0:3]
   memory[1] Probe.memory[1] vpiReg 8 [7:0]
   memory[2] Probe.memory[2] vpiReg 8 [7:0]
   memory[3] Probe.memory[3] vpiReg 8 [7:0]
-modes Probe.modes vpiRegArray 2 [0:1]
-  modes[0] Probe.modes[0] vpiEnumVar 32
-  modes[1] Probe.modes[1] vpiEnumVar 32
 table Probe.table vpiRegArray 2 [0:1]
   table[0] Probe.table[0] vpiRegArray 2 [0:1]
   table[1] Probe.table[1] vpiRegArray 2 [0:1]
+modes Probe.modes vpiRegArray 2 [0:1]
+  modes[0] Probe.modes[0] vpiEnumVar 32
+  modes[1] Probe.modes[1] vpiEnumVar 32
 level Probe.level vpiRealVar 1
 digit Probe.digit vpiIntegerVar 32
 mode Probe.mode vpiEnumVar 32
 bus Probe.bus vpiGenScope 0
   valid Probe.bus.valid vpiReg 1
   data Probe.bus.data vpiReg 4 [0:3]
+buses[0] Probe.buses[0] vpiGenScope 0
+  valid Probe.buses[0].valid vpiReg 1
+  data Probe.buses[0].data vpiReg 4 [0:3]
+buses[1] Probe.buses[1] vpiGenScope 0
+  valid Probe.buses[1].valid vpiReg 1
+  data Probe.buses[1].data vpiReg 4 [0:3]
 more_0 Probe.more_0 vpiModule 0 of Stage
   clk Probe.more_0.clk vpiReg 1
   d Probe.more_0.d vpiReg 8 [7:0]
@@ -49,12 +55,6 @@ u1 Probe.u1 vpiModule 0 of Stage
   d Probe.u1.d vpiReg 8 [7:0]
   q Probe.u1.q vpiReg 8 [7:0]
   held Probe.u1.held vpiReg 8 [7:0]
-buses[0] Probe.buses[0] vpiGenScope 0
-  valid Probe.buses[0].valid vpiReg 1
-  data Probe.buses[0].data vpiReg 4 [0:3]
-buses[1] Probe.buses[1] vpiGenScope 0
-  valid Probe.buses[1].valid vpiReg 1
-  data Probe.buses[1].data vpiReg 4 [0:3]
 no Probe.nothing
 nothing: error vpi_put_value: it has no value
 Probe.table[1][0] 011

@@ -1,0 +1,31 @@
+D d Else
+d :Own:d vhpiPortDeclK mode 1001 size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+D :Own:D vhpiPortDeclK mode 1001 size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+Else :Own:Else vhpiPortDeclK mode 1001 size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+big :Own:big vhpiPortDeclK mode 1001 size 1 vhpiIntTypeDeclK [-2147483648 to 2147483647]
+digit :Own:digit vhpiPortDeclK mode 1001 size 1 vhpiIntTypeDeclK [-9 to 9]
+q :Own:q vhpiPortDeclK mode 1002 size 8 vhpiArrayTypeDeclK in 1 [7 downto 0]
+mode :Own:mode vhpiSigDeclK size 1 vhpiEnumTypeDeclK of 3 Idle Load Run
+wires :Own:wires vhpiSigDeclK size -1 vhpiArrayTypeDeclK in 1 [0 to 1]
+  wires(0) :Own:wires(0) vhpiIndexedNameK size -1 vhpiRecordTypeDeclK
+    wires(0).valid :Own:wires(0).valid vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+    wires(0).ready :Own:wires(0).ready vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+  wires(1) :Own:wires(1) vhpiIndexedNameK size -1 vhpiRecordTypeDeclK
+    wires(1).valid :Own:wires(1).valid vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+    wires(1).ready :Own:wires(1).ready vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+low :Own:low vhpiCompInstStmtK
+  a :Own:low:a vhpiPortDeclK mode 1001 size 4 vhpiArrayTypeDeclK in 1 [3 downto 0]
+  y :Own:low:y vhpiPortDeclK mode 1002 size 4 vhpiArrayTypeDeclK in 1 [3 downto 0]
+  wire :Own:low:wire vhpiPortDeclK mode -1 size -1 vhpiRecordTypeDeclK
+    wire.valid :Own:low:wire.valid vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+    wire.ready :Own:low:wire.ready vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+high :Own:high vhpiCompInstStmtK
+  a :Own:high:a vhpiPortDeclK mode 1001 size 4 vhpiArrayTypeDeclK in 1 [3 downto 0]
+  y :Own:high:y vhpiPortDeclK mode 1002 size 4 vhpiArrayTypeDeclK in 1 [3 downto 0]
+  wire :Own:high:wire vhpiPortDeclK mode -1 size -1 vhpiRecordTypeDeclK
+    wire.valid :Own:high:wire.valid vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+    wire.ready :Own:high:wire.ready vhpiSelectedNameK size 1 vhpiEnumTypeDeclK of 9 'U' 'X' '0' '1' 'Z' 'W' 'L' 'H' '-'
+big -1 0 5000000000: :Own:big: its value does not fit in 32 bits; read it as vhpiLongIntVal
+Own.mode: 0 as 23 2 "Run" binary -1 none
+Own.q: 0 as 17 of 8 2 2 3 2 2 2 2 3 "00100001" binary 9 none
+wires 0 0

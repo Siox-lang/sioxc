@@ -2,7 +2,6 @@
 #include "serve.h"
 #include "vpi.h"
 
-#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -926,25 +925,4 @@ int32_t vpi_remove_cb(vpiHandle handle) {
     sx_serve_remove(callback->call);
     if (!callback->running) sx_vpi_free_callback(callback);
     return 1;
-}
-
-/* Loading. */
-
-int sx_vpi_load(const char *path) {
-    /* A file of this directory, not one of the system's. */
-    char *here = sx_vpi_need(0, strlen(path) + 3);
-    strcat(strcpy(here, strchr(path, '/') ? "" : "./"), path);
-    void *library = dlopen(here, RTLD_LAZY | RTLD_GLOBAL);
-    free(here);
-    if (!library) {
-        fprintf(stderr, "cannot load %s: %s\n", path, dlerror());
-        return 1;
-    }
-    void (**start)(void) = (void (**)(void))dlsym(library, "vlog_startup_routines");
-    if (!start) {
-        fprintf(stderr, "%s is no VPI library: it has no vlog_startup_routines\n", path);
-        return 1;
-    }
-    for (; *start; ++start) (*start)();
-    return 0;
 }

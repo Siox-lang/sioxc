@@ -20,7 +20,7 @@ const LIBFST: &str = "third_party/libfst/src/fstapi.c";
 /// `(source path, object file name)` pairs. Order is irrelevant; the
 /// list is the whole contract between this script and the linker in
 /// `driver::build`.
-const RUNTIME_SOURCES: [(&str, &str); 11] = [
+const RUNTIME_SOURCES: [(&str, &str); 12] = [
     ("third_party/libfst/src/fstapi.c", "fstapi.o"),
     ("third_party/libfst/src/fastlz.c", "fastlz.o"),
     ("third_party/libfst/src/lz4.c", "lz4.o"),
@@ -32,6 +32,7 @@ const RUNTIME_SOURCES: [(&str, &str); 11] = [
     ("runtime/host_vpi.c", "host_vpi.o"),
     ("runtime/serve.c", "serve.o"),
     ("runtime/serve_vpi.c", "serve_vpi.o"),
+    ("runtime/serve_vhpi.c", "serve_vhpi.o"),
 ];
 
 /// Everything the runtime objects are made from.
@@ -54,6 +55,7 @@ fn runtime_inputs() -> impl Iterator<Item = String> {
         "serve.c",
         "serve.h",
         "serve_vpi.c",
+        "serve_vhpi.c",
     ];
     fst.map(|name| format!("third_party/libfst/src/{name}"))
         .into_iter()

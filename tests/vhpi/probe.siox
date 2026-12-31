@@ -1,0 +1,41 @@
+// What `tests/vhpi/probe.vhd` is in VHDL: `probe.c` finds the same in both.
+module probe;
+use std::logic::{Logic, Bit};
+use std::bits::{unsigned, signed};
+
+enum Mode { Idle, Load, Run }
+struct Bus { pub valid: Logic, pub data: [Logic; 3..0] }
+
+entity Stage { clk: Logic in, d: unsigned<8> in, q: unsigned<8> out }
+impl Stage {
+    let held: unsigned<8> = 0;
+    process { if clk.rising() { held = d; } }
+    q = held;
+}
+
+entity Probe {
+    clk: Logic in, d: unsigned<8> in, wide: signed<70> in, up: [Logic; 0..3] in,
+    level: real in, count: integer in, digit: integer<0..9> in, enabled: Bool in, bits: [Bit; 1..0] in, link: Bus in,
+    q: unsigned<8> out, any: Logic out
+}
+impl Probe {
+    let first: unsigned<8>;
+    let memory: [unsigned<8>; 4];
+    let table: [[unsigned<3>; 2]; 2];
+    let buses: [Bus; 2];
+    let mode: Mode = Mode::Load;
+    let modes: [Mode; 2];
+    let numbers: [integer<0..9>; 3];
+    let u0: Stage = { .clk = clk, .d = d, .q = first };
+    let u1: Stage = { .clk = clk, .d = first, .q = q };
+    process {
+        if clk.rising() {
+            memory[d[1..0]] = d;
+            table[1][0] = d[2..0];
+            buses[1] = link;
+            modes[0] = mode;
+            numbers[1] = digit;
+        }
+    }
+    any = not link.valid;
+}
