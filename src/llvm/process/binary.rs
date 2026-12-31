@@ -1161,6 +1161,34 @@ pub(super) fn dynamic_index_region<'ctx>(
         index_sites,
         cache,
     )?;
+    // An element that is a signal of its own is read alone, not selected in all
+    // of them side by side.
+    if let (Some(planes), Some(ProcessValueKind::Signal { signals, state })) = (
+        cache.planes.filter(|_| base_width > NARROW_BITS),
+        design
+            .process_ir
+            .values
+            .get(base.0 as usize)
+            .map(|base| &base.kind),
+    ) {
+        if Some(signals.len() as u64) == range.len()
+            && *state != ProcessSignalState::Event
+            && siox::ir::elements_alike(design, signals)
+            && design.signal_width(signals[0]) == Some(element_width)
+        {
+            let element = element_signal_value(
+                context,
+                module,
+                builder,
+                design,
+                planes,
+                signals,
+                *state,
+                safe_position,
+            )?;
+            return fit(builder, element, result_width);
+        }
+    }
     // The element's first bit.
     let offset = || {
         if element_width == 1 {

@@ -115,6 +115,8 @@ struct Node<'d> {
     facts: [bool; 3],
     /// The paths of the signals it is made of, from the one they share on.
     leaves: Vec<&'d str>,
+    /// Those signals, if their ids do not follow each other.
+    apart: Vec<SignalId>,
 }
 
 /// What a signal's id decides of the code that uses it.
@@ -258,8 +260,14 @@ impl SharedBodies {
                 .get_nth_param(1)
                 .expect("an entry is given the list of its process")
                 .into_pointer_value();
-            let arguments: Vec<_> = (0..u64::from(body.count_params()))
-                .map(|at| {
+            let arguments: Vec<inkwell::values::BasicMetadataValueEnum<'ctx>> = (0u64..)
+                .zip(body.get_param_iter())
+                .map(|(at, parameter)| {
+                    // An array written by its first element's id leaves the
+                    // others unread.
+                    if inkwell::values::BasicValue::get_first_use(&parameter).is_none() {
+                        return i32.get_poison().into();
+                    }
                     let at = i32.const_int(at, false);
                     // SAFETY: the list of a member has a word for each
                     // argument of the body.
@@ -593,10 +601,22 @@ impl<'d> Node<'d> {
         };
         remap_process_value_dependencies(&mut kind, |value| ProcessValueId(values.of(value.0)));
         let mut leaves = Vec::new();
+        let mut apart = Vec::new();
         match &mut kind {
             ProcessValueKind::Signal { signals: ids, .. } => {
                 if ids.len() > 1 {
                     leaves = paths_from_common(design, ids)?;
+                    // An element of an array is found by the first one's id
+                    // where they follow each other, or else in a table of them
+                    // (`element_operand`): the same way in all of them.
+                    let array = (design.process_ir.value_layouts.get(at))
+                        .and_then(|layout| Some(&layout.as_ref()?.kind))
+                        .is_none_or(|kind| matches!(kind, LayoutKind::Array { .. }));
+                    if consecutive(ids) {
+                        leaves.push("consecutive");
+                    } else if array && siox::ir::elements_alike(design, ids) {
+                        apart.clone_from(ids);
+                    }
                 }
                 for id in ids {
                     id.0 = signals.of(id.0);
@@ -624,6 +644,7 @@ impl<'d> Node<'d> {
                 is(&facts.activity_sensitive),
             ],
             leaves,
+            apart,
         })
     }
 }

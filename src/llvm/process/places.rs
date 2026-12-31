@@ -26,6 +26,30 @@ pub(super) fn staged_signal_group(design: &Design, target: ProcessValueId) -> Op
     .then_some(signals)
 }
 
+/// The elements, the index and the labels of a target that is one element of
+/// an array, each a signal of its own, by an index known at run time.
+pub(super) fn staged_element(
+    design: &Design,
+    target: ProcessValueId,
+) -> Option<(&[SignalId], ProcessValueId, LayoutRange)> {
+    let value = design.process_ir.values.get(target.0 as usize)?;
+    let ProcessValueKind::Index { base, index } = &value.kind else {
+        return None;
+    };
+    let signals = staged_signal_group(design, *base)?;
+    let LayoutKind::Array {
+        range: Some(range), ..
+    } = process_value_layout(design, *base)?.kind
+    else {
+        return None;
+    };
+    let whole = Some(signals.len() as u64) == range.len()
+        && siox::ir::elements_alike(design, signals)
+        && value.bit_width == design.signal_width(signals[0])
+        && process_constant_i64(design, *index).is_none();
+    whole.then_some((signals, *index, range))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum StaticPlaceRoot {
     Local(ProcessId, ProcessLocalId),
@@ -1057,27 +1081,53 @@ pub(super) struct GroupLeaf {
     guards: Vec<(usize, u64)>,
 }
 
-/// The elements of `value`, an array written as them (`[a, b]`, `[v; N]`),
-/// where each is a number in a signal of its own.
+/// What is written to the elements of an array that are signals of their own.
+#[derive(Clone, Copy)]
+pub(super) enum WrittenElements<'d> {
+    /// The values of `[a, b]` or `[v; N]`.
+    Values(&'d [ProcessValueId]),
+    /// The elements of another such array.
+    Signals(&'d [SignalId], ProcessSignalState),
+}
+
+/// The elements of `value`, an array written as them (`[a, b]`, `[v; N]`) or
+/// another one of signals, where each is a number in a signal of its own.
 pub(super) fn written_elements<'d>(
     design: &'d Design,
     signals: &[SignalId],
     value: ProcessValueId,
     layout: &'d SourceLayout,
-) -> Option<(&'d [ProcessValueId], &'d SourceLayout)> {
-    let ProcessValueKind::Array(parts) = &design.process_ir.values.get(value.0 as usize)?.kind
-    else {
-        return None;
-    };
+) -> Option<(WrittenElements<'d>, &'d SourceLayout)> {
     let LayoutKind::Array { element, .. } = &layout.kind else {
         return None;
     };
     let coded = |signal: &SignalId| design.meta_of.contains_key(&signal.0);
-    (parts.len() == signals.len()
-        && matches!(element.kind, LayoutKind::Scalar { .. })
-        && !signals.iter().any(coded))
-    .then_some((parts, element.as_ref()))
+    if !matches!(element.kind, LayoutKind::Scalar { .. }) || signals.iter().any(coded) {
+        return None;
+    }
+    let (elements, count) = match &design.process_ir.values.get(value.0 as usize)?.kind {
+        ProcessValueKind::Array(parts) => (WrittenElements::Values(parts), parts.len()),
+        ProcessValueKind::Signal {
+            signals: from,
+            state,
+        } if *state != ProcessSignalState::Event
+            && !from.iter().any(coded)
+            && matches!(
+                process_value_layout(design, value).map(|layout| &layout.kind),
+                Some(LayoutKind::Array { element: of, .. }) if of.kind == element.kind
+            )
+            && (signals.iter().zip(from))
+                .all(|(to, from)| design.signal_width(*to) == design.signal_width(*from)) =>
+        {
+            (WrittenElements::Signals(from, *state), from.len())
+        }
+        _ => return None,
+    };
+    (count == signals.len()).then_some((elements, element.as_ref()))
 }
+
+/// Elements above this many are written in a loop, where all are alike.
+const FEW_ELEMENTS: usize = 32;
 
 /// Write [`written_elements`] each to its signal. Joined first, the whole array
 /// was cut up again for every one of them.
@@ -1088,7 +1138,7 @@ pub(super) fn stage_elements<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
     signals: &[SignalId],
-    (parts, element): (&[ProcessValueId], &SourceLayout),
+    (elements, element): (WrittenElements<'_>, &SourceLayout),
     span: siox::diag::Span,
     index_sites: &HashMap<IndexSite, u32>,
     range_sites: &HashMap<siox::diag::Span, u32>,
@@ -1098,18 +1148,73 @@ pub(super) fn stage_elements<'ctx>(
         offset: 0,
         guards: Vec::new(),
     };
-    for (signal, part) in signals.iter().zip(parts) {
-        let value = process_value_in_layout(
-            context,
-            module,
-            builder,
-            design,
-            *part,
-            element,
-            None,
-            index_sites,
-            cache,
-        )?;
+    let many = signals.len() > FEW_ELEMENTS && siox::ir::elements_alike(design, signals);
+    match elements {
+        // One value in all of them.
+        WrittenElements::Values(parts) if many && parts.iter().all(|part| *part == parts[0]) => {
+            let value = process_value_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                parts[0],
+                element,
+                None,
+                index_sites,
+                cache,
+            )?;
+            return stage_each(
+                context,
+                module,
+                builder,
+                design,
+                signals,
+                |_| Some(value),
+                (span, range_sites),
+            );
+        }
+        WrittenElements::Signals(from, state)
+            if many && siox::ir::elements_alike(design, from) && cache.planes.is_some() =>
+        {
+            let planes = cache.planes?;
+            return stage_each(
+                context,
+                module,
+                builder,
+                design,
+                signals,
+                |at| {
+                    element_signal_value(context, module, builder, design, planes, from, state, at)
+                },
+                (span, range_sites),
+            );
+        }
+        _ => {}
+    }
+    for (at, signal) in signals.iter().enumerate() {
+        let value = match elements {
+            WrittenElements::Values(parts) => process_value_in_layout(
+                context,
+                module,
+                builder,
+                design,
+                parts[at],
+                element,
+                None,
+                index_sites,
+                cache,
+            )?,
+            WrittenElements::Signals(from, state) => cached_signal_value(
+                context,
+                module,
+                builder,
+                design,
+                &from[at..=at],
+                state,
+                design.signal_width(*signal)?,
+                cache,
+            )?,
+        };
         let value = fit(builder, value, design.signal_width(*signal)?)?;
         let (signal, whole) = (std::slice::from_ref(signal), std::slice::from_ref(&whole));
         stage_signal_group(
@@ -1124,6 +1229,51 @@ pub(super) fn stage_elements<'ctx>(
             range_sites,
         )?;
     }
+    Some(())
+}
+
+/// Write `value` of each position to the signal there: all alike, they take the
+/// code of one, in a loop.
+fn stage_each<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    signals: &[SignalId],
+    value: impl FnOnce(IntValue<'ctx>) -> Option<IntValue<'ctx>>,
+    (span, range_sites): (siox::diag::Span, &HashMap<siox::diag::Span, u32>),
+) -> Option<()> {
+    let like = design.signals.get(signals[0].0 as usize)?;
+    let i32 = context.i32_type();
+    let before = builder.get_insert_block()?;
+    let function = before.get_parent()?;
+    let each = context.append_basic_block(function, "elements");
+    let after = context.append_basic_block(function, "elements.done");
+    builder.build_unconditional_branch(each).ok()?;
+    builder.position_at_end(each);
+    let at = builder.build_phi(i32, "element").ok()?;
+    let position = at.as_basic_value().into_int_value();
+    let value = fit(builder, value(position)?, like.width)?;
+    let signal = element_operand(module, builder, signals, position)?;
+    if like.range.is_some() {
+        let checked = range_candidate(builder, like, value)?;
+        let site = range_site(context, builder, design, span, range_sites);
+        latch_range_failure_at(module, builder, signal, checked, site)?;
+    }
+    stage_signal_at(module, builder, signal, value)?;
+    let next = builder
+        .build_int_add(position, i32.const_int(1, false), "element.next")
+        .ok()?;
+    at.add_incoming(&[
+        (&i32.const_zero(), before),
+        (&next, builder.get_insert_block()?),
+    ]);
+    let count = i32.const_int(signals.len() as u64, false);
+    let more = builder
+        .build_int_compare(IntPredicate::ULT, next, count, "element.more")
+        .ok()?;
+    builder.build_conditional_branch(more, each, after).ok()?;
+    builder.position_at_end(after);
     Some(())
 }
 

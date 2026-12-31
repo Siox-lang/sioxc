@@ -96,6 +96,7 @@ pub(super) fn block_is_supported(
                 ..
             } => {
                 (staged_signal_group(design, *target).is_some()
+                    || staged_element(design, *target).is_some_and(|(_, index, _)| value(index))
                     || assignment_place_supported(
                         design,
                         *target,

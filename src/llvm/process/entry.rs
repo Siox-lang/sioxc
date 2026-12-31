@@ -696,6 +696,47 @@ pub(super) fn process_entry<'ctx>(
                             index_sites,
                             &mut cache,
                         )
+                    } else if let Some((signals, index, range)) = staged_element(design, *target) {
+                        // The write of one signal, whichever the index says.
+                        let like = design.signals.get(signals[0].0 as usize)?;
+                        let width = design.signal_width(signals[0])?;
+                        let ranged = like.range.is_some();
+                        let source_width =
+                            design.process_ir.values.get(value.0 as usize)?.bit_width?;
+                        let checked_width = match ranged {
+                            true => width.max(source_width).max(64),
+                            false => width,
+                        };
+                        let value = process_value_at(
+                            context,
+                            module,
+                            &builder,
+                            design,
+                            *value,
+                            checked_width,
+                            ranged || like.integer,
+                            None,
+                            index_sites,
+                            &mut cache,
+                        )?;
+                        let position = dynamic_index_position(
+                            context,
+                            module,
+                            &builder,
+                            design,
+                            index,
+                            range,
+                            true,
+                            None,
+                            index_sites,
+                            &mut cache,
+                        )?;
+                        let signal = element_operand(module, &builder, signals, position)?;
+                        if ranged {
+                            let site = range_site(context, &builder, design, *span, range_sites);
+                            latch_range_failure_at(module, &builder, signal, value, site)?;
+                        }
+                        stage_signal_at(module, &builder, signal, fit(&builder, value, width)?)
                     } else if let Some(signals) = staged_signal_group(design, *target) {
                         let assigned = *value;
                         let layout = process_value_layout(design, *target);
