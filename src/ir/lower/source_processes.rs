@@ -22724,6 +22724,15 @@ fn value_ref_with_type_inner(
                         let layout = signal_group_layout(base, context)?;
                         context.process_ir.value_layouts[base.0 as usize] = Some(layout.clone());
                         Some(layout)
+                    })
+                    // A worked-out argument (`if c { a } else { not b }`) has
+                    // no declaration, only its type.
+                    .or_else(|| {
+                        let ty = process_value_type(base, context)?;
+                        let layout = process_layout_for_type(&ty, span, context)
+                            .filter(|_| is_word(&ty, context))?;
+                        context.process_ir.value_layouts[base.0 as usize] = Some(layout.clone());
+                        Some(layout)
                     });
                 let bounds = base_layout
                     .as_ref()

@@ -371,6 +371,24 @@ const FOLDED: &[Row] = &[
 
 /// Rows that a constant is not computed for: read where they are used.
 const RUN: &[Row] = &[
+    // A slice of an argument that is worked out.
+    (
+        &[("a", "unsigned<8>", "83"), ("b", "unsigned<8>", "3")],
+        "low(if a < b { a } else { not b })",
+        "unsigned<4>",
+        "{}",
+        "12",
+    ),
+    (
+        &[
+            ("a", "unsigned<8>", "\"000000X1\""),
+            ("b", "unsigned<8>", "3"),
+        ],
+        "low(if b == b { a } else { not b })",
+        "unsigned<4>",
+        "{:?}",
+        "00X1",
+    ),
     // One element is the scalar itself; more count its number.
     (
         &[("l", "Logic", "'X'")],
