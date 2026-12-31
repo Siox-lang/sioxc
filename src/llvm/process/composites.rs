@@ -160,17 +160,9 @@ pub(super) fn composite_default<'ctx>(
     layout: &SourceLayout,
 ) -> Option<IntValue<'ctx>> {
     let (element, field) = composite_element(layout)?;
-    let width = layout_width(layout)?;
-    let ty = context
-        .custom_width_int_type(std::num::NonZeroU32::new(width)?)
-        .ok()?;
     let value = layout_default_value(context, builder, design, element)?;
     let stored = element_to_stored(builder, design, element, field, value, None)?;
-    let mut whole = ty.const_zero();
-    for offset in (0..width).step_by(field as usize) {
-        whole = insert_region(builder, whole, stored, offset, field)?;
-    }
-    Some(whole)
+    repeat_region(builder, stored, layout_width(layout)? / field)
 }
 
 /// The element of an array of vectors or structs that the index `id` reads,
@@ -1019,12 +1011,10 @@ pub(super) fn composite_concat<'ctx>(
     let ty = context
         .custom_width_int_type(std::num::NonZeroU32::new(width)?)
         .ok()?;
-    let mut joined = ty.const_zero();
-    let mut at = width;
+    let mut fields = Vec::with_capacity(parts.len());
     // One of `[v; N]` is stored once, and the rest filled from it.
     let one = repeated(parts);
     for part in one.as_ref().map_or(parts, std::slice::from_ref) {
-        at = at.checked_sub(field)?;
         let value = process_value_in_layout(
             context,
             module,
@@ -1056,9 +1046,44 @@ pub(super) fn composite_concat<'ctx>(
             let filled = repeat_region(builder, stored, parts.len() as u32)?;
             return (filled.get_type().get_bit_width() == width).then_some(filled);
         }
+        fields.push(stored);
+    }
+    if u64::from(field) * fields.len() as u64 != u64::from(width) {
+        return None;
+    }
+    if fields.iter().all(|stored| stored.is_const()) {
+        return joined_constants(builder, &fields);
+    }
+    let mut joined = ty.const_zero();
+    let mut at = width;
+    for stored in fields {
+        at -= field;
         joined = insert_region(builder, joined, stored, at, field)?;
     }
-    (at == 0).then_some(joined)
+    Some(joined)
+}
+
+/// The constants `fields` side by side, the first one highest: joined in
+/// halves, where each inserted on its own would copy the whole every time.
+fn joined_constants<'ctx>(
+    builder: &Builder<'ctx>,
+    fields: &[IntValue<'ctx>],
+) -> Option<IntValue<'ctx>> {
+    let (high, low) = match fields {
+        [] => return None,
+        [one] => return Some(*one),
+        _ => fields.split_at(fields.len() / 2),
+    };
+    let high = joined_constants(builder, high)?;
+    let low = joined_constants(builder, low)?;
+    let below = low.get_type().get_bit_width();
+    let width = below + high.get_type().get_bit_width();
+    let high = fit(builder, high, width)?;
+    let by = high.get_type().const_int(u64::from(below), false);
+    let high = builder.build_left_shift(high, by, "pv.field.place").ok()?;
+    builder
+        .build_or(high, fit(builder, low, width)?, "pv.field.join")
+        .ok()
 }
 
 /// Put the element `stored`, the bits of a field of an array of vectors or

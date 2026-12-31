@@ -185,10 +185,16 @@ impl Design {
     /// signal, or what a process of a test drives of a name of the test: an
     /// implementation plane, as a companion is.
     pub fn is_contribution(&self, signal: u32) -> bool {
+        self.contributions()
+            .any(|contribution| contribution == signal)
+    }
+
+    /// The signals [`Self::is_contribution`] holds for, to ask it of many.
+    pub(crate) fn contributions(&self) -> impl Iterator<Item = u32> + '_ {
         (self.procedural_items.iter())
             .flat_map(|item| &item.contributions)
-            .any(|(_, contribution)| contribution.0 == signal)
-            || (self.test_drivers.iter()).any(|driver| driver.signal.0 == signal)
+            .map(|(_, contribution)| contribution.0)
+            .chain(self.test_drivers.iter().map(|driver| driver.signal.0))
     }
 }
 

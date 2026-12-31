@@ -982,6 +982,7 @@ fn place_metadata<'ctx>(
 /// A ranged port and a number written to it, as wide as it was worked out.
 pub(super) type ExactNumber<'ctx> = (SignalId, IntValue<'ctx>);
 
+/// Stage what `storage` drives, from `value`, which its state has been given.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage_storage_value<'ctx>(
     context: &'ctx Context,
@@ -994,13 +995,26 @@ pub(super) fn stage_storage_value<'ctx>(
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
     let metadata = design.process_ir.storages.get(storage.0 as usize)?;
-    for binding in &metadata.bindings {
-        if !matches!(
-            binding.direction,
-            LayoutDirection::In | LayoutDirection::InOut
-        ) {
-            continue;
-        }
+    for moved in driven(builder, design, metadata, exact) {
+        let binding = match moved {
+            Moved::One(index) => &metadata.bindings[index],
+            Moved::Rows(columns) => {
+                let state = (
+                    &*storage_state_name(storage),
+                    storage_width(design, storage)?,
+                );
+                stage_rows(
+                    context,
+                    module,
+                    builder,
+                    design,
+                    state,
+                    &columns,
+                    (span, range_sites),
+                )?;
+                continue;
+            }
+        };
         let signal = binding.signal;
         let (offset, binding_width) = storage_binding_slice(design, storage, &binding.projection)?;
         let signal_width = design.signal_width(signal)?;
@@ -1244,37 +1258,16 @@ fn stage_each<'ctx>(
     (span, range_sites): (siox::diag::Span, &HashMap<siox::diag::Span, u32>),
 ) -> Option<()> {
     let like = design.signals.get(signals[0].0 as usize)?;
-    let i32 = context.i32_type();
-    let before = builder.get_insert_block()?;
-    let function = before.get_parent()?;
-    let each = context.append_basic_block(function, "elements");
-    let after = context.append_basic_block(function, "elements.done");
-    builder.build_unconditional_branch(each).ok()?;
-    builder.position_at_end(each);
-    let at = builder.build_phi(i32, "element").ok()?;
-    let position = at.as_basic_value().into_int_value();
-    let value = fit(builder, value(position)?, like.width)?;
-    let signal = element_operand(module, builder, signals, position)?;
-    if like.range.is_some() {
-        let checked = range_candidate(builder, like, value)?;
-        let site = range_site(context, builder, design, span, range_sites);
-        latch_range_failure_at(module, builder, signal, checked, site)?;
-    }
-    stage_signal_at(module, builder, signal, value)?;
-    let next = builder
-        .build_int_add(position, i32.const_int(1, false), "element.next")
-        .ok()?;
-    at.add_incoming(&[
-        (&i32.const_zero(), before),
-        (&next, builder.get_insert_block()?),
-    ]);
-    let count = i32.const_int(signals.len() as u64, false);
-    let more = builder
-        .build_int_compare(IntPredicate::ULT, next, count, "element.more")
-        .ok()?;
-    builder.build_conditional_branch(more, each, after).ok()?;
-    builder.position_at_end(after);
-    Some(())
+    for_each_position(context, builder, signals.len(), |position| {
+        let value = fit(builder, value(position)?, like.width)?;
+        let signal = element_operand(module, builder, signals, position)?;
+        if like.range.is_some() {
+            let checked = range_candidate(builder, like, value)?;
+            let site = range_site(context, builder, design, span, range_sites);
+            latch_range_failure_at(module, builder, signal, checked, site)?;
+        }
+        stage_signal_at(module, builder, signal, value)
+    })
 }
 
 /// The signals of a value laid out as `layout`: one after another, or, where

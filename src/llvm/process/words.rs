@@ -15,6 +15,10 @@ use super::*;
 /// registers, as cheaply as a word.
 pub(super) const NARROW_BITS: u32 = 2 * WORD_BITS;
 
+/// The most bits of an element that does not start and end with a byte for it
+/// to be moved in memory, a word at a time.
+pub(super) const PIECES_BITS: u32 = 16 * WORD_BITS;
+
 const WORD_BITS: u32 = super::super::ABI_WORD_BITS;
 
 /// How far [`process_bits`] follows operands before it takes a whole value.
