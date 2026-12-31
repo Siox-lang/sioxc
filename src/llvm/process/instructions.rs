@@ -743,7 +743,9 @@ fn runtime_message<'ctx>(
     index_sites: &HashMap<IndexSite, u32>,
     cache: &mut ProcessValueCache<'ctx, '_>,
 ) -> Option<PointerValue<'ctx>> {
-    let Some(text) = constant_format_text(design, format) else {
+    // The runtime knows the length of what it formats: a NUL does not end it.
+    let text = constant_format_text(design, format).filter(|text| !text.contains('\0'));
+    let Some(text) = text else {
         return emit_process_format(
             context,
             module,

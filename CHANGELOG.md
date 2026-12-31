@@ -15,6 +15,7 @@ assertions, and VCD export — predates this changelog. See
 - **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
   test the same numbers alone, with a filter, and after other tests. `seed` counts for the
   test that calls it.
+- `print!` and `warn!` write a text with a NUL in it whole; `print!("a\0b")` gave `a`.
 - **Waveforms are written several times faster**: values are turned into text 64 bits at a
   time, not bit by bit. A pipeline of 1,000 stages over 2,000 clock cycles takes 135 ms with
   a VCD in place of 1,444, and 239 with an FST in place of 1,244. The contents are the same.
