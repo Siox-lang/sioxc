@@ -61,6 +61,7 @@ mod statements;
 mod trait_contracts;
 mod tuples;
 
+pub(crate) use helpers::is_radix_literal;
 use helpers::*;
 use recorded::Recorded;
 

@@ -180,6 +180,20 @@ const FOLDED: &[Row] = &[
         "{}",
         "-2",
     ),
+    (
+        &[("a", "signed<8>", "-128")],
+        "a / 200",
+        "signed<8>",
+        "{}",
+        "0",
+    ),
+    (
+        &[("a", "signed<8>", "-56")],
+        "200 / a",
+        "signed<8>",
+        "{}",
+        "-3",
+    ),
     // The bits of a literal are the vector's beside it.
     (
         &[("a", "signed<8>", "0")],
@@ -251,6 +265,13 @@ const FOLDED: &[Row] = &[
         "signed<8>",
         "{}",
         "-2",
+    ),
+    (
+        &[("a", "signed<65>", "-5"), ("n", "integer", "-5")],
+        "a xor n",
+        "signed<65>",
+        "{}",
+        "0",
     ),
     // A negative count shifts everything out.
     (
@@ -551,4 +572,69 @@ fn a_debug_build_agrees() {
 fn what_the_build_computes_agrees() {
     agrees(FOLDED, Place::Constant, false);
     agrees(FOLDED, Place::Initial, false);
+}
+
+/// What the test in `source` prints, or the errors it has.
+fn result(name: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("siox_one_meaning_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let request = CompileRequest::new(
+        SourceInput::memory(dir.join("m.siox"), format!("{PRELUDE}{source}")),
+        Emit::TestExecutable,
+    )
+    .with_output(dir.join("m"));
+    let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(request);
+    let text = match compilation.succeeded() {
+        true => {
+            let output = Command::new(dir.join("m")).output().unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+        false => compilation.render_diagnostics(),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    text
+}
+
+/// A start value that is not computed is an error, never 0.
+#[test]
+fn no_start_value_is_zero_in_silence() {
+    for (ty, value) in [
+        ("Option<unsigned<8>>", "K.checked_neg()"),
+        ("integer", "O.unwrap()"),
+        ("integer", "O.unwrap_or_default()"),
+    ] {
+        let source = format!(
+            "const K: unsigned<8> = 200; const O: Option<integer> = Option::None;
+             entity E {{ y: {ty} out }} impl E {{ let c: {ty} = {value}; y = c; }}
+             #[test] entity T {{}}
+             impl T {{ let y: {ty}; let e: E = {{ .y = y }}; process {{ await 1ns; print!(\"{{}}\", y); }} }}"
+        );
+        let text = result("start", &source);
+        assert!(text.contains("E-P021"), "{value}: {text}");
+    }
+}
+
+/// Constants that hold a metavalue, or a variant with a payload.
+#[test]
+fn constants_read_as_variables_do() {
+    let text = result(
+        "constants",
+        "enum Shape { Dot, Circle(integer) }
+         const S: Shape = Shape::Circle(7);
+         const R: integer = match S { Shape::Dot => 0, Shape::Circle(r) => r + 1 };
+         const X: unsigned<8> = \"1X0Z01HL\"; const W: unsigned<8> = \"HHLL0000\";
+         const F: sfixed<8, 4> = \"0X101000\";
+         #[test] entity T {}
+         impl T {
+             let x: unsigned<8> = X; let w: unsigned<8> = W; let f: sfixed<8, 4> = F;
+             process {
+                 await 1ns;
+                 print!(\"{} {}\", R, integer(X));
+                 print!(\"{} {:#b} {} {}\", X, X, W, F);
+                 print!(\"{} {:#b} {} {}\", x, x, w, f);
+             }
+         }",
+    );
+    let row = "1X0Z01HL 0b1X0Z01HL 192 0";
+    assert!(text.contains(&format!("8 0\n{row}\n{row}\n")), "{text}");
 }

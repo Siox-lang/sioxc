@@ -19251,6 +19251,47 @@ fn compare_vector_with_integer(
     metavalue_comparison(operator, spans, [raw], &held, Some(inner), process, context)
 }
 
+/// Whether `literal` is a written number that `vector`, an integer word, has
+/// not: 200 for a `signed<8>`, whose bits are those of -56.
+fn outside_vector(
+    literal: &ast::Expr,
+    vector: &crate::types::Ty,
+    context: &LoweringContext<'_>,
+) -> bool {
+    let crate::types::Ty::Array {
+        len: len @ 1..=64,
+        family: Some(family),
+        ..
+    } = vector
+    else {
+        return false;
+    };
+    let Some((1, signed)) = crate::types::numeric_rung(context.resolved, *family) else {
+        return false;
+    };
+    let (literal, negative) = match literal {
+        ast::Expr::Unary {
+            op: ast::UnOp::Neg,
+            rhs,
+            ..
+        } => (rhs.as_ref(), true),
+        literal => (literal, false),
+    };
+    let ast::Expr::Int { text, .. } = literal else {
+        return false;
+    };
+    if crate::types::is_radix_literal(literal) {
+        return false;
+    }
+    let Some(value) = crate::types::consteval::literal_number(text) else {
+        return false;
+    };
+    let value = if negative { -value } else { value };
+    let above = 1i128 << (len - u32::from(signed));
+    let least = if signed { -above } else { 0 };
+    !(least..above).contains(&value)
+}
+
 /// The kernel number `value`, on the left of `operator`, as the vector its body
 /// reads, `vector` being the other operand's type; and that type. What is
 /// divided counts in full, as numeric_std's: `300 / a` is not `44 / a`.
@@ -19428,7 +19469,13 @@ fn inline_process_binary_operator(
     let function = selected.function;
 
     let first_value = context.process_ir.values.len();
-    let mut left = value_ref_with_type(lhs, process, context, Some(&left_type));
+    let divides = matches!(operator, ast::BinOp::Div | ast::BinOp::Rem);
+    let integer = crate::types::Ty::Integer;
+    let left_context = match divides && outside_vector(lhs, &left_type, context) {
+        true => &integer,
+        false => &left_type,
+    };
+    let mut left = value_ref_with_type(lhs, process, context, Some(left_context));
     let counted = number_as_vector(left, (operator, &left_type), context);
     if let Some((number, _)) = counted {
         left = number;
@@ -19476,7 +19523,20 @@ fn inline_process_binary_operator(
     } else {
         right_type.as_ref().or(Some(&left_type))
     };
-    let right = value_ref_with_type(rhs, process, context, right_context);
+    let right_context = match divides && outside_vector(rhs, &left_type, context) {
+        true => Some(&integer),
+        false => right_context,
+    };
+    let mut right = value_ref_with_type(rhs, process, context, right_context);
+    // `a xor n`: a body made of other operators reads `n` as a vector too.
+    let word = matches!(&left_type, crate::types::Ty::Array { family: Some(family), .. }
+        if crate::types::numeric_rung(context.resolved, *family)
+            .is_some_and(|(rung, _)| rung == 1));
+    if word && !declared_integer && matches!(operator, ast::BinOp::Custom { .. }) {
+        if let Some((number, _)) = number_as_vector(right, (operator, &left_type), context) {
+            right = number;
+        }
+    }
     // An operator declared to return its own type (`-> float`, `-> Self`)
     // returns the left operand's, also where the checker recorded none (an
     // argument of a conversion): `float`'s bodies compute in kernel words,

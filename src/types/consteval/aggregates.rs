@@ -1038,6 +1038,10 @@ impl<'a> Interpreter<'a> {
                         ..word
                     };
                     let stored = |operand: &Expr, value: &Wide| {
+                        let number = match crate::types::is_radix_literal(operand) {
+                            true => word,
+                            false => number,
+                        };
                         literal_word(operand, value, word)
                             .unwrap_or_else(|| wrap_word(value, number))
                     };
@@ -1326,7 +1330,7 @@ impl<'a> Interpreter<'a> {
         }
         let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
         let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
-        let bits = crate::types::helpers::is_radix_literal;
+        let bits = crate::types::is_radix_literal;
         // Bits have their peer's format (`0xFF` beside a `signed<8>` is -1);
         // numbers are compared as they are: no `unsigned<8>` is below -5.
         if let Some(word) = left_word.or(right_word) {
