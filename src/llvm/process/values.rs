@@ -2303,25 +2303,21 @@ fn process_value_built<'ctx>(
         ProcessValueKind::RawResize { operand } => {
             // `integer(u)`: the number of a vector, which has none with a
             // metavalue in it and reads as 0 then.
-            let number_of = (matches!(
-                value.ty,
-                Some(siox::types::Ty::Integer | siox::types::Ty::Natural)
-            ) && matches!(
-                design.process_ir.values.get(operand.0 as usize)?.ty,
-                Some(siox::types::Ty::Array {
-                    family: Some(_),
-                    ..
-                })
-            ))
-            .then_some(*operand);
-            let integer = matches!(
-                design
-                    .process_ir
-                    .values
-                    .get(operand.0 as usize)
-                    .and_then(|v| v.ty.as_ref()),
-                Some(siox::types::Ty::Integer)
-            );
+            let number_of = number_of_vector(design, value);
+            // A ranged `integer` kept in fewer bits than the kernel word is
+            // still its number: converted, `integer<-8..7>` -3 is what
+            // `integer` -3 is. Its two's complement widens to the word first.
+            // Its layout tells it, also of a read that has no type.
+            let ranged_negative = declared_negative_integer(design, *operand);
+            let integer = ranged_negative
+                || matches!(
+                    design
+                        .process_ir
+                        .values
+                        .get(operand.0 as usize)
+                        .and_then(|v| v.ty.as_ref()),
+                    Some(siox::types::Ty::Integer)
+                );
             let signed_integer_to_signed = integer
                 && matches!(
                     value.ty.as_ref(),
@@ -2330,10 +2326,6 @@ fn process_value_built<'ctx>(
                         ..
                     }) if design.signed_families.contains(family)
                 );
-            // A ranged `integer` kept in fewer bits than the kernel word is
-            // still its number: converted, `integer<-8..7>` -3 is what
-            // `integer` -3 is. Its two's complement widens to the word first.
-            let ranged_negative = integer && declared_negative_integer(design, *operand);
             // A logic string literal (`Word<8>("10XZ")`) has its value bits
             // only in its packed layout; as a bare value it is text.
             let literal_layout = process_value_layout(design, *operand).filter(|_| {

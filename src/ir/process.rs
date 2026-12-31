@@ -203,6 +203,10 @@ pub struct ProcessFunction {
     pub recursive: bool,
     /// Whether running it may fail (`a / b`). Known once the calls are chosen.
     pub fails: bool,
+    /// Whether it reads its vectors as numbers alone (`integer(v)`), so that
+    /// one with a metavalue, whose number is 0, is passed as 0. Known once the
+    /// calls are chosen.
+    pub numbers: bool,
     /// Whether its failures are reported where it is called
     /// (`#[track_caller]`).
     pub tracked: bool,

@@ -2564,3 +2564,20 @@ syntax.
 
 Open: tests/library builds without the std store in 354 places (about 117 s
 against 84 s with it).
+
+## 2026-12-31 - Jeb: two bug hunts, first round
+
+- hunt/three-evaluators: generated programs evaluate one expression in up to
+  eleven places (constant, test, hardware, called function, -g, bitpack) and
+  compare. Causes fixed: `layout_for_type` gave a number the range of another
+  declaration; shared functions dropped metavalues; a number beside a vector
+  had three meanings. tests/library/one_meaning.rs holds the cases.
+- hunt/clean-errors: 861 written programs; internal messages 46 to 3. New:
+  src/resolve/orphans.rs (E-P026), tests/wrong_programs_refused.rs,
+  tests/orphan_impls.rs.
+- Owner, 2026-12-31: a number beside a vector counts in full in `/`, `%` and
+  comparisons; orphan rule as Rust, with a new operator word on a library type
+  legal; a local function may reuse a library function's name.
+
+Open: `print!("a\0b")` drops the rest (runtime, Bob); `real<0.0..1.0>` ignores
+its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".

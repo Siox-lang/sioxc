@@ -409,6 +409,16 @@ pub fn run() -> ExitCode {
         };
         module.cfg.push(spec.to_string());
     }
+    // A library is a package of its own, as a compiled one is. A module given of
+    // the package being compiled is no library, nor one compiled into a library.
+    let compiled_library = emit == Emit::Metadata && cli.out.is_some();
+    for module in &mut modules {
+        let package = module.module.split("::").next().unwrap_or_default();
+        if !compiled_library && cli.crate_name.as_deref() != Some(package) {
+            let identity = siox::resolve::CrateIdentity::new(package, "");
+            module.crate_identity = Some(identity);
+        }
+    }
     let mut request = CompileRequest::new(SourceInput::path(&file), emit.clone())
         .with_debug(cli.debug)
         .with_calls(match cli.calls {

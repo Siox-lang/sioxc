@@ -4,14 +4,26 @@
 use super::*;
 use inkwell::types::BasicMetadataTypeEnum;
 
-/// Whether no value in `shared`'s body is computed from a parameter's
-/// metavalue plane. A value carries its parameters' planes through ordinary
-/// operations; converting to a kernel integer or real leaves the logic
-/// domain and drops them.
-pub(in crate::llvm) fn body_ignores_parameter_metadata(
+/// What a shared function's body takes from its parameters' metavalue planes,
+/// which a call does not pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::llvm) enum ParameterMetadata {
+    /// Nothing: no value is computed from one.
+    Unread,
+    /// Whether a vector has a number: `integer(v)` is 0 for one with a
+    /// metavalue, and nothing else reads `v`. The caller can pass that 0.
+    Numbers,
+    /// More than a call can pass.
+    Read,
+}
+
+/// How `shared`'s body reads its parameters' metavalue planes. A value carries
+/// them through ordinary operations; a kernel integer or real is out of the
+/// logic domain and has none.
+pub(in crate::llvm) fn parameter_metadata(
     design: &Design,
     shared: &siox::ir::ProcessFunction,
-) -> bool {
+) -> ParameterMetadata {
     let values = &design.process_ir.values;
     let first = shared
         .parameters
@@ -21,13 +33,27 @@ pub(in crate::llvm) fn body_ignores_parameter_metadata(
         .unwrap_or(shared.result.0) as usize;
     let last = shared.result.0 as usize;
     let mut carries = vec![false; last + 1 - first];
+    // Those that a vector among the parameters does.
+    let mut vectors = vec![false; last + 1 - first];
+    // The parameters themselves, resized at most to more bits.
+    let mut whole = vec![false; last + 1 - first];
+    let (mut numbers, mut bits) = (false, false);
     for index in first..=last {
         let value = &values[index];
-        let mut from_parameter = false;
+        let of = |facts: &[bool], operand: ProcessValueId| {
+            let operand = operand.0 as usize;
+            operand >= first && facts[operand - first]
+        };
+        let (mut from_parameter, mut from_vector) = (false, false);
         siox::ir::for_each_process_value_dependency(&value.kind, |dependency| {
-            let dependency = dependency.0 as usize;
-            from_parameter |= dependency >= first && carries[dependency - first];
+            from_parameter |= of(&carries, dependency);
+            from_vector |= of(&vectors, dependency);
         });
+        // What a call shows a debugger (`given`) is not computed with.
+        if let ProcessValueKind::InlineCall { operand, .. } = value.kind {
+            from_vector = of(&vectors, operand);
+        }
+        let number = number_of_vector(design, value).filter(|vector| of(&carries, *vector));
         let reads_metadata = matches!(
             value.kind,
             ProcessValueKind::MetaCompare { .. }
@@ -37,20 +63,35 @@ pub(in crate::llvm) fn body_ignores_parameter_metadata(
                 | ProcessValueKind::PackedSlice { .. }
                 | ProcessValueKind::Field { .. }
                 | ProcessValueKind::Match { .. }
-        );
+        ) || number.is_some_and(|vector| !of(&whole, vector));
         if reads_metadata && from_parameter {
-            return false;
+            return ParameterMetadata::Read;
         }
+        whole[index - first] = match value.kind {
+            ProcessValueKind::Parameter { .. } => true,
+            ProcessValueKind::InlineCall { operand, .. } => of(&whole, operand),
+            ProcessValueKind::RawResize { operand } => {
+                number.is_none()
+                    && of(&whole, operand)
+                    && value.bit_width >= values[operand.0 as usize].bit_width
+            }
+            _ => false,
+        };
+        numbers |= number.is_some();
+        bits |= from_vector && number.is_none() && !whole[index - first];
         let leaves_logic = matches!(
             value.ty,
-            Some(siox::types::Ty::Integer | siox::types::Ty::Real)
+            Some(siox::types::Ty::Integer | siox::types::Ty::Natural | siox::types::Ty::Real)
         );
-        carries[index - first] = match value.kind {
-            ProcessValueKind::Parameter { .. } => true,
-            _ => from_parameter && !leaves_logic,
-        };
+        let parameter = matches!(value.kind, ProcessValueKind::Parameter { .. });
+        carries[index - first] = parameter || from_parameter && !leaves_logic;
+        vectors[index - first] = (parameter || from_vector) && !leaves_logic;
     }
-    true
+    match (numbers, bits || whole[last - first]) {
+        (false, _) => ParameterMetadata::Unread,
+        (true, false) => ParameterMetadata::Numbers,
+        (true, true) => ParameterMetadata::Read,
+    }
 }
 
 /// Whether `kind` is a call to make only where it is selected: elsewhere a
@@ -147,6 +188,28 @@ pub(super) fn shared_call<'ctx>(
                     index_sites,
                     cache,
                 )?;
+                let unknown = (shared.numbers).then(|| {
+                    meta_operand_unknown(
+                        context,
+                        module,
+                        builder,
+                        design,
+                        *argument,
+                        active,
+                        index_sites,
+                        cache,
+                    )
+                });
+                let value = match unknown.flatten() {
+                    Some(unknown) => {
+                        let zero = value.get_type().const_zero();
+                        builder
+                            .build_select(unknown, zero, value, "pv.shared.known")
+                            .ok()?
+                            .into_int_value()
+                    }
+                    None => value,
+                };
                 arguments.push(value.into());
             }
             if takes_caller(shared) {

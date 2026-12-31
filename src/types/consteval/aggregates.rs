@@ -90,11 +90,12 @@ impl<'a> Interpreter<'a> {
                     .rev()
                     .find(|binding| binding.key == key)?
                     .ty
+                    .clone()
             }),
             _ => None,
         };
-        let ty = local.or_else(|| source.declared_type(base))?;
-        let mut ty = self.instantiated_type(ty)?;
+        let ty = local.or_else(|| source.declared_type(base).map(std::borrow::Cow::Borrowed))?;
+        let mut ty = self.instantiated_type(&ty)?;
         for projection in projections.into_iter().rev() {
             ty = match projection {
                 Projection::Field(field) => source.field_type(&ty, &field.text)?,
@@ -920,7 +921,7 @@ impl<'a> Interpreter<'a> {
 
     /// One operand of a packed-word expression and its format, `None` for an
     /// integer or a literal. Calls and locals are not evaluated at a width.
-    fn packed_operand(
+    pub(super) fn packed_operand(
         &mut self,
         expression: &Expr,
         depth: u32,
@@ -950,7 +951,7 @@ impl<'a> Interpreter<'a> {
                         .and_then(|value| value.exact())
                         .ok_or_else(|| fail(Reason::Unsupported))?;
                     let word = match ty {
-                        Some(ty) => self.word_of(ty, depth + 1, path.span)?,
+                        Some(ty) => self.word_of(&ty, depth + 1, path.span)?,
                         None => None,
                     };
                     return Ok((value, word));
@@ -1010,27 +1011,50 @@ impl<'a> Interpreter<'a> {
                 }
                 let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
                 let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
+                let shift = matches!(op, BinOp::Shl | BinOp::Shr);
                 let word = match (left_word, right_word) {
-                    (Some(word), _) => Some(word),
-                    (None, Some(word))
-                        if Self::numeric_literal_parts(lhs).is_some()
-                            || bit_string_number(lhs).is_some() =>
-                    {
-                        Some(word)
+                    // An `unsigned` and a `signed` meet in a `signed` one bit
+                    // wider, which has every number of both.
+                    (Some(left), Some(right)) if left.signed != right.signed && !shift => {
+                        Some(Word {
+                            width: left.width.max(right.width) + 1,
+                            signed: true,
+                        })
                     }
-                    // An integer receiver's result type is not a packed word.
-                    (None, Some(_)) => return Err(fail(Reason::Unsupported)),
-                    (None, None) => None,
+                    (Some(word), _) => Some(word),
+                    // An `integer` that is shifted stays one.
+                    (None, Some(_)) if shift => None,
+                    (None, word) => word,
                 };
-                // A literal operand is stored at its peer's format first:
-                // `200` beside a `signed<8>` is -56. A shift count is a count.
+                // A number is stored at its peer's format first: `200` beside
+                // a `signed<8>` is -56. A shift count is a count, and what is
+                // divided or divides counts in full: 200 / 300 is 0.
                 if let Some(word) = word.filter(|_| !matches!(op, BinOp::Shl | BinOp::Shr)) {
+                    let number = Word {
+                        width: match op {
+                            BinOp::Div | BinOp::Rem => word.width.max(64),
+                            _ => word.width,
+                        },
+                        ..word
+                    };
+                    let stored = |operand: &Expr, value: &Wide| {
+                        let number = match crate::types::is_radix_literal(operand) {
+                            true => word,
+                            false => number,
+                        };
+                        literal_word(operand, value, word)
+                            .unwrap_or_else(|| wrap_word(value, number))
+                    };
                     if left_word.is_none() {
-                        left = wrap_word(&left, word);
+                        left = stored(lhs, &left);
                     }
                     if right_word.is_none() {
-                        right = wrap_word(&right, word);
+                        right = stored(rhs, &right);
                     }
+                }
+                if let (BinOp::Custom { symbol, .. }, Some(word)) = (op, word) {
+                    let span = expr_span(expression);
+                    return self.word_operator(symbol, [&left, &right], word, depth + 1, span);
                 }
                 let value = word_operation(op, &left, &right, word).map_err(fail)?;
                 return Ok((value, word));
@@ -1041,6 +1065,27 @@ impl<'a> Interpreter<'a> {
                 let value = self.expression(cond, None, depth + 1)?;
                 let selected = self.condition(value, depth + 1, expr_span(cond))?;
                 return self.packed_operand(if selected { then } else { els }, depth + 1);
+            }
+            // A slice of a word is one as long as itself.
+            Expr::Index { base, index, .. }
+                if matches!(
+                    index.as_ref(),
+                    Expr::Range { .. } | Expr::PartialRange { .. }
+                ) && self.has_word(base) =>
+            {
+                let (value, word) = self.packed_operand(base, depth + 1)?;
+                let (value, _) = self.elements(base, Value::from_exact(value), depth)?;
+                let slice = self.slice(value, index, depth + 1)?;
+                let Value::Array { values, .. } = &slice else {
+                    return Err(fail(Reason::Unsupported));
+                };
+                let width = u32::try_from(values.len()).map_err(|_| fail(Reason::Overflow))?;
+                let number =
+                    self.rejoin_elements(Elements::Number, slice, expr_span(expression))?;
+                let word = word.map(|word| Word { width, ..word });
+                let (number, word) =
+                    (number.exact().zip(word)).ok_or_else(|| fail(Reason::Unsupported))?;
+                return Ok((wrap_word(&number, word), Some(word)));
             }
             // An element or field keeps its declared format: `TABLE[1]` of a
             // `[unsigned<8>; 4]` is an 8-bit word, as `PAIR.b` of an
@@ -1083,11 +1128,13 @@ impl<'a> Interpreter<'a> {
                     Some(ty) => self.word_of(ty, depth + 1, expr_span(expression))?,
                     None => None,
                 };
+                self.returned = None;
                 let value = self
                     .expression(expression, None, depth + 1)?
                     .exact()
                     .ok_or_else(|| fail(Reason::Unsupported))?;
-                return Ok((value, word));
+                let returned = self.returned.take().filter(|_| self.returns_open(callee));
+                return Ok((value, word.or(returned)));
             }
             _ => {}
         }
@@ -1110,7 +1157,7 @@ impl<'a> Interpreter<'a> {
 
     /// A local's value and declared type in the active frame, or `None`
     /// when the path names no local.
-    fn local(&self, path: &Path) -> Option<(Option<Value>, Option<&'a Type>)> {
+    fn local(&self, path: &Path) -> Option<(Option<Value>, Option<Cow<'a, Type>>)> {
         let key = self.environment.local_key(path)?;
         let binding = self
             .locals
@@ -1119,7 +1166,7 @@ impl<'a> Interpreter<'a> {
             .iter()
             .rev()
             .find(|binding| binding.key == key)?;
-        Some((binding.value.clone(), binding.ty))
+        Some((binding.value.clone(), binding.ty.clone()))
     }
 
     /// The declared type of a constant, a local, or an element or field of
@@ -1128,7 +1175,7 @@ impl<'a> Interpreter<'a> {
         let source = self.environment.source()?;
         match expression {
             Expr::Path(path) => match self.local(path) {
-                Some((_, ty)) => ty.cloned(),
+                Some((_, ty)) => ty.map(Cow::into_owned),
                 None => match self.environment.binding(path)? {
                     Binding::TypedExpression { ty, .. } => Some(ty.clone()),
                     _ => None,
@@ -1216,7 +1263,7 @@ impl<'a> Interpreter<'a> {
     pub(super) fn has_word(&self, expression: &Expr) -> bool {
         match expression {
             Expr::Path(path) => match self.local(path) {
-                Some((_, ty)) => ty.is_some_and(|ty| self.is_word_type(ty)),
+                Some((_, ty)) => ty.is_some_and(|ty| self.is_word_type(&ty)),
                 None => matches!(
                     self.environment.binding(path),
                     Some(Binding::TypedExpression { ty, .. }) if self.is_word_type(ty)
@@ -1241,8 +1288,15 @@ impl<'a> Interpreter<'a> {
                 ..
             } => {
                 self.call_word_type(callee).is_some()
+                    || self.returns_open(callee)
                     || (matches!(args.as_slice(), [argument] if super::source::word_literal(argument))
                         && self.word_constructor(callee, type_args).is_some())
+            }
+            Expr::Index { base, index, .. } => {
+                matches!(
+                    index.as_ref(),
+                    Expr::Range { .. } | Expr::PartialRange { .. }
+                ) && self.has_word(base)
             }
             _ => false,
         }
@@ -1276,11 +1330,20 @@ impl<'a> Interpreter<'a> {
         }
         let (mut left, left_word) = self.packed_operand(lhs, depth + 1)?;
         let (mut right, right_word) = self.packed_operand(rhs, depth + 1)?;
+        let bits = crate::types::is_radix_literal;
+        // Bits have their peer's format (`0xFF` beside a `signed<8>` is -1);
+        // numbers are compared as they are: no `unsigned<8>` is below -5.
         if let Some(word) = left_word.or(right_word) {
             if left_word.is_none() {
-                left = wrap_word(&left, word);
+                left = literal_word(lhs, &left, word).unwrap_or(left);
             }
             if right_word.is_none() {
+                right = literal_word(rhs, &right, word).unwrap_or(right);
+            }
+            if left_word.is_none() && bits(lhs) {
+                left = wrap_word(&left, word);
+            }
+            if right_word.is_none() && bits(rhs) {
                 right = wrap_word(&right, word);
             }
         }
@@ -2089,6 +2152,7 @@ impl<'a> Interpreter<'a> {
             Expr::Index { base, index, .. } => {
                 let index = self.expression(index, None, depth + 1)?;
                 let whole = self.expression(base, None, depth + 1)?;
+                let (whole, elements) = self.elements(base, whole, depth)?;
                 let (
                     Some(index),
                     Value::Array {
@@ -2110,6 +2174,14 @@ impl<'a> Interpreter<'a> {
                     left,
                     descending,
                 };
+                let number = matches!(elements, Elements::Number);
+                let mut whole = self.rejoin_elements(elements, whole, expr_span(base))?;
+                if let (true, Some(ty)) = (number, self.declared_type(base)) {
+                    let word = self.word_of(&ty, depth + 1, expr_span(base))?;
+                    if let Some((number, word)) = whole.exact().zip(word) {
+                        whole = Value::from_exact(wrap_word(&number, word));
+                    }
+                }
                 self.write_part(base, whole, depth + 1)
             }
             Expr::Field { base, field, .. } => {
@@ -2241,8 +2313,15 @@ pub(super) enum Elements {
 /// A packed word's format: its width and whether it is two's complement.
 #[derive(Clone, Copy)]
 pub(super) struct Word {
-    width: u32,
-    signed: bool,
+    pub(super) width: u32,
+    pub(super) signed: bool,
+}
+
+/// The number the bits `"1011"` or `x"FB"` spell beside a value of `peer`'s
+/// format: a vector of its kind, as long as the literal.
+fn literal_word(literal: &Expr, value: &Wide, peer: Word) -> Option<Wide> {
+    let width = u32::try_from(literal_bits(literal)?.chars().count()).ok()?;
+    Some(wrap_word(value, Word { width, ..peer }))
 }
 
 /// The value of a word's low `width` bits: unsigned, or two's complement.
@@ -2297,6 +2376,9 @@ pub(super) fn word_operation(
             let shift = right
                 .to_i128()
                 .and_then(|shift| u32::try_from(shift).ok())
+                // Total for a word, as `std::bits` has it: a negative count
+                // shifts everything out, as one past the width does.
+                .or(word.map(|word| word.width))
                 .ok_or(Reason::InvalidShift)?;
             match (op, word) {
                 // Shifted out entirely: zero, or a signed word's sign.

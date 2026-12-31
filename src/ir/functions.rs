@@ -79,6 +79,8 @@ pub struct FunctionIndex<'a> {
     /// Their loop-shaped bodies are expanded by Process lowering, while each
     /// element still dispatches through its concrete source implementation.
     blanket_array_operators: HashMap<String, Vec<BlanketArrayOperator<'a>>>,
+    /// The bodies of `operators`, by the function's span.
+    operator_bodies: std::collections::HashSet<crate::diag::Span>,
     /// The operators whose impl binds `short_circuit`, by the function's span.
     short_circuits: std::collections::HashSet<crate::diag::Span>,
     /// Exact `impl From<Source> for Target` bodies, keyed by both nominal
@@ -141,6 +143,7 @@ impl<'a> FunctionIndex<'a> {
             associated: HashMap::new(),
             static_overloads: HashMap::new(),
             operators: OperatorImpls::default(),
+            operator_bodies: Default::default(),
             blanket_array_operators: HashMap::new(),
             short_circuits: Default::default(),
             conversions: HashMap::new(),
@@ -707,6 +710,7 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if function.name.text == method {
+                self.operator_bodies.insert(function.span);
                 self.operators.entry(&symbol, owner).push((
                     function,
                     input.clone(),
@@ -730,6 +734,7 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if let Some(symbol) = comparison_symbol(&function.name.text) {
+                self.operator_bodies.insert(function.span);
                 self.operators
                     .entry(symbol, owner)
                     .push((function, input.clone(), implementation));
@@ -755,6 +760,7 @@ impl<'a> FunctionIndex<'a> {
         };
         if !overridden {
             let input = self.comparison_input(implementation, owner);
+            self.operator_bodies.insert(function.span);
             self.operators
                 .entry(symbol, owner)
                 .push((function, input, implementation));
@@ -938,6 +944,11 @@ impl<'a> FunctionIndex<'a> {
                         implementation,
                     })
             })
+    }
+
+    /// Whether the function declared at `span` implements an operator.
+    pub(crate) fn is_operator_body(&self, span: crate::diag::Span) -> bool {
+        self.operator_bodies.contains(&span)
     }
 
     /// Whether `function` is an operator that does not evaluate its right

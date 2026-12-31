@@ -815,7 +815,8 @@ pub mod codes {
     /// Such an API would be exported but impossible to name from its users.
     pub const PRIVATE_INTERFACE: &str = "E-P025";
     /// An inherent implementation violates the ownership/coherence rules:
-    /// only the defining module may add inherent members to a nominal type.
+    /// only the defining module may add inherent members to a nominal type. Or a
+    /// trait impl's trait and types are all other packages'.
     pub const IMPL_COHERENCE: &str = "E-P026";
     /// A `process` appears outside an inherent entity implementation. Processes
     /// describe concurrent entity behavior; functions already provide a

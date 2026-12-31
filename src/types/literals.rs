@@ -220,6 +220,9 @@ impl<'a> Checker<'a> {
             let Some(port) = port else {
                 continue;
             };
+            if port.dir == Some(Direction::In) {
+                self.check_value_range(&port.declared, value);
+            }
             if self.check_connected_type(instance, port, value, sym)
                 || port.dir == Some(Direction::Out)
                 || matches!(value, Expr::Construct { .. })
@@ -683,6 +686,7 @@ impl<'a> Checker<'a> {
         };
         let saved = self.bind_arguments(arguments.as_deref());
         self.check_bound_struct_field(*display_owner, &declaration.ty, field, value, sym);
+        self.check_value_range(&declaration.ty, value);
         self.restore_arguments(saved);
     }
 
@@ -789,7 +793,33 @@ impl<'a> Checker<'a> {
 
     /// Check a value against a ranged numeric's declared domain, so an
     /// out-of-range constant is rejected at compile time.
+    /// Each value of an array, a tuple and a branch is one of its own.
     pub(super) fn check_value_range(&mut self, decl_ty: &Type, value: &Expr) {
+        if matches!(
+            value,
+            Expr::Array { .. } | Expr::Repeat { .. } | Expr::Tuple { .. }
+        ) {
+            let Some(ty) = self.declarations.normalize_type(decl_ty) else {
+                return;
+            };
+            match (ty.as_ref(), value) {
+                (Type::Indexed { base, .. }, Expr::Array { elems, .. }) => {
+                    let base = base.as_ref().clone();
+                    (elems.iter()).for_each(|elem| self.check_value_range(&base, elem));
+                }
+                (Type::Indexed { base, .. }, Expr::Repeat { value, .. }) => {
+                    let base = base.as_ref().clone();
+                    self.check_value_range(&base, value);
+                }
+                (Type::Tuple { elems: types, .. }, Expr::Tuple { elems, .. }) => {
+                    for (ty, elem) in types.clone().iter().zip(elems) {
+                        self.check_value_range(ty, elem);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         let Some((a, b)) = self.declared_range(decl_ty) else {
             return;
         };

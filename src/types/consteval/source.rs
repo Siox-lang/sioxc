@@ -7,8 +7,8 @@ use super::{Binding, Environment, LocalKey, Reason, SelectedFunction, Value};
 use crate::resolve::declarations::{AppliedArguments, DeclarationIndex};
 use crate::resolve::{DefId, DefKind, Resolved};
 use crate::syntax::ast::{
-    BinOp, ConstDecl, Expr, FnDecl, FnParam, GenericArg, Ident, ImplItem, Path, StructDecl, Type,
-    UnOp,
+    BinOp, ConstDecl, Expr, FnDecl, FnParam, GenericArg, Ident, ImplDecl, ImplItem, Path,
+    StructDecl, Type, UnOp,
 };
 use crate::types::enum_values::EnumValues;
 
@@ -1352,6 +1352,11 @@ impl<'i, 'a> Source<'i, 'a> {
     }
 
     pub(super) fn function(&self, callee: &Expr) -> Option<&'a FnDecl> {
+        (self.any_function(callee)).filter(|function| self.supports_function(function))
+    }
+
+    /// The function `callee` names, with whatever parameters it has.
+    pub(super) fn any_function(&self, callee: &Expr) -> Option<&'a FnDecl> {
         let Expr::Path(path) = callee else {
             return None;
         };
@@ -1367,7 +1372,17 @@ impl<'i, 'a> Source<'i, 'a> {
             .declared(function.name.span)
             .and_then(|id| self.declarations.impl_method(id))
             .is_some_and(|(_, implementation)| implementation.has_specialized_receiver());
-        (!specialized && self.supports_function(function)).then_some(function)
+        (!specialized).then_some(function)
+    }
+
+    /// The impls for `owner`.
+    pub(super) fn implementations(&self, owner: DefId) -> impl Iterator<Item = &'a ImplDecl> + 'i {
+        let (declarations, functions) = (self.declarations, self.functions);
+        (declarations.implementations_for(owner)).chain(
+            functions
+                .into_iter()
+                .flat_map(move |functions| functions.implementations_for(owner)),
+        )
     }
 
     /// A function the interpreter runs: no generics, and supported or sized

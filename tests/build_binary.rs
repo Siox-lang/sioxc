@@ -390,8 +390,10 @@ fn constrained_integer_equality_sign_extends_without_changing_packed_equality() 
                await 1ns;
                assert!(quotient == -2,
                        "a constrained integer compares in its mathematical domain");
-               assert!(packed == 65520,
+               assert!(packed == 0xFFF0,
                        "a packed family still compares its selected-width bit pattern");
+               assert!(packed != 65520 and packed == -16,
+                       "a decimal number is the number, as in numeric_std");
            }"#,
     )
     .unwrap();
