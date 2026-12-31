@@ -157,6 +157,27 @@ impl Tb {
     assert!(out.contains("<3 3 5 true>"), "{out}");
 }
 
+/// `print!` writes a NUL and what follows it, of a text and of a variable.
+#[test]
+fn a_nul_does_not_end_what_is_printed() {
+    let (_, out) = run(
+        "nul_print",
+        r#"module nul_print;
+#[test]
+entity Tb {}
+impl Tb {
+    process {
+        let s: String = "c\0d";
+        print!("a\0b");
+        print!("{} {}", s, s.len());
+    }
+}
+"#,
+        Vec::new(),
+    );
+    assert!(out.contains("a\0b\nc\0d 3\n"), "{out:?}");
+}
+
 /// A division by zero or a fixed array read out of range stops the process
 /// there: nothing after it runs, a `while` over it does not spin, and the
 /// next test does not inherit it (#903).

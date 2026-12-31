@@ -93,14 +93,17 @@ impl Reason {
     /// about while values are tried, so each message of the source is kept,
     /// once.
     fn stopped(arguments: &[Expr]) -> Self {
+        Self::stopped_by(match arguments {
+            [_, Expr::StrLit { text, .. }] => text.as_str(),
+            _ => "a check fails",
+        })
+    }
+
+    fn stopped_by(message: &str) -> Self {
         thread_local! {
             static MESSAGES: std::cell::RefCell<std::collections::HashSet<&'static str>> =
                 std::cell::RefCell::default();
         }
-        let message = match arguments {
-            [_, Expr::StrLit { text, .. }] => text.as_str(),
-            _ => "a check fails",
-        };
         Self::Stopped(MESSAGES.with_borrow_mut(|known| match known.get(message) {
             Some(known) => known,
             None => {
@@ -896,6 +899,15 @@ impl<'a> Interpreter<'a> {
                 if self.wordless != Some(std::ptr::from_ref(expression))
                     && (self.has_word(lhs) || self.has_word(rhs)) =>
             {
+                self.word_expression(expression, depth)?
+            }
+            // `integer(unsigned<13>(n))`.
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } if self.constructs_word(callee, type_args, args) => {
                 self.word_expression(expression, depth)?
             }
             Expr::Unary { op, rhs, .. } => {

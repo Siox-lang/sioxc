@@ -100,6 +100,10 @@ impl ufixed {
 // `real(x)`: the number a fixed-point value holds.
 impl From<ufixed> for real {
     static fn from(value: ufixed) -> real {
+        // A word is 64 bits: a longer format is read as the vector it is.
+        if value::length > 64 {
+            return real(unsigned<value::length>(unsigned(value))) / pow2(0 - value::low);
+        }
         return unsigned_real(word(value)) / pow2(0 - value::low);
     }
 }
@@ -199,6 +203,10 @@ impl sfixed {
 
 impl From<sfixed> for real {
     static fn from(value: sfixed) -> real {
+        if value::length > 64 {
+            let bits: unsigned<value::length> = unsigned<value::length>(unsigned(value));
+            return real(signed<value::length>(bits)) / pow2(0 - value::low);
+        }
         return real(sext_word(word(value), value::length)) / pow2(0 - value::low);
     }
 }
@@ -337,6 +345,13 @@ impl From<unsigned> for ufixed {
             return ufixed(Raw<Self::length>(value));
         }
         if Self::low <= 0 and Self::high >= value::length - 1 {
+            // Past the kernel word the bits are moved as they are; an unknown
+            // one still makes the number 0.
+            if Self::length > 64 {
+                if value != value { return 0; }
+                let wide: unsigned<Self::length> = resize(value, Self::length);
+                return ufixed(Raw<Self::length>(wide << (0 - Self::low)));
+            }
             return word(value) << (0 - Self::low);
         }
         return rescale(unsigned_word(value), 0, Self::high, Self::low, false);
@@ -346,6 +361,11 @@ impl From<unsigned> for ufixed {
 impl From<unsigned> for sfixed {
     static fn from(value: unsigned) -> sfixed {
         if Self::low <= 0 and Self::high >= value::length {
+            if Self::length > 64 {
+                if value != value { return 0; }
+                let wide: unsigned<Self::length> = resize(value, Self::length);
+                return sfixed(Raw<Self::length>(wide << (0 - Self::low)));
+            }
             return word(value) << (0 - Self::low);
         }
         return rescale(unsigned_word(value), 0, Self::high, Self::low, true);
@@ -358,8 +378,13 @@ impl From<signed> for sfixed {
         if Self::low == 0 and Self::length == value::length {
             return sfixed(Raw<Self::length>(value));
         }
-        let n: integer = sext_word(word(value), value::length);
+        let n: integer = signed_word(value);
         if Self::low <= 0 and Self::high >= value::length - 1 {
+            if Self::length > 64 {
+                if value != value { return 0; }
+                let wide: signed<Self::length> = resize(value, Self::length);
+                return sfixed(Raw<Self::length>(wide << (0 - Self::low)));
+            }
             return n << (0 - Self::low);
         }
         return rescale(n, 0, Self::high, Self::low, true);
@@ -527,7 +552,22 @@ fn unsigned_real(word: integer) -> real {
 fn unsigned_word<T>(value: T) -> integer {
     let w: integer = word(value);
     if w < 0 { return 9223372036854775807; }
+    if value::length > 64 {
+        if (unsigned<value::length>(unsigned(value)) >> 64) != 0 { return 9223372036854775807; }
+    }
     return w;
+}
+
+// The number of a `signed`, for a conversion that saturates: one past an
+// `integer` is the nearest there is.
+fn signed_word(value: signed) -> integer {
+    if value::length > 64 {
+        let above: signed<value::length> = value >> 63;
+        if above != 0 and above != -1 {
+            return if above < 0 { 0 - 9223372036854775807 - 1 } else { 9223372036854775807 };
+        }
+    }
+    return sext_word(word(value), value::length);
 }
 
 // `n / 2^k` rounded to the nearest integer, ties away from zero.

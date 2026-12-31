@@ -2318,7 +2318,9 @@ fn process_value_built<'ctx>(
                         .and_then(|v| v.ty.as_ref()),
                     Some(siox::types::Ty::Integer)
                 );
+            // `integer<0..15>` 15 in four bits is no -1.
             let signed_integer_to_signed = integer
+                && declared_integer_sign(design, *operand) != Some(false)
                 && matches!(
                     value.ty.as_ref(),
                     Some(siox::types::Ty::Array {

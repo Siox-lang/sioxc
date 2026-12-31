@@ -18,6 +18,7 @@ assertions, and VCD export — predates this changelog. See
 - **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
   test the same numbers alone, with a filter, and after other tests. `seed` counts for the
   test that calls it.
+- `print!` and `warn!` write a text with a NUL in it whole; `print!("a\0b")` gave `a`.
 - **Registers of a clock run as one process of the scheduler.** Processes that wake on the
   same signals, and can neither fail nor call C, are woken and called once, up to 64 at a
   time. 1,000 counters over 2,000 clock cycles take 6.4 ms in place of 13.0, a pipeline of
@@ -346,6 +347,13 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A negative number that divides, or is divided by, an `unsigned` is an error**
+  (E-P003 for a constant, a stop at run time), as VHDL refuses it for NATURAL;
+  convert the vector first: `integer(x)`.
+- **A constant that does not fit the vector beside it is E-P003 also where both
+  are constants** (`300 + K` with an `unsigned<8>` K).
+- `Num([Bit; 8])`, `Bit([Logic; 8])` and `xor` on a vector type that does not
+  declare it are E-P003.
 - **Designs and tests with large arrays build in a fraction of the time**: a register
   `[unsigned<8>; 4096]` in 0.2 s in place of 55, `[integer; 512]` in 0.15 s in place of 80,
   and arrays of 65,536 elements in seconds; the same with `-g`, and for an array that many
@@ -659,6 +667,14 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A number beside a vector is worked out as a number first**, then wraps or is
+  compared: `a - integer(s) / (n + n)` was 128 for 29; an `integer` product past 64
+  bits beside a long vector stops the test (it was 0).
+- `unsigned<1>(l)` keeps an unknown element; a comparison with an unknown element
+  is false also beside a function call.
+- Conversions between vectors, `ufixed`, `sfixed` and `real` past 64 bits keep all
+  their bits; `unsigned<16>(b.count_ones()) xor e` keeps its upper bits.
+- Constant functions convert between numbers and vectors.
 - **Numbers keep their own range and sign**: an `integer` in a test with one
   `integer<0..15>` no longer reads -23 as 2^64 - 23; `{:x}` of an `integer<-3..4>`;
   a negative `integer` beside a vector longer than 64 bits.
