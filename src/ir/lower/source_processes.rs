@@ -14395,19 +14395,56 @@ fn numeric_operand(
             return number;
         }
     }
-    if !vector || !process_value_is_real(operand, context) {
+    if !vector {
         return operand;
     }
-    push_value(
-        span,
-        Some(crate::types::Ty::Integer),
-        Some(64),
-        ProcessValueKind::Unary {
-            operation: ProcessUnaryOp::RealToInteger,
-            operand,
-        },
-        context,
-    )
+    let number = match process_value_is_real(operand, context) {
+        true => push_value(
+            span,
+            Some(crate::types::Ty::Integer),
+            Some(64),
+            ProcessValueKind::Unary {
+                operation: ProcessUnaryOp::RealToInteger,
+                operand,
+            },
+            context,
+        ),
+        false => operand,
+    };
+    // `unsigned<65>(n)` is `n` modulo 2^65, as beside an operator: a number
+    // reaches past the kernel's word by its sign.
+    let ty = &context.process_ir.values[number.0 as usize].ty;
+    match target {
+        crate::types::Ty::Array { len: 65.., .. }
+            if matches!(ty, Some(crate::types::Ty::Integer)) && is_word(target, context) =>
+        {
+            by_sign(number, target, context)
+        }
+        _ => number,
+    }
+}
+
+/// Whether `ty` is an `unsigned` or a `signed`, or derives from one.
+fn is_word(ty: &crate::types::Ty, context: &LoweringContext<'_>) -> bool {
+    matches!(ty, crate::types::Ty::Array { family: Some(family), .. }
+        if crate::types::numeric_rung(context.resolved, *family)
+            .is_some_and(|(rung, _)| rung == 1))
+}
+
+/// The number `value` as a `signed` of the length of `vector`.
+fn by_sign(
+    value: ProcessValueId,
+    vector: &crate::types::Ty,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let mut signed = vector.clone();
+    let crate::types::Ty::Array { len, family, .. } = &mut signed else {
+        return value;
+    };
+    *family = crate::types::numeric_family(context.resolved, 1, true);
+    let (len, span) = (*len, context.process_ir.values[value.0 as usize].span);
+    let kind = ProcessValueKind::RawResize { operand: value };
+    push_value(span, Some(signed), Some(len), kind, context)
 }
 
 /// A conversion's result with its target's vector layout, which a method on
@@ -19349,9 +19386,7 @@ fn number_as_vector(
     let mut operand = value;
     if len > 64 {
         // Past the kernel's word it is extended by its sign.
-        let signed = crate::types::numeric_family(context.resolved, 1, true);
-        let kind = ProcessValueKind::RawResize { operand };
-        operand = push_value(span, Some(word(signed)), Some(len), kind, context);
+        operand = by_sign(operand, &word(*family), context);
     }
     let (ty, kind) = (word(*family), ProcessValueKind::RawResize { operand });
     let number = push_value(span, Some(ty.clone()), Some(len), kind, context);

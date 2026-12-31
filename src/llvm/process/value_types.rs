@@ -1156,13 +1156,19 @@ pub(super) fn number_of_vector(
 /// (`integer<-8..7>`): kept in its range's bits, in two's complement. A
 /// narrow `integer` without one (an enum's code) is unsigned.
 pub(super) fn declared_negative_integer(design: &Design, id: ProcessValueId) -> bool {
+    declared_integer_sign(design, id) == Some(true)
+}
+
+/// Whether the range that `id`, an `integer`, is declared with has negative
+/// numbers; `None` without a range.
+pub(super) fn declared_integer_sign(design: &Design, id: ProcessValueId) -> Option<bool> {
     if let Some(LayoutKind::Scalar {
         domain: siox::ir::ScalarDomain::Integer,
         value_range: Some((left, _)),
         ..
     }) = process_value_layout(design, id).map(|layout| &layout.kind)
     {
-        return *left < 0;
+        return Some(*left < 0);
     }
     match &design
         .process_ir
@@ -1171,18 +1177,19 @@ pub(super) fn declared_negative_integer(design: &Design, id: ProcessValueId) -> 
         .map(|value| &value.kind)
     {
         Some(ProcessValueKind::InlineCall { operand, .. }) => {
-            declared_negative_integer(design, *operand)
+            declared_integer_sign(design, *operand)
         }
-        Some(ProcessValueKind::Signal { signals, state }) => {
-            !matches!(state, ProcessSignalState::Event)
-                && matches!(signals.as_slice(), [signal] if design
-                .signals
-                .get(signal.0 as usize)
-                .is_some_and(|signal| {
-                    signal.integer && signal.range.is_some_and(|(left, _)| left < 0)
-                }))
+        Some(ProcessValueKind::Signal { signals, state })
+            if !matches!(state, ProcessSignalState::Event) =>
+        {
+            let [signal] = signals.as_slice() else {
+                return None;
+            };
+            let signal = design.signals.get(signal.0 as usize)?;
+            let (left, _) = signal.range.filter(|_| signal.integer)?;
+            Some(left < 0)
         }
-        _ => false,
+        _ => None,
     }
 }
 

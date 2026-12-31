@@ -31,6 +31,35 @@ type Row = (
 /// Rows whose value the constant evaluator has too. There the expression is a
 /// function's, whose parameters no check knows the values of.
 const FOLDED: &[Row] = &[
+    // A number past the kernel's word goes on by its sign, a literal too.
+    (
+        &[("n", "integer", "-300")],
+        "unsigned<65>(n)",
+        "unsigned<65>",
+        "{}",
+        "36893488147419102932",
+    ),
+    (
+        &[("k", "unsigned<65>", "0")],
+        "unsigned<65>(-300) + k",
+        "unsigned<65>",
+        "{}",
+        "36893488147419102932",
+    ),
+    (
+        &[("k", "unsigned<65>", "0")],
+        "unsigned<65>(0xFFFF_FFFF_FFFF_FFFF) + k",
+        "unsigned<65>",
+        "{}",
+        "18446744073709551615",
+    ),
+    (
+        &[("k", "unsigned<66>", "0")],
+        "unsigned<66>(36893488147419103231) + k",
+        "unsigned<66>",
+        "{}",
+        "36893488147419103231",
+    ),
     // A written conversion of a number and of another vector.
     (
         &[("n", "integer", "200")],
@@ -397,6 +426,21 @@ const RUN: &[Row] = &[
         "unsigned<65>",
         "{}",
         "36893488147419103195",
+    ),
+    // A number kept in the bits of its range.
+    (
+        &[("a", "integer<0..15>", "15")],
+        "unsigned<65>(a)",
+        "unsigned<65>",
+        "{}",
+        "15",
+    ),
+    (
+        &[("a", "integer<-8..7>", "-3")],
+        "unsigned<65>(a)",
+        "unsigned<65>",
+        "{}",
+        "36893488147419103229",
     ),
     // Beside an unknown element a comparison is false, whatever is called.
     (
