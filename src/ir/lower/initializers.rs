@@ -109,11 +109,14 @@ impl<'a> Lowering<'a> {
     }
 
     /// Whether `value` is `Pair::default()` or `Pair()` for a type that
-    /// declares no such function: its signals start so already.
+    /// declares no such function: its signals start so already. A method of a
+    /// value is none, though it takes no argument: `K.count_zeros()` was 0.
     fn is_default_construction(&self, value: &ast::Expr) -> bool {
         match value {
             ast::Expr::Call { callee, args, .. } => {
-                args.is_empty() && self.free_fns.get(callee).is_none()
+                args.is_empty()
+                    && !matches!(callee.as_ref(), ast::Expr::Field { .. })
+                    && self.free_fns.get(callee).is_none()
             }
             _ => false,
         }
@@ -309,8 +312,7 @@ impl<'a> Lowering<'a> {
             .find_map(|(at, _)| Some((&path[..at], *self.locals.get(&path[..at])?)))?;
         let (label, rest) = path[array.len() + 1..].split_once(']')?;
         let label: i64 = label.parse().ok()?;
-        let positions = self.packed_positions(array)?;
-        let (_, position) = positions.into_iter().find(|(at, _)| *at == label)?;
+        let position = self.packed_position(array, label)?;
         let code = || self.leaf_planes(value)?.0.first().copied();
         let Some(element) = self.signal_composite(id) else {
             return Some(InitialLeaf::Element(id, position, code()?));

@@ -213,7 +213,11 @@ fn arithmetic(ir: &ProcessIr, value: &ProcessValue, depth: u32) -> Option<Range>
             operation,
             left,
             right,
-        } => {
+        } if matches!(
+            operation,
+            Op::Add | Op::SignedAdd | Op::Sub | Op::SignedSub | Op::Mul | Op::SignedMul
+        ) =>
+        {
             let (a, b) = (of(*left), of(*right));
             match operation {
                 Op::Add | Op::SignedAdd => Some((a.0 + b.0, a.1 + b.1)),

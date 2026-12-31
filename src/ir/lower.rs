@@ -274,7 +274,7 @@ fn lower_hardware(
     l.report_unresolved_names();
     l.report_unsupported_exprs();
     l.lint_possible_latches();
-    l.prepare_test_input_metavalues(modules, hier);
+    l.prepare_test_input_metavalues(hier);
     l.report_clocked_conflicts();
     let conflicts = l.report_conflicts();
     let absorbed = l.resolve_writers(&conflicts);

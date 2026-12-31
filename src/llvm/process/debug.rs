@@ -47,7 +47,8 @@ type LexicalScopes<'ctx> = Vec<(Span, DIScope<'ctx>)>;
 type InlineFrame<'ctx> = (DISubprogram<'ctx>, Option<DILocation<'ctx>>);
 type ParameterLocations<'ctx> = Vec<Vec<ParameterLocation<'ctx>>>;
 pub(super) type ValueFunctionKey = (ProcessValueId, u32, bool, Option<SourceLayout>);
-pub(super) type ValueResults<'ctx> = HashMap<ValueFunctionKey, (IntValue<'ctx>, IntValue<'ctx>)>;
+pub(super) type ValueResults<'ctx> =
+    siox::diag::FastMap<ValueFunctionKey, (IntValue<'ctx>, IntValue<'ctx>)>;
 /// A native debug body, the format of each argument with whether a failure
 /// comes with it, and the constant texts it reads.
 type ValueFunction<'ctx> = (
@@ -85,7 +86,7 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     mirrors: RefCell<Vec<Mirror<'ctx>>>,
     logic_mirrors: RefCell<Vec<LogicMirror<'ctx>>>,
     /// One element-copying function per inspected layout and widths.
-    logic_copiers: RefCell<HashMap<LogicCopyKey, FunctionValue<'ctx>>>,
+    logic_copiers: RefCell<HashMap<LogicCopyKey, (FunctionValue<'ctx>, u32)>>,
     string_mirrors: RefCell<Vec<StringMirror<'ctx>>>,
     refresh: Cell<Option<FunctionValue<'ctx>>>,
     /// Calls in otherwise-pure selections still need taken-path source ranges.

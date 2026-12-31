@@ -148,13 +148,17 @@ impl<'a> Lowering<'a> {
                 .or_insert((site, Vec::new()));
             (all(&update.part).into_iter()).for_each(|bits| add_bits(&mut writes.1, bits));
         }
+        let mut unclocked: HashMap<u32, Vec<_>> = HashMap::new();
+        for driver in written.iter().filter(|write| !write.clocked) {
+            unclocked.entry(driver.target.0).or_default().push(driver);
+        }
         for (target, mut contexts) in clocked {
             let events: BTreeSet<u32> = contexts.keys().copied().collect();
             let declared = self.out.signals[target as usize].declaration_span;
             // The continuous writers count as one more.
             let mut continuous = None;
-            for driver in written.iter().filter(|write| !write.clocked) {
-                if driver.target.0 == target && !events.contains(&driver.ctx) {
+            for driver in unclocked.get(&target).into_iter().flatten() {
+                if !events.contains(&driver.ctx) {
                     let ctx = *continuous.get_or_insert(driver.ctx);
                     let site = driver.span.unwrap_or(declared);
                     let writes = contexts.entry(ctx).or_insert((site, Vec::new()));

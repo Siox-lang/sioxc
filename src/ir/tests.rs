@@ -368,6 +368,37 @@ const COUNTER: &str = "module m;\n\
           let dut: Counter<W = 8> = { .clk = clk, .rst = rst, .en = en, .count = count };\n\
         }\n";
 
+/// Names that sort between a name and what is below it are not of it.
+#[test]
+fn signals_below_a_path() {
+    let mut design = Design::default();
+    for path in [
+        "t.x[1].a", "t.x", "t.xy", "t.x#", "t.x.b", "t.x[0]", "t.x$meta", "t",
+    ] {
+        design.signals.push(Signal {
+            path: path.into(),
+            declaration_span: crate::diag::Span::new(FileId(0), 0..0),
+            width: 1,
+            real: false,
+            integer: false,
+            char: false,
+            range: None,
+            init: vec![0],
+            enum_type: None,
+        });
+    }
+    design.meta_of.insert(1, 6);
+    let sorted = design.by_path();
+    let below = |path: &str| {
+        let found = design.signals_below(&sorted, path);
+        found.iter().map(|signal| signal.0).collect::<Vec<_>>()
+    };
+    assert_eq!(below("t.x"), [0, 1, 4, 5]);
+    assert_eq!(below("t.x[1]"), [0]);
+    assert_eq!(below("t.z"), []);
+    assert_eq!(below("t"), [0, 1, 2, 3, 4, 5, 7]);
+}
+
 mod behavior;
 mod constant_values;
 mod control;

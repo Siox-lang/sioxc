@@ -180,6 +180,7 @@ impl TestDirectives {
 }
 
 mod identity;
+mod orphans;
 pub use identity::{
     CrateIdentity, DefinitionNamespace, DefinitionPath, PersistentDefId, PersistentReference,
 };
@@ -879,6 +880,7 @@ fn resolve_names(
     }
     r.out.scope_ids.extend(imported_scopes);
     r.out.definition_parameters = r.decl_param_order;
+    orphans::check(&r.out, modules, crate_identity, r.sink);
     (r.out, vector_families)
 }
 
@@ -1104,6 +1106,8 @@ struct Resolver<'a> {
     /// `use` import sites `(name span, imported DefId)`, for the unused-import
     /// lint after all references are resolved.
     import_sites: Vec<ImportSite>,
+    /// The names in [`Self::import_sites`] that import a definition.
+    imported_at: FastMap<DefId, Vec<Span>>,
     /// Generic-parameter declaration sites (`<W>`, `<T>` on an entity/struct/
     /// trait/fn), for the unused-parameter lint. Impl params are excluded — a
     /// type parameter used only in the impl target reads as used.
@@ -1274,6 +1278,7 @@ impl<'a> Resolver<'a> {
             enum_variants: FastMap::default(),
             scopes: Vec::new(),
             import_sites: Vec::new(),
+            imported_at: FastMap::default(),
             param_sites: Vec::new(),
             decl_params: HashMap::new(),
             decl_param_order: HashMap::new(),
@@ -1638,21 +1643,29 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Where each of `definitions` is named.
+    fn uses_of(&self, definitions: impl Iterator<Item = DefId>) -> FastMap<DefId, Vec<Span>> {
+        let mut uses: FastMap<_, Vec<_>> = definitions.map(|id| (id, Vec::new())).collect();
+        for (span, id) in &self.out.uses {
+            if let Some(uses) = uses.get_mut(id) {
+                uses.push(*span);
+            }
+        }
+        uses
+    }
+
     /// Report imports nothing referenced (W-P005), skipping standard-library
     /// files so a user is never linted for what std imports.
     fn lint_unused_imports(&mut self, std_files: &std::collections::HashSet<crate::diag::FileId>) {
         let sites = std::mem::take(&mut self.import_sites);
+        let uses = self.uses_of(sites.iter().map(|site| site.id));
         for site in sites {
             let imp_span = site.span;
             let id = site.id;
             if std_files.contains(&imp_span.file) || site.exempt {
                 continue;
             }
-            let used = self
-                .out
-                .uses
-                .iter()
-                .any(|(s, d)| *d == id && self.same_module(*s, imp_span) && *s != imp_span);
+            let used = (uses[&id].iter()).any(|s| self.same_module(*s, imp_span) && *s != imp_span);
             if !used {
                 let name = self.out.def(id).map(|d| d.name.clone()).unwrap_or_default();
                 self.sink.emit(
@@ -1670,16 +1683,13 @@ impl<'a> Resolver<'a> {
     /// parameters through `decl_params`/`impl_used_decl_params`.
     fn lint_unused_params(&mut self, std_files: &std::collections::HashSet<crate::diag::FileId>) {
         let sites = std::mem::take(&mut self.param_sites);
+        let uses = self.uses_of(sites.iter().map(|(_, id)| *id));
         for (span, id) in sites {
             if std_files.contains(&span.file) {
                 continue;
             }
             let used = self.impl_used_decl_params.contains(&id)
-                || self
-                    .out
-                    .uses
-                    .iter()
-                    .any(|(s, d)| *d == id && s.file == span.file && *s != span);
+                || (uses[&id].iter()).any(|s| s.file == span.file && *s != span);
             if !used {
                 let name = self.out.def(id).map(|d| d.name.clone()).unwrap_or_default();
                 self.sink.emit(
@@ -1765,6 +1775,7 @@ impl<'a> Resolver<'a> {
                                 accessible,
                                 exempt: import.expanded || u.is_pub,
                             });
+                            self.imported_at.entry(id).or_default().push(local.span);
                             self.out.uses.insert(n.span, id);
                             self.out.uses.insert(local.span, id);
                             progress = true;
@@ -2315,14 +2326,24 @@ impl<'a> Resolver<'a> {
         for (name, span) in names {
             if let Some(prev) = seen.insert(name.as_str(), span) {
                 self.sink.emit(
-                    Diagnostic::error(format!("duplicate {what} `{name}` in `{owner}`"))
-                        .with_code(codes::DUPLICATE_ITEM)
-                        .at(span)
-                        .label(prev, format!("`{name}` first declared here"))
-                        .help("rename or remove one of them"),
+                    Diagnostic::error(match owner {
+                        "this list" => format!("duplicate {what} `{name}`"),
+                        owner => format!("duplicate {what} `{name}` in `{owner}`"),
+                    })
+                    .with_code(codes::DUPLICATE_ITEM)
+                    .at(span)
+                    .label(prev, format!("`{name}` first declared here"))
+                    .help("rename or remove one of them"),
                 );
             }
         }
+    }
+
+    /// Two parameters of one name: the first could not be read (rustc E0415,
+    /// E0403). `_` names none.
+    fn check_repeated_parameters<'n>(&mut self, names: impl Iterator<Item = (&'n String, Span)>) {
+        let named = names.filter(|(name, _)| *name != "_");
+        self.check_duplicate_names(named, "parameter", "this list");
     }
 
     /// Add a named global, reporting a duplicate when it collides with another
@@ -2485,7 +2506,7 @@ impl<'a> Resolver<'a> {
                     self.resolve_type(base);
                 }
                 for f in &s.fields {
-                    self.resolve_type(&f.ty);
+                    self.resolve_value_type(&f.ty, false);
                 }
                 self.exit();
             }
@@ -2512,7 +2533,7 @@ impl<'a> Resolver<'a> {
                     self.resolve_attr(a);
                 }
                 for p in &e.ports {
-                    self.resolve_type(&p.ty);
+                    self.resolve_value_type(&p.ty, false);
                     for a in &p.attrs {
                         self.resolve_attr(a);
                     }
@@ -2873,7 +2894,7 @@ impl<'a> Resolver<'a> {
                     self.resolve_attr(attr);
                 }
                 if let Some(t) = &l.ty {
-                    self.resolve_type(t);
+                    self.resolve_value_type(t, true);
                 }
                 if let Some(v) = &l.value {
                     self.resolve_expr(v);
@@ -2941,12 +2962,15 @@ impl<'a> Resolver<'a> {
                 self.field_defs.insert(id, name);
             }
         }
+        self.check_repeated_parameters(
+            (f.params.iter()).filter_map(|p| p.name.as_ref().map(|name| (&name.text, name.span))),
+        );
         for (index, p) in f.params.iter().enumerate() {
             if let Some(name) = &p.name {
                 self.bind_value_parameter(&name.text, Some(name.span), index);
             }
             if let Some(t) = &p.ty {
-                self.resolve_type(t);
+                self.resolve_value_type(t, false);
             }
         }
         if let Some(index) = f.params.iter().position(|parameter| parameter.is_self) {
@@ -2956,7 +2980,7 @@ impl<'a> Resolver<'a> {
             }
         }
         if let Some(r) = &f.ret {
-            self.resolve_type(r);
+            self.resolve_value_type(r, false);
         }
         if let Some(body) = &f.body {
             self.resolve_block(body);
@@ -3002,7 +3026,7 @@ impl<'a> Resolver<'a> {
             }
             Stmt::Let(l) => {
                 if let Some(t) = &l.ty {
-                    self.resolve_type(t);
+                    self.resolve_value_type(t, true);
                 }
                 if let Some(v) = &l.value {
                     self.resolve_expr(v);
@@ -3202,6 +3226,57 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+    }
+
+    /// Resolve the type of a value, which is no trait, function or constant;
+    /// an entity only where `instance` allows one.
+    fn resolve_value_type(&mut self, ty: &Type, instance: bool) {
+        self.resolve_type(ty);
+        self.check_value_type(ty, instance, true);
+    }
+
+    /// `head` is false for a type argument, where a name may be a value's.
+    fn check_value_type(&mut self, ty: &Type, instance: bool, head: bool) {
+        let path = match ty {
+            Type::Path(path) => path,
+            Type::Indexed { base, .. } => return self.check_value_type(base, instance, head),
+            Type::Tuple { elems, .. } => {
+                return (elems.iter()).for_each(|elem| self.check_value_type(elem, false, head));
+            }
+            Type::Generic { base, args, .. } => {
+                for argument in args {
+                    if let GenericArg::PositionalType(ty) | GenericArg::NamedType { ty, .. } =
+                        argument
+                    {
+                        self.check_value_type(ty, false, false);
+                    }
+                }
+                return self.check_value_type(base, instance, head);
+            }
+            Type::View { .. } => return,
+        };
+        let kind = (self.out.resolved(path.span)).and_then(|id| self.out.kind_of(id));
+        let (what, help) = match kind {
+            Some(DefKind::Trait) => (
+                "a trait",
+                "a value has a type: take any that implements the trait with a parameter, \
+                 `fn f<T: Trait>(value: T)`",
+            ),
+            Some(DefKind::Entity) if !instance => (
+                "an entity",
+                "an entity is hardware, not a value; `let` an instance in an implementation",
+            ),
+            Some(DefKind::Fn) if head => ("a function", "write the type the function returns"),
+            Some(DefKind::Const) if head => ("a constant", "write the constant's type"),
+            Some(DefKind::EnumVariant) if head => ("a variant", "write its enum"),
+            _ => return,
+        };
+        self.sink.emit(
+            Diagnostic::error(format!("`{}` is {what}, not a type", path_text(path)))
+                .with_code(codes::TYPE_MISMATCH)
+                .at(path.span)
+                .help(help),
+        );
     }
 
     /// Resolve a type path, reporting an unknown name with a close-spelling
@@ -3872,11 +3947,8 @@ impl<'a> Resolver<'a> {
         // A private import is diagnosed at the import itself. Keep resolving
         // uses through that binding so one mistake does not cascade onto every
         // later reference in the importing module.
-        if self
-            .import_sites
-            .iter()
-            .any(|site| site.id == id && self.same_module(site.span, use_span))
-        {
+        let imported = self.imported_at.get(&id).into_iter().flatten();
+        if { imported }.any(|name| self.same_module(*name, use_span)) {
             self.record_use(use_span, id);
             return;
         }
@@ -4206,6 +4278,7 @@ impl<'a> Resolver<'a> {
     /// declaration's generics, false for an impl's — an impl type param used
     /// only in the target would otherwise read as unused).
     fn bind_params(&mut self, params: &Params, lint: bool, owner: Option<DefId>) {
+        self.check_repeated_parameters(params.params.iter().map(|p| (&p.name.text, p.name.span)));
         for p in &params.params {
             let id = self.add_def(
                 p.name.text.clone(),

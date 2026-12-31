@@ -110,6 +110,77 @@ pub struct TestDriver {
 }
 
 impl Design {
+    /// The signals but for codes and temporaries, in the order of their paths.
+    pub(crate) fn by_path(&self) -> Vec<u32> {
+        let codes: std::collections::HashSet<u32> = self.meta_of.values().copied().collect();
+        let mut signals: Vec<u32> = (0..self.signals.len() as u32)
+            .filter(|id| !codes.contains(id) && !self.metavalue_temps.contains(id))
+            .collect();
+        signals.sort_by_key(|id| &self.signals[*id as usize].path);
+        signals
+    }
+
+    /// The signals of `sorted`, which [`Self::by_path`] gave, that `path` is of: itself,
+    /// or what is below it.
+    pub(crate) fn signals_below(&self, sorted: &[u32], path: &str) -> Vec<SignalId> {
+        let name = |id: &u32| self.signals[*id as usize].path.as_str();
+        let from = |start: &str| &sorted[sorted.partition_point(|id| name(id) < start)..];
+        let mut found: Vec<u32> = (from(path).iter().copied())
+            .take_while(|id| name(id) == path)
+            .collect();
+        // Between `x` and `x.a` may be `x#`.
+        for start in [format!("{path}."), format!("{path}[")] {
+            let below = from(&start).iter().copied();
+            found.extend(below.take_while(|id| name(id).starts_with(&start)));
+        }
+        found.sort();
+        found.into_iter().map(SignalId).collect()
+    }
+
+    /// The signals that `path` is of, once the design is final.
+    #[cfg(feature = "llvm")]
+    pub(crate) fn signals_of(&self, path: &str) -> Vec<SignalId> {
+        self.signals_below(self.signals_by_path.get_or_init(|| self.by_path()), path)
+    }
+
+    /// The layout of what is declared with `ty`, if everything that is has the same.
+    #[cfg(feature = "llvm")]
+    pub(crate) fn layout_for_type(&self, ty: &crate::types::Ty) -> Option<&SourceLayout> {
+        let ir = &self.process_ir;
+        let layout = |of: LayoutOf| match of {
+            LayoutOf::Storage(storage) => ir.storages[storage].layout.as_ref(),
+            LayoutOf::Local(process, local) => ir.processes[process].locals[local].layout.as_ref(),
+        };
+        let layouts = self.layouts_by_type.get_or_init(|| {
+            let storages = (ir.storages.iter().enumerate())
+                .map(|(index, storage)| (storage.ty.as_ref(), LayoutOf::Storage(index)));
+            let locals = ir.processes.iter().enumerate().flat_map(|(process, of)| {
+                (of.locals.iter().enumerate())
+                    .map(move |(index, local)| (local.ty.as_ref(), LayoutOf::Local(process, index)))
+            });
+            let mut layouts = HashMap::new();
+            for (ty, of) in storages.chain(locals) {
+                let (Some(ty), Some(own)) = (ty, layout(of)) else {
+                    continue;
+                };
+                let Some(known) = layouts.get_mut(ty) else {
+                    layouts.insert(ty.clone(), Some(of));
+                    continue;
+                };
+                // Same shape, declared in different places (`v: unsigned<8>` and a
+                // function's `-> unsigned<8>`), is one layout: spans only anchor
+                // diagnostics (#483).
+                if known
+                    .is_some_and(|known| layout(known).is_none_or(|known| known.kind != own.kind))
+                {
+                    *known = None;
+                }
+            }
+            layouts
+        });
+        layout((*layouts.get(ty)?)?)
+    }
+
     /// Whether `signal` is a procedural item's contribution to a resolved
     /// signal, or what a process of a test drives of a name of the test: an
     /// implementation plane, as a companion is.
@@ -245,6 +316,22 @@ pub struct Design {
     /// [`Design::callers`], computed once the design is final.
     pub(crate) callers:
         std::sync::OnceLock<(Vec<crate::diag::Span>, HashMap<crate::diag::Span, u32>)>,
+    /// The signals but for codes and temporaries, in the order of their paths,
+    /// computed once the design is final.
+    #[cfg(feature = "llvm")]
+    pub(crate) signals_by_path: std::sync::OnceLock<Vec<u32>>,
+    /// [`Design::layout_for_type`] of each type, computed once the storages and
+    /// locals are final.
+    #[cfg(feature = "llvm")]
+    pub(crate) layouts_by_type: std::sync::OnceLock<HashMap<crate::types::Ty, Option<LayoutOf>>>,
+}
+
+/// What has a layout: a storage, or a local of a process, each by its place.
+#[cfg(feature = "llvm")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LayoutOf {
+    Storage(usize),
+    Local(usize, usize),
 }
 
 /// Elaborated semantics for one multi-valued logic enum, over the codes its
@@ -435,4 +522,17 @@ pub struct Signal {
     /// `Bit`, a user FSM `State`). Lets consumers render the stored
     /// discriminant as its variant symbol (`'X'`, `Idle`) instead of a number.
     pub enum_type: Option<String>,
+}
+
+/// Whether `signals`, the elements of an array, are read and written by the
+/// same code but for which of them it is: one element's signal is then found
+/// by its index as the simulation runs.
+pub fn elements_alike(design: &Design, signals: &[SignalId]) -> bool {
+    let facts = |id: SignalId| {
+        let signal = design.signals.get(id.0 as usize)?;
+        let own = !design.meta_of.contains_key(&id.0);
+        own.then_some((signal.width, signal.integer, signal.real, signal.range))
+    };
+    let first = signals.first().and_then(|first| facts(*first));
+    signals.len() > 1 && first.is_some() && signals.iter().all(|signal| facts(*signal) == first)
 }

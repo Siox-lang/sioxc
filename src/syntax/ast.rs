@@ -1778,3 +1778,49 @@ pub const TEST_DIRECTIVES: [&str; 3] = ["test", "should_fail", "ignore"];
 pub fn is_test_directive(name: &str) -> bool {
     TEST_DIRECTIVES.contains(&name)
 }
+
+/// The name a written place or an argument starts with: `s` of `s.x[0]`.
+pub(crate) fn place_root_name(place: &Expr) -> Option<&str> {
+    match place {
+        Expr::Path(path) => match path.segments.as_slice() {
+            [name] => Some(name.text.as_str()),
+            _ => None,
+        },
+        Expr::Index { base, .. } | Expr::Field { base, .. } => place_root_name(base),
+        _ => None,
+    }
+}
+
+/// Whether `function`'s body assigns `name`, a parameter of it or `self`
+/// (`s = ..`, `s[0] = ..`, `self.n = ..`, `{ s, t } = ..`), anywhere.
+pub(crate) fn function_writes_name(function: &FnDecl, name: &str) -> bool {
+    fn target(place: &Expr, name: &str) -> bool {
+        match place {
+            Expr::Concat { parts, .. } => parts.iter().any(|part| target(part, name)),
+            Expr::Tuple { elems, .. } => elems.iter().any(|elem| target(elem, name)),
+            place => place_root_name(place) == Some(name),
+        }
+    }
+    fn writes(statements: &[Stmt], name: &str) -> bool {
+        statements.iter().any(|statement| match statement {
+            Stmt::Assign { target: place, .. } => target(place, name),
+            Stmt::If(chain) => {
+                let mut link = Some(chain);
+                let mut found = false;
+                while let Some(current) = link.take() {
+                    found |= writes(&current.then.stmts, name);
+                    match current.else_.as_deref() {
+                        Some(ElseBranch::Block(block)) => found |= writes(&block.stmts, name),
+                        Some(ElseBranch::If(nested)) => link = Some(nested),
+                        None => {}
+                    }
+                }
+                found
+            }
+            Stmt::Match(m) => m.arms.iter().any(|arm| writes(&arm.body.stmts, name)),
+            Stmt::For { body, .. } | Stmt::While { body, .. } => writes(&body.stmts, name),
+            _ => false,
+        })
+    }
+    (function.body.as_ref()).is_some_and(|body| writes(&body.stmts, name))
+}

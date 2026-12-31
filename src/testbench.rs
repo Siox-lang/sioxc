@@ -195,6 +195,27 @@ pub fn implementation_items<'a>(
         .collect()
 }
 
+/// [`implementation_items`] of every entity, for one who asks for most of them.
+pub(crate) fn items_by_entity<'a>(
+    modules: &'a [Module],
+    resolved: &Resolved,
+) -> HashMap<DefId, Vec<&'a ImplItem>> {
+    let mut items = HashMap::<_, Vec<_>>::new();
+    for item in modules.iter().flat_map(|module| &module.items) {
+        if let Item::Impl(implementation) = item {
+            if implementation.trait_.is_none() {
+                if let Some(entity) = type_def_id(&implementation.target, resolved) {
+                    items
+                        .entry(entity)
+                        .or_default()
+                        .extend(&implementation.items);
+                }
+            }
+        }
+    }
+    items
+}
+
 /// The definition a type expression ultimately names, looking through
 /// generic application and indexing. `None` when it resolves to nothing.
 fn type_def_id(ty: &Type, resolved: &Resolved) -> Option<DefId> {
