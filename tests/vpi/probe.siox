@@ -1,0 +1,47 @@
+//! What a VPI tool looks at in `tests/vpi.rs`: `probe.v` is the same in
+//! Verilog, but for the values that Verilog has not.
+module probe;
+use std::logic::{Logic, Bit};
+use std::bits::{unsigned, signed};
+
+enum Mode { Idle, Load = 5, Run }
+struct Bus { pub valid: Logic, pub data: [Logic; 4] }
+
+entity Stage { clk: Logic in, d: unsigned<8> in, q: unsigned<8> out }
+impl Stage {
+    let held: unsigned<8> = 0;
+    process { if clk.rising() { held = d; } }
+    q = held;
+}
+
+entity Probe {
+    clk: Logic in, d: unsigned<8> in, wide: signed<70> in, up: [Logic; 0..3] in,
+    q: unsigned<8> out, wide_next: signed<70> out,
+    level: real in, count: integer in, digit: integer<-9..9> in, on: Bool in, bit: Bit in, bus: Bus in,
+    any: Logic out
+}
+impl Probe {
+    let first: unsigned<8>;
+    let memory: [unsigned<8>; 4];
+    let table: [[unsigned<3>; 2]; 2];
+    let buses: [Bus; 2];
+    let mode: Mode = Mode::Load;
+    let modes: [Mode; 2];
+    let u0: Stage = { .clk = clk, .d = d, .q = first };
+    let u1: Stage = { .clk = clk, .d = first, .q = q };
+    for n in 0..1 {
+        let own: Logic;
+        let more: Stage = { .clk = clk, .d = d };
+        own = bus.data[n];
+    }
+    process {
+        if clk.rising() {
+            memory[d[1..0]] = d;
+            table[1][0] = d[2..0];
+            buses[1] = bus;
+            modes[0] = mode;
+        }
+    }
+    wide_next = wide + 1;
+    any = bus.valid;
+}

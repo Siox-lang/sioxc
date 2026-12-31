@@ -113,6 +113,15 @@ impl Design {
             .collect()
     }
 
+    /// The signals that the commit computes, those of [`Self::wiring_order`].
+    pub(crate) fn wired_signals(&self) -> HashSet<u32> {
+        let order: HashSet<_> = self.wiring_order().all().collect();
+        (self.process_ir.processes.iter())
+            .filter(|process| order.contains(&process.id))
+            .flat_map(|process| self.written_signals(process))
+            .collect()
+    }
+
     fn wire(&self, process: &ProcessCfg) -> Option<Wire> {
         let ProcessActivation::Reactive { sensitivity } = &process.activation else {
             return None;

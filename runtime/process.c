@@ -3285,7 +3285,7 @@ static int sx_publish_beside(sx_run *run) {
     return 1;
 }
 
-int sx_sim_step(uint64_t time) {
+int sx_sim_publish(uint64_t time) {
     char stack_base;
     sx_run *run = &sx_this_run;
     sx_stack_base = &stack_base;
@@ -3295,15 +3295,23 @@ int sx_sim_step(uint64_t time) {
     while (run->initializing) {
         sx_progress progress = sx_delta_cycle(run);
         if (progress == SX_SETTLED) progress = sx_start_next(run);
-        if (progress == SX_ENDED) return -1;
+        if (progress == SX_ENDED) return 0;
     }
-    if (!sx_publish_beside(run)) return -1;
+    return sx_publish_beside(run);
+}
+
+int sx_sim_run(void) {
+    char stack_base;
+    sx_run *run = &sx_this_run;
+    sx_stack_base = &stack_base;
     sx_progress progress = sx_delta_cycle(run);
     if (progress == SX_ENDED) return -1;
     /* Nothing ran, so nothing ended the events of this delta cycle. */
     if (progress == SX_SETTLED) (void)sx_publish();
     return sx_set_next(run->schedule.ready, 0) < sx_process_count;
 }
+
+int sx_sim_step(uint64_t time) { return sx_sim_publish(time) ? sx_sim_run() : -1; }
 
 int sx_sim_finish(void) {
     sx_run *run = &sx_this_run;

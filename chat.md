@@ -2644,3 +2644,12 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   `ProcessStorage::is_variable` says what is left: a `static let`, a `Vec`, a `String`.
 - For a twin: a `variable` of the VHDL is a `let` inside the Siox process, a `signal` one outside it.
 - Needs siox-tests `feat/test-lets-are-signals`, which waits (`await 0ns;`) where a test reads back.
+
+## 2026-12-31 - Bob: tools drive a Siox design through VPI (`feat/vpi-server`)
+
+- Step 6 of `docs/proposals/vpi-vhpi.md`. `--emit sim` builds an executable of one block without a
+  test, which loads a VPI library (`--vpi LIB`) such as cocotb's. New: `runtime/serve.c` (the block's
+  objects, puts, forces and the loop, for any interface), `runtime/serve_vpi.c` (VPI), and
+  `src/llvm/process/objects.rs`, which writes the tables of the objects.
+- `sx_sim_step` in `runtime/process.c` is now `sx_sim_publish` and `sx_sim_run`; it does the same.
+  Test executables and hosted blocks are linked as before, and the ABI is unchanged.

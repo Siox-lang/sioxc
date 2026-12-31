@@ -14,6 +14,11 @@ use crate::syntax::ast::{Direction, EntityDecl, Item};
 pub(crate) const HOST: &str = "SioxOutsideHost";
 const INSTANCE: &str = "siox_block";
 
+/// Where the block is in the design of the generated test.
+pub(crate) fn block_path() -> String {
+    format!("{HOST}.{INSTANCE}")
+}
+
 /// A block to be hosted: what is compiled, and the ports to connect.
 pub(crate) struct Hosted {
     /// The source with the generated test after it.
@@ -26,7 +31,9 @@ pub(crate) struct Hosted {
 
 impl Hosted {
     /// Put the entity `top` of `source`, or its only one, in a generated test.
-    pub fn new(source: &str, top: Option<&str>) -> Result<Self, String> {
+    /// With `served` the design is a simulator of its own, which tools drive
+    /// (`docs/proposals/vpi-vhpi.md`), and else a block in another one.
+    pub fn new(source: &str, top: Option<&str>, served: bool) -> Result<Self, String> {
         let mut sources = crate::diag::SourceMap::new();
         let file = sources.add("outside".to_owned(), source.to_owned());
         // The operators of imported modules are not known here, so an expression
@@ -52,9 +59,16 @@ impl Hosted {
             _ => return Err("several entities; choose one with --top".to_owned()),
         };
         let name = &entity.name.text;
+        // Inside another entity its steps would be statements beside each other.
+        let test = |attr: &crate::syntax::ast::Attr| matches!(attr.name.segments.as_slice(), [name] if name.text == "test");
+        if entity.attrs.iter().any(test) {
+            return Err(format!(
+                "`{name}` is a test, which drives itself; choose what it tests"
+            ));
+        }
         if !entity.params.params.is_empty() {
             return Err(format!(
-                "`{name}` is generic; give another simulator an entity that instantiates it"
+                "`{name}` is generic; choose an entity that instantiates it"
             ));
         }
         let mut ports = Vec::new();
@@ -63,12 +77,17 @@ impl Hosted {
             let input = match port.dir {
                 Some(Direction::In) => true,
                 Some(Direction::Out) => false,
+                Some(Direction::Inout) if served => false,
                 Some(Direction::Inout) | None => {
+                    let what = if served {
+                        "a tool"
+                    } else {
+                        "another simulator"
+                    };
                     return Err(format!(
-                        "port `{}` of `{name}` goes both ways, which another simulator \
-                         cannot be given yet",
+                        "port `{}` of `{name}` goes both ways, which {what} cannot be given yet",
                         port.name.text
-                    ))
+                    ));
                 }
             };
             let of = crate::syntax::pretty::type_str(&port.ty);
@@ -91,7 +110,7 @@ impl Hosted {
 
     /// The hosted block in the design of the generated test.
     pub fn block(&self, design: &crate::ir::Design) -> Result<OutsideBlock, String> {
-        let ports = design.outside_ports(&format!("{HOST}.{INSTANCE}"), &self.ports)?;
+        let ports = design.outside_ports(&block_path(), &self.ports)?;
         // VHDL and its `foo_bar` for `foo.bar` can make one name of two.
         let mut taken = std::collections::HashSet::new();
         for port in &ports {
@@ -105,7 +124,29 @@ impl Hosted {
         Ok(OutsideBlock {
             name: self.name.clone(),
             ports,
+            served: None,
         })
+    }
+
+    /// The block as a design that tools drive: `hierarchy` has its instances.
+    pub fn served(&self, hierarchy: &crate::elab::Hierarchy) -> OutsideBlock {
+        let mut instances = Vec::new();
+        let mut left: Vec<_> = (hierarchy.roots.iter())
+            .map(|&root| (root, hierarchy.instance(root).name.clone()))
+            .collect();
+        while let Some((id, path)) = left.pop() {
+            let instance = hierarchy.instance(id);
+            for &child in &instance.children {
+                left.push((child, format!("{path}.{}", hierarchy.instance(child).name)));
+            }
+            instances.push((path, instance.entity.clone()));
+        }
+        instances.sort();
+        OutsideBlock {
+            name: self.name.clone(),
+            ports: Vec::new(),
+            served: Some(instances),
+        }
     }
 }
 

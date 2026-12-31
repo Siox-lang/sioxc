@@ -47,6 +47,9 @@ pub struct OutsideBlock {
     pub name: String,
     /// What the host connects, in the order of the declaration.
     pub ports: Vec<OutsidePort>,
+    /// Where the design is a simulator of its own, which tools drive: the path
+    /// of each instance, and its entity.
+    pub served: Option<Vec<(String, String)>>,
 }
 
 impl Design {
@@ -150,7 +153,7 @@ impl Design {
 
     /// The character of each code of an enum whose values a host's logic or
     /// truth value has: one of character literals, or of two values.
-    fn outside_symbols(&self, name: &str) -> Option<String> {
+    pub(crate) fn outside_symbols(&self, name: &str) -> Option<String> {
         let variants = self.enum_syms.get(name)?;
         let last = *variants.keys().max()?;
         let character = |symbol: &str| {

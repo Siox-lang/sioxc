@@ -109,6 +109,7 @@ fn a_host_writes_inputs_and_reads_outputs() {
     design.outside = Some(siox::ir::OutsideBlock {
         name: "Counter".to_owned(),
         ports: Vec::new(),
+        served: None,
     });
     let objects =
         siox::llvm::emit_link_objects(&design, &compilation.sources, &dir, false, 1).unwrap();

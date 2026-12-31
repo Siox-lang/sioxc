@@ -12,6 +12,14 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **cocotb, and other VPI tools, drive a Siox design.** `sioxc counter.siox --emit sim --top
+  Counter -o counter.sim` builds a simulator of one entity, without a test. `./counter.sim --vpi
+  LIB` loads the tool's library; `-o FILE` writes waveforms, and `+NAME` is an argument for the
+  tool. For cocotb 2 `scripts/cocotb_siox.py` has the runner `Siox`, used as the others of
+  `cocotb_tools.runner`. A tool finds signals by name in the instances, structs and arrays, reads
+  and writes them, forces and releases them, and is called at changes, times and the phases of a
+  time step, in the order in which Icarus Verilog does it. `Logic` is `0`, `1`, `x` or `z` there.
+  Not yet: ports with a view, generic entities, VHPI.
 - **A Siox block inside a VHDL or Verilog simulation.** `sioxc block.siox --emit cosim --top
   Block -o block.so` writes a library, and beside it the entity `block.vhd` and the module
   `block.v` with the same ports. A testbench instantiates one of these; NVC loads the library

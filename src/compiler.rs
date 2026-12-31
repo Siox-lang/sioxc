@@ -146,6 +146,12 @@ pub enum Emit {
         /// The entity, which may be left out if only one has ports.
         top: Option<String>,
     },
+    /// An executable that simulates one entity, driven by the libraries it is
+    /// given to load, such as cocotb's.
+    Simulator {
+        /// The entity, which may be left out if only one has ports.
+        top: Option<String>,
+    },
 }
 
 impl Emit {
@@ -417,6 +423,8 @@ pub enum FileArtifact {
     TestExecutable,
     /// A library that a simulator loads to host an entity.
     Plugin,
+    /// An executable that simulates an entity which tools drive.
+    Simulator,
     /// The record of a successful check (`--emit metadata`), like rustc's
     /// `.rmeta`: build tools key check freshness on it.
     Metadata,
@@ -429,6 +437,7 @@ impl FileArtifact {
             Self::Object => "o",
             Self::TestExecutable => "test",
             Self::Plugin => "so",
+            Self::Simulator => "sim",
             Self::Metadata => "smeta",
         })
     }
@@ -770,8 +779,9 @@ impl Compiler {
             }
         };
         let mut hosted = None;
-        if let Emit::Outside { top } = &request.emit {
-            match crate::cosim::Hosted::new(&source, top.as_deref()) {
+        if let Emit::Outside { top } | Emit::Simulator { top } = &request.emit {
+            let served = matches!(request.emit, Emit::Simulator { .. });
+            match crate::cosim::Hosted::new(&source, top.as_deref(), served) {
                 Ok(block) => {
                     source = block.source.clone();
                     hosted = Some(block);
@@ -1260,7 +1270,7 @@ impl Compiler {
                 }
                 (hierarchy, None)
             }
-            Emit::Outside { .. } => {
+            Emit::Outside { .. } | Emit::Simulator { .. } => {
                 let (hierarchy, plan) = crate::testbench::elaborate_named(
                     &result.modules,
                     resolved,
@@ -1418,6 +1428,10 @@ impl Compiler {
             return result;
         }
         let hosted = match (hosted, result.design.as_mut()) {
+            (Some(hosted), Some(design)) if matches!(request.emit, Emit::Simulator { .. }) => {
+                design.outside = result.hierarchy.as_ref().map(|all| hosted.served(all));
+                true
+            }
             (Some(hosted), Some(design)) => match hosted.block(design) {
                 Ok(block) => {
                     design.outside = Some(block);
@@ -1453,6 +1467,12 @@ impl Compiler {
                     .output
                     .unwrap_or_else(|| FileArtifact::Plugin.default_path(&path));
                 self.emit_plugin(&mut result, output, request.debug, &request.link);
+            }
+            Emit::Simulator { .. } => {
+                let output = request
+                    .output
+                    .unwrap_or_else(|| FileArtifact::Simulator.default_path(&path));
+                self.emit_simulator(&mut result, output, request.debug, &request.link);
             }
             Emit::TestExecutable => {
                 let output = request
@@ -1639,7 +1659,7 @@ impl Compiler {
             link,
             track_link_inputs,
             codegen_units: units.unwrap_or_else(crate::llvm::default_codegen_units),
-            plugin: false,
+            product: build::Product::Tests,
         }) {
             Ok(inputs) => {
                 result.native_link_inputs = inputs;
@@ -1651,6 +1671,39 @@ impl Compiler {
             Err(error) => {
                 Self::backend_failed(result, error);
             }
+        }
+    }
+
+    #[cfg(feature = "llvm")]
+    /// Build an executable that simulates one entity for the tools it loads.
+    fn emit_simulator(
+        &self,
+        result: &mut Compilation,
+        output: PathBuf,
+        debug: bool,
+        link: &[PathBuf],
+    ) {
+        if !Self::validate_design(result) {
+            return;
+        }
+        let built = build::build(build::BuildRequest {
+            design: result.design.as_ref().expect("lowering completed"),
+            sources: &result.sources,
+            debug,
+            output: &output,
+            link,
+            track_link_inputs: false,
+            codegen_units: crate::llvm::default_codegen_units(),
+            product: build::Product::Simulator,
+        });
+        match built {
+            Ok(_) => {
+                result.artifact = Some(Artifact::File {
+                    kind: FileArtifact::Simulator,
+                    path: output,
+                })
+            }
+            Err(error) => Self::backend_failed(result, error),
         }
     }
 
@@ -1690,7 +1743,7 @@ impl Compiler {
             link,
             track_link_inputs: false,
             codegen_units: crate::llvm::default_codegen_units(),
-            plugin: true,
+            product: build::Product::Plugin,
         });
         match built {
             Ok(_) => {
@@ -1706,6 +1759,18 @@ impl Compiler {
     #[cfg(not(feature = "llvm"))]
     /// Stub for builds without the `llvm` feature.
     fn emit_plugin(
+        &self,
+        result: &mut Compilation,
+        _output: PathBuf,
+        _debug: bool,
+        _link: &[PathBuf],
+    ) {
+        result.failure = Some(backend_unavailable());
+    }
+
+    #[cfg(not(feature = "llvm"))]
+    /// Stub for builds without the `llvm` feature.
+    fn emit_simulator(
         &self,
         result: &mut Compilation,
         _output: PathBuf,

@@ -1,0 +1,41 @@
+precision -15
+u0 Stage Probe.u0.held
+nothing 0
+wide_next Probe.wide_next size 70 vector 1 signed 1 bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx hxxxxxxxxxxxxxxxxxx oxxxxxxxxxxxxxxxxxxxxxxxx dx i0 3f/3f ffffffff/ffffffff ffffffff/ffffffff
+wide Probe.wide size 70 vector 1 signed 1 b11010000000000000000000000000000000100000000000000000000000000000000z1 h34000000040000000Z o15000000000020000000000Z dZ i1 34/0 4/0 1/2
+wide Probe.wide size 70 vector 1 signed 1 b1111111111111111111111111111111111111111111111111111111111111110110011 h3fffffffffffffffb3 o177777777777777777777663 d-77 i-77 3f/0 ffffffff/0 ffffffb3/0
+d Probe.d size 8 vector 1 signed 0 bzzzzz0x1 hzX ozzX dX i1 3/fa
+d Probe.d size 8 vector 1 signed 0 bxxxxxxx1 hxX oxxX dX i1 ff/fe
+d Probe.d size 8 vector 1 signed 0 b00101100 h2c o054 d44 i44 2c/0
+up Probe.up size 4 vector 1 signed 0 b01xz hX o0X dX i4 6/3
+wide_next Probe.wide_next size 70 vector 1 signed 1 b1111111111111111111111111111111111111111111111111111111111111110110100 h3fffffffffffffffb4 o177777777777777777777664 d-76 i-76 3f/0 ffffffff/0 ffffffb4/0
+5 changed Probe.d to 00000011
+6 changed Probe.d to 00000001
+7 changed Probe.d to 00000111
+10 settled: clk 1 first 00000111 q 00000000
+10 read only: clk 1 first 00000111 q 00000000
+15 next time: clk 1 first 00000111 q 00000000
+15 settled: clk 0 first 00000111 q 00000000
+15 read only: clk 0 first 00000111 q 00000000
+20 next time: clk 0 first 00000111 q 00000000
+20 changed Probe.q to 00000111
+20 settled: clk 1 first 00000111 q 00000111
+20 read only: clk 1 first 00000111 q 00000111
+22 next time: clk 1 first 00000111 q 00000111
+25 settled: clk 0 first 10101010 q 00000111
+25 read only: clk 0 first 10101010 q 00000111
+30 next time: clk 0 first 10101010 q 00000111
+30 changed Probe.q to 10101010
+30 settled: clk 1 first 10101010 q 10101010
+30 read only: clk 1 first 10101010 q 10101010
+35 next time: clk 1 first 10101010 q 10101010
+35 settled: clk 0 first 10101010 q 10101010
+35 read only: clk 0 first 10101010 q 10101010
+40 next time: clk 0 first 10101010 q 10101010
+40 settled: clk 1 first 10101010 q 10101010
+40 read only: clk 1 first 10101010 q 10101010
+41 next time: clk 1 first 10101010 q 10101010
+45 settled: clk 0 first 00000111 q 10101010
+45 read only: clk 0 first 00000111 q 10101010
+60 next time: clk 0 first 00000111 q 10101010
+60 ended
