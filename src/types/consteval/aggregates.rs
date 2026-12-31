@@ -1045,6 +1045,18 @@ impl<'a> Interpreter<'a> {
                         literal_word(operand, value, word)
                             .unwrap_or_else(|| wrap_word(value, number))
                     };
+                    // Beside an `unsigned` a number divides as a `natural`.
+                    if matches!(op, BinOp::Div | BinOp::Rem) && !word.signed {
+                        for (value, own) in [(&left, left_word), (&right, right_word)] {
+                            if own.is_none() && value.is_negative() {
+                                let value = value.to_i128().unwrap_or(i128::MIN);
+                                return Err(fail(Reason::stopped_by(&format!(
+                                    "`{value}` is negative, and an `unsigned` divides only by, \
+                                     or into, a number from 0"
+                                ))));
+                            }
+                        }
+                    }
                     if left_word.is_none() {
                         left = stored(lhs, &left);
                     }

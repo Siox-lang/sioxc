@@ -882,6 +882,60 @@ fn constants_read_as_variables_do() {
     assert!(text.contains(&format!("8 0\n{row}\n{row}\n")), "{text}");
 }
 
+/// A number that divides, or is divided by, an `unsigned` is a `natural`, as in
+/// numeric_std: a negative one is an error, and stops the test it is computed in.
+#[test]
+fn a_negative_number_beside_an_unsigned_does_not_divide() {
+    for expression in ["U / N", "U % N", "N / U", "N % U", "U / -5", "-5 % u"] {
+        let source = format!(
+            "const U: unsigned<8> = 200; const N: integer = -5;
+             #[test] entity T {{}}
+             impl T {{ process {{ let u: unsigned<8> = 200; print!(\"{{}}\", {expression}); }} }}"
+        );
+        let text = result("negative_constant", &source);
+        assert!(
+            text.contains("E-P003") && text.contains("`-5` is negative"),
+            "{expression}: {text}"
+        );
+    }
+    let text = result(
+        "negative_folded",
+        "fn f(u: unsigned<8>, n: integer) -> unsigned<8> { return u / n; }
+         const R: unsigned<8> = f(200, -5);
+         #[test] entity T {}
+         impl T { process { print!(\"{}\", R); } }",
+    );
+    assert!(text.contains("`-5` is negative"), "{text}");
+    // What is never chosen never divides.
+    let text = result(
+        "negative_unselected",
+        "const N: integer = -5; const U: unsigned<8> = 7;
+         const R: unsigned<8> = if N > 0 { U / N } else { 3 };
+         #[test] entity T {}
+         impl T { process { let u: unsigned<8> = 7; print!(\"{} {}\", R, if N > 0 { u / N } else { 4 }); } }",
+    );
+    assert!(text.contains("3 4"), "{text}");
+    for expression in ["u / n", "u % n", "n / u", "n % u", "u / (n + 1)"] {
+        let source = format!(
+            "entity E {{ u: unsigned<8> in, n: integer in, y: unsigned<8> out }}
+             impl E {{ y = {expression}; }}
+             #[test] entity T {{}}
+             impl T {{ process {{
+                 let u: unsigned<8> = 200; let n: integer = -5; print!(\"{{}}\", {expression});
+             }} }}
+             #[test] entity H {{}}
+             impl H {{
+                 let u: unsigned<8> = 200; let n: integer = 1; let y: unsigned<8>;
+                 let e: E = {{ .u = u, .n = n, .y = y }};
+                 process {{ await 1ns; n = -5; await 1ns; }}
+             }}"
+        );
+        let text = result("negative", &source);
+        assert!(text.contains("2 failed"), "{expression}: {text}");
+        assert!(text.contains("is negative"), "{expression}: {text}");
+    }
+}
+
 /// Constants are worked out as numbers before a vector is compared with them.
 #[test]
 fn a_computed_constant_is_compared_as_a_number() {

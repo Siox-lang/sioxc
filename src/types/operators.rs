@@ -11,10 +11,12 @@ impl<'a> Checker<'a> {
     /// instead (spec 3.17/3.26).
     pub(super) fn check_comparison_fit(
         &mut self,
+        op: &BinOp,
         lhs: &Expr,
         rhs: &Expr,
         sym: &HashMap<String, Ty>,
     ) {
+        let divides = matches!(op, BinOp::Div | BinOp::Rem);
         // A named constant or constant expression is a constant here too, as
         // the assignment and argument checks read it (#656).
         let constant = |this: &Self, e: &Expr| {
@@ -28,10 +30,22 @@ impl<'a> Checker<'a> {
             };
             if let Ty::Array {
                 len,
-                family: Some(_),
+                family: Some(family),
                 ..
             } = self.type_of(operand, sym)
             {
+                // Beside an `unsigned` a number divides as a `natural`.
+                if v < 0 && divides && numeric_rung(self.resolved, family) == Some((1, false)) {
+                    if !self.unselected.get() {
+                        self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            expr_span(lit),
+                            format!("`{v}` is negative, and an `unsigned` divides only by, or into, a number from 0"),
+                            "convert the vector first: `integer(x)`".to_string(),
+                        );
+                    }
+                    continue;
+                }
                 self.check_fits_width(v, len, expr_span(lit));
             }
         }

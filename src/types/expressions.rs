@@ -562,10 +562,10 @@ impl<'a> Checker<'a> {
                 // vector reached code generation as a 9-bit `unsigned<8>`,
                 // and `x + 300` added 44.
                 if !is_comparison(op) {
-                    self.check_comparison_fit(lhs, rhs, sym);
+                    self.check_comparison_fit(op, lhs, rhs, sym);
                 }
                 let comparison_handled = if is_comparison(op) {
-                    self.check_comparison_fit(lhs, rhs, sym);
+                    self.check_comparison_fit(op, lhs, rhs, sym);
                     self.check_comparison_operands(op, lhs, rhs, *span, sym)
                 } else {
                     false

@@ -93,14 +93,17 @@ impl Reason {
     /// about while values are tried, so each message of the source is kept,
     /// once.
     fn stopped(arguments: &[Expr]) -> Self {
+        Self::stopped_by(match arguments {
+            [_, Expr::StrLit { text, .. }] => text.as_str(),
+            _ => "a check fails",
+        })
+    }
+
+    fn stopped_by(message: &str) -> Self {
         thread_local! {
             static MESSAGES: std::cell::RefCell<std::collections::HashSet<&'static str>> =
                 std::cell::RefCell::default();
         }
-        let message = match arguments {
-            [_, Expr::StrLit { text, .. }] => text.as_str(),
-            _ => "a check fails",
-        };
         Self::Stopped(MESSAGES.with_borrow_mut(|known| match known.get(message) {
             Some(known) => known,
             None => {

@@ -19348,6 +19348,53 @@ fn outside_vector(
     !(least..above).contains(&value)
 }
 
+/// The number `value` that divides or is divided by `vector`: beside an
+/// `unsigned` it is a `natural`, as numeric_std has it, and a negative one
+/// stops the test.
+fn natural_beside(
+    value: ProcessValueId,
+    (vector, at): (&crate::types::Ty, crate::diag::Span),
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let crate::types::Ty::Array {
+        family: Some(family),
+        ..
+    } = vector
+    else {
+        return value;
+    };
+    let node = &context.process_ir.values[value.0 as usize];
+    if !matches!(node.ty, Some(crate::types::Ty::Integer))
+        || crate::types::numeric_rung(context.resolved, *family) != Some((1, false))
+        || crate::ir::overflow::number_fits(context.process_ir, value, 64, false)
+    {
+        return value;
+    }
+    let natural = Some(crate::types::Ty::Natural);
+    // std's check names the number; its body is no value, so the CFG runs it.
+    let count = (context.resolved.lang("unsigned_count"))
+        .filter(|function| context.functions.get_definition(*function).is_some());
+    let kind = match count {
+        Some(function) => ProcessValueKind::Call {
+            callee: push_value(
+                at,
+                None,
+                None,
+                ProcessValueKind::Definition(function),
+                context,
+            ),
+            type_arguments: Vec::new(),
+            arguments: vec![value],
+            bang: false,
+        },
+        None => ProcessValueKind::Unary {
+            operation: ProcessUnaryOp::IntegerToNatural,
+            operand: value,
+        },
+    };
+    push_value(at, natural, Some(64), kind, context)
+}
+
 /// The kernel number `value`, on the left of `operator`, as the vector its body
 /// reads, `vector` being the other operand's type; and that type. What is
 /// divided counts in full, as numeric_std's: `300 / a` is not `44 / a`.
@@ -19566,6 +19613,9 @@ fn inline_process_binary_operator(
     };
     let right_counts = counts(rhs, context);
     let mut left = value_ref_with_type(lhs, process, context, Some(left_context));
+    if divides {
+        left = natural_beside(left, (&left_type, at), context);
+    }
     let counted = number_as_vector(left, (operator, &left_type), context);
     if let Some((number, _)) = counted {
         left = number;
@@ -19618,6 +19668,9 @@ fn inline_process_binary_operator(
         false => right_context,
     };
     let mut right = value_ref_with_type(rhs, process, context, right_context);
+    if divides && !declared_integer {
+        right = natural_beside(right, (&left_type, at), context);
+    }
     // `a xor n`: a body made of other operators reads `n` as a vector too,
     // and so does a division's, for the sign and the length of `n`.
     if word && !declared_integer && (divides || matches!(operator, ast::BinOp::Custom { .. })) {
