@@ -750,6 +750,23 @@ fn constants_read_as_variables_do() {
     assert!(text.contains(&format!("8 0\n{row}\n{row}\n")), "{text}");
 }
 
+/// A choice between constants is one, also of more than 64 bits.
+#[test]
+fn a_long_start_value_may_be_chosen() {
+    let text = result(
+        "chosen_start",
+        "const A: unsigned<65> = 4; const B: unsigned<65> = 36893488147419103231;
+         entity E { y: unsigned<65> out }
+         impl E { let c: unsigned<65> = if A > B { A } else { B }; y = c; }
+         #[test] entity T {}
+         impl T {
+             let y: unsigned<65>; let e: E = { .y = y };
+             process { await 1ns; print!(\"{}\", y); }
+         }",
+    );
+    assert!(text.contains("36893488147419103231"), "{text}");
+}
+
 /// A number that leaves 64 bits stops the test, however long the vector is that
 /// it is used beside.
 #[test]

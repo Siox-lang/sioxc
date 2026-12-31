@@ -416,6 +416,9 @@ impl<'a> Checker<'a> {
 
     /// Whether `value` is known when the design is built.
     pub(super) fn is_constant(&self, value: &Expr) -> bool {
-        consteval::evaluate_value(value, &self.native_environment(), None, 0).is_ok()
+        let environment = self.native_environment();
+        consteval::evaluate_value(value, &environment, None, 0).is_ok()
+            // One past the kernel's word, of an `unsigned<65>`.
+            || consteval::evaluate_word(value, &environment).is_ok()
     }
 }
