@@ -20028,12 +20028,6 @@ fn metavalue_comparison<const N: usize>(
     let own = lhs.file == written.file
         || !(context.inline_functions.last())
             .is_some_and(|active| context.functions.is_operator_body(active.declaration));
-    // ponytail: an operand holding a call with an unsized result (`s.
-    // saturating_sub(100)`, `-> signed`) keeps the plain comparison: the
-    // CFG expands that call once, for the inner comparison, and the rule's
-    // second reference had no layout to read its companion through. A call
-    // with a sized result (`-> unsigned<4>`) takes the rule (#629); giving
-    // the unsized one its receiver's layout would retire this.
     // A call with an unsized family result whose width is known (`s.
     // saturating_sub(0)` of a `signed<4>`) is that sized family, laid out
     // as one, so the rule can read its companion (#709).
@@ -20075,26 +20069,6 @@ fn metavalue_comparison<const N: usize>(
             pending.extend(crate::ir::process_value_dependencies(&node.kind));
         }
     }
-    let holds_unsized_call = |root: ProcessValueId| {
-        let mut seen = std::collections::HashSet::new();
-        let mut pending = vec![root];
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(node) = context.process_ir.values.get(id.0 as usize) else {
-                continue;
-            };
-            if matches!(node.kind, ProcessValueKind::Call { .. })
-                && !matches!(node.ty, Some(crate::types::Ty::Array { len, .. }) if len > 0)
-            {
-                return true;
-            }
-            pending.extend(crate::ir::process_value_dependencies(&node.kind));
-        }
-        false
-    };
-    let own = own && !operands.into_iter().any(holds_unsized_call);
     let numeric_family = own
         && matches!(left_type, crate::types::Ty::Array { family: Some(family), .. }
         if context.design.array_element_of_family.contains_key(family));

@@ -12,6 +12,10 @@ use std::bits::*; use std::fixed::*; use std::float::*; use std::logic::*;
 #[derive(Eq)] struct Num(integer);
 #[derive(Eq)] struct Byt(unsigned<8>);
 #[inline(never)] fn number(v: unsigned<8>) -> integer { return integer(v); }
+fn low(x: unsigned<8>) -> unsigned<4> { return x[3..0]; }
+fn tripled(n: unsigned) -> unsigned {
+    let sum: unsigned<n::length> = 0; for k in 0..3 { sum = sum + n; } return sum;
+}
 ";
 
 /// The operands, the expression, its type, the format it prints with, and what
@@ -349,6 +353,28 @@ const RUN: &[Row] = &[
         "unsigned<65>",
         "{}",
         "36893488147419103195",
+    ),
+    // Beside an unknown element a comparison is false, whatever is called.
+    (
+        &[
+            ("a", "unsigned<8>", "3"),
+            (
+                "s",
+                "signed<65>",
+                "\"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\"",
+            ),
+        ],
+        "s <= a.count_ones()",
+        "Bool",
+        "{}",
+        "false",
+    ),
+    (
+        &[("a", "unsigned<8>", "\"X0000001\"")],
+        "a <= tripled(a)",
+        "Bool",
+        "{}",
+        "false",
     ),
     // `{:x}` has the number, not the bits its range takes.
     (
