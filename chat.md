@@ -2691,3 +2691,8 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   `src/cosim.rs` and `src/driver/build.rs`.
 - `sx_serve_by_cycle` in `runtime/serve.c` gives the loop VHDL's delta cycles; VPI runs as before.
   Objects are now listed as they are declared, for VPI too.
+
+## 2026-12-31 - Bob: `docs/proposals/vpi-vhpi.md` is built, and gone
+
+- How co-simulation, VPI and VHPI work is in siox-paper, `docs/co-simulation.md`. What is left is on the
+  board: "Co-simulation: what a Siox block ... cannot do yet" and "VPI, VHPI and cocotb: leftovers".

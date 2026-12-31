@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* A design that a tool drives, through one of the standard interfaces
- * (docs/proposals/vpi-vhpi.md, part 3). What the tool sees of it is here: the
+ * (siox-paper, docs/co-simulation.md). What the tool sees of it is here: the
  * tree of its scopes and values, reading and writing them, and being called
  * when something happens. An interface is a file beside this one that gives
  * that its standard's names (`serve_vpi.c`). */
