@@ -996,6 +996,27 @@ pub(super) fn signal_value<'ctx>(
     Some(value)
 }
 
+/// All of a signal of several words as it lies in memory now.
+#[cfg(not(feature = "bitpack"))]
+pub(super) fn signal_whole<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    signal: SignalId,
+) -> Option<IntValue<'ctx>> {
+    let plane = module.get_global("cur")?;
+    let inkwell::types::AnyTypeEnum::StructType(planes) = plane.get_value_type() else {
+        return None;
+    };
+    let slot = planes.get_field_type_at_index(signal.0)?.into_int_type();
+    let pointer = builder
+        .build_struct_gep(planes, plane.as_pointer_value(), signal.0, "pv.slot")
+        .ok()?;
+    let value = builder.build_load(slot, pointer, "pv.signal").ok()?;
+    let value = value.into_int_value();
+    value.as_instruction()?.set_alignment(1).ok()?;
+    Some(value)
+}
+
 /// Where each signal's state lies in the state planes, for a process to read
 /// it in place rather than through the object ABI's word accessors.
 pub(in crate::llvm) struct StatePlanes {
@@ -1020,19 +1041,29 @@ fn signal_entry<'ctx>(
     name: &str,
     operand: IntValue<'ctx>,
 ) -> Option<IntValue<'ctx>> {
-    let i32 = operand.get_type();
     let table = module.get_global(name)?.as_pointer_value();
-    // SAFETY: the table has an entry for each signal.
-    let entry =
-        unsafe { builder.build_in_bounds_gep(i32, table, &[operand], "pv.entry.ptr") }.ok()?;
-    let entry = builder.build_load(i32, entry, "pv.entry").ok()?;
-    fit(builder, entry.into_int_value(), 64)
+    fit(builder, signal_entry_at(builder, table, operand)?, 64)
 }
 
-/// Read `signal`'s `state` where it lies, as the integer of its own width.
+/// The entry `at` of `table`, which has one there, as an `i32`.
+fn signal_entry_at<'ctx>(
+    builder: &Builder<'ctx>,
+    table: PointerValue<'ctx>,
+    at: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let i32 = at.get_type();
+    // SAFETY: the caller asks for an entry the table has.
+    let entry = unsafe { builder.build_in_bounds_gep(i32, table, &[at], "pv.entry.ptr") }.ok()?;
+    let entry = builder.build_load(i32, entry, "pv.entry").ok()?;
+    Some(entry.into_int_value())
+}
+
+/// Read `signal`'s `state` where it lies, as the integer of its own width, or
+/// that of the signal like it which `operand` is the id of.
 /// A slot wider than the signal holds zeros above it (every writer extends
 /// with zeros), which the load tells LLVM. Through `sx_read_word` it was a
 /// call, a round trip through `i64`, and a mask LLVM could not drop.
+#[allow(clippy::too_many_arguments)]
 fn signal_in_place<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -1040,8 +1071,14 @@ fn signal_in_place<'ctx>(
     design: &Design,
     #[allow(unused_variables)] planes: &StatePlanes,
     signal: SignalId,
+    operand: IntValue<'ctx>,
     state: ProcessSignalState,
 ) -> Option<IntValue<'ctx>> {
+    // An element's position may fold to a number: it is that signal then.
+    let signal = match operand.get_zero_extended_constant() {
+        Some(id) => SignalId(u32::try_from(id).ok()?),
+        None => signal,
+    };
     let plane = module.get_global(match state {
         ProcessSignalState::Current => "cur",
         ProcessSignalState::Old => "old",
@@ -1057,7 +1094,6 @@ fn signal_in_place<'ctx>(
             return None;
         };
         let slot = planes.get_field_type_at_index(signal.0)?.into_int_type();
-        let operand = signal_operand(builder, signal);
         let pointer = if operand.is_const() {
             builder
                 .build_struct_gep(planes, plane.as_pointer_value(), signal.0, "pv.slot")
@@ -1099,7 +1135,6 @@ fn signal_in_place<'ctx>(
         };
         let i64 = context.i64_type();
         let constant = |value: u32| i64.const_int(u64::from(value), false);
-        let operand = signal_operand(builder, signal);
         // The word and the bit in it, the table's entry being both in one.
         // A signal of more than a word starts one.
         let (first, shift) = match (operand.is_const(), state) {
@@ -1147,6 +1182,26 @@ fn signal_in_place<'ctx>(
                     .into_int_value(),
             )
         };
+        // Its words lie side by side, as one integer of them does.
+        if super::super::wide::in_memory(bits) && cfg!(target_endian = "little") {
+            let whole = context
+                .custom_width_int_type(std::num::NonZeroU32::new(bits)?)
+                .ok()?;
+            // SAFETY: the signal's words lie within the plane.
+            let pointer = unsafe {
+                builder.build_in_bounds_gep(
+                    words,
+                    plane.as_pointer_value(),
+                    &[i64.const_zero(), first],
+                    "pv.word.ptr",
+                )
+            }
+            .ok()?;
+            let value = builder.build_load(whole, pointer, "pv.signal").ok()?;
+            let value = value.into_int_value();
+            value.as_instruction()?.set_alignment(8).ok()?;
+            return Some(value);
+        }
         let mut value = None;
         for chunk in 0..bits.div_ceil(64) {
             let part = fit(builder, word(chunk)?, bits.max(64))?;
@@ -1174,6 +1229,64 @@ fn signal_in_place<'ctx>(
         // The signal's bits alone: those above belong to its neighbours.
         fit(builder, value, bits)
     }
+}
+
+/// Whether `signals`, the elements of an array, have ids one after another:
+/// the id of an element is then the first one's and its position. In a shared
+/// body it is so in all the processes or in none (`shared::Node`).
+pub(super) fn consecutive(signals: &[SignalId]) -> bool {
+    (signals.windows(2)).all(|pair| pair[0].0.checked_add(1) == Some(pair[1].0))
+}
+
+/// The id of the element at `position` of an array whose elements are
+/// `signals` of their own.
+pub(super) fn element_operand<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    signals: &[SignalId],
+    position: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let position = fit(builder, position, 32)?;
+    let first = signal_operand(builder, *signals.first()?);
+    if consecutive(signals) {
+        return (builder.build_int_add(first, position, "pv.element.signal")).ok();
+    }
+    // Connected elsewhere, each may be any signal: these ids are the same in
+    // every process that shares the body, and none is an argument.
+    let ids: Vec<_> = (signals.iter())
+        .map(|signal| signal_operand(builder, *signal))
+        .collect();
+    if !ids.iter().all(|id| id.is_const()) {
+        return None;
+    }
+    let ty = first.get_type();
+    let table = ty.const_array(&ids);
+    let global = module.add_global(table.get_type(), None, "sx.elements");
+    global.set_initializer(&table);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+    global.set_unnamed_addr(true);
+    signal_entry_at(builder, global.as_pointer_value(), position)
+}
+
+/// Read the element at `position` of an array whose elements are `signals` of
+/// their own, all like the first, where it lies.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn element_signal_value<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    planes: &StatePlanes,
+    signals: &[SignalId],
+    state: ProcessSignalState,
+    position: IntValue<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    let first = *signals.first()?;
+    let operand = element_operand(module, builder, signals, position)?;
+    signal_in_place(
+        context, module, builder, design, planes, first, operand, state,
+    )
 }
 
 /// Read a signal once per state epoch, even when different canonical leaves
@@ -1204,8 +1317,10 @@ pub(super) fn cached_signal_value<'ctx>(
             let loaded = match cache.signals.get(&(*signal, state, 0)).copied() {
                 Some(loaded) => loaded,
                 None => {
-                    let loaded =
-                        signal_in_place(context, module, builder, design, planes, *signal, state)?;
+                    let operand = signal_operand(builder, *signal);
+                    let loaded = signal_in_place(
+                        context, module, builder, design, planes, *signal, operand, state,
+                    )?;
                     cache.signals.insert((*signal, state, 0), loaded);
                     loaded
                 }
@@ -1282,7 +1397,9 @@ pub(super) fn meta_operand_unknown<'ctx>(
         index_sites,
         cache,
     )
-    .filter(|unknown| !unknown.is_const())
+    // Known where it is built: a constant without metavalues has none, but
+    // `integer(K)` of one that holds an `X` is 0 too.
+    .filter(|unknown| unknown.get_zero_extended_constant() != Some(0))
 }
 
 pub(super) fn state_value<'ctx>(
@@ -1392,9 +1509,18 @@ pub(super) fn stage_signal<'ctx>(
     signal: SignalId,
     value: IntValue<'ctx>,
 ) -> Option<()> {
+    stage_signal_at(module, builder, signal_operand(builder, signal), value)
+}
+
+/// [`stage_signal`] of the signal whose id is `signal`.
+pub(super) fn stage_signal_at<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    signal: IntValue<'ctx>,
+    value: IntValue<'ctx>,
+) -> Option<()> {
     let width = value.get_type().get_bit_width();
     let stage = module.get_function(&format!("sx.process.stage.i{width}"))?;
-    let signal = signal_operand(builder, signal);
     builder
         .build_call(stage, &[signal.into(), value.into()], "")
         .ok()?;
@@ -1451,7 +1577,7 @@ pub(super) fn latch_emitted() {
 /// Set by a write to a ranged signal, local or testbench storage that left
 /// the range, so its process stops after it; and by an assert that failed in
 /// a body, for what called it.
-const PROCESS_STOP: &str = "process_stop";
+pub(super) const PROCESS_STOP: &str = "process_stop";
 
 pub(in crate::llvm) fn process_stop<'ctx>(module: &Module<'ctx>) -> PointerValue<'ctx> {
     let stop = module.get_global(PROCESS_STOP).unwrap_or_else(|| {
@@ -1762,19 +1888,28 @@ pub(super) fn latch_range_failure<'ctx>(
     range_sites: &HashMap<siox::diag::Span, u32>,
 ) -> Option<()> {
     design.signals.get(signal.0 as usize)?.range?;
-    let value = fit_signed(builder, value, 64)?;
     let site = range_site(context, builder, design, span, range_sites);
+    latch_range_failure_at(
+        module,
+        builder,
+        signal_operand(builder, signal),
+        value,
+        site,
+    )
+}
+
+/// [`latch_range_failure`] of the signal whose id is `signal`.
+pub(super) fn latch_range_failure_at<'ctx>(
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    signal: IntValue<'ctx>,
+    value: IntValue<'ctx>,
+    site: IntValue<'ctx>,
+) -> Option<()> {
+    let value = fit_signed(builder, value, 64)?;
     let check = module.get_function(crate::llvm::emit::RANGE_CHECK)?;
     builder
-        .build_call(
-            check,
-            &[
-                signal_operand(builder, signal).into(),
-                value.into(),
-                site.into(),
-            ],
-            "",
-        )
+        .build_call(check, &[signal.into(), value.into(), site.into()], "")
         .ok()?;
     latch_emitted();
     Some(())
@@ -2028,7 +2163,8 @@ fn first_check(
 ) -> First {
     // ponytail: a larger value is not told apart.
     const NODES: usize = 256;
-    let mut known = HashMap::from([(value, First::Value)]);
+    let mut known = siox::diag::FastMap::default();
+    known.insert(value, First::Value);
     let mut pending = vec![from];
     while let Some(id) = pending.last().copied() {
         if known.contains_key(&id) {

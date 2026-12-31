@@ -187,6 +187,9 @@ impl Names {
             }
         }
         self.scopes.pop();
+        // Known in the whole block, and so declared at its start.
+        let is_static = |it: &Stmt| matches!(it, Stmt::Let(it) if it.is_static);
+        block.stmts.sort_by_key(|statement| !is_static(statement));
     }
 
     fn statement(&mut self, statement: &mut Stmt) {

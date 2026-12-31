@@ -501,6 +501,22 @@ impl<'a> Checker<'a> {
                 _ => false,
             }
         }
+        // No number is in a text or a tuple, which were read as their bits.
+        let scalar = !matches!(target_ty, Ty::Array { .. });
+        let shown = crate::syntax::pretty::expr_string(callee);
+        if let Some(what) = match argument {
+            Expr::StrLit { .. } if scalar => Some("a text"),
+            Expr::Tuple { .. } => Some("a tuple"),
+            _ => None,
+        } {
+            self.error_with_help(
+                codes::TYPE_MISMATCH,
+                expr_span(callee),
+                format!("no conversion from {what} to `{shown}`"),
+                "convert its elements one by one".to_string(),
+            );
+            return;
+        }
         if !fixed_type(argument) {
             return;
         }
@@ -520,6 +536,8 @@ impl<'a> Checker<'a> {
             self.expr_types.borrow_mut().forget(span, instantiated);
         }
         let composite = match &source_ty {
+            text if self.is_string(text) => true,
+            Ty::Tuple(_) => true,
             Ty::Named(id, _) => self
                 .declarations
                 .structure(*id)
@@ -769,6 +787,7 @@ impl<'a> Checker<'a> {
                 crate::syntax::format::FormatPart::Text(_) => None,
             });
         for (spec, argument) in specs.zip(&args[fmt_at + 1..]) {
+            self.close_type(argument, sym);
             self.check_format_spec(&spec, argument, sym);
         }
     }
@@ -1377,6 +1396,7 @@ impl<'a> Checker<'a> {
             // A generic parameter's own type is known only at the call.
             if want != Ty::Error {
                 self.type_literals(&want, arg, LiteralSite::Typed, sym);
+                self.check_value_range(pty, arg);
             }
             if self.check_struct_literal_for_ty(&want, arg, sym) {
                 continue;

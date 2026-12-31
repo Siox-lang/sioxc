@@ -2549,3 +2549,52 @@ syntax.
   cycles without a process being able to tell, what it gains, and in which steps. No code yet.
 - HOUSERULES section 10 (owner): a delta cycle no process can observe may go. A debugger
   keeps a step for each assignment.
+
+## 2026-12-31 - Jeb: scans that grew with the design are lookups
+
+- Resolution no longer searches every enum's variants for a one-word name, nor
+  all imports for a qualified use; lints for unused imports and parameters count
+  uses once; line numbers are found by a table.
+- Lowering and the backend look signals, connected ports, entity items, struct
+  layouts and calls up by index; the backend's value tables are `FastMap`s.
+- A one-line test is as fast as before: half of its 95 ms is the link (28 ms `ld`,
+  17 ms `clang` starting). LLVM is now most of a design with many entities used;
+  `sx.process.commit.storage` and `sx.process.reset` are over 6,000 lines of IR
+  each for 100 entities.
+
+Open: tests/library builds without the std store in 354 places (about 117 s
+against 84 s with it).
+
+## 2026-12-31 - Jeb: two bug hunts, first round
+
+- hunt/three-evaluators: generated programs evaluate one expression in up to
+  eleven places (constant, test, hardware, called function, -g, bitpack) and
+  compare. Causes fixed: `layout_for_type` gave a number the range of another
+  declaration; shared functions dropped metavalues; a number beside a vector
+  had three meanings. tests/library/one_meaning.rs holds the cases.
+- hunt/clean-errors: 861 written programs; internal messages 46 to 3. New:
+  src/resolve/orphans.rs (E-P026), tests/wrong_programs_refused.rs,
+  tests/orphan_impls.rs.
+- Owner, 2026-12-31: a number beside a vector counts in full in `/`, `%` and
+  comparisons; orphan rule as Rust, with a new operator word on a library type
+  legal; a local function may reuse a library function's name.
+
+Open: `print!("a\0b")` drops the rest (runtime, Bob); `real<0.0..1.0>` ignores
+its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
+
+## 2026-12-31 - Jeb: large arrays build in the time of small ones (`perf/array-registers`)
+
+- `src/llvm/wide.rs` runs on the finished module: a value above 1,024 bits is
+  copied, compared and put together in memory. Emit wide code as before; the
+  pass takes it from there. What it cannot follow stays an integer.
+- An element that is a signal of its own (`[integer; N]`) is found by its index:
+  a write `m[i] = v` stays one `Assign` whose target is an `Index` of the group
+  (`places::staged_element`), where `split_group_index_writes` made a chain of
+  tests. The chain is still made for elements of several signals.
+
+## 2026-12-31 - Bob: processes that wake together run together (`perf/clocked-groups`)
+
+- `src/llvm/process/together.rs`: reactive processes of a test with the same sensitivity, that
+  can neither fail nor call C, have one entry, that of the first. The rest have activation
+  4, as wiring has: the scheduler neither starts nor wakes them. The ABI is unchanged.
+- `scripts/test-gdb.sh` steps through two of them.

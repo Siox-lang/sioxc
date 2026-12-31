@@ -843,15 +843,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     u32_global(context, module, "sx_process_count", scheduled.len() as u32);
     test_name_table(context, module, design);
     source_directory(context, module, design);
-    process_entry_table(
-        context,
-        module,
-        design,
-        bodies,
-        supported_values,
-        activity_values,
-        debug,
-    );
+    let members = process_entry_table(context, module, design, bodies, facts, debug);
     reset_process_stop(context, module);
 
     let test_flags = process_ir
@@ -892,7 +884,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     let activations = scheduled
         .iter()
         .map(|process| match process.activation {
-            _ if wired.contains(&process.id) => 4,
+            _ if wired.contains(&process.id) || members.contains(&process.id) => 4,
             ProcessActivation::Initialization => 2,
             ProcessActivation::TimeZero => 0,
             ProcessActivation::Reactive { .. } => 1,
@@ -909,7 +901,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         let ProcessActivation::Reactive { sensitivity } = &process.activation else {
             continue;
         };
-        if wired.contains(&process.id) {
+        if wired.contains(&process.id) || members.contains(&process.id) {
             continue;
         }
         for item in sensitivity {

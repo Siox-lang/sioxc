@@ -50,6 +50,7 @@ pub(crate) use library::Elsewhere;
 mod literals;
 mod members;
 mod operators;
+pub(crate) use operators::unequal_bits;
 mod persistent;
 pub use persistent::{
     PersistentConstant, PersistentTy, PersistentTypeArgument, TypeIdentityError, TypeImportContext,
@@ -61,6 +62,7 @@ mod statements;
 mod trait_contracts;
 mod tuples;
 
+pub(crate) use helpers::is_radix_literal;
 use helpers::*;
 use recorded::Recorded;
 
@@ -704,6 +706,8 @@ struct Checker<'a> {
     /// Whether the walk is inside a `process`, which is sequential code and,
     /// like a `match` arm, never had its instances gathered.
     in_process: std::cell::Cell<bool>,
+    /// What the statements being checked may not write.
+    write_dirs: std::cell::RefCell<PortDirs>,
     /// Whether this impl/method scope is generic, for static-state checks.
     in_generic_scope: std::cell::Cell<bool>,
     /// Where type diagnostics are emitted.

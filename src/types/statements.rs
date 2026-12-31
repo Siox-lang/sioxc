@@ -310,6 +310,7 @@ impl<'a> Checker<'a> {
             let ty = match (&declaration.ty, &declaration.value) {
                 (Some(ty), _) => self.ast_ty(ty),
                 (None, Some(value)) if is_synthetic_local(&declaration.name.text) => {
+                    self.close_type(value, &names);
                     self.type_of(value, &names)
                 }
                 _ => Ty::Error,
@@ -372,9 +373,11 @@ impl<'a> Checker<'a> {
         }
 
         self.lint_dead_assignments(stmts.iter());
+        let saved_dirs = self.write_dirs.replace(dirs.clone());
         for statement in stmts {
             self.check_stmt(statement, &dirs, &names, &ranges, expected_return);
         }
+        self.write_dirs.replace(saved_dirs);
         self.array_bounds.replace(saved_index_bounds);
     }
 
@@ -458,6 +461,7 @@ impl<'a> Checker<'a> {
                 }
                 self.check_struct_literal_fields(l, sym);
                 if let Some(v) = &l.value {
+                    self.check_driven_connections(l.ty.as_ref(), v, dirs);
                     self.check_init(l.ty.as_ref(), v, sym);
                     // `let s: String = match k { 1 => "one", _ => "two!" }`:
                     // each arm is a `String`, whatever its length (#900).
@@ -514,6 +518,7 @@ impl<'a> Checker<'a> {
                 self.check_assign_range(target, value, ranged);
                 self.check_compound_target(target, value);
                 if matches!(value, Expr::Construct { .. }) {
+                    self.check_driven_connections(None, value, dirs);
                     let instance = self.type_of(target, sym);
                     self.check_instance_connections(&instance, value, sym);
                 }
@@ -714,6 +719,12 @@ impl<'a> Checker<'a> {
                 } else {
                     if let (Some(expected), Some(value)) = (expected_return, value) {
                         self.type_literals(expected, value, LiteralSite::Typed, sym);
+                        let declared = (self.current_fn.get())
+                            .and_then(|id| self.declarations.module_function(id))
+                            .and_then(|function| function.ret.as_ref());
+                        if let Some(declared) = declared {
+                            self.check_value_range(declared, value);
+                        }
                         if self.check_struct_literal_for_ty(expected, value, sym)
                             || self.report_bitless_concat(expected, value, sym)
                         {

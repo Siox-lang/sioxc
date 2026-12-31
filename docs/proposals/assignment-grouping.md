@@ -1,7 +1,7 @@
 # Running assignments as one group
 
-Status: **proposal** (2026-12-31). Nothing is built. The gains are measured on
-designs grouped by hand, the counts with a throwaway analysis in the compiler.
+Status: **in progress** (2026-12-31). Step 1 is written. The gains of the others are
+measured on designs grouped by hand, the counts with a throwaway analysis in the compiler.
 
 `q = r + 7;` and `o = q xor 3;` are two processes. When `r` changes, the first
 runs and `q` is published, which wakes the second, and `o` is published: two
@@ -199,15 +199,25 @@ Which groups there are is decided after the connections are known, in
 `src/ir/`, from the same facts as `wiring.rs`. It is a choice for the simulation
 only: the IR that hardware is made from does not change.
 
-### Step 1: clocked processes that wake together
+### Step 1: processes that wake together (written)
 
-*What.* Clocked processes of one instance that wake on the same clock edge become one
-function, which runs them after one another. They read what was published before
-and write staged values, so none sees another and the delta cycle is the same. The
-test of the edge is made once.
+*What.* Processes that wake on exactly the same signals, of any instance of a test, get
+one entry that calls each of them (`src/llvm/process/together.rs`), up to 64. The
+scheduler knows the first alone. They read what was published before and write staged
+values, so none sees another and the delta cycle is the same. One that can fail, or
+calls C, is left out: the order of the others cannot be told. Each keeps its own function,
+and with it its lines in a debugger; the entry has a line for each call, so `next`
+goes from one to the next. Each still tests the edge itself.
 
-*Gain.* 1.3 times on the first design above. *Risk.* Low; which of two failures in
-one delta cycle is reported must stay the one with the lower number.
+*Gain*, whole run, best of 11:
+
+| Design | Before | After | |
+| --- | --: | --: | --: |
+| 1,000 counters, 2,000 clock cycles | 13.0 ms | 6.4 ms | 2.0 times |
+| 1,000 counters in one array, 2,000 | 42.1 ms | 37.2 ms | 1.1 |
+| Pipeline of 1,000 stages, 20,000 | 370 ms | 284 ms | 1.3 |
+| 50 registers with an assignment behind each, 20 times, 5,000 | 89.3 ms | 68.7 ms | 1.3 |
+| 10 registers with 8 assignments behind each, 20 times, 5,000 | 82.6 ms | 78.8 ms | 1.05 |
 
 ### Step 2: the analysis
 

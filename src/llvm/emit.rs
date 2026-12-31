@@ -78,33 +78,7 @@ mod bitpack_tests {
         };
         let design = Design {
             signals: (0..65).map(signal).collect(),
-            process_ir: Default::default(),
-            process_labels: Default::default(),
-            procedural_items: Vec::new(),
-            test_connections: Vec::new(),
-            test_connected: Default::default(),
-            parametric: false,
-            enum_syms: Default::default(),
-            enum_bases: Default::default(),
-            new_defaults: Default::default(),
-            logic_encodings: Default::default(),
-            enum_numbers: Default::default(),
-            lookup_tables: Default::default(),
-            base_dir: Default::default(),
-            meta_of: Default::default(),
-            metavalue_temps: Default::default(),
-            connected: Default::default(),
-            testbench_nets: Default::default(),
-            testbench_drives: Default::default(),
-            test_drivers: Default::default(),
-            array_element_enums: Default::default(),
-            array_element_of_family: Default::default(),
-            signed_families: Default::default(),
-            bool_discriminants: Default::default(),
-            source_layouts: Default::default(),
-            type_layouts: Default::default(),
-            arithmetic_sites: Default::default(),
-            callers: Default::default(),
+            ..Default::default()
         };
         let llvm = emit_module_ir(&design).unwrap();
         assert!(
@@ -287,12 +261,13 @@ pub(crate) fn build_module_guarded<'ctx>(
             }
         }
     }
-    remove_unused_internal_functions(&cg.module);
     // The debugger reads a local through its global; without it, a local
     // no activation hands on is kept in the activation.
     if !debug {
         super::process::promote_activation_locals(&cg.module, design);
     }
+    super::wide::move_wide_values(ctx, &cg.module);
+    remove_unused_internal_functions(&cg.module);
     // LLVM's own verifier — a well-formedness net beyond textual checks.
     if let Err(e) = cg.module.verify() {
         return Err(format!(
@@ -645,6 +620,17 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         storage_int(self.ctx, self.signal_width(id))
     }
 
+    /// What of signal `id` is read and written in `@<arr>`: of an event the
+    /// lowest byte, the first on a little-endian target. Those above it are
+    /// never anything but zero.
+    #[cfg(not(feature = "bitpack"))]
+    fn held_ty(&self, arr: &str, id: SignalId) -> inkwell::types::IntType<'ctx> {
+        if arr == "event" && cfg!(target_endian = "little") {
+            return self.ctx.i8_type();
+        }
+        self.slot_ty(id)
+    }
+
     /// Declare the state the rest of the module works on.
     fn declare(&self) {
         let range_error = self
@@ -844,7 +830,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
         // Otherwise LLVM may emit an aligned SIMD access to an odd offset.
         let held = self
             .builder
-            .build_load(self.slot_ty(slot.like), self.slot_ptr(arr, slot), "v")
+            .build_load(self.held_ty(arr, slot.like), self.slot_ptr(arr, slot), "v")
             .unwrap()
             .into_int_value();
         held.as_instruction().unwrap().set_alignment(1).unwrap();
@@ -868,7 +854,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     #[cfg(not(feature = "bitpack"))]
     fn store(&self, arr: &str, slot: impl Into<Slot<'ctx>>, v: IntValue<'ctx>) {
         let slot = slot.into();
-        let ty = self.slot_ty(slot.like);
+        let ty = self.held_ty(arr, slot.like);
         let v = self.fit(v, ty);
         self.builder
             .build_store(self.slot_ptr(arr, slot), v)
@@ -1001,6 +987,16 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.signal_width(slot.like)
         };
         let i64 = self.i64t();
+        // Its words lie side by side, as one integer of them does.
+        if super::wide::in_memory(w) && cfg!(target_endian = "little") {
+            let held = self
+                .builder
+                .build_load(self.value_ty(w), self.word_ptr(arr, word), "w")
+                .unwrap()
+                .into_int_value();
+            held.as_instruction().unwrap().set_alignment(8).unwrap();
+            return held;
+        }
         if w > 64 {
             let ty = self.value_ty(w);
             let mut value = ty.const_zero();
@@ -1053,6 +1049,14 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.signal_width(slot.like)
         };
         let i64 = self.i64t();
+        if super::wide::in_memory(w) && cfg!(target_endian = "little") {
+            self.builder
+                .build_store(self.word_ptr(arr, word), self.fit(v, self.value_ty(w)))
+                .unwrap()
+                .set_alignment(8)
+                .unwrap();
+            return;
+        }
         if w > 64 {
             let ty = self.value_ty(w);
             let value = self.fit(v, ty);
@@ -1434,6 +1438,35 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .build_call(mark, &[signal.into(), differs.into()], "")
                 .unwrap();
             self.builder.build_return(None).unwrap();
+
+            // The same from where the value is in memory, for one that is
+            // moved as such (`wide`).
+            if super::wide::in_memory(width) {
+                let name = super::wide::stage_from(width);
+                let function = self.module.add_function(
+                    &name,
+                    (self.ctx.void_type()).fn_type(
+                        &[word.into(), self.ctx.ptr_type(Default::default()).into()],
+                        false,
+                    ),
+                    Some(Linkage::Internal),
+                );
+                self.builder
+                    .position_at_end(self.ctx.append_basic_block(function, "entry"));
+                let parameter = |at| function.get_nth_param(at).expect("a parameter");
+                let signal = parameter(0).into_int_value();
+                let from = parameter(1).into_pointer_value();
+                let slot = Slot {
+                    like,
+                    at: Some(signal),
+                };
+                let differs = self.differ(self.wide_ptr("cur", slot), from, width);
+                self.copy(self.wide_ptr("pending", slot), from, width);
+                (self.builder)
+                    .build_call(mark, &[signal.into(), differs.into()], "")
+                    .unwrap();
+                self.builder.build_return(None).unwrap();
+            }
 
             // One word of a wide signal at a run-time index: a write of an
             // element after the whole value is staged changes that word in
@@ -1913,6 +1946,11 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 .unwrap();
             return;
         }
+        let width = self.signal_width(slot.like);
+        if super::wide::in_memory(width) {
+            let [old, cur] = ["old", "cur"].map(|arr| self.wide_ptr(arr, slot));
+            return self.when(quiet, || self.copy(old, cur, width));
+        }
         #[cfg(not(feature = "bitpack"))]
         let read = |arr| self.load_held(arr, slot);
         #[cfg(feature = "bitpack")]
@@ -1985,6 +2023,16 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.builder.build_store(pointer, before).unwrap();
             return changed;
         }
+        let width = self.signal_width(slot.like);
+        if super::wide::in_memory(width) {
+            let [to, from, old] = [to, from, "old"].map(|arr| self.wide_ptr(arr, slot));
+            let changed = self.differ(to, from, width);
+            self.when(changed, || {
+                self.copy(old, to, width);
+                self.copy(to, from, width);
+            });
+            return changed;
+        }
         // All that holds the signal, as signals of several widths are held so.
         #[cfg(not(feature = "bitpack"))]
         let read = |arr| self.load_held(arr, slot);
@@ -2002,6 +2050,60 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .into_int_value();
         self.store("old", slot, before);
         changed
+    }
+
+    /// Where all of a wide `slot` is in `@<arr>`.
+    fn wide_ptr(&self, arr: &str, slot: Slot<'ctx>) -> PointerValue<'ctx> {
+        #[cfg(not(feature = "bitpack"))]
+        return self.slot_ptr(arr, slot);
+        // It starts at a word of its own.
+        #[cfg(feature = "bitpack")]
+        self.word_ptr(arr, self.place(arr, slot).0)
+    }
+
+    /// The bytes of a wide signal of `width` bits.
+    fn wide_bytes(&self, width: u32) -> IntValue<'ctx> {
+        self.i64t().const_int(u64::from(width.div_ceil(8)), false)
+    }
+
+    /// Copy a wide signal of `width` bits.
+    fn copy(&self, to: PointerValue<'ctx>, from: PointerValue<'ctx>, width: u32) {
+        self.builder
+            .build_memcpy(to, 1, from, 1, self.wide_bytes(width))
+            .unwrap();
+    }
+
+    /// Whether two places hold different values of `width` bits.
+    fn differ(
+        &self,
+        one: PointerValue<'ctx>,
+        other: PointerValue<'ctx>,
+        width: u32,
+    ) -> IntValue<'ctx> {
+        super::wide::compare_memory(
+            self.ctx,
+            &self.module,
+            &self.builder,
+            [one, other],
+            self.wide_bytes(width),
+            IntPredicate::NE,
+        )
+    }
+
+    /// Emit `body` for where `condition` holds, and go on after.
+    fn when(&self, condition: IntValue<'ctx>, body: impl FnOnce()) {
+        let function = (self.builder.get_insert_block())
+            .and_then(|block| block.get_parent())
+            .expect("within a function");
+        let [then, after] =
+            ["when", "when.done"].map(|name| self.ctx.append_basic_block(function, name));
+        self.builder
+            .build_conditional_branch(condition, then, after)
+            .unwrap();
+        self.builder.position_at_end(then);
+        body();
+        self.builder.build_unconditional_branch(after).unwrap();
+        self.builder.position_at_end(after);
     }
 
     /// Call the integer intrinsic `name` on `value`.
@@ -2394,6 +2496,12 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             fault = self.builder.build_or(fault, one, "faults").unwrap();
         }
         self.builder.build_return(Some(&fault)).unwrap();
+
+        // Only a harness around an object calls the next two, with a case for
+        // each signal: the runtime of a test executable reads by the word.
+        if self.test_executable {
+            return self.word_accessors();
+        }
 
         // void sx_set(i32 sig, i64 val): cur[sig] = val  (bounded switch).
         let f = self.module.add_function(

@@ -53,7 +53,6 @@ pub(super) fn shared_pure_values(
 ) -> Vec<ProcessValueId> {
     #[derive(Clone, Copy, PartialEq)]
     enum Reach {
-        Unseen,
         Root(usize),
         Shared,
     }
@@ -79,22 +78,22 @@ pub(super) fn shared_pure_values(
             roots.push(condition);
         }
     }
-    let mut reach = vec![Reach::Unseen; design.process_ir.values.len()];
+    // Of what this process reads: a design has thousands of processes.
+    let mut reach = siox::diag::FastMap::<u32, Reach>::default();
     for (root_index, root) in roots.into_iter().enumerate() {
         let mut pending = vec![(root, false)];
         while let Some((value, shared)) = pending.pop() {
             if !pure(value) {
                 continue;
             }
-            let slot = &mut reach[value.0 as usize];
-            let next = match (*slot, shared) {
-                (Reach::Shared, _) => continue,
+            let next = match (reach.get(&value.0), shared) {
+                (Some(Reach::Shared), _) => continue,
                 (_, true) => Reach::Shared,
-                (Reach::Unseen, false) => Reach::Root(root_index),
-                (Reach::Root(owner), false) if owner == root_index => continue,
-                (Reach::Root(_), false) => Reach::Shared,
+                (None, false) => Reach::Root(root_index),
+                (Some(Reach::Root(owner)), false) if *owner == root_index => continue,
+                (Some(Reach::Root(_)), false) => Reach::Shared,
             };
-            *slot = next;
+            reach.insert(value.0, next);
             let shared = next == Reach::Shared;
             siox::ir::for_each_process_value_dependency(
                 &design.process_ir.values[value.0 as usize].kind,
@@ -102,11 +101,12 @@ pub(super) fn shared_pure_values(
             );
         }
     }
-    (0..reach.len())
-        .rev()
-        .filter(|index| reach[*index] == Reach::Shared)
-        .map(|index| ProcessValueId(index as u32))
-        .collect()
+    let mut shared: Vec<_> = (reach.into_iter())
+        .filter(|(_, reach)| *reach == Reach::Shared)
+        .map(|(value, _)| ProcessValueId(value))
+        .collect();
+    shared.sort_by_key(|value| std::cmp::Reverse(value.0));
+    shared
 }
 
 /// Whether `header` dominates `block` in `idom` (unreachable blocks are
@@ -696,6 +696,47 @@ pub(super) fn process_entry<'ctx>(
                             index_sites,
                             &mut cache,
                         )
+                    } else if let Some((signals, index, range)) = staged_element(design, *target) {
+                        // The write of one signal, whichever the index says.
+                        let like = design.signals.get(signals[0].0 as usize)?;
+                        let width = design.signal_width(signals[0])?;
+                        let ranged = like.range.is_some();
+                        let source_width =
+                            design.process_ir.values.get(value.0 as usize)?.bit_width?;
+                        let checked_width = match ranged {
+                            true => width.max(source_width).max(64),
+                            false => width,
+                        };
+                        let value = process_value_at(
+                            context,
+                            module,
+                            &builder,
+                            design,
+                            *value,
+                            checked_width,
+                            ranged || like.integer,
+                            None,
+                            index_sites,
+                            &mut cache,
+                        )?;
+                        let position = dynamic_index_position(
+                            context,
+                            module,
+                            &builder,
+                            design,
+                            index,
+                            range,
+                            true,
+                            None,
+                            index_sites,
+                            &mut cache,
+                        )?;
+                        let signal = element_operand(module, &builder, signals, position)?;
+                        if ranged {
+                            let site = range_site(context, &builder, design, *span, range_sites);
+                            latch_range_failure_at(module, &builder, signal, value, site)?;
+                        }
+                        stage_signal_at(module, &builder, signal, fit(&builder, value, width)?)
                     } else if let Some(signals) = staged_signal_group(design, *target) {
                         let assigned = *value;
                         let layout = process_value_layout(design, *target);
@@ -1623,15 +1664,16 @@ pub(super) fn emit_scheduled_apply<'ctx>(
 }
 
 /// Emit the opaque function-pointer table consumed by the native scheduler.
+/// The processes that run as part of another are returned.
 pub(super) fn process_entry_table<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     design: &Design,
     bodies: &SharedBodies,
-    supported_values: &ProcessValueSupport,
-    activity_values: &[bool],
+    facts: &HardwareValueFacts,
     debug: Option<&DebugInfo<'ctx, '_>>,
-) {
+) -> std::collections::HashSet<ProcessId> {
+    let (supported_values, activity_values) = (&facts.supported, &facts.activity_sensitive);
     let pointer = context.ptr_type(AddressSpace::default());
     let index_sites = design.index_site_numbers();
     let range_sites = design
@@ -1694,16 +1736,17 @@ pub(super) fn process_entry_table<'ctx>(
         })
         .collect::<Vec<_>>();
     let shared = bodies.emit_entries(context, module);
-    let (mut values, mut contexts) = (Vec::new(), Vec::new());
+    let mut entries = together::Entries::new();
     for (process, own) in scheduled.iter().zip(own) {
-        let (entry, list) = match (own, shared.get(&process.id)) {
+        entries.push(match (own, shared.get(&process.id)) {
             (Some(entry), _) => (entry, pointer.const_null()),
             (None, Some(shared)) => *shared,
             (None, None) => unreachable!("a process has an entry of its own or a shared one"),
-        };
-        values.push(entry);
-        contexts.push(list);
+        });
     }
+    let wired = facts.wiring.all().collect();
+    let members = together::run_together(context, module, scheduled, &wired, &mut entries, debug);
+    let (values, contexts): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
     // What each entry is called with: the list of the signals of a process
     // that shares its entry, nothing for one that has its own.
     for (name, values) in [
@@ -1720,4 +1763,5 @@ pub(super) fn process_entry_table<'ctx>(
         global.set_initializer(&initializer);
         global.set_constant(true);
     }
+    members
 }

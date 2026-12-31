@@ -26,6 +26,13 @@ impl<'a> Checker<'a> {
     /// bare port (`a = ..`), an `in` bus-mode leaf (`bus.ready = ..`), and any
     /// field/index of a plain (non-bus) `in` port (`a[3] = ..`, `p.f = ..`).
     pub(super) fn check_write_target(&mut self, target: &Expr, dirs: &PortDirs) {
+        // Each part of `{ a, y } = c;` is written.
+        if let Expr::Concat { parts, .. } = target {
+            for part in parts {
+                self.check_write_target(part, dirs);
+            }
+            return;
+        }
         // `f(a) = ..`: a value is nowhere to write. Lowering wrote through
         // the call to its argument, or failed in the backend.
         if !is_place(target) {
@@ -74,9 +81,30 @@ impl<'a> Checker<'a> {
         while let Expr::Field { base: inner, .. } | Expr::Index { base: inner, .. } = base {
             base = inner;
         }
-        let module_const = matches!(base, Expr::Path(path)
-            if self.resolved.resolved(path.span).and_then(|definition| self.resolved.kind_of(definition))
-                == Some(DefKind::Const));
+        let kind = match base {
+            Expr::Path(path) => (self.resolved.resolved(path.span))
+                .and_then(|definition| self.resolved.kind_of(definition)),
+            _ => None,
+        };
+        let module_const = kind == Some(DefKind::Const);
+        // `W = 3;` of a generic parameter. A function or a type is no value
+        // either, which checking the target says.
+        if let Some(what) = match kind {
+            Some(DefKind::Param) => Some("a generic parameter"),
+            Some(DefKind::EnumVariant) => Some("a variant"),
+            _ => None,
+        } {
+            self.error_with_help(
+                codes::INVALID_ASSIGN_TARGET,
+                expr_span(target),
+                format!(
+                    "cannot assign to `{}`, which is {what}",
+                    crate::syntax::pretty::expr_string(base)
+                ),
+                "an assignment writes a signal or a variable: declare one with `let`".to_string(),
+            );
+            return;
+        }
         if let Some(root) = target_root_name(target) {
             if dirs.loop_vars.contains(&root) {
                 self.error_with_help(
@@ -108,6 +136,113 @@ impl<'a> Checker<'a> {
                     .at(expr_span(target))
                     .help("input ports are read-only inside the entity; drive it from the instantiating scope"),
             );
+        }
+    }
+
+    /// A call writes the arguments whose parameters its function assigns, and
+    /// its receiver where a method writes `self`: `set(a)` with an `in` port.
+    pub(super) fn check_written_arguments(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) {
+        if self.write_dirs.borrow().illegal.is_empty() {
+            return;
+        }
+        let mut written: Vec<&Expr> = Vec::new();
+        let function = match callee {
+            Expr::Path(path) => (self.resolved.resolved(path.span))
+                .and_then(|id| self.declarations.module_function(id)),
+            Expr::Field { base, field, .. } => {
+                let receiver = self.type_of(base, sym);
+                let method = (self.receiver_method_head(base, &receiver))
+                    .and_then(|owner| self.method(owner, &field.text))
+                    .map(|method| method.function);
+                if method.is_some_and(|function| self.writes_name(function, "self", 0)) {
+                    written.push(base);
+                }
+                method
+            }
+            _ => None,
+        };
+        let Some(function) = function else { return };
+        let parameters = function.params.iter().filter(|it| !it.is_self);
+        for (parameter, argument) in parameters.zip(args) {
+            let name = parameter.name.as_ref();
+            if name.is_some_and(|name| self.writes_name(function, &name.text, 0)) {
+                written.push(argument);
+            }
+        }
+        let dirs = self.write_dirs.borrow().clone();
+        for place in written.into_iter().filter(|place| is_place(place)) {
+            let root = target_root_name(place);
+            let port = |name: &String| dirs.plain_in_roots.contains(name);
+            let leaf = index_free_path(place).is_some_and(|name| dirs.illegal.contains(&name));
+            if leaf || root.as_ref().is_some_and(port) {
+                self.check_write_target(place, &dirs);
+            }
+        }
+    }
+
+    /// Whether `function` assigns `name`, a parameter of it or `self`, itself or
+    /// in a function it hands it to.
+    fn writes_name(&self, function: &FnDecl, name: &str, depth: u8) -> bool {
+        if function_writes_name(function, name) {
+            return true;
+        }
+        let mut found = false;
+        crate::syntax::visit::read::function(function, &mut |_| {}, &mut |expression| {
+            let Expr::Call { callee, args, .. } = expression else {
+                return;
+            };
+            let Expr::Path(path) = callee.as_ref() else {
+                return;
+            };
+            if found || depth > 8 {
+                return;
+            }
+            let called = (self.resolved.resolved(path.span))
+                .and_then(|id| self.declarations.module_function(id));
+            let Some(called) = called else { return };
+            found = (called.params.iter().filter(|it| !it.is_self).zip(args)).any(|(it, given)| {
+                target_root_name(given).as_deref() == Some(name)
+                    && (it.name.as_ref())
+                        .is_some_and(|it| self.writes_name(called, &it.text, depth + 1))
+            });
+        });
+        found
+    }
+
+    /// An instance's output drives what it is connected to: `.q = a` with `a`
+    /// an `in` port writes the port as `a = ..;` does.
+    pub(super) fn check_driven_connections(
+        &mut self,
+        instance: Option<&Type>,
+        value: &Expr,
+        dirs: &PortDirs,
+    ) {
+        let Expr::Construct { ty, args, .. } = value else {
+            return;
+        };
+        let entity = (ty.as_ref().or(instance)).and_then(|ty| self.declarations.entity_type_id(ty));
+        let Some(ports) = entity.and_then(|id| self.entities.get(&id)).cloned() else {
+            return;
+        };
+        for (position, argument) in args.iter().enumerate() {
+            let port = match &argument.field {
+                Some(name) => ports.iter().find(|port| port.name == name.text),
+                None => ports.get(position),
+            };
+            let drives = port
+                .is_some_and(|port| matches!(port.dir, Some(Direction::Out | Direction::Inout)));
+            if let Some(value) = argument
+                .value
+                .as_ref()
+                .filter(|value| drives && is_place(value))
+            {
+                self.check_write_target(value, dirs);
+            }
         }
     }
 
@@ -758,6 +893,7 @@ impl<'a> Checker<'a> {
             let Some(parameter) = self.resolved.declared(gp.name.span) else {
                 continue;
             };
+            self.check_value_argument(&gp.name.text, parameter, declaration, args, sym);
             let occurrences: Vec<&Expr> = declaration
                 .params
                 .iter()
@@ -874,6 +1010,49 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `f<N: integer>(a: [Bit; N], b: [Bit; N])` takes two arrays of one
+    /// length: the first argument gives `N`, and the others have it.
+    fn check_value_argument(
+        &mut self,
+        name: &str,
+        parameter: DefId,
+        declaration: &FnDecl,
+        args: &[Expr],
+        sym: &HashMap<String, Ty>,
+    ) {
+        let mut first: Option<u32> = None;
+        let declared = declaration.params.iter().filter(|it| !it.is_self);
+        for (declared, argument) in declared.zip(args) {
+            let mut ty = match declared.ty.as_ref() {
+                Some(ty) => ty,
+                None => continue,
+            };
+            let mut actual = self.type_of(argument, sym);
+            while let (Type::Indexed { base, index, .. }, Ty::Array { elem, len, .. }) =
+                (ty, &actual)
+            {
+                let names = matches!(index.as_deref(), Some(Expr::Path(path))
+                    if self.resolved.resolved(path.span) == Some(parameter));
+                match first {
+                    _ if !names || *len == 0 => {}
+                    None => first = Some(*len),
+                    Some(first) if first != *len => {
+                        self.error_with_help(
+                            codes::TYPE_MISMATCH,
+                            expr_span(argument),
+                            format!("`{name}` is {first} from an argument before, and {len} here"),
+                            format!("pass arguments of one `{name}`"),
+                        );
+                        return;
+                    }
+                    Some(_) => {}
+                }
+                let elem = elem.as_ref().clone();
+                (ty, actual) = (base.as_ref(), elem);
+            }
+        }
+    }
+
     /// Visit every occurrence by original parameter ID, retaining literal positions.
     pub(super) fn type_param_occurrences<'e>(
         &self,
@@ -985,11 +1164,14 @@ impl<'a> Checker<'a> {
             return;
         }
         self.enter_instantiation();
+        // What is wrong for every argument is said once.
+        let start = self.sink.diagnostics().len();
         let saved = self.type_bindings.replace(bindings);
         let literals = self.checked_struct_literals.replace(HashSet::new());
         self.instantiating.borrow_mut().push(function);
         self.check_function_block(declaration, body, None, false);
         self.instantiating.borrow_mut().pop();
+        self.sink.dedup_from(start);
         self.type_bindings.replace(saved);
         self.checked_struct_literals.replace(literals);
         self.leave_instantiation(true);
@@ -1196,6 +1378,20 @@ impl<'a> Checker<'a> {
                 Expr::Repeat { value, .. } => value.as_ref(),
                 part => part,
             };
+            // A number has no count of bits: `{ 1, 0 }` was 0.
+            let whole = matches!(self.type_of(one, sym), Ty::Integer);
+            if let (Expr::Int { text, .. }, true) = (one, whole) {
+                self.error_with_help(
+                    codes::TYPE_MISMATCH,
+                    expr_span(part),
+                    format!("`{text}` has no length to join by"),
+                    format!(
+                        "write its bits, `'1'` or `\"01\"`, or its width: `unsigned<4>({text})`"
+                    ),
+                );
+                reported = true;
+                continue;
+            }
             if Self::is_literal(one) {
                 continue;
             }

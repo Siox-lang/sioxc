@@ -17,8 +17,8 @@ mod bodies;
 mod merge;
 
 use super::process::{
-    arithmetic_can_fail, body_ignores_parameter_metadata, failing_call, meta_free_process_values,
-    settle_given,
+    arithmetic_can_fail, failing_call, meta_free_process_values, parameter_metadata, settle_given,
+    ParameterMetadata,
 };
 use crate::ir::process::{
     for_each_process_value_dependency, process_instruction_values, process_terminator_values,
@@ -36,11 +36,18 @@ use siox::ir::{
 pub(crate) fn choose_calls(design: &mut Design, calls: Calls, debug: bool) {
     settle_given(design);
     bodies::choose_bodies(design, calls);
+    design.layouts_by_type = Default::default();
     // A debugger shows each copy with the names and types of its call.
     if !debug {
         merge::merge_equal_functions(design);
     }
-    let callable = callable(design);
+    let metadata: Vec<ParameterMetadata> = (design.process_ir.functions.iter())
+        .map(|function| parameter_metadata(design, function))
+        .collect();
+    for (function, metadata) in design.process_ir.functions.iter_mut().zip(&metadata) {
+        function.numbers = *metadata == ParameterMetadata::Numbers;
+    }
+    let callable = callable(design, &metadata);
     let ir = &design.process_ir;
     // The value of a function's call of itself has no expansion: it is a
     // `Call` still, and the function is always called.
@@ -134,14 +141,11 @@ fn choose_functions(ir: &ProcessIr, made: &mut [bool], recursive: &[bool]) {
 }
 
 /// Whether each call can be made: its value holds no codes, and an argument
-/// holds some only where no node of the body reads them. The body then gives
+/// holds some only where the body does without them ([`ParameterMetadata`]). The body then gives
 /// what the expansion gives from the value planes alone.
-fn callable(design: &Design) -> Vec<bool> {
+fn callable(design: &Design, metadata: &[ParameterMetadata]) -> Vec<bool> {
     let free = meta_free_process_values(design);
     let ir = &design.process_ir;
-    let ignores: Vec<bool> = (ir.functions.iter())
-        .map(|function| body_ignores_parameter_metadata(design, function))
-        .collect();
     (ir.calls.iter())
         .map(|call| {
             let function = call.function.0 as usize;
@@ -150,7 +154,7 @@ fn callable(design: &Design) -> Vec<bool> {
                 && !call.arguments.iter().any(in_parts)
                 && free[call.value.0 as usize]
                 && free[ir.functions[function].result.0 as usize]
-                && (ignores[function]
+                && (metadata[function] != ParameterMetadata::Read
                     || (call.arguments.iter()).all(|argument| free[argument.0 as usize]))
         })
         .collect()

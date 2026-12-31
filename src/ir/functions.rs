@@ -79,6 +79,8 @@ pub struct FunctionIndex<'a> {
     /// Their loop-shaped bodies are expanded by Process lowering, while each
     /// element still dispatches through its concrete source implementation.
     blanket_array_operators: HashMap<String, Vec<BlanketArrayOperator<'a>>>,
+    /// The bodies of `operators`, by the function's span.
+    operator_bodies: std::collections::HashSet<crate::diag::Span>,
     /// The operators whose impl binds `short_circuit`, by the function's span.
     short_circuits: std::collections::HashSet<crate::diag::Span>,
     /// Exact `impl From<Source> for Target` bodies, keyed by both nominal
@@ -102,6 +104,8 @@ pub struct FunctionIndex<'a> {
     /// Each enum's stored code by its source number (`ir::storage`), once
     /// lowering has chosen them. The evaluator keeps reading the numbers.
     enum_codes: std::cell::OnceCell<HashMap<DefId, std::collections::BTreeMap<u64, u64>>>,
+    /// [`Self::family_element_enum`] of the families asked for: every value of one asks.
+    element_enums: std::cell::RefCell<crate::diag::FastMap<DefId, Option<DefId>>>,
     /// Folded constant words by resolved owner and member projection (`""`,
     /// `.a`, `[3]`), an enum's as its source number. Lowering scopes an
     /// implementation's constants to the instance being lowered; every width
@@ -139,6 +143,7 @@ impl<'a> FunctionIndex<'a> {
             associated: HashMap::new(),
             static_overloads: HashMap::new(),
             operators: OperatorImpls::default(),
+            operator_bodies: Default::default(),
             blanket_array_operators: HashMap::new(),
             short_circuits: Default::default(),
             conversions: HashMap::new(),
@@ -148,6 +153,7 @@ impl<'a> FunctionIndex<'a> {
             waiting: Default::default(),
             namesakes: std::sync::OnceLock::new(),
             enum_codes: std::cell::OnceCell::new(),
+            element_enums: Default::default(),
             constant_words: HashMap::new(),
         }
     }
@@ -425,6 +431,7 @@ impl<'a> FunctionIndex<'a> {
     }
 
     pub(crate) fn insert_declaration(&mut self, item: &'a ast::Item) {
+        self.element_enums.get_mut().clear();
         self.declarations.insert_item(item);
     }
 
@@ -703,6 +710,7 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if function.name.text == method {
+                self.operator_bodies.insert(function.span);
                 self.operators.entry(&symbol, owner).push((
                     function,
                     input.clone(),
@@ -726,6 +734,7 @@ impl<'a> FunctionIndex<'a> {
                 continue;
             };
             if let Some(symbol) = comparison_symbol(&function.name.text) {
+                self.operator_bodies.insert(function.span);
                 self.operators
                     .entry(symbol, owner)
                     .push((function, input.clone(), implementation));
@@ -751,6 +760,7 @@ impl<'a> FunctionIndex<'a> {
         };
         if !overridden {
             let input = self.comparison_input(implementation, owner);
+            self.operator_bodies.insert(function.span);
             self.operators
                 .entry(symbol, owner)
                 .push((function, input, implementation));
@@ -934,6 +944,11 @@ impl<'a> FunctionIndex<'a> {
                         implementation,
                     })
             })
+    }
+
+    /// Whether the function declared at `span` implements an operator.
+    pub(crate) fn is_operator_body(&self, span: crate::diag::Span) -> bool {
+        self.operator_bodies.contains(&span)
     }
 
     /// Whether `function` is an operator that does not evaluate its right
@@ -1135,6 +1150,15 @@ impl<'a> FunctionIndex<'a> {
     /// The element enum of an array family (`Logic` of `struct Word([Logic])`,
     /// through nested newtypes), so companions can render variants.
     pub(crate) fn family_element_enum(&self, family: DefId) -> Option<DefId> {
+        if let Some(known) = self.element_enums.borrow().get(&family) {
+            return *known;
+        }
+        let found = self.find_element_enum(family);
+        self.element_enums.borrow_mut().insert(family, found);
+        found
+    }
+
+    fn find_element_enum(&self, family: DefId) -> Option<DefId> {
         let mut current = family;
         let mut seen = std::collections::HashSet::new();
         while seen.insert(current) {

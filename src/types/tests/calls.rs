@@ -432,7 +432,8 @@ fn missing_generic_binder_identity_disables_caching_not_other_body_checks() {
         .iter()
         .filter(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
         .collect();
-    assert_eq!(errors.len(), 2, "{:?}", sink.diagnostics());
+    // Both calls check the body; what is wrong in it is said once.
+    assert_eq!(errors.len(), 1, "{:?}", sink.diagnostics());
     assert!(errors.iter().all(|diagnostic| diagnostic
         .message
         .contains("has no method `no_such_method`")));
