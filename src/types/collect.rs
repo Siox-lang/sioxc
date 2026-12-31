@@ -136,7 +136,7 @@ impl<'a> Checker<'a> {
             partial_ranges: Recorded::from_parts(base.partial_ranges, own.partial_ranges),
             change_reads: Recorded::from_parts(marks(base.change_reads), own.change_reads),
             slice_constants: Recorded::from_parts(base.slice_constants, own.slice_constants),
-            packed_slices: Recorded::from_parts(marks(base.packed_slices), own.packed_slices),
+            open_labels: Default::default(),
             literal_elements: Recorded::from_parts(
                 (base.literal_elements.into_iter())
                     .map(|(span, element)| (span, Some(element)))
@@ -183,7 +183,6 @@ impl<'a> Checker<'a> {
         let (partial_ranges, own_ranges) = self.partial_ranges.into_parts();
         let (change_reads, own_changes) = self.change_reads.into_parts();
         let (slice_constants, own_slices) = self.slice_constants.into_parts();
-        let (packed_slices, own_packed) = self.packed_slices.into_parts();
         Typed {
             array_families: self
                 .array_families
@@ -208,7 +207,7 @@ impl<'a> Checker<'a> {
             change_reads: change_reads.into_keys().collect(),
             shared_calls: std::collections::HashSet::new(),
             slice_constants,
-            packed_slices: packed_slices.into_keys().collect(),
+            slice_labels: self.open_labels.into_inner(),
             literal_elements: (literal_elements.into_iter())
                 .filter_map(|(span, element)| Some((span, element?)))
                 .collect(),
@@ -229,7 +228,6 @@ impl<'a> Checker<'a> {
                 partial_ranges: own_ranges,
                 change_reads: own_changes,
                 slice_constants: own_slices,
-                packed_slices: own_packed,
             }),
         }
     }

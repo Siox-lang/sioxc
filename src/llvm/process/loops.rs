@@ -486,7 +486,7 @@ pub(super) fn emit_dynamic_string_loop<'ctx>(
         context.bool_type().const_int(1, false),
     )?;
     let character = if element_width > 64 {
-        emit_wide_handle_element(context, module, builder, handle, zero, element_width)?
+        emit_wide_handle_element(context, module, builder, handle, zero, false, element_width)?
     } else {
         match builder
             .build_call(
@@ -537,7 +537,15 @@ pub(super) fn emit_dynamic_string_loop<'ctx>(
     store_state(module, builder, &cursor_name, 64, cursor)?;
     let handle = state_value(context, module, builder, &iterable_name, 64)?;
     let character = if element_width > 64 {
-        emit_wide_handle_element(context, module, builder, handle, cursor, element_width)?
+        emit_wide_handle_element(
+            context,
+            module,
+            builder,
+            handle,
+            cursor,
+            false,
+            element_width,
+        )?
     } else {
         match builder
             .build_call(

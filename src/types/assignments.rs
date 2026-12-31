@@ -1193,7 +1193,6 @@ impl<'a> Checker<'a> {
         self.partial_ranges.enter();
         self.change_reads.enter();
         self.slice_constants.enter();
-        self.packed_slices.enter();
     }
 
     /// Merge what an instantiation recorded into the tables. A type-generic
@@ -1223,8 +1222,8 @@ impl<'a> Checker<'a> {
         self.constructor_formats.accept();
         self.partial_ranges.accept();
         self.change_reads.accept();
-        self.slice_constants.accept();
-        self.packed_slices.accept();
+        // `self.d[1..N][i]` of two sizes of one struct: neither one's bound.
+        self.slice_constants.merge(|_| true, i64::eq);
     }
 
     /// Whether a type is exactly the resolved parameter, rather than

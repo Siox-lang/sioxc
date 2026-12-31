@@ -115,6 +115,7 @@ fn own_layout(
                 | ProcessHostValueOp::ArrayResize
                 | ProcessHostValueOp::ArrayCopy
                 | ProcessHostValueOp::ArraySlice
+                | ProcessHostValueOp::ArrayRelabel
                 | ProcessHostValueOp::ArrayWalk,
             arguments,
         } => own_layout(arguments[0], process, context),
@@ -713,9 +714,118 @@ pub(super) fn declared(
         declared_layout(declared, span, context)
     });
     match layout {
-        Some(layout) => whole_number(laid_out(value, &layout, process, context), &layout, context),
+        Some(layout) => {
+            let value = whole_number(laid_out(value, &layout, process, context), &layout, context);
+            relabelled(value, Some(&layout), process, context)
+        }
         None => value,
     }
+}
+
+/// The layouts the parameters of a call declare, where one of `arguments` has
+/// labels, also those the call gives: `x: [T; N]` counts from 0 whatever part
+/// of an array it takes. A parameter without a range keeps its argument's.
+pub(super) fn parameter_layouts(
+    (function, call): (&ast::FnDecl, crate::diag::Span),
+    receiver: Option<ProcessValueId>,
+    arguments: &[ProcessValueId],
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> Vec<Option<SourceLayout>> {
+    let has_labels = |value: &ProcessValueId| {
+        own_layout(*value, process, context).is_some_and(|own| own.index_range().is_some())
+    };
+    let labels: Vec<_> = arguments.iter().map(has_labels).collect();
+    if !labels.contains(&true) {
+        return vec![None; labels.len()];
+    }
+    let generics = cfg_calls::call_generic_arguments(
+        function, receiver, arguments, process, context, call, None,
+    );
+    let bound = !generics.is_empty();
+    if bound {
+        context.generic_arguments.push(generics);
+    }
+    let parameters = (function.params.iter()).filter(|parameter| !parameter.is_self);
+    let layouts = (labels.into_iter().zip(parameters))
+        .map(|(labels, parameter)| {
+            // `x: T` is its argument's type, labels and all.
+            let own = |ty: &ast::Type| {
+                matches!(ty, ast::Type::Path(path) if (context.resolved.resolved(path.span))
+                    .is_some_and(|id| context.resolved.parameter_kind(id).is_some()))
+            };
+            let ty = parameter.ty.as_ref().filter(|ty| labels && !own(ty))?;
+            declared_layout(ty, call, context)
+        })
+        .collect();
+    if bound {
+        context.generic_arguments.pop();
+    }
+    layouts
+}
+
+/// Each of `arguments` with the labels its parameter declares.
+pub(super) fn labelled(
+    called: (&ast::FnDecl, crate::diag::Span),
+    receiver: Option<ProcessValueId>,
+    arguments: &mut [ProcessValueId],
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) {
+    let layouts = parameter_layouts(called, receiver, arguments, process, context);
+    for (argument, layout) in arguments.iter_mut().zip(layouts) {
+        *argument = relabelled(*argument, layout.as_ref(), process, context);
+    }
+}
+
+/// The array or vector `value` with the labels `layout` declares: a place with
+/// a range of its own takes the elements by position.
+pub(super) fn relabelled(
+    value: ProcessValueId,
+    layout: Option<&SourceLayout>,
+    process: &ProcessCfg,
+    context: &mut LoweringContext<'_>,
+) -> ProcessValueId {
+    let wanted = layout.and_then(|layout| Some((layout, layout.index_range()?)));
+    let Some((layout, range)) = wanted else {
+        return value;
+    };
+    let Some(mut own) = own_layout(value, process, context) else {
+        return value;
+    };
+    let node = context.process_ir.values[value.0 as usize].clone();
+    let labels = |range: crate::ir::LayoutRange| (range.left, range.right);
+    let Some(held) = (own.index_range())
+        .filter(|held| labels(*held) != labels(range) && held.len() == range.len())
+    else {
+        return value;
+    };
+    let packed = matches!(own.kind, LayoutKind::Packed { .. });
+    match (&mut own.kind, &layout.kind) {
+        (LayoutKind::Packed { range, .. }, LayoutKind::Packed { range: wanted, .. })
+        | (LayoutKind::Array { range, .. }, LayoutKind::Array { range: wanted, .. }) => {
+            *range = *wanted;
+        }
+        _ => return value,
+    }
+    // Vectors read their labels where they are declared, a part of one where
+    // it is taken.
+    let part = matches!(
+        node.kind,
+        ProcessValueKind::Index { .. }
+            | ProcessValueKind::PackedSlice { .. }
+            | ProcessValueKind::Concat(_)
+    );
+    let kind = match packed && !part {
+        true => ProcessValueKind::PackedSlice {
+            base: value,
+            left: held.left,
+            right: held.right,
+        },
+        false => node.kind,
+    };
+    let shape = (node.ty, Some(&own), node.bit_width);
+    push_laid_out(context.process_ir, node.span, kind, shape)
 }
 
 /// A number of a range held in fewer bits, as a place of an `integer` or a

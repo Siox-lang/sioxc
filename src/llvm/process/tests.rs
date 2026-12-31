@@ -1567,7 +1567,7 @@ fn emits_runtime_discovery_metadata() {
         ..Design::default()
     };
     let llvm = crate::llvm::emit_module_ir(&design).unwrap();
-    assert!(llvm.contains("@sx_process_abi_version = constant i32 29"));
+    assert!(llvm.contains("@sx_process_abi_version = constant i32 30"));
     assert!(llvm.contains("define i8 @sx_process_commit()"));
     assert!(llvm.contains("@sx_process_change_count = global i32 0"));
     assert!(llvm.contains("@sx_process_changes = global [1 x i32]"));

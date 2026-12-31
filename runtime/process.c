@@ -16,7 +16,7 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 29,
+    SX_PROCESS_ABI = 30,
     /* The activation of a group of assignments. */
     SX_GROUP = 5,
     SX_EVENT_WRITE = 0,
@@ -158,7 +158,23 @@ typedef struct {
     uint64_t *elements;
     size_t element_words;
     size_t capacity; /* elements allocated, for `push` */
+    int64_t left;    /* the label of the first element */
+    int descending;  /* the labels count down from it */
 } sx_runtime_string;
+
+/* The label of the last element; one before `left` in an empty array. */
+static int64_t sx_runtime_array_right(const sx_runtime_string *string) {
+    int64_t last = (int64_t)string->length - 1;
+    return string->descending ? string->left - last : string->left + last;
+}
+
+/* Where the element labelled `label` is: past the end for a label the array
+ * does not have. */
+static uint64_t sx_runtime_array_position(const sx_runtime_string *string,
+                                          uint64_t label) {
+    return string->descending ? (uint64_t)string->left - label
+                              : label - (uint64_t)string->left;
+}
 
 static sx_runtime_string *sx_strings;
 static size_t sx_string_count;
@@ -350,7 +366,7 @@ static uint64_t sx_runtime_string_register(char *bytes, uint32_t *values,
         sx_string_capacity = capacity;
     }
     sx_strings[sx_string_count] = (sx_runtime_string){
-        values, count, bytes, length, 0, 0, 0
+        values, count, bytes, length, 0, 0, 0, 0, 0
     };
     return (uint64_t)++sx_string_count;
 }
@@ -394,13 +410,13 @@ static uint64_t sx_runtime_array_add(uint64_t *elements, size_t count,
         sx_string_capacity = capacity;
     }
     sx_strings[sx_string_count] =
-        (sx_runtime_string){0, count, 0, 0, elements, words, count};
+        (sx_runtime_string){0, count, 0, 0, elements, words, count, 0, 0};
     return (uint64_t)++sx_string_count;
 }
 
 /* Handle zero is the empty runtime array: an unset `T[]`, or `[]`. */
 static uint64_t sx_empty_word;
-static sx_runtime_string sx_empty_array = {0, 0, 0, 0, &sx_empty_word, 1, 0};
+static sx_runtime_string sx_empty_array = {0, 0, 0, 0, &sx_empty_word, 1, 0, 0, 0};
 
 static sx_runtime_string *sx_runtime_array_for(uint64_t handle) {
     return handle ? sx_runtime_string_for(handle) : &sx_empty_array;
@@ -576,10 +592,17 @@ uint64_t sx_runtime_array_copy(uint64_t handle, uint64_t depth) {
     /* `integer[][]`: each element is a handle, copied in turn. The table
      * may move while copying, so `string` is not used past here. */
     size_t length = string->length, element_words = string->element_words;
+    int64_t left = string->left;
+    int descending = string->descending;
     for (size_t element = 0; depth && element < length; ++element)
         elements[element] = sx_runtime_array_copy(elements[element], depth - 1);
     uint64_t copy = sx_runtime_array_add(elements, length, element_words);
-    if (!copy) sx_set_error("runtime array copy: out of memory");
+    if (!copy) {
+        sx_set_error("runtime array copy: out of memory");
+        return 0;
+    }
+    sx_strings[copy - 1].left = left;
+    sx_strings[copy - 1].descending = descending;
     return copy;
 }
 
@@ -607,19 +630,11 @@ static size_t sx_utf8_put(char *out, uint32_t scalar) {
     return 4;
 }
 
-/* `xs[left..right]` of a runtime string or array, as a new one: inclusive
- * labels from 0, a descending range reversed, as a fixed array's slice is.
+/* The elements at the positions `left` to `right` of `string`, back to front
+ * where `left` is the last, as a new one that counts from 0.
  * ponytail: like a copy, a slice is never freed. */
-uint64_t sx_runtime_array_slice(uint64_t handle, uint64_t left, uint64_t right) {
-    sx_runtime_string *string = sx_runtime_array_for(handle);
-    if (!string) return 0;
-    uint64_t high = left > right ? left : right;
-    if (high >= string->length) {
-        sx_set_error("slice %lld..%lld is outside declared range 0..%lld",
-                     (long long)left, (long long)right,
-                     (long long)string->length - 1);
-        return 0;
-    }
+static uint64_t sx_runtime_array_part(const sx_runtime_string *string,
+                                      uint64_t left, uint64_t right) {
     size_t count = (size_t)(left > right ? left - right : right - left) + 1;
     if (string->elements) {
         size_t words = string->element_words;
@@ -651,6 +666,46 @@ uint64_t sx_runtime_array_slice(uint64_t handle, uint64_t left, uint64_t right) 
         length += sx_utf8_put(bytes + length, string->values[from]);
     }
     return sx_runtime_string_register(bytes, values, length, "<string>");
+}
+
+/* The new array `made`, counting from `left`. */
+static uint64_t sx_runtime_array_labelled(uint64_t made, uint64_t left,
+                                          int descending) {
+    if (made) {
+        sx_strings[made - 1].left = (int64_t)left;
+        sx_strings[made - 1].descending = descending;
+    }
+    return made;
+}
+
+/* `xs[left..right]` of a runtime string or array, as a new one: inclusive
+ * labels, which the slice keeps; a range against the array's own direction
+ * reverses it, as a fixed array's slice does. */
+uint64_t sx_runtime_array_slice(uint64_t handle, uint64_t left, uint64_t right) {
+    sx_runtime_string *string = sx_runtime_array_for(handle);
+    if (!string) return 0;
+    uint64_t first = sx_runtime_array_position(string, left);
+    uint64_t last = sx_runtime_array_position(string, right);
+    if (first >= string->length || last >= string->length) {
+        sx_set_error("slice %lld..%lld is outside declared range %lld..%lld",
+                     (long long)left, (long long)right, (long long)string->left,
+                     (long long)sx_runtime_array_right(string));
+        return 0;
+    }
+    return sx_runtime_array_labelled(sx_runtime_array_part(string, first, last),
+                                     left, (int64_t)left > (int64_t)right);
+}
+
+/* The elements of `handle` with the labels from `left` on, in a new array
+ * unless it has those already or `fresh` says that nothing else holds it. */
+uint64_t sx_runtime_array_relabel(uint64_t handle, uint64_t left,
+                                  uint64_t descending, uint64_t fresh) {
+    sx_runtime_string *string = handle ? sx_runtime_array_for(handle) : 0;
+    if (!string || !string->length) return handle;
+    if (string->left == (int64_t)left && string->descending == (int)descending)
+        return handle;
+    if (!fresh) handle = sx_runtime_array_part(string, 0, string->length - 1);
+    return sx_runtime_array_labelled(handle, left, (int)descending);
 }
 
 /* `width` bits (1..64) of `words` from bit `offset` on. */
@@ -858,10 +913,12 @@ void sx_runtime_array_store(uint64_t handle, uint64_t index,
         sx_set_error("a runtime string is not writable");
         return;
     }
+    uint64_t label = index;
+    index = sx_runtime_array_position(string, label);
     if (index >= string->length) {
-        int64_t right = string->length ? (int64_t)string->length - 1 : -1;
-        sx_set_error("index %lld is outside declared range 0..%lld",
-                     (long long)index, (long long)right);
+        sx_set_error("index %lld is outside declared range %lld..%lld",
+                     (long long)label, (long long)string->left,
+                     (long long)sx_runtime_array_right(string));
         return;
     }
     uint64_t *element = string->elements + index * string->element_words;
@@ -942,7 +999,7 @@ uint64_t sx_runtime_array_resize(uint64_t handle, uint64_t length,
     if (!string->elements)
         return !length || length == string->length
                    ? (length ? handle : 0)
-                   : sx_runtime_array_slice(handle, 0, length - 1);
+                   : sx_runtime_array_part(string, 0, length - 1);
     if (length > string->length) {
         if (!sx_runtime_array_reserve(string, length)) return handle;
         memset(string->elements + string->length * string->element_words, 0,
@@ -1103,11 +1160,22 @@ const char *sx_runtime_string_utf8(uint64_t handle) {
     return string && string->utf8 ? string->utf8 : "";
 }
 
+/* A bound of the array's labels: its left (0), right (1), low (2) or high (3)
+ * one, or whether they count up (4). */
+uint64_t sx_runtime_array_bound(uint64_t handle, uint64_t which) {
+    sx_runtime_string *string = sx_runtime_array_for(handle);
+    if (!string) return 0;
+    if (which == 4) return !string->descending;
+    int right = which == 1 || which == (string->descending ? 2 : 3);
+    return (uint64_t)(right ? sx_runtime_array_right(string) : string->left);
+}
+
 uint64_t sx_runtime_string_length(uint64_t handle) {
     sx_runtime_string *string = sx_runtime_array_for(handle);
     return string ? (uint64_t)string->length : 0;
 }
 
+/* The element at a position, whatever its label: a loop over the array. */
 uint64_t sx_runtime_string_index(uint64_t handle, uint64_t index) {
     sx_runtime_string *string = sx_runtime_array_for(handle);
     if (!string) return 0;
@@ -1754,10 +1822,12 @@ uint64_t sx_runtime_string_index_at(uint64_t handle, uint64_t index,
         sx_append_error_location(sx_source_location(file, offset));
         return 0;
     }
+    uint64_t label = index;
+    index = sx_runtime_array_position(string, label);
     if (index >= string->length) {
-        int64_t right = string->length ? (int64_t)string->length - 1 : -1;
-        sx_set_error("index %lld is outside declared range 0..%lld",
-                     (long long)index, (long long)right);
+        sx_set_error("index %lld is outside declared range %lld..%lld",
+                     (long long)label, (long long)string->left,
+                     (long long)sx_runtime_array_right(string));
         sx_append_error_location(sx_source_location(file, offset));
         return 0;
     }
@@ -1767,17 +1837,20 @@ uint64_t sx_runtime_string_index_at(uint64_t handle, uint64_t index,
 
 /* One element of a runtime array wider than a word: its `count` words,
  * zero-filled past the element, checked against the loaded length. The
- * caller's read check adds the source location to a failure. */
-void sx_runtime_array_index_words(uint64_t handle, uint64_t index,
-                                  uint64_t *words, uint32_t count) {
+ * caller's read check adds the source location to a failure. `labelled`:
+ * `index` is a label, not the position a loop over the array counts. */
+void sx_runtime_array_index_words(uint64_t handle, uint64_t index, uint64_t *words,
+                                  uint32_t count, uint32_t labelled) {
     sx_runtime_string *string;
     memset(words, 0, (size_t)count * sizeof(uint64_t));
     string = sx_runtime_array_for(handle);
     if (!string || !string->elements) return;
+    uint64_t label = index;
+    if (labelled) index = sx_runtime_array_position(string, label);
     if (index >= string->length) {
-        int64_t right = string->length ? (int64_t)string->length - 1 : -1;
-        sx_set_error("index %lld is outside declared range 0..%lld",
-                     (long long)index, (long long)right);
+        sx_set_error("index %lld is outside declared range %lld..%lld",
+                     (long long)label, (long long)string->left,
+                     (long long)sx_runtime_array_right(string));
         return;
     }
     size_t copy = count < string->element_words ? count : string->element_words;

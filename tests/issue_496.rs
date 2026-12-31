@@ -1,8 +1,6 @@
 //! Regression for sioxc #496: a partial range follows the object left to
-//! right and keeps its order: an omitted bound is its `'left` or `'right`,
-//! and a packed vector's slice keeps its significance, so `v[..]` is `v`,
-//! and on an `unsigned<8>` `v[..4]` is bits 4 down to 0. Read in written
-//! order a width-declared vector's slice came out bit-reversed.
+//! right: an omitted bound is its declared left or right, so `v[..]` is `v`,
+//! and on an `unsigned<8>`, which is `7..0`, `v[..4]` is `7..4`.
 
 use std::process::Command;
 
@@ -58,8 +56,8 @@ impl TB {
         let v: unsigned<8> = 0xAB;
         let all: unsigned<8> = v[..];
         assert!(all == 0xAB, "v[..] {}", all);
-        let low: unsigned<5> = v[..4];
-        let high: unsigned<4> = v[4..];
+        let high: unsigned<4> = v[..4];
+        let low: unsigned<5> = v[4..];
         assert!(low == 11 and high == 10, "low {} high {}", low, high);
         let d: unsigned<7..0> = 0xAB;
         let dl: unsigned<4> = d[..4];
@@ -67,7 +65,7 @@ impl TB {
         assert!(dl == 10 and dr == 11, "descending {} {}", dl, dr);
         let w: unsigned<8> = 0;
         w[..3] = 9;
-        assert!(w == 9, "write {}", w);
+        assert!(w == 72, "write {}", w);
         print!("done\n");
     }
 }

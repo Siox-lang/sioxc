@@ -809,6 +809,8 @@ fn stands_alone(body: &ProcessCfg, ir: &ProcessIr) -> bool {
                         | ProcessHostValueOp::ArrayPush
                         | ProcessHostValueOp::ArrayResize
                         | ProcessHostValueOp::ArraySlice
+                        | ProcessHostValueOp::ArrayRelabel
+                        | ProcessHostValueOp::ArrayBound
                         | ProcessHostValueOp::ArrayWalk
                         | ProcessHostValueOp::ArrayStore
                         | ProcessHostValueOp::ArrayText

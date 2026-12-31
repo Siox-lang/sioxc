@@ -97,7 +97,7 @@ impl TB {
     run: process {
         let x: unsigned<16> = 0x00ff;
         let y: unsigned<7> = low7(x);
-        let z: unsigned<7> = x[..HI];
+        let z: unsigned<7> = x[HI..];
         assert!(y == 127 and z == 127, "y {} z {}", y, z);
         print!("done\n");
     }

@@ -141,7 +141,7 @@ fn a_run_time_index_stays_inside_the_slice() {
              let arr: [integer; 6] = [10, 20, 30, 40, 50, 60]; let i: integer = {index};\n{body}\n}} }}\n"
         )
     };
-    for (name, index) in [("low", "-1"), ("high", "3")] {
+    for (name, index) in [("low", "0"), ("high", "4")] {
         for (kind, body) in [
             (
                 "read",
@@ -157,7 +157,7 @@ fn a_run_time_index_stays_inside_the_slice() {
                 "{name} {kind}: {text}"
             );
             assert!(
-                text.contains(&format!("index {index} is outside declared range 0..2")),
+                text.contains(&format!("index {index} is outside declared range 1..3")),
                 "{name} {kind}: {text}"
             );
         }
@@ -170,13 +170,13 @@ impl H {
     let a: [integer; 6] = [10, 20, 30, 40, 50, 60];
     let u: unsigned<8> = 0b10110010;
     y = a[1..3][i];
-    d = a[4..2][i];
-    b = u[5..2][i];
-    process { if clk.rising() { w[2..4][i] = 7; } }
+    d = a[4..2][i + 1];
+    b = u[5..2][i + 1];
+    process { if clk.rising() { w[2..4][i + 1] = 7; } }
 }
 #[test] entity Tb {}
 impl Tb {
-    let i: integer = 1; let clk: Logic = '0';
+    let i: integer = 2; let clk: Logic = '0';
     let h: H = { .i = i, .clk = clk };
     process {
         let arr: [integer; 6] = [10, 20, 30, 40, 50, 60];
@@ -184,12 +184,12 @@ impl Tb {
         let u: unsigned<8> = 0b10110010;
         await 1ns; clk = '1'; await 1ns;
         arr[1..3][i] = 99;
-        print!("tb {} {} {} {} {:?}", arr[2], arr[1..3][i + 1], arr[4..2][i], neg[-2..0][i], u[5..2][i]);
+        print!("tb {} {} {} {} {:?}", arr[2], arr[1..3][i + 1], arr[4..2][i], neg[-2..0][i - 3], u[5..2][i]);
         print!(" hw {} {} {:?} {} {}", h.y, h.d, h.b, h.w[3], h.w[2]);
     }
 }
 "#,
-        "tb 99 40 40 3 '0' hw 30 40 '0' 7 0",
+        "tb 99 40 99 3 '0' hw 30 40 '0' 7 0",
     );
     let (ok, text) = run(
         "hardware_past",
@@ -201,7 +201,7 @@ impl Tb { let i: integer = 1; let h: H = { .i = i }; process { await 1ns; i = 4;
 "#,
     );
     assert!(
-        !ok && text.contains("index 4 is outside declared range 0..2"),
+        !ok && text.contains("index 4 is outside declared range 1..3"),
         "{text}"
     );
 }
