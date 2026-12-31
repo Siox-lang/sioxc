@@ -732,13 +732,15 @@ impl<'a> Checker<'a> {
     }
 
     /// The inclusive labels of a packed vector or data-array declaration:
-    /// `unsigned<15..8>` is `(8, 15)`, while `unsigned<8>` and
-    /// `[unsigned<8>; 4]` are `(0, 7)` and `(0, 3)`. Instance arrays use the
-    /// same declared labels; unknown parametric bounds return `None`.
+    /// `unsigned<15..8>` is `(15, 8)`, left then right, while `unsigned<8>`
+    /// and `[unsigned<8>; 4]` are `(7, 0)` and `(0, 3)`. Instance arrays use
+    /// the same declared labels; unknown parametric bounds return `None`.
     pub(super) fn declared_index_bounds(&self, decl_ty: &Type) -> Option<(i64, i64)> {
         let resolved = self.declarations.normalize_type(decl_ty)?;
         let Type::Indexed {
-            index: Some(ix), ..
+            index: Some(ix),
+            vector,
+            ..
         } = resolved.as_ref()
         else {
             return None;
@@ -758,7 +760,10 @@ impl<'a> Checker<'a> {
             }
             other => {
                 let n = self.constant_value(other)?;
-                (n > 0).then_some((0, n - 1))
+                (n > 0).then_some(match vector {
+                    true => (n - 1, 0),
+                    false => (0, n - 1),
+                })
             }
         }
     }

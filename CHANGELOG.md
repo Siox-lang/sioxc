@@ -360,6 +360,10 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **An open side of a slice is the declared left or right**, not the low or high one: `v[..4]`
+  of an `unsigned<8>`, which is `7..0`, is bits 7 to 4, and `v[4..]` bits 4 to 0. They were
+  the other way round, though `unsigned<7..0>`, the same type, had it so already. `u[..4]` of
+  an `unsigned<0..7>` is 0 to 4.
 - **A slice keeps the labels of what it is taken from**, as in VHDL: `v[1..3][1]` is `v[1]`,
   and `v[1..3][0]` is an error, or a failure of the test where the index is not constant. It
   counted from 0 for an array. The same holds for a slice of a slice, for one that is written,

@@ -210,3 +210,42 @@ impl T {{ process {{
         );
     }
 }
+
+/// An omitted bound is the declared left or right, not the low or high one:
+/// the same for a width as for its range, in a test, in hardware, in a
+/// constant, and for a write.
+#[test]
+fn an_open_side_is_the_declared_left_or_right() {
+    prints(
+        "open_side",
+        r#"module m;
+use std::bits::unsigned;
+const K: unsigned<8> = 0b10110010; const H: unsigned<4> = K[..4];
+struct S { pub f: unsigned<8> }
+entity E { v: unsigned<8> in, s: S in, u: unsigned<0..7> in, a: unsigned<4> out, b: unsigned<4> out, c: unsigned<4> out, d: unsigned<4> out }
+impl E { a = v[..4]; b = v[3..]; c = s.f[..4]; d = u[..3]; }
+#[test] entity T {}
+impl T {
+    let v: unsigned<8> = 0b10110010; let s: S = { .f = 0b10110010 }; let u: unsigned<0..7> = 0b10110010;
+    let a: unsigned<4>; let b: unsigned<4>; let c: unsigned<4>; let d: unsigned<4>;
+    let e: E = { .v = v, .s = s, .u = u, .a = a, .b = b, .c = c, .d = d };
+    process {
+        await 1ns;
+        print!("|{} {} {} {} {}", a, b, c, d, H);
+        print!("|{} {} {} {}", v[..4], v[3..], s.f[..4], u[..3]);
+        let r: unsigned<7..0> = 0; let up: [integer; 0..3] = [1, 2, 3, 4];
+        print!("|{} {}, {} {}, {} {}", v[..4]::left, v[..4]::right, r[..4]::left, r[..4]::right, v[4..]::left, v[4..]::right);
+        print!("|{} {}, {} {}", u[..4]::left, u[..4]::right, up[1..]::left, up[1..]::right);
+        let w: unsigned<8> = v; w[..4] = 5; print!("|{}", w);
+    }
+}
+"#,
+        &[
+            "11 2 11 11 11",
+            "11 2 11 11",
+            "7 4, 7 4, 4 0",
+            "0 4, 1 3",
+            "82",
+        ],
+    );
+}
