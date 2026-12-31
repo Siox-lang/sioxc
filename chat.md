@@ -2704,3 +2704,18 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 
 - How co-simulation, VPI and VHPI work is in siox-paper, `docs/co-simulation.md`. What is left is on the
   board: "Co-simulation: what a Siox block ... cannot do yet" and "VPI, VHPI and cocotb: leftovers".
+
+## 2026-12-31 - Jeb: a write to a test's array stages what it writes (`perf/staged-inputs`)
+
+- `stage_rows` and `stage_storage_value` take what is `Written`: a constant place picks its rows as
+  the test is built, one found as the test runs has a table of the rows for each place
+  (`connected::touched`), in the order of the connections, so that the first number out of range is
+  still the one reported. A storage with an `inout` connection stages all, as before.
+- `src/llvm/lanes.rs` runs on the finished module, after `wide.rs`: LLVM 23.1's InstCombine reads the
+  wrong word of a vector of 3, 5, 6, 10 or 12 words that an element was put in. **Build a vector of a
+  value's words with `insertelement` and an integer cast of it, as `from_lanes` does; the pass sees no
+  other form.**
+- LLVM misreads such a vector only where it finds the place itself and the compiler had not (a signal
+  that keeps its first value), so a test with a place known only at run time cannot show the fault:
+  `tests/lanes_of_a_written_array.rs` has both, and looks for the shape in the IR. `set_wide_word`
+  has the form too, and the pass changes it.

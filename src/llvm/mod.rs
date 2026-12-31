@@ -15,6 +15,7 @@ mod calls;
 mod direct;
 mod emit;
 mod foreign;
+mod lanes;
 mod process;
 mod split;
 mod wide;

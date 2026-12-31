@@ -535,7 +535,7 @@ pub(super) fn emit_state_helpers<'ctx>(
                         &builder,
                         design,
                         state,
-                        &columns,
+                        (&columns, None),
                         (storage.span, &range_sites),
                     )
                     .expect("validated storage bindings");
