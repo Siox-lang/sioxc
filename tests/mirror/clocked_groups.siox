@@ -1,0 +1,511 @@
+// Logic of `unsigned`, which cannot fail and so may run as one group, before a
+// register whose clock comes late in every way it can: `a` and `b` change one and
+// two delta cycles after `d`.
+module m;
+use std::logic::Bit;
+use std::bits::unsigned;
+
+entity Buffer { i: Bit in, o: Bit out }
+impl Buffer { o = i; }
+
+// Logic before a register on the clock itself: sampled before it changes.
+entity Plain { clk: Bit in, en: Bit in, d: unsigned<8> in, q: unsigned<8> out }
+impl Plain {
+    let a: unsigned<8> = 1; let b: unsigned<8> = 2; let r: unsigned<8> = 0;
+    a = d + 1;
+    b = a + a;
+    process { if clk.rising() { r = b; } }
+    q = r xor 1;
+}
+
+// The clock passes a gate, and so is one delta cycle late.
+entity Gated { clk: Bit in, en: Bit in, d: unsigned<8> in, q: unsigned<8> out }
+impl Gated {
+    let a: unsigned<8> = 1; let b: unsigned<8> = 2; let r: unsigned<8> = 0;
+    let g: Bit = '0';
+    a = d + 1;
+    b = a + a;
+    g = clk and en; process { if g.rising() { r = b; } }
+    q = r xor 1;
+}
+
+// A register divides the clock.
+entity Divided { clk: Bit in, en: Bit in, d: unsigned<8> in, q: unsigned<8> out }
+impl Divided {
+    let a: unsigned<8> = 1; let b: unsigned<8> = 2; let r: unsigned<8> = 0;
+    let g: Bit = '0';
+    a = d + 1;
+    b = a + a;
+    process { if clk.rising() { g = not g; } } process { if g.rising() { r = b; } }
+    q = r xor 1;
+}
+
+// The clock goes through two instances with an assignment each.
+entity Buffered { clk: Bit in, en: Bit in, d: unsigned<8> in, q: unsigned<8> out }
+impl Buffered {
+    let a: unsigned<8> = 1; let b: unsigned<8> = 2; let r: unsigned<8> = 0;
+    let h: Bit = '0'; let g: Bit = '0';
+    a = d + 1;
+    b = a + a;
+    let x: Buffer = { .i = clk, .o = h }; let y: Buffer = { .i = h, .o = g }; process { if g.rising() { r = b; } }
+    q = r xor 1;
+}
+
+// Two clocks: what one register holds goes through logic to one of the other.
+entity Crossing { clk: Bit in, en: Bit in, d: unsigned<8> in, q: unsigned<8> out }
+impl Crossing {
+    let a: unsigned<8> = 1; let b: unsigned<8> = 2; let r: unsigned<8> = 0;
+    let s: unsigned<8> = 0; let t: unsigned<8> = 1;
+    a = d + 1;
+    b = a + a;
+    process { if clk.rising() { s = b; } } t = s + 1; process { if en.rising() { r = t; } }
+    q = r xor 1;
+}
+
+// A latch keeps what the logic had when it closed.
+entity Transparent { clk: Bit in, en: Bit in, d: unsigned<8> in, q: unsigned<8> out }
+impl Transparent {
+    let a: unsigned<8> = 1; let b: unsigned<8> = 2; let r: unsigned<8> = 0;
+    a = d + 1;
+    b = a + a;
+    process { if clk == '1' { r = b; } }
+    q = r xor 1;
+}
+
+// Plain: data and clock in one delta cycle.
+#[test] entity PlainTogether {}
+impl PlainTogether {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Plain = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10; clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20; clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+    }
+}
+
+// Gated: data and clock in one delta cycle.
+#[test] entity GatedTogether {}
+impl GatedTogether {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Gated = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10; clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20; clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+    }
+}
+
+// Divided: data and clock in one delta cycle.
+#[test] entity DividedTogether {}
+impl DividedTogether {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Divided = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10; clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20; clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+    }
+}
+
+// Buffered: data and clock in one delta cycle.
+#[test] entity BufferedTogether {}
+impl BufferedTogether {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Buffered = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10; clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20; clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+    }
+}
+
+// Crossing: data and clock in one delta cycle.
+#[test] entity CrossingTogether {}
+impl CrossingTogether {
+    let clk: Bit = '0'; let en: Bit = '0'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Crossing = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10; clk = '1'; en = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0'; en = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20; clk = '1'; en = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0'; en = '0';
+        await 1ns; print!("4: {}", q);
+    }
+}
+
+// Transparent: data and clock in one delta cycle.
+#[test] entity TransparentTogether {}
+impl TransparentTogether {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Transparent = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10; clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20; clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+    }
+}
+
+// Plain: the clock one delta cycle after the data.
+#[test] entity PlainAfter {}
+impl PlainAfter {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Plain = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+        d = 30;
+        await 0ns;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("5: {}", q);
+    }
+}
+
+// Gated: the clock one delta cycle after the data.
+#[test] entity GatedAfter {}
+impl GatedAfter {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Gated = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+        d = 30;
+        await 0ns;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("5: {}", q);
+    }
+}
+
+// Divided: the clock one delta cycle after the data.
+#[test] entity DividedAfter {}
+impl DividedAfter {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Divided = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+        d = 30;
+        await 0ns;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("5: {}", q);
+    }
+}
+
+// Buffered: the clock one delta cycle after the data.
+#[test] entity BufferedAfter {}
+impl BufferedAfter {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Buffered = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+        d = 30;
+        await 0ns;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("5: {}", q);
+    }
+}
+
+// Crossing: the clock one delta cycle after the data.
+#[test] entity CrossingAfter {}
+impl CrossingAfter {
+    let clk: Bit = '0'; let en: Bit = '0'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Crossing = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10;
+        await 0ns;
+        clk = '1'; en = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0'; en = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20;
+        await 0ns;
+        await 0ns;
+        clk = '1'; en = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0'; en = '0';
+        await 1ns; print!("4: {}", q);
+        d = 30;
+        await 0ns;
+        await 0ns;
+        await 0ns;
+        clk = '1'; en = '1';
+        await 1ns; print!("5: {}", q);
+    }
+}
+
+// Transparent: the clock one delta cycle after the data.
+#[test] entity TransparentAfter {}
+impl TransparentAfter {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Transparent = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        d = 10;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("1: {}", q);
+        clk = '0';
+        await 1ns; print!("2: {}", q);
+        d = 20;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("3: {}", q);
+        clk = '0';
+        await 1ns; print!("4: {}", q);
+        d = 30;
+        await 0ns;
+        await 0ns;
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("5: {}", q);
+    }
+}
+
+// Plain: `clk` and `en` in one moment, in either order.
+#[test] entity PlainBoth {}
+impl PlainBoth {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Plain = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        en = '0'; d = 10; clk = '0';
+        await 1ns; print!("1: {}", q);
+        d = 11; en = '1'; clk = '1';
+        await 1ns; print!("2: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("3: {}", q);
+        d = 12; en = '1';
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("4: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("5: {}", q);
+        d = 13; clk = '1';
+        await 0ns;
+        en = '1';
+        await 1ns; print!("6: {}", q);
+    }
+}
+
+// Gated: `clk` and `en` in one moment, in either order.
+#[test] entity GatedBoth {}
+impl GatedBoth {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Gated = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        en = '0'; d = 10; clk = '0';
+        await 1ns; print!("1: {}", q);
+        d = 11; en = '1'; clk = '1';
+        await 1ns; print!("2: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("3: {}", q);
+        d = 12; en = '1';
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("4: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("5: {}", q);
+        d = 13; clk = '1';
+        await 0ns;
+        en = '1';
+        await 1ns; print!("6: {}", q);
+    }
+}
+
+// Divided: `clk` and `en` in one moment, in either order.
+#[test] entity DividedBoth {}
+impl DividedBoth {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Divided = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        en = '0'; d = 10; clk = '0';
+        await 1ns; print!("1: {}", q);
+        d = 11; en = '1'; clk = '1';
+        await 1ns; print!("2: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("3: {}", q);
+        d = 12; en = '1';
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("4: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("5: {}", q);
+        d = 13; clk = '1';
+        await 0ns;
+        en = '1';
+        await 1ns; print!("6: {}", q);
+    }
+}
+
+// Buffered: `clk` and `en` in one moment, in either order.
+#[test] entity BufferedBoth {}
+impl BufferedBoth {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Buffered = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        en = '0'; d = 10; clk = '0';
+        await 1ns; print!("1: {}", q);
+        d = 11; en = '1'; clk = '1';
+        await 1ns; print!("2: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("3: {}", q);
+        d = 12; en = '1';
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("4: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("5: {}", q);
+        d = 13; clk = '1';
+        await 0ns;
+        en = '1';
+        await 1ns; print!("6: {}", q);
+    }
+}
+
+// Crossing: `clk` and `en` in one moment, in either order.
+#[test] entity CrossingBoth {}
+impl CrossingBoth {
+    let clk: Bit = '0'; let en: Bit = '0'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Crossing = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        en = '0'; d = 10; clk = '0';
+        await 1ns; print!("1: {}", q);
+        d = 11; en = '1'; clk = '1';
+        await 1ns; print!("2: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("3: {}", q);
+        d = 12; en = '1';
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("4: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("5: {}", q);
+        d = 13; clk = '1';
+        await 0ns;
+        en = '1';
+        await 1ns; print!("6: {}", q);
+    }
+}
+
+// Transparent: `clk` and `en` in one moment, in either order.
+#[test] entity TransparentBoth {}
+impl TransparentBoth {
+    let clk: Bit = '0'; let en: Bit = '1'; let d: unsigned<8> = 0; let q: unsigned<8> = 0;
+    let u: Transparent = { .clk = clk, .en = en, .d = d, .q = q };
+    process {
+        await 1ns;
+        en = '0'; d = 10; clk = '0';
+        await 1ns; print!("1: {}", q);
+        d = 11; en = '1'; clk = '1';
+        await 1ns; print!("2: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("3: {}", q);
+        d = 12; en = '1';
+        await 0ns;
+        clk = '1';
+        await 1ns; print!("4: {}", q);
+        en = '0'; clk = '0';
+        await 1ns; print!("5: {}", q);
+        d = 13; clk = '1';
+        await 0ns;
+        en = '1';
+        await 1ns; print!("6: {}", q);
+    }
+}

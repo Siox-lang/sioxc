@@ -1,0 +1,16 @@
+module bitwise_one_length;
+use std::bits::*;
+use std::logic::*;
+
+// `and`, `or` and the others of vectors of one length; `+` and comparisons of
+// two. With `b` of three bits, `a and b` is an error in both languages.
+#[test] entity T {}
+impl T {
+    process {
+        let a: unsigned<5> = 17; let b: unsigned<5> = 7; let c: unsigned<3> = 5; let s: signed<5> = -3;
+        print!("{} {} {}", a and b, a or b, a xor b);
+        print!("{} {} {}", a nand b, a nor b, a xnor b);
+        print!("{} {}", a and resize(c, 5), s and resize(signed<3>(c), 5));
+        print!("{} {} {}", a + c, c < a, c == 5);
+    }
+}

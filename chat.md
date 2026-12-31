@@ -2598,3 +2598,20 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   can neither fail nor call C, have one entry, that of the first. The rest have activation
   4, as wiring has: the scheduler neither starts nor wakes them. The ABI is unchanged.
 - `scripts/test-gdb.sh` steps through two of them.
+
+## 2026-12-31 - Bob: which assignments can run together (`feat/assignment-groups`)
+
+- `src/ir/groups.rs`, `--emit groups`: step 2 of `docs/proposals/assignment-grouping.md`. It
+  reads the design and changes nothing; no generated code differs.
+- `block_reads` (sensitivity) and `peel` (wiring) are now for all of `src/ir`.
+
+## 2026-12-31 - Bob: groups of assignments run (`perf/assignment-groups`)
+
+- Steps 3 and 4 of `docs/proposals/assignment-grouping.md`. `Design::run_as_one` holds the groups;
+  `src/llvm/process/grouped.rs` makes scheduler entries of them (activation 5, numbered after all
+  processes), `src/llvm/emit/groups.rs` their code. ABI 29.
+- `src/llvm/direct.rs` runs after `wide.rs`: it copies each member and has the copy store where the
+  original stages. **A new `sx.process.stage.*` helper needs an `sx.group.store.*`** (`emit_stores`).
+- The runtime samples a waveform at the end of a moment only, not between two delta cycles of a
+  test that waits for `0ns`.
+- `scripts/test-groups.py` compares random designs with groups and with `--no-groups`.

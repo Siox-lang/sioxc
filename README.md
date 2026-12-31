@@ -154,7 +154,8 @@ timeline.
 The standard library loads from `./std` by default; add `--std <dir>` if it
  lives elsewhere. Peeking under the hood? `sioxc file.siox --emit
 ast|ir|tree` prints the
-parse tree, lowered IR, and instance hierarchy.
+parse tree, lowered IR, and instance hierarchy; `--emit groups` prints which assignments of
+the tests could run as one block, and what keeps the others apart.
 
 ## Editor support
 

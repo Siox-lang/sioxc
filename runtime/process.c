@@ -16,7 +16,9 @@ enum {
     SX_PROCESS_FINISHED = 3,
     SX_PROCESS_SETTLING = 4,
     SX_PROCESS_UNSUPPORTED = 255,
-    SX_PROCESS_ABI = 28,
+    SX_PROCESS_ABI = 29,
+    /* The activation of a group of assignments. */
+    SX_GROUP = 5,
     SX_EVENT_WRITE = 0,
     SX_EVENT_RESUME = 1,
     SX_SUSPENSION_NONE = 0,
@@ -43,6 +45,9 @@ extern const uint32_t *const sx_process_contexts[];
 extern const uint32_t sx_process_roots[];
 extern const uint32_t sx_process_initial_blocks[];
 extern const uint8_t sx_process_activations[];
+/* The processes that groups run from the second moment on. */
+extern const uint32_t sx_grouped_count;
+extern const uint32_t sx_grouped[];
 /* The reactive processes sensitive to each signal, then to each storage. */
 extern const uint32_t sx_process_signal_count;
 /* The signals, then the storages: what a process can wait for. */
@@ -1780,6 +1785,14 @@ void sx_runtime_array_index_words(uint64_t handle, uint64_t index,
            copy * sizeof(uint64_t));
 }
 
+/* Write a message: all of what was formatted, NULs included, or a text up to
+ * its end. */
+static void sx_write_message(const char *message, FILE *file) {
+    fwrite(message, 1, message == sx_format ? sx_format_len : strlen(message),
+           file);
+    fputc('\n', file);
+}
+
 uint8_t sx_runtime_assert(uint8_t condition, const char *message,
                           uint32_t file, uint32_t offset) {
     if (condition) return 0;
@@ -1798,7 +1811,8 @@ void sx_runtime_warn(uint8_t condition, const char *message,
     if (condition) return;
     if (!message || !*message) message = "warning";
     const char *location = sx_source_location(file, offset);
-    fprintf(stderr, "warning: %s\n", message);
+    fputs("warning: ", stderr);
+    sx_write_message(message, stderr);
     if (location)
         fprintf(stderr, "  --> %s\n", location);
     else
@@ -1808,7 +1822,7 @@ void sx_runtime_warn(uint8_t condition, const char *message,
 }
 
 void sx_runtime_print(const char *message) {
-    puts(message ? message : "");
+    sx_write_message(message ? message : "", stdout);
 }
 
 static void sx_clear_events(void) {
@@ -2404,6 +2418,22 @@ static void sx_state_changed(const sx_schedule *schedule, uint32_t process) {
         schedule->plain[process / 64] &= ~bit;
 }
 
+/* Run the groups of a test, whose processes are listed from `begin` to `end`,
+ * and no longer their members. */
+static void sx_start_groups(const sx_schedule *schedule, uint32_t begin, uint32_t end) {
+    for (uint32_t item = 0; item < sx_grouped_count; ++item) {
+        uint32_t process = sx_grouped[item];
+        schedule->state[process].unselected = 1;
+        sx_state_changed(schedule, process);
+    }
+    for (uint32_t item = begin; item < end; ++item) {
+        uint32_t process = sx_test_process_ids[item];
+        if (sx_process_activations[process] != SX_GROUP) continue;
+        schedule->state[process].unselected = 0;
+        sx_state_changed(schedule, process);
+    }
+}
+
 /* The processes that wait for a change, those of one word of a set together:
  * the entries of `sx_waiting` from `sx_waiting_offsets[source]` to the next
  * one's. Made of the table of the object by the first test, for all of them:
@@ -2483,8 +2513,11 @@ static void sx_wake(const sx_schedule *schedule, uint64_t *ready) {
         for (uint32_t item = sx_waiting_offsets[id]; item < end; ++item) {
             size_t word = sx_waiting[item].word;
             uint64_t woken = sx_waiting[item].members & plain[word];
+            /* Many changes wake the same: all registers of a clock the logic
+             * behind them. Each write would wait for the one before it. */
+            if (!(woken & ~ready[word])) continue;
             ready[word] |= woken;
-            filled[word / 64] |= (uint64_t)(woken != 0) << (word % 64);
+            filled[word / 64] |= UINT64_C(1) << (word % 64);
         }
         if (conditions) sx_wake_conditions(schedule, ready, id + 1);
     }
@@ -2795,6 +2828,7 @@ int sx_runtime_run_test(uint32_t test) {
     uint32_t begin, end;
     uint32_t initialization_cursor = 0, initializer = UINT32_MAX;
     int initializing = 1;
+    int grouped = 0;
     /* Stimulus processes of the test which have not ended. */
     uint32_t foreground_running = 0;
     /* Delta cycles since time last advanced or the design last settled. */
@@ -2837,7 +2871,8 @@ int sx_runtime_run_test(uint32_t test) {
     sx_process_state *state = schedule.state;
     for (uint32_t process = 0; process < sx_process_count; ++process) {
         state[process].unselected = 1;
-        state[process].foreground = sx_process_activations[process] != 1;
+        state[process].foreground = sx_process_activations[process] != 1 &&
+                                    sx_process_activations[process] != SX_GROUP;
     }
     uint32_t *resume_blocks = schedule.resume_blocks;
 
@@ -2865,6 +2900,8 @@ int sx_runtime_run_test(uint32_t test) {
             result = sx_not_run(sx_fail_id("test references invalid process", process));
             goto done;
         }
+        /* A group waits for the second moment. */
+        if (sx_process_activations[process] == SX_GROUP) continue;
         state[process].unselected = 0;
         sx_state_changed(&schedule, process);
         if (sx_process_activations[process] == 0) ++foreground_running;
@@ -2991,11 +3028,8 @@ int sx_runtime_run_test(uint32_t test) {
              * Release foreground observers here so a self-sensitive clock
              * cannot keep them in the settling set forever. */
             if (!changed) {
-                if (!initializing) {
-                    sx_wave_sample(sx_now);
-                    if (sx_release_settling(&schedule, schedule.next))
-                        deltas = 0;
-                }
+                if (!initializing && sx_release_settling(&schedule, schedule.next))
+                    deltas = 0;
             }
             /* Initialization uses the same continuation queue, but hardware
              * cannot observe a partially initialized root. A settle edge is
@@ -3026,11 +3060,6 @@ int sx_runtime_run_test(uint32_t test) {
         }
 
         deltas = 0;
-
-        /* A waveform observes settled change points, never an intermediate
-           delta. Changed-value suppression in the fixed writer makes repeated
-           quiescent visits free of duplicate records. */
-        if (!initializing) sx_wave_sample(sx_now);
 
         if (initializing && (initializer == UINT32_MAX || state[initializer].stopped)) {
             /* The declarations of the test that runs, one after the other in
@@ -3090,6 +3119,12 @@ int sx_runtime_run_test(uint32_t test) {
             sx_release_settling(&schedule, ready);
         if (released_settling) continue;
 
+        /* A waveform records what a moment ends with: not while a process
+         * goes on at the same time, after `await 0ns`. */
+        if (!initializing &&
+            (!foreground_running || !sx_events || sx_events->due != sx_now))
+            sx_wave_sample(sx_now);
+
         /* A completed foreground stimulus defines the end of its test after
          * its own queued transactions have drained. Free-running reactive
          * clocks may still have events forever, but they are implementation
@@ -3124,6 +3159,12 @@ int sx_runtime_run_test(uint32_t test) {
                 }
             }
             break;
+        }
+        if (!grouped && !initializing && sx_events->due != sx_now) {
+            /* In the first moment every process has run, and all have
+             * settled: from here on the groups run their members. */
+            grouped = 1;
+            sx_start_groups(&schedule, begin, end);
         }
         sx_now = sx_events->due;
         if (sx_apply_due_events(&schedule, ready)) {

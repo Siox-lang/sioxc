@@ -12,6 +12,7 @@
 
 mod aot;
 mod calls;
+mod direct;
 mod emit;
 mod foreign;
 mod process;

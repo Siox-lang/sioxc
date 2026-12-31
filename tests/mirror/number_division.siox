@@ -1,0 +1,54 @@
+// A vector divided by an integer, and an integer by a vector: numeric_std
+// counts the number in full, however few bits the vector has. 200 / 300 is 0,
+// not 200 / 44, and 200 mod 256 is 200. `300 % u` is 100 too, but NVC's
+// numeric_std stops on a natural longer than the vector there.
+module m;
+
+use std::bits::*;
+
+#[test] entity OfUnsigned {}
+impl OfUnsigned {
+    process {
+        let u: unsigned<8> = 200; let n: integer = 300; let m: integer = 256; let k: integer = 7;
+        print!("u {} {} {}", u / n, u / m, u / k);
+        print!("r {} {} {}", u % n, u % m, u % k);
+        print!("n {} {} {}", n / u, m / u, k / u);
+        print!("s {}", k % u);
+    }
+}
+
+#[test] entity OfSigned {}
+impl OfSigned {
+    process {
+        let s: signed<8> = -128; let n: integer = 300; let m: integer = -256; let k: integer = 7;
+        print!("u {} {} {}", s / n, s / m, s / k);
+        print!("r {} {} {}", s % n, s % m, s % k);
+        print!("n {} {} {}", n / s, m / s, k / s);
+        print!("s {} {} {}", n % s, m % s, k % s);
+    }
+}
+
+// Beside an `unsigned` the number is a natural: a negative one stops the test.
+#[test] entity NegativeDivisor {}
+impl NegativeDivisor {
+    process { let u: unsigned<8> = 200; let n: integer = -5; print!("q {}", u / n); }
+}
+
+#[test] entity NegativeDividend {}
+impl NegativeDividend {
+    process { let u: unsigned<8> = 200; let n: integer = -5; print!("r {}", n % u); }
+}
+
+entity Divide { u: unsigned<8> in, n: integer in, q: unsigned<8> out, r: unsigned<8> out }
+impl Divide { q = u / n; r = u % n; }
+
+#[test] entity InHardware {}
+impl InHardware {
+    let u: unsigned<8> = 200; let n: integer = 300; let q: unsigned<8>; let r: unsigned<8>;
+    let d: Divide = { .u = u, .n = n, .q = q, .r = r };
+    process {
+        await 1ns; print!("a {} {}", q, r);
+        n = 256; await 1ns; print!("b {} {}", q, r);
+        n = 199; await 1ns; print!("c {} {}", q, r);
+    }
+}

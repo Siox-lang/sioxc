@@ -301,6 +301,10 @@ pub struct Design {
     /// has other sources too: the name is the net of `testbench_nets` they
     /// resolve on.
     pub test_drivers: Vec<TestDriver>,
+    /// The assignments a test executable runs as one process, across delta
+    /// cycles ([`groups`](super::groups)).
+    #[cfg_attr(not(feature = "llvm"), allow(dead_code))]
+    pub(crate) run_as_one: Vec<super::groups::Group>,
     /// Packed-array signal -> enum used by each element. This is declaration
     /// metadata (`struct F([E])`), not a std type-name
     /// convention. Consumers use it to render metavalue companions.

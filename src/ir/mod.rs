@@ -28,6 +28,7 @@ mod companions;
 pub(crate) mod design;
 pub(crate) mod expr;
 mod functions;
+pub(crate) mod groups;
 pub(crate) mod item_facts;
 mod known_locals;
 pub(crate) mod layout;

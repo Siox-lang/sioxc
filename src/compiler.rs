@@ -127,6 +127,9 @@ pub enum Emit {
     Tree,
     /// Normalized digital IR.
     Ir,
+    /// Which assignments of the tests can run as one block without a process
+    /// being able to tell, and what keeps the others apart.
+    Groups,
     /// LLVM textual IR.
     LlvmIr,
     /// Native object exposing the `sx_*` design ABI.
@@ -204,6 +207,8 @@ pub struct CompileRequest {
     pub tests: bool,
     /// Which functions native code calls and which it runs in place.
     pub calls: crate::ir::Calls,
+    /// Run assignments as one process where no process can tell.
+    pub groups: bool,
     /// Keep every module as it was parsed, for a compiled library.
     pub keep_written: bool,
     /// Check `core` and `std` before the program, as a unit of their own.
@@ -234,6 +239,7 @@ impl CompileRequest {
             codegen_units: None,
             tests: false,
             calls: Default::default(),
+            groups: true,
             keep_written: false,
             separate_units: false,
         }
@@ -249,6 +255,12 @@ impl CompileRequest {
     /// Call functions, or run them in place, by `calls`.
     pub fn with_calls(mut self, calls: crate::ir::Calls) -> Self {
         self.calls = calls;
+        self
+    }
+
+    /// Whether assignments may run as one process.
+    pub fn with_groups(mut self, groups: bool) -> Self {
+        self.groups = groups;
         self
     }
 
@@ -273,7 +285,11 @@ impl CompileRequest {
 
     /// Whether the `#[test]` entities are the roots, under `cfg(test)`.
     fn builds_tests(&self) -> bool {
-        self.tests || matches!(self.emit, Emit::TestExecutable | Emit::TestPlan)
+        self.tests
+            || matches!(
+                self.emit,
+                Emit::TestExecutable | Emit::TestPlan | Emit::Groups
+            )
     }
 
     /// Compile a library (`--crate-type lib`): no single top is required.
@@ -1339,6 +1355,13 @@ impl Compiler {
                 .map(|design| Artifact::Text(design.to_ir_string()));
             return result;
         }
+        if request.emit == Emit::Groups {
+            if !result.diagnostics.has_errors() {
+                result.artifact = (result.design.as_ref())
+                    .map(|design| Artifact::Text(design.groups_text(&result.sources)));
+            }
+            return result;
+        }
         if !result.diagnostics.has_errors() {
             if let (Some(output), Some(library)) = (request.library_file(), library) {
                 let library = library.map_err(|error| std::io::Error::other(error.to_string()));
@@ -1364,6 +1387,9 @@ impl Compiler {
         }
         #[cfg(feature = "llvm")]
         if let Some(design) = result.design.as_mut() {
+            if request.groups {
+                design.run_as_one = design.groups().groups;
+            }
             crate::llvm::choose_calls(design, request.calls, request.debug);
         }
         match request.emit {
@@ -1394,7 +1420,8 @@ impl Compiler {
             | Emit::Tokens
             | Emit::Ast
             | Emit::Tree
-            | Emit::Ir => {}
+            | Emit::Ir
+            | Emit::Groups => {}
         }
         result
     }

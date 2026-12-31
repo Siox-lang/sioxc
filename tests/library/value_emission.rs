@@ -19,6 +19,8 @@ fn compile(name: &str, source: &str, emit: Emit) -> siox::ir::Design {
             SourceInput::memory(directory.join(format!("{name}.siox")), source),
             emit,
         )
+        // What a process costs is measured, not the copy a group has of it.
+        .with_groups(false)
         .with_output(directory.join(name)),
     );
     assert!(

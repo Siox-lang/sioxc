@@ -12,9 +12,17 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Assignments run together across delta cycles where no process can tell.** They store
+  their values directly, publish nothing and wake nobody. 200 registers with 8 assignments
+  behind each take 20 ms for 5,000 clock cycles in place of 79, and 1,000 registers with one
+  behind each 45 in place of 68. What a test sees is the same, and so are the waveforms. A
+  debugger still steps through each assignment. What the compiler cannot decide runs as before.
+- **`--emit groups`** lists those groups, and for each other assignment the process that
+  would see it, or what else keeps it apart.
 - **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
   test the same numbers alone, with a filter, and after other tests. `seed` counts for the
   test that calls it.
+- `print!` and `warn!` write a text with a NUL in it whole; `print!("a\0b")` gave `a`.
 - **Registers of a clock run as one process of the scheduler.** Processes that wake on the
   same signals, and can neither fail nor call C, are woken and called once, up to 64 at a
   time. 1,000 counters over 2,000 clock cycles take 6.4 ms in place of 13.0, a pipeline of

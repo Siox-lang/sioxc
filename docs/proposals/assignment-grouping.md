@@ -1,7 +1,7 @@
 # Running assignments as one group
 
-Status: **in progress** (2026-12-31). Step 1 is written. The gains of the others are
-measured on designs grouped by hand, the counts with a throwaway analysis in the compiler.
+Status: **written** (2026-12-31), all four steps. "What it gains" was measured beforehand on
+designs grouped by hand; what came of it is under each step. The open questions are left.
 
 `q = r + 7;` and `o = q xor 3;` are two processes. When `r` changes, the first
 runs and `q` is published, which wakes the second, and `o` is published: two
@@ -81,13 +81,19 @@ An assignment, or a process that is one in effect, is a **candidate** if it
 - wakes on everything it reads, and reads no `.old` or `.event`;
 - is the only one to write its target, and does not read it;
 - writes without a delay, and does not wait;
+- writes all of its target on every path: one that may leave it as it was, as a latch does,
+  is no function of what it reads;
+- is in no loop of assignments;
 - cannot fail, and calls no C function (see below).
 
 A candidate may be in a group if every process that reads its target is
 
 - also in a group, or
-- does **not wake on it**, and looks either **before** the grouped value can
+- does **not wake on it**, does not ask for its `.old` or `.event`, and looks either **before** the grouped value can
   change or **after** the written one has settled.
+
+A variable of the test that follows it keeps it apart too, and a test that calls a method of
+an entity waits until all has settled, and has no groups: how many delta cycles that takes decides when it goes on.
 
 "Before" is strictly before, by the earliest delta cycle the *grouped* value can
 change in, which is one after the sources of its group. If one reader does not
@@ -219,27 +225,48 @@ goes from one to the next. Each still tests the edge itself.
 | 50 registers with an assignment behind each, 20 times, 5,000 | 89.3 ms | 68.7 ms | 1.3 |
 | 10 registers with 8 assignments behind each, 20 times, 5,000 | 82.6 ms | 78.8 ms | 1.05 |
 
-### Step 2: the analysis
+### Step 2: the analysis (written)
 
-*What.* The rule, with a listing (`--emit groups`) that says for each assignment
-which group it is in, or which reader keeps it out. It changes no program.
+*What.* The rule (`src/ir/groups.rs`), with a listing (`--emit groups`) that says for each
+assignment which group it is in, or which reader keeps it out. It changes no program.
 
-*Tests.* Each line of the tables above, both ways. The counts of this proposal.
+*Tests.* Each line of the tables above, both ways (`tests/library/assignment_groups.rs`).
 
-### Step 3: groups
+*Found.* In the corpus 1,074 assignments are in 519 groups, in the mirror suite 219 in 178.
+In the corpus 102 are apart since they can fail and 18 since a process may see them, in the
+mirror suite 186 and 221. Of the two designs above, the one with 8 assignments behind each register has 200
+groups of 8. The other has 1,000 groups of one, since each assignment reads another
+register. Groups by source gain nothing there: step 3 must also run together the groups whose
+sources change at the same time.
 
-*What.* The code of a group, its line entries and its place in the scheduler, with every
-target still published. This is slower than step 4 and there to be tested: any difference in a
-test is an error of the rule.
+### Steps 3 and 4: groups that publish nothing (written)
 
-### Step 4: publish nothing nobody waits for
+*What.* A group is an entry with a number after all processes (`src/llvm/process/grouped.rs`,
+`src/llvm/emit/groups.rs`). It calls its members in the order of the data. In a `-g` build a
+member is the process as written, and the group moves what it staged to its place. In others
+a copy of the member stores it there at once (`src/llvm/direct.rs`). The next commit hears of a
+target only if a connection carries it on or a waveform is written.
 
-*What.* Targets are stored directly. Waveforms, tests that read, and the co-simulation
-interface get the value from where it is stored.
+Groups whose sources are written by processes that wake on the same are one process of the
+scheduler, up to 64. It runs those of them that have a source that changed. Groups of one gain
+only by this, and by storing directly.
 
-Each step is a pull request with the timings before and after. Steps 3 and 4 are
-released together. If step 4 brings less than 1.5 times on the two designs above,
-steps 3 and 4 are not kept.
+*Gain*, whole run, best of 11, against the same compiler with `--no-groups`:
+
+| Design, 5,000 clock cycles | Before | After | |
+| --- | --: | --: | --: |
+| 10 registers with 8 assignments behind each, 20 times | 79.4 ms | 20.4 ms | 3.9 times |
+| The same, clocked processes in one | 59.5 ms | 28.7 ms | 2.1 |
+| 50 registers with an assignment behind each, 20 times | 68.5 ms | 45.0 ms | 1.5 |
+| The same, clocked processes in one | 59.8 ms | 43.3 ms | 1.4 |
+| Counters without logic behind them | 6.4 ms | 6.4 ms | 1.0 |
+
+To be kept they had to bring 1.5 times on the first and the third. With a VCD written nothing is
+gained: that costs more than the logic. Programs grow by 9% and 21% in the first and the third,
+since the processes as written stay for the first moment.
+
+*Found.* Two gaps in the rule, now closed above: a reader of `.old`, and a test that settles. In
+the corpus 1,069 assignments are in 544 groups, in the mirror suite 217 in 179.
 
 ## How it is tested
 
@@ -247,12 +274,12 @@ steps 3 and 4 are not kept.
 - **New pairs with NVC** for every way a clock can be late: a gated clock, a divided
   one, `await 0ns` between data and clock, a clock through several instances, two
   clocks in one moment.
-- **Both ways at once.** A test mode runs the processes as written beside the groups
-  and compares every signal when a moment ends, and every value a reader takes.
-  The corpus and random small designs run in it.
+- **Both ways.** `scripts/test-groups.py` builds random small designs with groups and with
+  `--no-groups`, and compares what they print and their waveforms. Each part of the rule broken
+  on purpose is found by it within 400 designs. The corpus gives the same both ways too.
 - **Waveforms** of the corpus are the same, byte for byte in VCD.
 
-- **With a debugger**, as below.
+- **With a debugger**, as below (`scripts/test-gdb.sh`).
 
 ## In a debugger
 
@@ -270,7 +297,9 @@ each keeps its own step:
 - An assignment that is skipped, since nothing it reads changed, is not stopped at. As
   written, it would not have run either.
 
-What does differ: the steps of a group follow one another, where as written other
+A breakpoint on an assignment that is one line stops twice: where the group calls it, and in it.
+
+What also differs: the steps of a group follow one another, where as written other
 processes could run in between. *Tests:* the gdb test gets a group of three
 assignments, with a breakpoint on each, a step through all and the value after each.
 
@@ -294,7 +323,7 @@ results without a message, and in the usual design the compiler can prove it.
 ## Open questions
 
 1. **How much code do both versions take?** Perhaps the processes as written can be
-   called for time zero from the group's own code. To be measured in step 3.
+   called for time zero from the group's own code. Measured: 9 to 21% of the program.
 2. **How large should a group be?** One with many sources computes too much when few
    of them change. To be measured with a design that is mostly idle.
 3. **A period that is a variable** (`await half;`) counts as "any" unless it is known
