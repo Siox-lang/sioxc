@@ -126,8 +126,10 @@ impl<'a> Checker<'a> {
             return None;
         };
         let length = u32::try_from(bits.chars().count()).ok()?;
-        let radix = matches!(literal, Expr::BitStrLit { .. });
-        if length == 0 || (radix && family.is_some()) || !self.spells(elem, &bits) {
+        // `x"FB"` is an `unsigned` of its own, but -5 beside a `signed<8>`.
+        let radix = matches!(literal, Expr::BitStrLit { .. })
+            && family.is_some_and(|family| !is_signed_word(self.resolved, family));
+        if length == 0 || radix || !self.spells(elem, &bits) {
             return None;
         }
         if *len == length {
@@ -566,9 +568,9 @@ impl<'a> Checker<'a> {
     /// it holds: `u < n` compares the numbers, as numeric_std does, so 200 in
     /// an `unsigned<8>` is less than 300 and is not 456. The vector is marked
     /// as promoted to `integer`; lowering reads its number, or for one longer
-    /// than an `integer` widens both sides. A constant is checked to fit the
-    /// vector's bits and is compared in them ([`Self::check_comparison_fit`]);
-    /// arithmetic wraps in the vector.
+    /// than an `integer` widens both sides. A constant that is a number of the
+    /// vector is compared in its bits, and one that does not fit them is an
+    /// error ([`Self::check_comparison_fit`]); arithmetic wraps in the vector.
     pub(super) fn compared_integer_promotion(
         &self,
         lhs: &Expr,
@@ -584,23 +586,34 @@ impl<'a> Checker<'a> {
         let Ty::Array {
             family: Some(family),
             low: 0,
+            len,
             ..
         } = vector
         else {
             return None;
         };
-        let (1, _) = numeric_rung(self.resolved, *family)? else {
+        let (1, signed) = numeric_rung(self.resolved, *family)? else {
             return None;
         };
+        let bits = is_radix_literal(number);
         // A literal of any length is a constant, one past an `integer` too.
         let literal = |e: &Expr| matches!(e, Expr::Int { .. });
-        if self.const_int(number).is_some()
-            || literal(number)
-            || matches!(number, Expr::Unary { rhs, .. } if literal(rhs))
-        {
-            return None;
+        match self.const_int(number) {
+            // No `unsigned` is -5 and no `signed<8>` is 200.
+            Some(value) if !bits && (1..=64).contains(len) => {
+                let above = 1i128 << (len - u32::from(signed));
+                let least = if signed { -above } else { 0 };
+                (!(least..above).contains(&value)).then_some(Ty::Integer)
+            }
+            // Of a longer one, only an `unsigned` can miss an `integer`.
+            Some(value) => (*len > 0 && !signed && value < 0).then_some(Ty::Integer),
+            None if literal(number)
+                || matches!(number, Expr::Unary { rhs, .. } if literal(rhs)) =>
+            {
+                None
+            }
+            None => Some(Ty::Integer),
         }
-        Some(Ty::Integer)
     }
 
     pub(super) fn operator_accepts_expr(

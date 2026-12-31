@@ -200,8 +200,8 @@ impl T {
 "#;
     assert_eq!(
         functions_of(source, Calls::Chosen),
-        // An argument with a range has a copy for itself.
-        ["kind", "left", "left", "over", "sum", "under"]
+        // An argument with a range is passed as the whole number it is.
+        ["kind", "left", "over", "sum", "under"]
     );
     for (name, calls) in [
         ("same_chosen", Calls::Chosen),

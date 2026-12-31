@@ -393,6 +393,12 @@ pub(super) fn unsigned_lit_text(text: &str) -> Option<u64> {
     u64::try_from(unsigned_lit_magnitude(text)?).ok()
 }
 
+/// Whether `e` is a number written as its bits: `0xFB`, `0b101`.
+pub(crate) fn is_radix_literal(e: &Expr) -> bool {
+    matches!(e, Expr::Int { text, .. }
+        if text.starts_with('0') && text.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic))
+}
+
 /// Preserve the analysis domain before a consumer chooses its ABI boundary.
 pub(super) fn unsigned_lit_magnitude(text: &str) -> Option<u128> {
     let text = text.replace('_', "");

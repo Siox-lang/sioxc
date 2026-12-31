@@ -378,7 +378,7 @@ pub(super) fn process_binary<'ctx>(
     // A constrained `integer<-16..15>` held in five bits must compare equal
     // to the i64 spelling `-2`, rather than being zero-extended to +30.
     // Packed families deliberately retain their selected-width bit-pattern
-    // comparison (`signed<16>(...) == 65520`), so they do not take this path.
+    // comparison (`signed<16>(...) == 0xFFF0`), so they do not take this path.
     let signed_equality = matches!(operation, ProcessBinaryOp::Eq | ProcessBinaryOp::Ne)
         && packed_comparison_width.flatten().is_none()
         && (process_value_is_signed(design, left) || process_value_is_signed(design, right));
@@ -403,6 +403,11 @@ pub(super) fn process_binary<'ctx>(
     let operand_width = match operation {
         ProcessBinaryOp::Shr => operand_width.max(left_width),
         ProcessBinaryOp::ArithmeticShr => operand_width.max(left_width.checked_add(1)?),
+        // So does a division of both: an `unsigned<8>` of 200 divided by 300
+        // is 0, as numeric_std's, not 200 / 44.
+        ProcessBinaryOp::Div | ProcessBinaryOp::Rem => {
+            operand_width.max(left_width).max(right_width)
+        }
         _ => operand_width,
     };
     if operand_width > super::super::emit::LLVM_MAX_INT_BITS {
@@ -531,12 +536,21 @@ pub(super) fn process_binary<'ctx>(
                 && process_value_is_signed(design, operand)
         })
     });
+    // A number beside a vector wraps into it, by its sign: -5 beside an
+    // `unsigned<65>` was 2^64 - 5.
+    let number = |operand: ProcessValueId, other: ProcessValueId| {
+        process_value_packed_width(design, operand).is_none()
+            && process_value_packed_width(design, other).is_some()
+            && process_value_is_signed(design, operand)
+    };
     let left_signed = signed_operands
+        || number(left, right)
         || (matches!(operation, ProcessBinaryOp::Eq | ProcessBinaryOp::Ne)
             && packed_signed
             && process_value_packed_width(design, left).is_none()
             && process_value_is_signed(design, left));
     let right_signed = signed_operands
+        || number(right, left)
         || (matches!(operation, ProcessBinaryOp::Eq | ProcessBinaryOp::Ne)
             && packed_signed
             && process_value_packed_width(design, right).is_none()
@@ -924,9 +938,11 @@ fn largest(design: &Design, id: ProcessValueId) -> Option<u64> {
             [word, rest @ ..] => rest.iter().all(|word| *word == 0).then_some(*word),
         },
         // Resized from its operand as that is, cut or zero-extended; a
-        // vector of an integer may be sign-extended instead.
+        // vector of an integer, and a number that may be negative, may be
+        // sign-extended instead.
         ProcessValueKind::RawResize { operand }
-            if !matches!(value.ty, Some(siox::types::Ty::Array { .. })) =>
+            if !matches!(value.ty, Some(siox::types::Ty::Array { .. }))
+                && !declared_negative_integer(design, *operand) =>
         {
             let operand_width = design
                 .process_ir
@@ -949,7 +965,7 @@ fn largest(design: &Design, id: ProcessValueId) -> Option<u64> {
 
 /// Width of the packed-vector domain governing a comparison. Integer
 /// literals are polymorphic at a vector comparison site: both
-/// `signed<8>(x) == -56` and `signed<16>(x) == 65520` compare the low 8/16-bit
+/// `signed<8>(x) == -56` and `signed<16>(x) == 0xFFF0` compare the low 8/16-bit
 /// patterns. Widening both sides to the fallback kernel-integer width would
 /// make one of those equivalent spellings fail.
 pub(super) fn process_value_packed_width(design: &Design, id: ProcessValueId) -> Option<u32> {

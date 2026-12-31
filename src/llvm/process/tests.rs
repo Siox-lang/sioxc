@@ -389,6 +389,7 @@ fn shared_return_boundary_preserves_canonical_bits() {
                     never_inline: false,
                     recursive: false,
                     fails: false,
+                    numbers: false,
                 }],
                 ..ProcessIr::default()
             },

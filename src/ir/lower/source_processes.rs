@@ -6819,6 +6819,22 @@ fn lower_process_format(
     Some(parts)
 }
 
+/// Whether `text` spells an unknown value of the enum `element`: `"1X0Z"` does
+/// and `"HL10"`, which is the number 10, does not.
+fn holds_unknown(text: &str, element: &crate::types::Ty, context: &LoweringContext<'_>) -> bool {
+    let design = context.design;
+    let Some(name) = process_type_key(element, context) else {
+        return false;
+    };
+    let Some((symbols, encoding)) =
+        (design.enum_syms.get(&name)).zip(design.logic_encodings.get(&name))
+    else {
+        return false;
+    };
+    let mut unknown = (symbols.iter()).filter(|(code, _)| encoding.unknown.contains(code));
+    unknown.any(|(_, symbol)| text.contains(symbol.trim_matches('\'')))
+}
+
 /// Append the parts that print `value` with `spec`. A width wraps the whole
 /// output in `Open`/`Close`; numbers sit right by default, everything else
 /// left, as in Rust. `expression` is the source argument, when there is one;
@@ -6851,15 +6867,26 @@ fn lower_format_value(
             (
                 ProcessValueKind::String(text),
                 Some(crate::types::Ty::Array {
-                    family: Some(_), ..
+                    elem,
+                    family: Some(family),
+                    ..
                 }),
-            ) if source.bit_width == node.bit_width => Some(text.clone()),
+            ) if source.bit_width == node.bit_width
+                // One of a fraction prints as its `Display` says.
+                && crate::types::numeric_rung(context.resolved, *family)
+                    .is_none_or(|(rung, _)| rung == 1)
+                && holds_unknown(text, elem, context) =>
+            {
+                Some(text.clone())
+            }
             _ => None,
         }
     };
     if let Some(text) = written {
         use crate::syntax::format::FormatKind;
-        if matches!(spec.kind, FormatKind::Display | FormatKind::Binary) && spec.width.is_none() {
+        let bare =
+            spec.width.is_none() && spec.precision.is_none() && !(spec.alternate || spec.plus);
+        if matches!(spec.kind, FormatKind::Display | FormatKind::Binary) && bare {
             parts.push(ProcessFormatPart::Text(text));
             return Some(());
         }
@@ -13006,12 +13033,33 @@ fn lower_process_kernel_conversion(
     else {
         return None;
     };
-    if !type_args.is_empty() || args.len() != 1 {
+    if args.len() != 1 {
         return None;
     }
     let ast::Expr::Path(path) = callee.as_ref() else {
         return None;
     };
+    // `integer<0..15>(x)`: the number, which must be one of the range.
+    if !type_args.is_empty() {
+        let number = lower_process_kernel_conversion(
+            &ast::Expr::Call {
+                callee: callee.clone(),
+                type_args: Vec::new(),
+                qualifier: None,
+                args: args.clone(),
+                bang: false,
+                span: *span,
+            },
+            process,
+            context,
+        )?;
+        let ranged = ast::Type::Generic {
+            base: Box::new(ast::Type::Path(path.clone())),
+            args: type_args.clone(),
+            span: *span,
+        };
+        return Some(ranges::declared(number, Some(&ranged), process, context));
+    }
     let definition = context.resolved.resolved(path.span)?;
     let definition = context.resolved.def(definition)?;
     if definition.kind != crate::resolve::DefKind::Builtin {
@@ -17657,6 +17705,7 @@ fn shared_process_function(
                     never_inline: matches!(function.inline, ast::Inline::Never),
                     recursive: false,
                     fails: false,
+                    numbers: false,
                     tracked: caller.is_some(),
                 });
             Some(id)
@@ -19304,6 +19353,94 @@ fn compare_vector_with_integer(
     metavalue_comparison(operator, spans, [raw], &held, Some(inner), process, context)
 }
 
+/// Whether `literal` is a written number that `vector`, an integer word, has
+/// not: 200 for a `signed<8>`, whose bits are those of -56.
+fn outside_vector(
+    literal: &ast::Expr,
+    vector: &crate::types::Ty,
+    context: &LoweringContext<'_>,
+) -> bool {
+    let crate::types::Ty::Array {
+        len: len @ 1..=64,
+        family: Some(family),
+        ..
+    } = vector
+    else {
+        return false;
+    };
+    let Some((1, signed)) = crate::types::numeric_rung(context.resolved, *family) else {
+        return false;
+    };
+    let (literal, negative) = match literal {
+        ast::Expr::Unary {
+            op: ast::UnOp::Neg,
+            rhs,
+            ..
+        } => (rhs.as_ref(), true),
+        literal => (literal, false),
+    };
+    let ast::Expr::Int { text, .. } = literal else {
+        return false;
+    };
+    if crate::types::is_radix_literal(literal) {
+        return false;
+    }
+    let Some(value) = crate::types::consteval::literal_number(text) else {
+        return false;
+    };
+    let value = if negative { -value } else { value };
+    let above = 1i128 << (len - u32::from(signed));
+    let least = if signed { -above } else { 0 };
+    !(least..above).contains(&value)
+}
+
+/// The kernel number `value`, on the left of `operator`, as the vector its body
+/// reads, `vector` being the other operand's type; and that type. What is
+/// divided counts in full, as numeric_std's: `300 / a` is not `44 / a`.
+fn number_as_vector(
+    value: ProcessValueId,
+    (operator, vector): (&ast::BinOp, &crate::types::Ty),
+    context: &mut LoweringContext<'_>,
+) -> Option<(ProcessValueId, crate::types::Ty)> {
+    let crate::types::Ty::Array {
+        elem,
+        len: len @ 1..,
+        family,
+        low,
+    } = vector
+    else {
+        return None;
+    };
+    let node = &context.process_ir.values[value.0 as usize];
+    if !matches!(
+        node.ty,
+        Some(crate::types::Ty::Integer | crate::types::Ty::Natural)
+    ) {
+        return None;
+    }
+    let span = node.span;
+    let len = match operator {
+        ast::BinOp::Div | ast::BinOp::Rem => (*len).max(64),
+        _ => *len,
+    };
+    let word = |family| crate::types::Ty::Array {
+        elem: elem.clone(),
+        len,
+        family,
+        low: *low,
+    };
+    let mut operand = value;
+    if len > 64 {
+        // Past the kernel's word it is extended by its sign.
+        let signed = crate::types::numeric_family(context.resolved, 1, true);
+        let kind = ProcessValueKind::RawResize { operand };
+        operand = push_value(span, Some(word(signed)), Some(len), kind, context);
+    }
+    let (ty, kind) = (word(*family), ProcessValueKind::RawResize { operand });
+    let number = push_value(span, Some(ty.clone()), Some(len), kind, context);
+    Some((number, ty))
+}
+
 /// Lower a binary operator as its selected source trait method
 /// ([`selected_operator_value`]). Inside that method its symbol is the
 /// kernel's operation, as in std wrappers such as `unsigned + unsigned`.
@@ -19319,24 +19456,32 @@ fn inline_process_binary_operator(
         return Some(value);
     }
     let right_type = operand_type(rhs, process, context);
-    // A literal on the left takes the right operand's type, as one on the
+    // A number on the left takes the right operand's type, as one on the
     // right takes the left's: `255 xor a`, and `102 / (c and c)`, which
-    // otherwise divided as unsigned kernel words.
-    let literal_left = matches!(lhs, ast::Expr::Int { .. })
+    // otherwise divided as unsigned kernel words. `n << u` shifts the number.
+    let vector_right = matches!(
+        right_type,
+        Some(crate::types::Ty::Array {
+            family: Some(_),
+            ..
+        })
+    ) && !matches!(operator, ast::BinOp::Shl | ast::BinOp::Shr);
+    let number_left = vector_right
+        && matches!(&right_type, Some(crate::types::Ty::Array { family: Some(family), .. })
+            if crate::types::numeric_rung(context.resolved, *family)
+                .is_some_and(|(rung, _)| rung == 1))
         && matches!(
-            right_type,
-            Some(crate::types::Ty::Array {
-                family: Some(_),
-                ..
-            })
+            operand_type(lhs, process, context),
+            Some(crate::types::Ty::Integer | crate::types::Ty::Natural)
         );
+    let literal_left = vector_right && (number_left || matches!(lhs, ast::Expr::Int { .. }));
     // A character literal beside an enum is that enum's variant: `u and
     // '1'` found no `And<Char>` for `Logic` and fell back to raw
     // discriminant arithmetic, `'U' and '1'` giving `'0'` (#190).
     let named = |ty: &Option<crate::types::Ty>| matches!(ty, Some(crate::types::Ty::Named(..)));
     let char_left = matches!(lhs, ast::Expr::CharLit { .. }) && named(&right_type);
     let left_type = match operand_type(lhs, process, context) {
-        Some(crate::types::Ty::Integer) | None if literal_left => right_type.clone()?,
+        _ if literal_left => right_type.clone()?,
         _ if char_left => right_type.clone()?,
         left => left?,
     };
@@ -19426,11 +19571,22 @@ fn inline_process_binary_operator(
     let function = selected.function;
 
     let first_value = context.process_ir.values.len();
-    let left = value_ref_with_type(lhs, process, context, Some(&left_type));
+    let divides = matches!(operator, ast::BinOp::Div | ast::BinOp::Rem);
+    let integer = crate::types::Ty::Integer;
+    let left_context = match divides && outside_vector(lhs, &left_type, context) {
+        true => &integer,
+        false => &left_type,
+    };
+    let mut left = value_ref_with_type(lhs, process, context, Some(left_context));
+    let counted = number_as_vector(left, (operator, &left_type), context);
+    if let Some((number, _)) = counted {
+        left = number;
+    }
     // A literal receiver (`255 xor a`) has no declaration to give it a
     // layout, and the operator's body reads its elements.
     if literal_left && context.process_ir.value_layouts[left.0 as usize].is_none() {
-        let layout = process_layout_for_type(&left_type, ast::expr_span(lhs), context);
+        let ty = counted.as_ref().map_or(&left_type, |(_, ty)| ty);
+        let layout = process_layout_for_type(ty, ast::expr_span(lhs), context);
         context.process_ir.value_layouts[left.0 as usize] = layout;
     }
     // A width-generic operand (`x: signed` in a function) has its argument's
@@ -19469,20 +19625,39 @@ fn inline_process_binary_operator(
     } else {
         right_type.as_ref().or(Some(&left_type))
     };
-    let right = value_ref_with_type(rhs, process, context, right_context);
+    let right_context = match divides && outside_vector(rhs, &left_type, context) {
+        true => Some(&integer),
+        false => right_context,
+    };
+    let mut right = value_ref_with_type(rhs, process, context, right_context);
+    // `a xor n`: a body made of other operators reads `n` as a vector too.
+    let word = matches!(&left_type, crate::types::Ty::Array { family: Some(family), .. }
+        if crate::types::numeric_rung(context.resolved, *family)
+            .is_some_and(|(rung, _)| rung == 1));
+    if word && !declared_integer && matches!(operator, ast::BinOp::Custom { .. }) {
+        if let Some((number, _)) = number_as_vector(right, (operator, &left_type), context) {
+            right = number;
+        }
+    }
     // An operator declared to return its own type (`-> float`, `-> Self`)
     // returns the left operand's, also where the checker recorded none (an
     // argument of a conversion): `float`'s bodies compute in kernel words,
     // and that word's type must not stand in for the format.
     let own_type = process_type_owner(&left_type, context)
         .is_some_and(|owner| context.functions.returns_owner(function, owner));
-    let return_type = return_type.or(own_type.then_some(&left_type));
+    let return_type = (counted.as_ref().map(|(_, ty)| ty))
+        .or(return_type)
+        .or(own_type.then_some(&left_type));
     let result =
         selected_operator_value(selected, at, left, &[right], process, context, return_type);
     if result.is_none() {
         truncate_process_values(context, first_value);
     }
     result.map(|result| {
+        if let (Some(_), crate::types::Ty::Array { len, .. }) = (&counted, &left_type) {
+            let kind = ProcessValueKind::RawResize { operand: result };
+            return push_converted(at, left_type.clone(), *len, kind, context);
+        }
         let result = inherit_receiver_layout(result, left, context);
         label_declared_result(result, function.ret.as_ref(), context);
         result
@@ -19928,18 +20103,17 @@ fn metavalue_comparison<const N: usize>(
     process: &ProcessCfg,
     context: &mut LoweringContext<'_>,
 ) -> Option<ProcessValueId> {
-    // Not inside an inlined body: an operator impl compares kernel words
-    // (`signed`'s sign test), whose wrapped form had no lowering.
-    // ponytail: user functions don't get the rule either; marking only
-    // operator bodies needs to know which inline frame is an impl's.
-    // Only comparisons in the file of the statement being lowered, the
-    // design's or that of the function expanded here: std's operator bodies
-    // inlined into it (a sign test, a float's fields) compare kernel words.
-    // A body called instead has the function's file as its process's.
+    // Not inside the inlined body of another file's operator: std's compare
+    // kernel words (`signed`'s sign test, a float's fields), whose wrapped
+    // form had no lowering. A body called instead has the function's file as
+    // its process's, and is written as any other: `a.checked_mul(b)` gave
+    // `None` there and `Some` inlined.
     let written = context.inline_scope.map_or(process.span, |scope| {
         process.inline_calls[scope as usize].function
     });
-    let own = lhs.file == written.file;
+    let own = lhs.file == written.file
+        || !(context.inline_functions.last())
+            .is_some_and(|active| context.functions.is_operator_body(active.declaration));
     // ponytail: an operand holding a call with an unsized result (`s.
     // saturating_sub(100)`, `-> signed`) keeps the plain comparison: the
     // CFG expands that call once, for the inner comparison, and the rule's
@@ -20168,6 +20342,11 @@ fn inherit_receiver_layout(
     let Some(layout) = process_value_source_layout(receiver, context.process_ir).cloned() else {
         return result;
     };
+    // A number's range is its own: -23 is no `integer<0..15>` for being
+    // returned where one was given.
+    if ranges::declared_range(&layout).is_some() {
+        return result;
+    }
     // A result the operator declares at a width of its own (`-> unsigned<12>`)
     // has that one, not its receiver's.
     let own_width = match context.process_ir.values[result.0 as usize].ty {
@@ -21963,10 +22142,32 @@ fn value_ref_with_type_inner(
                         .as_ref()
                         .and_then(|ty| process_type_key(ty, context))
                         .and_then(|name| context.design.enum_code(&name, value as u64));
-                    ProcessNumber::Integer(vec![code.unwrap_or(value as u64)])
+                    // A vector's number is its bits, as many as it has: a
+                    // negative `signed<65>` was 64 of them.
+                    let words = match (code, ty.as_ref()) {
+                        (
+                            None,
+                            Some(crate::types::Ty::Array {
+                                len,
+                                family: Some(_),
+                                ..
+                            }),
+                        ) if *len > 0 => {
+                            crate::types::consteval::Wide::from_i128(i128::from(value)).words(*len)
+                        }
+                        (code, _) => vec![code.unwrap_or(value as u64)],
+                    };
+                    ProcessNumber::Integer(words)
                 };
                 let kind = ProcessValueKind::Number(number);
-                let width = source_value_width(&kind, ty.as_ref(), process, context);
+                let width = match ty.as_ref() {
+                    Some(crate::types::Ty::Array {
+                        len,
+                        family: Some(_),
+                        ..
+                    }) if *len > 0 => Some(*len),
+                    ty => source_value_width(&kind, ty, process, context),
+                };
                 return push_value(span, ty, width, kind, context);
             }
         }

@@ -787,6 +787,13 @@ fn fixed_to_float(n: integer, fraction: integer, e: integer, f: integer) -> inte
     return encode(sign, bias, magnitude, fraction, e, f);
 }
 
+// The bits a number of the format `[left..right]` has for its magnitude: 63 at
+// most, which is what the word of a wider one reaches (`largest` in std::fixed).
+fn magnitude_bits(left: integer, right: integer, is_signed: Bool) -> integer {
+    let bits: integer = if is_signed { left - right } else { left - right + 1 };
+    return if bits > 63 { 63 } else { bits };
+}
+
 // The float word `a` (`ea` exponent, `fa` fraction bits) as steps of
 // `2^right` in the format `[left..right]`.
 fn float_to_fixed(
@@ -795,8 +802,9 @@ fn float_to_fixed(
     let negative: Bool = low_bits(a >> (ea + fa), 1) == 1;
     let exponent: integer = low_bits(a >> fa, ea);
     let fraction: integer = low_bits(a, fa);
-    let top: integer = if is_signed { (1 << (left - right)) - 1 } else { (1 << (left - right + 1)) - 1 };
-    let bottom: integer = if is_signed { 0 - (1 << (left - right)) } else { 0 };
+    let bits: integer = magnitude_bits(left, right, is_signed);
+    let top: integer = if bits == 63 { 9223372036854775807 } else { (1 << bits) - 1 };
+    let bottom: integer = if is_signed { 0 - top - 1 } else { 0 };
     let full: integer = (1 << ea) - 1;
     if exponent == full and fraction != 0 { return 0; }
     if exponent == full { return if negative { bottom } else { top }; }
@@ -804,8 +812,7 @@ fn float_to_fixed(
     let m: integer = significand_of(exponent, fraction, fa);
     if m == 0 { return 0; }
     let shift: integer = exponent_of(exponent) - ((1 << (ea - 1)) - 1) - fa - right;
-    let magnitude_bits: integer = if is_signed { left - right } else { left - right + 1 };
-    if shift >= 0 and fa + shift >= magnitude_bits {
+    if shift >= 0 and fa + shift >= bits {
         return if negative { bottom } else { top };
     }
     let steps: integer = if shift >= 0 {
@@ -828,8 +835,9 @@ fn wfloat_to_fixed(
     let negative: Bool = wbits(a, ea + fa, 1) == 1;
     let exponent: integer = integer(wbits(a, fa, ea));
     let fraction: unsigned<256> = wbits(a, 0, fa);
-    let top: integer = if is_signed { (1 << (left - right)) - 1 } else { (1 << (left - right + 1)) - 1 };
-    let bottom: integer = if is_signed { 0 - (1 << (left - right)) } else { 0 };
+    let bits: integer = magnitude_bits(left, right, is_signed);
+    let top: integer = if bits == 63 { 9223372036854775807 } else { (1 << bits) - 1 };
+    let bottom: integer = if is_signed { 0 - top - 1 } else { 0 };
     if exponent == (1 << ea) - 1 {
         if fraction != 0 { return 0; }
         return if negative { bottom } else { top };
@@ -837,8 +845,7 @@ fn wfloat_to_fixed(
     let m: unsigned<256> = wsignificand(exponent, fraction, fa);
     if m == 0 { return 0; }
     let shift: integer = exponent_of(exponent) - ((1 << (ea - 1)) - 1) - fa - right;
-    let magnitude_bits: integer = if is_signed { left - right } else { left - right + 1 };
-    if shift >= 0 and fa + shift >= magnitude_bits {
+    if shift >= 0 and fa + shift >= bits {
         return if negative { bottom } else { top };
     }
     // Ties away from zero, as the narrow one; the steps stay wide until
@@ -850,7 +857,7 @@ fn wfloat_to_fixed(
     } else {
         (m + (unsigned<256>(1) << (0 - shift - 1))) >> (0 - shift)
     };
-    if steps >= (unsigned<256>(1) << magnitude_bits) {
+    if steps >= (unsigned<256>(1) << bits) {
         return if negative { bottom } else { top };
     }
     let signed_steps: integer = if negative { 0 - integer(steps) } else { integer(steps) };

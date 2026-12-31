@@ -500,6 +500,7 @@ fn derived_boundaries_reject_malformed_or_mismatched_representations() {
                 environment,
                 locals: Vec::new(),
                 operators: Vec::new(),
+                returned: None,
             };
             let field = Ident {
                 text: "width".into(),

@@ -717,7 +717,21 @@ fn process_value_at_built<'ctx>(
         value.ty,
         Some(siox::types::Ty::Array { family: Some(_), len, .. }) if len == natural_width
     );
-    if width > natural_width && !sized_vector {
+    // A kernel number shifts in its word: `n << 0` of a -1, read one bit wider
+    // by a comparison, was 2^64 - 1, and `ufixed<8, 0>(n)` saturated to 255.
+    let shifted_number = natural_width >= 64
+        && matches!(
+            value.ty,
+            Some(siox::types::Ty::Integer | siox::types::Ty::Natural)
+        )
+        && matches!(
+            value.kind,
+            ProcessValueKind::Binary {
+                operation: ProcessBinaryOp::Shl,
+                ..
+            }
+        );
+    if width > natural_width && !sized_vector && !shifted_number {
         let key = (id, cache.key(id, active, None).1, width, signed);
         if let Some(value) = cache.contextual_value(key) {
             debug::capture_value(builder, design, cache, id, value);
@@ -1112,6 +1126,33 @@ pub(super) fn process_type_is_signed(design: &Design, ty: &siox::types::Ty) -> b
         )
 }
 
+/// The vector whose number `value` is: the operand of `integer(u)`.
+pub(super) fn number_of_vector(
+    design: &Design,
+    value: &siox::ir::ProcessValue,
+) -> Option<ProcessValueId> {
+    let (ProcessValueKind::RawResize { operand }
+    | ProcessValueKind::Unary {
+        operation: ProcessUnaryOp::WordToNumber { .. },
+        operand,
+    }) = value.kind
+    else {
+        return None;
+    };
+    let number = matches!(
+        value.ty,
+        Some(siox::types::Ty::Integer | siox::types::Ty::Natural)
+    );
+    let of_vector = matches!(
+        design.process_ir.values.get(operand.0 as usize)?.ty,
+        Some(siox::types::Ty::Array {
+            family: Some(_),
+            ..
+        })
+    );
+    (number && of_vector).then_some(operand)
+}
+
 /// Whether `id` is an `integer` declared with a negative bound
 /// (`integer<-8..7>`): kept in its range's bits, in two's complement. A
 /// narrow `integer` without one (an enum's code) is unsigned.
@@ -1162,7 +1203,17 @@ pub(super) fn layout_for_type<'a>(
     design: &'a Design,
     ty: &siox::types::Ty,
 ) -> Option<&'a SourceLayout> {
-    design.layout_for_type(ty)
+    // A number's range is that of its declaration: -23 is no `integer<0..15>`
+    // for the design holding one, and was read as 2^64 - 23.
+    design.layout_for_type(ty).filter(|layout| {
+        !matches!(
+            layout.kind,
+            LayoutKind::Scalar {
+                value_range: Some(_),
+                ..
+            }
+        )
+    })
 }
 
 pub(super) fn signal_layout<'a>(
