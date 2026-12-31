@@ -15,6 +15,7 @@ assertions, and VCD export — predates this changelog. See
 - **Each test starts its random numbers anew**: `rand()`, `randint` and `uniform` give a
   test the same numbers alone, with a filter, and after other tests. `seed` counts for the
   test that calls it.
+- `print!` and `warn!` write a text with a NUL in it whole; `print!("a\0b")` gave `a`.
 - **Registers of a clock run as one process of the scheduler.** Processes that wake on the
   same signals, and can neither fail nor call C, are woken and called once, up to 64 at a
   time. 1,000 counters over 2,000 clock cycles take 6.4 ms in place of 13.0, a pipeline of

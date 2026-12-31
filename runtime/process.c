@@ -1780,6 +1780,14 @@ void sx_runtime_array_index_words(uint64_t handle, uint64_t index,
            copy * sizeof(uint64_t));
 }
 
+/* Write a message: all of what was formatted, NULs included, or a text up to
+ * its end. */
+static void sx_write_message(const char *message, FILE *file) {
+    fwrite(message, 1, message == sx_format ? sx_format_len : strlen(message),
+           file);
+    fputc('\n', file);
+}
+
 uint8_t sx_runtime_assert(uint8_t condition, const char *message,
                           uint32_t file, uint32_t offset) {
     if (condition) return 0;
@@ -1798,7 +1806,8 @@ void sx_runtime_warn(uint8_t condition, const char *message,
     if (condition) return;
     if (!message || !*message) message = "warning";
     const char *location = sx_source_location(file, offset);
-    fprintf(stderr, "warning: %s\n", message);
+    fputs("warning: ", stderr);
+    sx_write_message(message, stderr);
     if (location)
         fprintf(stderr, "  --> %s\n", location);
     else
@@ -1808,7 +1817,7 @@ void sx_runtime_warn(uint8_t condition, const char *message,
 }
 
 void sx_runtime_print(const char *message) {
-    puts(message ? message : "");
+    sx_write_message(message ? message : "", stdout);
 }
 
 static void sx_clear_events(void) {
