@@ -1,4 +1,4 @@
-//! A Siox block inside another simulator (`docs/proposals/vpi-vhpi.md`).
+//! A Siox block inside another simulator (siox-paper, `docs/co-simulation.md`).
 //!
 //! The block is compiled as the only instance of a small generated test whose
 //! signals are its ports. The host writes and reads those signals, so nothing
@@ -32,7 +32,7 @@ pub(crate) struct Hosted {
 impl Hosted {
     /// Put the entity `top` of `source`, or its only one, in a generated test.
     /// With `served` the design is a simulator of its own, which tools drive
-    /// (`docs/proposals/vpi-vhpi.md`), and else a block in another one.
+    /// (siox-paper, `docs/co-simulation.md`), and else a block in another one.
     pub fn new(source: &str, top: Option<&str>, served: bool) -> Result<Self, String> {
         let mut sources = crate::diag::SourceMap::new();
         let file = sources.add("outside".to_owned(), source.to_owned());

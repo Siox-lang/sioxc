@@ -542,7 +542,8 @@ Shared entries: they already find a signal by its offset (`sx.signal.offset`),
 to which the pointer is added. Compiled libraries: their machine code (step 7 of
 `compiled-libraries.md`) cannot know the address of `cur`, so it needs this or
 something like it; the two should agree on one form before either is built.
-`vpi-vhpi.md` waits for the same step for a second instance of a wrapper.
+A second instance of a Siox block inside another simulator (`docs/co-simulation.md` of
+siox-paper) waits for the same step.
 
 ### Step (b): lanes, still on one thread
 
