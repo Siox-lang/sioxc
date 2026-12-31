@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* A design that a tool drives, through one of the standard interfaces
- * (docs/proposals/vpi-vhpi.md, part 3). What the tool sees of it is here: the
+ * (siox-paper, docs/co-simulation.md). What the tool sees of it is here: the
  * tree of its scopes and values, reading and writing them, and being called
  * when something happens. An interface is a file beside this one that gives
  * that its standard's names (`serve_vpi.c`). */
@@ -26,6 +26,12 @@ extern const uint32_t sx_scope_parents[];
 extern const char *const sx_scope_names[];
 /* The entity of an instance; empty for a struct or a generate. */
 extern const char *const sx_scope_entities[];
+/* The ports of an instance, as they are declared: which are those of a scope,
+ * their names, and for each 1 for an input, 2 for an output, 3 for both ways or
+ * 0 where a view says it of each field. */
+extern const uint32_t sx_scope_port_offsets[];
+extern const char *const sx_port_names[];
+extern const uint32_t sx_port_directions[];
 extern const uint32_t sx_object_count;
 extern const char *const sx_object_names[];
 extern const uint32_t sx_object_kinds[];
@@ -39,6 +45,8 @@ extern const int64_t sx_object_rights[];
 extern const uint32_t sx_object_signed[];
 /* The character of each code, or `Name=code` for each value of an enum. */
 extern const char *const sx_object_symbols[];
+/* The name of its type, if that is an enum or a vector with a name. */
+extern const char *const sx_object_types[];
 
 typedef enum {
     SX_SCOPE,
@@ -91,6 +99,12 @@ typedef enum {
 const char *sx_serve_put(sx_node *node, const char *symbols, sx_put_how how);
 const char *sx_serve_put_word(sx_node *node, uint64_t value, sx_put_how how);
 
+/* Nonzero once a tool counts delta cycles, as those of VHDL do. What it puts is
+ * then of the next one, together with what the processes of this one assign, and
+ * reads as before until that; a run it ends completes this one. Else a put comes
+ * before the processes, as in Verilog. */
+extern int sx_serve_by_cycle;
+
 /* When a tool is called. */
 typedef enum {
     /* Before anything ran. */
@@ -99,12 +113,14 @@ typedef enum {
     SX_WHEN_ENDED,
     /* After a delta cycle, or a put, that changed the signal of a node. */
     SX_WHEN_CHANGED,
+    /* When the processes of a delta cycle have run. */
+    SX_WHEN_PROCESSED,
     /* When nothing is left to do at this time. What is put then runs at the
      * same time. */
     SX_WHEN_SETTLED,
     /* The same after those, and nothing can be put. */
     SX_WHEN_READ_ONLY,
-    /* When time went on. */
+    /* When time went on, and with `sx_serve_by_cycle` at the first time. */
     SX_WHEN_NEXT_TIME,
     /* At a time. */
     SX_WHEN_DUE
@@ -119,6 +135,8 @@ typedef struct sx_call {
     /* The order they were asked for in. */
     uint64_t number;
     int removed, queued;
+    /* Set by `run` to be called again: then, or at another `time`. */
+    int again;
     struct sx_call *next;
 } sx_call;
 
@@ -130,18 +148,19 @@ void sx_serve_remove(sx_call *call);
 
 /* The present time, in femtoseconds. */
 uint64_t sx_serve_now(void);
+/* How many delta cycles came before this one at the present time. */
+uint32_t sx_serve_cycle(void);
 /* End the simulation after the present call. */
 void sx_serve_stop(void);
 /* `what` could not be put, for `why`: the run fails, as it does where the design
  * assigns a value out of range. A tool may not look at the error, and would go
  * on with a value it did not write. In a read-only call it is left to the tool. */
 void sx_serve_refuse(const char *what, const char *why);
+/* End the run at once, as failed. */
+void sx_serve_fail(const char *why);
 
 /* The arguments of the program. */
 extern int sx_serve_argc;
 extern char **sx_serve_argv;
-
-/* Load `path` for VPI. 0, or it is reported. */
-int sx_vpi_load(const char *path);
 
 #endif

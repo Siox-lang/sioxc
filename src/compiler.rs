@@ -18,6 +18,7 @@ use crate::diag::{Diagnostic, DiagnosticSink, FileId, SourceMap, Span};
 use crate::elab::Hierarchy;
 use crate::ir::logic_tables::LogicTables;
 use crate::ir::Design;
+use crate::resolve::declarations::DeclarationIndex;
 use crate::resolve::{DefId, Resolved};
 use crate::syntax::ast::{Item, Module};
 use crate::syntax::token::{Token, TokenKind};
@@ -1425,7 +1426,12 @@ impl Compiler {
         }
         let hosted = match (hosted, result.design.as_mut()) {
             (Some(hosted), Some(design)) if matches!(request.emit, Emit::Simulator { .. }) => {
-                design.outside = result.hierarchy.as_ref().map(|all| hosted.served(all));
+                let all = result.hierarchy.as_ref().zip(result.resolved.as_ref());
+                design.outside = all.map(|(hierarchy, resolved)| {
+                    let modules = &result.modules;
+                    let declared = DeclarationIndex::collect(resolved, modules);
+                    hosted.served(hierarchy, &declared)
+                });
                 true
             }
             (Some(hosted), Some(design)) => match hosted.block(design) {

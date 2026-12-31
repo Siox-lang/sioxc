@@ -9,8 +9,14 @@ The last source is the file with the entity; more options of the compiler, such
 as `--module NAME=PATH`, go in `build_args`. The compiler is the one that SIOXC
 names, or `sioxc` on PATH, and its standard library the one of SIOX_STD.
 
-cocotb 2.1's library for Icarus Verilog is what the design loads: the libraries
-differ in what they work around, and this one works around nothing here.
+The test sees the design as one of Verilog, through VPI, or with
+`runner.test(..., hdl_toplevel_lang="vhdl")` as one of VHDL, through VHPI: with
+its delta cycles, all nine values of Logic, and structs and enums.
+
+cocotb 2.1's libraries for Icarus Verilog and for Active-HDL are what the design
+loads: the libraries differ in what they work around, and these work around
+nothing here. The one for NVC works too (`vhpi_library = "nvc"`), but it asks for a
+name in capitals, so it finds neither of two that differ only in that.
 """
 
 import os
@@ -22,7 +28,10 @@ from cocotb_tools.runner import Runner, Verilog
 
 
 class Siox(Runner):
-    supported_gpi_interfaces = {"verilog": ["vpi"]}
+    # The simulator whose library of cocotb is loaded.
+    vpi_library = "icarus"
+    vhpi_library = "activehdl"
+    supported_gpi_interfaces = {"verilog": ["vpi"], "vhdl": ["vhpi"]}
 
     def _simulator_in_path(self):
         self.compiler = os.environ.get("SIOXC") or shutil.which("sioxc")
@@ -32,6 +41,16 @@ class Siox(Runner):
     def _check_hdl_toplevel_lang(self, hdl_toplevel_lang):
         # What cocotb asks is which interface to use.
         return super()._check_hdl_toplevel_lang(hdl_toplevel_lang or "verilog")
+
+    def test(self, *arguments, hdl_toplevel_lang=None, gpi_interfaces=None, **options):
+        # One interface: cocotb asks for all that a simulator has.
+        lang = self._check_hdl_toplevel_lang(hdl_toplevel_lang)
+        return super().test(
+            *arguments,
+            hdl_toplevel_lang=lang,
+            gpi_interfaces=gpi_interfaces or self.supported_gpi_interfaces[lang],
+            **options,
+        )
 
     def build(self, *, sources=(), **options):
         # cocotb knows a language by the end of a file's name, and not this one.
@@ -79,12 +98,17 @@ class Siox(Runner):
     def _test_command(self):
         if self.pre_cmd is not None:
             raise RuntimeError("pre_cmd is not implemented for Siox.")
-        library = cocotb_tools.config.lib_name_path("vpi", "icarus")
+        interface = self.gpi_interfaces[0]
+        simulator = {"vpi": self.vpi_library, "vhpi": self.vhpi_library}[interface]
+        library = cocotb_tools.config.lib_name_path(interface, simulator)
+        if interface == "vhpi":
+            # A write is what a process assigns, so cocotb need not hold it back.
+            self.env["COCOTB_TRUST_INERTIAL_WRITES"] = "1"
         return [
             [
                 *self._get_sim_cmd_prefix(),
                 str(self.sim_file),
-                "--vpi",
+                f"--{interface}",
                 str(library),
                 *(["-o", self._waves_file()] if self.waves or self.gui else []),
                 *self.test_args,

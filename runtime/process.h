@@ -22,7 +22,7 @@ static inline uint32_t sx_companion_bit(uint32_t total, uint32_t element,
 int sx_runtime_run_test(uint32_t test);
 
 /* The same run in steps, for a scheduler outside: another simulator, or a tool
- * that drives the design (docs/proposals/vpi-vhpi.md). `sx_runtime_run_test`
+ * that drives the design (siox-paper, docs/co-simulation.md). `sx_runtime_run_test`
  * is `start`, then `settle` and `advance` to what is due by turns, and
  * `finish`. One run at a time. Times are in femtoseconds. */
 

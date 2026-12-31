@@ -47,9 +47,21 @@ pub struct OutsideBlock {
     pub name: String,
     /// What the host connects, in the order of the declaration.
     pub ports: Vec<OutsidePort>,
-    /// Where the design is a simulator of its own, which tools drive: the path
-    /// of each instance, and its entity.
-    pub served: Option<Vec<(String, String)>>,
+    /// Where the design is a simulator of its own, which tools drive: its
+    /// instances.
+    pub served: Option<Vec<ServedInstance>>,
+}
+
+/// An instance of a design that tools drive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServedInstance {
+    /// Its path in the hierarchy.
+    pub path: String,
+    /// The name of its entity.
+    pub entity: String,
+    /// The ports as they are declared, and which way each goes; none where a
+    /// view says it of each field.
+    pub ports: Vec<(String, Option<LayoutDirection>)>,
 }
 
 impl Design {

@@ -1,5 +1,5 @@
 //! A scheduler outside the runtime drives a design: `sx_sim_*` and
-//! `sx_deposit`, as a host simulator does (`docs/proposals/vpi-vhpi.md`).
+//! `sx_deposit`, as a host simulator does (siox-paper, `docs/co-simulation.md`).
 
 use std::path::Path;
 use std::process::Command;

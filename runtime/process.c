@@ -3379,8 +3379,9 @@ int sx_sim_run(void) {
     sx_stack_base = &stack_base;
     sx_progress progress = sx_delta_cycle(run);
     if (progress == SX_ENDED) return -1;
-    /* Nothing ran, so nothing ended the events of this delta cycle. */
-    if (progress == SX_SETTLED) (void)sx_publish();
+    /* Nothing ran, so nothing ended the events of this delta cycle, nor
+     * published what a tool put in it. */
+    if (progress == SX_SETTLED && sx_apply_now(run) == SX_ENDED) return -1;
     return sx_set_next(run->schedule.ready, 0) < sx_process_count;
 }
 

@@ -25,7 +25,11 @@ assertions, and VCD export — predates this changelog. See
   time step, in the order in which Icarus Verilog does it. A write of a value that the type
   does not have, and a force of what a connection computes, ends the run as failed, as an
   assignment out of range does; cocotb by itself would go on. `Logic` is `0`, `1`, `x` or `z` there.
-  Not yet: ports with a view, generic entities, VHPI.
+  Not yet: ports with a view, generic entities.
+- **VHPI tools drive a Siox design too**: `./counter.sim --vhpi LIB`, and in cocotb
+  `runner.test(..., hdl_toplevel_lang="vhdl")`. The tool sees the design as one of VHDL: all
+  nine values of `Logic`, structs as records, enums with their names, and the delta cycles and
+  callbacks of NVC, in which a write is what a process would assign. Names keep their case.
 - **Tests of thousands of instances build in seconds**: 4,000 instances with ports in a
   test's array take 1.7 s and 170 MB in place of 14.9 s and 1.8 GB, and the time goes with
   the number of instances, no longer with its square. The same holds for instances in an

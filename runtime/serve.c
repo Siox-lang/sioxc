@@ -3,6 +3,7 @@
 #include "process.h"
 #include "wave.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -34,11 +35,15 @@ extern uint32_t sx_process_changes[];
 sx_node *sx_serve_top;
 int sx_serve_argc;
 char **sx_serve_argv;
+int sx_serve_by_cycle;
 
 static uint64_t sx_time;
+static uint32_t sx_cycle;
 static uint64_t sx_calls_made;
 static int sx_stopping;
 static int sx_read_only;
+/* Why the run failed, if that is by a tool. */
+static char sx_failure[320];
 
 static void *sx_need(size_t count, size_t size) {
     void *memory = calloc(count ? count : 1, size);
@@ -88,15 +93,21 @@ static void sx_node_object(sx_node *scope, uint32_t entry) {
     sx_node_new(SX_OBJECT, name, in, entry)->label = label;
 }
 
+static sx_node *sx_node_scope(sx_node **scopes, uint32_t scope) {
+    if (scope == UINT32_MAX) return 0;
+    if (!scopes[scope]) {
+        sx_node *parent = sx_node_scope(scopes, sx_scope_parents[scope]);
+        scopes[scope] = sx_node_new(SX_SCOPE, sx_scope_names[scope], parent, scope);
+    }
+    return scopes[scope];
+}
+
+/* A struct comes where its first value does, so all are as they are declared. */
 static void sx_tree_new(void) {
     sx_node **scopes = sx_need(sx_scope_count, sizeof *scopes);
-    for (uint32_t scope = 0; scope < sx_scope_count; ++scope) {
-        uint32_t parent = sx_scope_parents[scope];
-        scopes[scope] = sx_node_new(SX_SCOPE, sx_scope_names[scope],
-                                    parent == UINT32_MAX ? 0 : scopes[parent], scope);
-    }
     for (uint32_t object = 0; object < sx_object_count; ++object)
-        sx_node_object(scopes[sx_object_scopes[object]], object);
+        sx_node_object(sx_node_scope(scopes, sx_object_scopes[object]), object);
+    for (uint32_t scope = 0; scope < sx_scope_count; ++scope) (void)sx_node_scope(scopes, scope);
     sx_serve_top = scopes[0];
     free(scopes);
 }
@@ -229,7 +240,7 @@ static sx_written *sx_write(uint32_t signal, int now) {
 }
 
 static void sx_put_bit(uint32_t signal, uint64_t at, int bit, sx_put_how how) {
-    sx_written *write = sx_write(signal, how != SX_PUT_DEPOSIT);
+    sx_written *write = sx_write(signal, how != SX_PUT_DEPOSIT && !sx_serve_by_cycle);
     sx_force *force = sx_force_of[signal];
     if (how == SX_PUT_FORCE || how == SX_PUT_RELEASE) {
         if (!force) {
@@ -245,7 +256,7 @@ static void sx_put_bit(uint32_t signal, uint64_t at, int bit, sx_put_how how) {
         sx_bit_to(force->mask, at, how == SX_PUT_FORCE);
         sx_bit_to(force->value, at, bit);
         if (how == SX_PUT_RELEASE) bit = sx_bit_of(force->under, at);
-        sx_bit_to(write->shown, at, bit);
+        if (write->shown) sx_bit_to(write->shown, at, bit);
         return;
     }
     sx_bit_to(write->next, at, bit);
@@ -266,10 +277,19 @@ static void sx_stage_writes(void) {
     }
 }
 
+/* Set while the processes of a delta cycle run, until they are to be published. */
+static int sx_processing;
+static int sx_run_all(sx_when when);
+
 /* Every commit of the design comes here first: the linker is told so. */
 extern uint8_t __real_sx_process_commit(void);
 uint8_t __wrap_sx_process_commit(void);
 uint8_t __wrap_sx_process_commit(void) {
+    if (sx_processing) {
+        sx_processing = 0;
+        sx_run_all(SX_WHEN_PROCESSED);
+        if (sx_serve_by_cycle) sx_stage_writes();
+    }
     for (sx_force **link = &sx_forces, *force; (force = *link);) {
         uint32_t words = sx_words(force->signal);
         uint64_t kept = 0;
@@ -445,6 +465,16 @@ static void sx_unwatch_signal(uint32_t signal, const sx_call *call) {
     }
 }
 
+/* Among those of its kind, by time and then by age. */
+static void sx_call_list(sx_call *call) {
+    sx_call **link = &sx_calls[call->when];
+    while (*link && ((*link)->time < call->time ||
+                     ((*link)->time == call->time && (*link)->number < call->number)))
+        link = &(*link)->next;
+    call->next = *link;
+    *link = call;
+}
+
 sx_call *sx_serve_call(sx_when when, sx_node *node, uint64_t time, void (*run)(sx_call *),
                        void *own) {
     sx_call *call = sx_need(1, sizeof *call);
@@ -456,10 +486,7 @@ sx_call *sx_serve_call(sx_when when, sx_node *node, uint64_t time, void (*run)(s
             sx_watch_signal(sx_object_companions[node->entry], call);
         return call;
     }
-    sx_call **link = &sx_calls[when];
-    while (*link && (*link)->time <= time) link = &(*link)->next;
-    call->next = *link;
-    *link = call;
+    sx_call_list(call);
     return call;
 }
 
@@ -485,15 +512,23 @@ void sx_serve_remove(sx_call *call) {
         }
 }
 
+/* Whether a tool or a failure ended the run, and it does not go on until the end
+ * of the delta cycle. */
+static int sx_over(void) { return sx_stopping && (!sx_serve_by_cycle || *sx_failure); }
+
 /* Run those of `calls` that are not removed in the meantime. */
 static void sx_run_calls(sx_call *calls) {
     while (calls) {
         sx_call *call = calls;
         calls = call->next;
         call->next = 0;
-        if (!call->removed && (!sx_stopping || call->when == SX_WHEN_ENDED)) call->run(call);
+        call->again = 0;
+        if (!call->removed && (!sx_over() || call->when == SX_WHEN_ENDED)) call->run(call);
         call->queued = 0;
-        if (call->when != SX_WHEN_CHANGED || call->removed) free(call);
+        if (call->removed || (call->when != SX_WHEN_CHANGED && !call->again))
+            free(call);
+        else if (call->when != SX_WHEN_CHANGED)
+            sx_call_list(call);
     }
 }
 
@@ -539,35 +574,59 @@ static void sx_run_changed(uint32_t count) {
 /* The simulation. */
 
 uint64_t sx_serve_now(void) { return sx_time; }
+uint32_t sx_serve_cycle(void) { return sx_cycle; }
 void sx_serve_stop(void) { sx_stopping = 1; }
 
-static char sx_refused[320];
-
-void sx_serve_refuse(const char *what, const char *why) {
-    if (sx_read_only || *sx_refused) return;
-    snprintf(sx_refused, sizeof sx_refused, "cannot write %s: %s", what, why);
+void sx_serve_fail(const char *why) {
+    if (!*sx_failure) snprintf(sx_failure, sizeof sx_failure, "%s", why);
     sx_stopping = 1;
 }
 
-/* Everything of the present time. 0 once the run is over. `more`: the
- * processes have something to do. */
-static int sx_moment(int more) {
-    for (;;) {
-        if (sx_run_due() && sx_stopping) return 0;
+void sx_serve_refuse(const char *what, const char *why) {
+    char message[sizeof sx_failure];
+    if (sx_read_only) return;
+    snprintf(message, sizeof message, "cannot write %s: %s", what, why);
+    sx_serve_fail(message);
+}
+
+/* Everything of the present time. 0 once the run is over. */
+static int sx_moment(void) {
+    /* Whether the processes have something to do. */
+    for (int more = 1;;) {
+        if (sx_run_due() && sx_over()) return 0;
         if (more || sx_writes) {
             uint32_t before = sx_process_change_count;
-            sx_stage_writes();
+            if (!sx_serve_by_cycle) sx_stage_writes();
             if (!sx_sim_publish(sx_time)) return 0;
             sx_run_changed(sx_process_change_count - before);
-            if (sx_stopping) return 0;
+            if (sx_over()) return 0;
+            sx_processing = 1;
             more = sx_sim_run();
-            if (more < 0) return 0;
+            sx_processing = 0;
+            if (more < 0 || sx_over()) return 0;
+            if (more || sx_process_change_count) {
+                /* That was one, and what it published is of the next. */
+                if (sx_stopping) return 0;
+                ++sx_cycle;
+                more |= sx_serve_by_cycle;
+            }
             sx_run_changed(sx_process_change_count);
-        } else if (!sx_run_all(SX_WHEN_SETTLED)) {
-            break;
+        } else {
+            int called = sx_run_all(SX_WHEN_SETTLED);
+            if (!sx_serve_by_cycle) {
+                if (!called) break;
+            } else {
+                if (!sx_writes) break;
+                /* Nothing else is in the delta cycle that this makes. */
+                if (sx_stopping) return 0;
+                sx_stage_writes();
+                ++sx_cycle;
+                more = 1;
+            }
         }
-        if (sx_stopping) return 0;
+        if (sx_over()) return 0;
     }
+    if (sx_over()) return 0;
     sx_wave_sample(sx_time);
     sx_read_only = 1;
     sx_run_all(SX_WHEN_READ_ONLY);
@@ -593,27 +652,35 @@ static int sx_simulate(void) {
     int going = sx_sim_publish(0);
     if (going) {
         sx_run_all(SX_WHEN_STARTED);
-        going = !sx_stopping && sx_moment(1);
+        if (sx_serve_by_cycle) {
+            sx_run_all(SX_WHEN_NEXT_TIME);
+            sx_stage_writes();
+        }
+        going = !sx_over() && sx_moment();
     }
     for (uint64_t time; going && sx_next_time(&time);) {
         int later = time > sx_time;
         sx_time = time;
+        sx_cycle = 0;
         if (later) sx_run_all(SX_WHEN_NEXT_TIME);
-        going = !sx_stopping && sx_moment(1);
+        /* What was put before the first delta cycle of a time is an event in it. */
+        if (sx_serve_by_cycle) sx_stage_writes();
+        going = !sx_over() && sx_moment();
     }
     const char *error = sx_runtime_error();
-    if (!error && *sx_refused) error = sx_refused;
+    if (!error && *sx_failure) error = sx_failure;
     if (error) sx_outside_report(error);
     sx_run_all(SX_WHEN_ENDED);
     return sx_sim_finish() || error;
 }
 
 static const char sx_usage[] =
-    "--vpi LIB [OPTIONS] [+PLUSARG ...]\n"
+    "--vpi LIB | --vhpi LIB [OPTIONS] [+PLUSARG ...]\n"
     "\n"
     "Simulates %s, driven by what it loads.\n"
     "\n"
     "  --vpi LIB              load a VPI library, such as cocotb's (repeatable)\n"
+    "  --vhpi LIB             load a VHPI library (repeatable)\n"
     "  --arg NAME[=VALUE]     an argument, which std::env::arg(\"NAME\") reads\n"
     "  -o, --output PATH      write a waveform: VCD to a .vcd file, else FST\n"
     "  --stop-delta N         fail after N delta cycles at one time; 0 is no\n"
@@ -632,15 +699,44 @@ static const char *sx_option(const char *name, int argc, char **argv, int *at) {
     exit(2);
 }
 
+/* A library of a tool, and the list of what to call in it for an interface. */
+typedef struct {
+    const char *path, *interface, *list;
+} sx_library;
+
+/* 0, or it is reported. */
+static int sx_library_load(const sx_library *library) {
+    /* A file of this directory, not one of the system's. */
+    char *here = sx_need(strlen(library->path) + 3, 1);
+    strcat(strcpy(here, strchr(library->path, '/') ? "" : "./"), library->path);
+    void *loaded = dlopen(here, RTLD_LAZY | RTLD_GLOBAL);
+    free(here);
+    if (!loaded) {
+        fprintf(stderr, "cannot load %s: %s\n", library->path, dlerror());
+        return 1;
+    }
+    void (**start)(void) = (void (**)(void))dlsym(loaded, library->list);
+    if (!start) {
+        fprintf(stderr, "%s is no %s library: it has no %s\n", library->path, library->interface,
+                library->list);
+        return 1;
+    }
+    for (; *start; ++start) (*start)();
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char **arguments = sx_need((size_t)argc, sizeof *arguments);
-    const char **libraries = sx_need((size_t)argc, sizeof *libraries);
+    sx_library *libraries = sx_need((size_t)argc, sizeof *libraries);
     const char *wave = 0;
     int argument_count = 0, library_count = 0;
     for (int at = 1; at < argc; ++at) {
         const char *value;
         if ((value = sx_option("--vpi", argc, argv, &at))) {
-            libraries[library_count++] = value;
+            libraries[library_count++] = (sx_library){value, "VPI", "vlog_startup_routines"};
+        } else if ((value = sx_option("--vhpi", argc, argv, &at))) {
+            libraries[library_count++] = (sx_library){value, "VHPI", "vhpi_startup_routines"};
+            sx_serve_by_cycle = 1;
         } else if ((value = sx_option("--arg", argc, argv, &at))) {
             arguments[argument_count++] = value;
         } else if ((value = sx_option("-o", argc, argv, &at)) ||
@@ -665,7 +761,8 @@ int main(int argc, char **argv) {
         }
     }
     if (!library_count) {
-        fprintf(stderr, "nothing drives %s: give a library with --vpi LIB; see --help\n",
+        fprintf(stderr, "nothing drives %s: give a library with --vpi LIB or --vhpi LIB; see "
+                        "--help\n",
                 sx_outside_name);
         return 2;
     }
@@ -682,7 +779,7 @@ int main(int argc, char **argv) {
         if (!(vcd ? sx_wave_open_vcd(wave) : sx_wave_open_fst(wave))) return 2;
     }
     for (int at = 0; at < library_count; ++at)
-        if (sx_vpi_load(libraries[at])) return 2;
+        if (sx_library_load(&libraries[at])) return 2;
     int result = sx_simulate();
     sx_wave_close();
     fflush(0);

@@ -2692,3 +2692,15 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   A debug assertion finds a function that writes `cur` and marks nothing. Stores to test storages
   and process locals are found in the finished module, and need nothing.
 - Strings are still copied at each boundary. No runtime or ABI change.
+## 2026-12-31 - Bob: tools drive a Siox design through VHPI (`feat/vhpi-server`)
+
+- Step 7 of `docs/proposals/vpi-vhpi.md`. Working in `runtime/serve.c`, the new `runtime/serve_vhpi.c`,
+  `runtime/vhpi.h`, `runtime/process.c` (`sx_sim_run` only), `src/llvm/process/objects.rs`,
+  `src/cosim.rs` and `src/driver/build.rs`.
+- `sx_serve_by_cycle` in `runtime/serve.c` gives the loop VHDL's delta cycles; VPI runs as before.
+  Objects are now listed as they are declared, for VPI too.
+
+## 2026-12-31 - Bob: `docs/proposals/vpi-vhpi.md` is built, and gone
+
+- How co-simulation, VPI and VHPI work is in siox-paper, `docs/co-simulation.md`. What is left is on the
+  board: "Co-simulation: what a Siox block ... cannot do yet" and "VPI, VHPI and cocotb: leftovers".

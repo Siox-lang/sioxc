@@ -7,7 +7,7 @@
 
 /* A design that another simulator hosts: one block, and the ports by which the
  * host drives it. The tables are part of the design object; the code here is
- * the same for every host (docs/proposals/vpi-vhpi.md). */
+ * the same for every host (siox-paper, docs/co-simulation.md). */
 
 /* How a port's value is handed over. */
 enum {
