@@ -317,6 +317,39 @@ const RUN: &[Row] = &[
         "{:?}",
         "None",
     ),
+    // A step that checks its operands, inside an operator made of others.
+    (
+        &[("a", "signed<8>", "7"), ("b", "signed<8>", "99")],
+        "b xor (b / a)",
+        "signed<8>",
+        "{}",
+        "109",
+    ),
+    (
+        &[("a", "unsigned<65>", "7"), ("b", "unsigned<65>", "99")],
+        "(b % a) nand b",
+        "unsigned<65>",
+        "{}",
+        "36893488147419103230",
+    ),
+    (
+        &[("a", "unsigned<8>", "127"), ("b", "unsigned<16>", "65236")],
+        "unsigned<16>(a.count_ones()) xor b",
+        "unsigned<16>",
+        "{}",
+        "65235",
+    ),
+    (
+        &[
+            ("a", "unsigned<65>", "44"),
+            ("b", "unsigned<8>", "255"),
+            ("c", "unsigned<65>", "0"),
+        ],
+        "(a - b.count_ones()) xnor c",
+        "unsigned<65>",
+        "{}",
+        "36893488147419103195",
+    ),
     // `{:x}` has the number, not the bits its range takes.
     (
         &[("a", "integer<-3..4>", "-3")],

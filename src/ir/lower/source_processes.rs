@@ -6614,7 +6614,23 @@ fn capture_into_local(
     process: &mut ProcessCfg,
     block: ProcessBlockId,
 ) -> ProcessValueId {
-    let node = context.process_ir.values[value.0 as usize].clone();
+    let mut node = context.process_ir.values[value.0 as usize].clone();
+    // A step of a body over an open `unsigned` is as long as its bits: with no
+    // length it had no layout, and `b xor (b / a)` did not lower.
+    if let (
+        Some(crate::types::Ty::Array {
+            len: len @ 0,
+            family: Some(family),
+            ..
+        }),
+        Some(width),
+    ) = (&mut node.ty, node.bit_width)
+    {
+        if crate::types::numeric_rung(context.resolved, *family).is_some() {
+            *len = width;
+        }
+    }
+    let node = node;
     let local = ProcessLocalId(process.locals.len() as u32);
     // A checked runtime index is the label it passed with, a plain word: as
     // the index's own `unsigned<2>` it needed metavalue planes it has none
