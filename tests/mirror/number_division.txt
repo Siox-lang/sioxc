@@ -1,0 +1,21 @@
+== OfUnsigned
+u 0 0 28
+r 200 200 4
+n 1 1 0
+s 7
+-> ok
+== OfSigned
+u 0 0 -18
+r -128 -128 -2
+n -2 2 0
+s 44 0 7
+-> ok
+== NegativeDivisor
+-> failed
+== NegativeDividend
+-> failed
+== InHardware
+a 0 200
+b 0 200
+c 1 1
+-> ok
