@@ -1444,6 +1444,7 @@ pub(super) fn process_meta_operand_unknown<'ctx>(
     if matches!(
         &value.kind,
         ProcessValueKind::Number(_)
+            | ProcessValueKind::Given(_)
             | ProcessValueKind::BitString { .. }
             | ProcessValueKind::Char(_)
     ) {
@@ -2018,6 +2019,9 @@ fn index_never_fails(design: &Design, index: ProcessValueId, low: i64, high: i64
             && i64::try_from(words.first().copied().unwrap_or(0))
                 .is_ok_and(|index| (low..=high).contains(&index));
     }
+    if let ProcessValueKind::Given(index) = value.kind {
+        return (low..=high).contains(&index);
+    }
     let vector = matches!(
         &value.ty,
         Some(siox::types::Ty::Array { family: Some(_), len, .. })
@@ -2141,6 +2145,7 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
                 values.iter().any(|value| has(&checked, *value))
             }
             ProcessValueKind::Number(_)
+            | ProcessValueKind::Given(_)
             | ProcessValueKind::Suffixed { .. }
             | ProcessValueKind::BitString { .. }
             | ProcessValueKind::Char(_)

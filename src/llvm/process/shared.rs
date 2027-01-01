@@ -25,6 +25,11 @@
 //!
 //! The body's code is written as any other: a signal's id comes from
 //! [`signal_operand`], which finds the argument that holds it.
+//!
+//! The connections of `a[0]` to `a[n]`, and the instances that a generate
+//! loop gives an element each, differ in a literal index too. Where there are
+//! many of them ([`give_indices`]) that is one more argument. Few keep a body
+//! each, in which LLVM knows the place.
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -32,7 +37,8 @@ use std::hash::{Hash, Hasher};
 use super::activation_locals::read_before_written;
 use super::*;
 use crate::ir::process::{
-    remap_process_value_dependencies, remap_process_values, ProcessBlock, ProcessValueInline,
+    for_each_process_value_dependency, remap_process_value_dependencies, remap_process_values,
+    ProcessBlock, ProcessValueInline,
 };
 use siox::diag::Span;
 
@@ -88,6 +94,8 @@ struct Member {
     process: ProcessId,
     /// Its signals, in the order the body names them.
     signals: Vec<SignalId>,
+    /// The literal indices it gives the body, each with the value it is of.
+    indices: Vec<(ProcessValueId, i64)>,
 }
 
 /// A process without what may differ between those that share a body. A layout
@@ -99,6 +107,8 @@ struct Form<'d> {
     locals: Vec<(Option<&'d siox::types::Ty>, Option<&'d LayoutKind>, bool)>,
     blocks: Vec<ProcessBlock>,
     values: Vec<Node<'d>>,
+    /// How many of the values, the first, the blocks name.
+    named: usize,
     signals: Vec<SignalForm<'d>>,
 }
 
@@ -136,12 +146,18 @@ impl SharedBodies {
         let mut groups: Vec<(Form<'_>, Vec<Member>)> = Vec::new();
         let mut alike: HashMap<u64, Vec<usize>> = HashMap::new();
         for process in &design.process_ir.processes {
-            let Some((form, signals)) = Form::of(design, facts, &ranged, process) else {
+            let Some((form, signals, values)) = Form::of(design, facts, &ranged, process) else {
                 continue;
             };
             let member = Member {
                 process: process.id,
                 signals,
+                indices: (values.into_iter())
+                    .filter_map(|id| match design.process_ir.values[id.0 as usize].kind {
+                        ProcessValueKind::Given(index) => Some((id, index)),
+                        _ => None,
+                    })
+                    .collect(),
             };
             let candidates = alike.entry(form.outline()).or_default();
             match candidates.iter().find(|&&group| groups[group].0 == form) {
@@ -217,6 +233,7 @@ impl SharedBodies {
         names.extend(
             (self.ranged.locals(process.id).iter()).map(|(local, _)| range_argument(*local)),
         );
+        names.extend((group.members[0].indices.iter()).map(|(index, _)| index_argument(*index)));
         let function = module.add_function(
             &name,
             (context.i8_type()).fn_type(&vec![context.i32_type().into(); names.len()], false),
@@ -285,7 +302,8 @@ impl SharedBodies {
             for member in &group.members {
                 let signals = group.differing.iter().map(|&at| member.signals[at].0);
                 let ranges = self.ranged.locals(member.process).iter().map(|(_, id)| *id);
-                let given: Vec<_> = (signals.chain(ranges))
+                let indices = member.indices.iter().map(|(_, index)| *index as u32);
+                let given: Vec<_> = (signals.chain(ranges).chain(indices))
                     .map(|argument| i32.const_int(u64::from(argument), false))
                     .collect();
                 let list = module.add_global(
@@ -326,6 +344,24 @@ fn signal_argument(signal: SignalId) -> String {
 
 fn range_argument(local: ProcessLocalId) -> String {
     format!("range.{}", local.0)
+}
+
+fn index_argument(value: ProcessValueId) -> String {
+    format!("index.{}", value.0)
+}
+
+/// The literal index `index`, which is the value `id`, as `ty`: an argument
+/// of a shared body whose processes have different ones there.
+pub(super) fn index_operand<'ctx>(
+    builder: &Builder<'ctx>,
+    id: ProcessValueId,
+    index: i64,
+    ty: inkwell::types::IntType<'ctx>,
+) -> Option<IntValue<'ctx>> {
+    match argument(builder, &index_argument(id)) {
+        Some(given) => (builder.build_int_s_extend_or_bit_cast(given, ty, "pv.index")).ok(),
+        None => Some(ty.const_int(index as u64, true)),
+    }
 }
 
 /// The body `builder` is writing, shared or called, if it is writing one.
@@ -431,7 +467,7 @@ pub(super) fn clear_slots<'ctx>(context: &'ctx Context, body: FunctionValue<'ctx
 }
 
 impl<'d> Form<'d> {
-    /// The form of `process` and the signals it names. `None` for one that
+    /// The form of `process`, and the signals and values it names. `None` for one that
     /// waits, for one with a delayed write, which a function elsewhere has a
     /// case for, and for a body that is called: no entry stands for it.
     fn of(
@@ -439,13 +475,14 @@ impl<'d> Form<'d> {
         facts: &HardwareValueFacts,
         ranged_places: &Ranged,
         process: &'d ProcessCfg,
-    ) -> Option<(Self, Vec<SignalId>)> {
+    ) -> Option<(Self, Vec<SignalId>, Vec<ProcessValueId>)> {
         if is_called(process) {
             return None;
         }
         let mut own = process.clone();
         let mut values = Numbering::default();
         remap_process_values(&mut own, |value| ProcessValueId(values.of(value.0)));
+        let named = values.order.len();
         let mut signals = Numbering::default();
         let mut nodes = Vec::new();
         while let Some(&value) = values.order.get(nodes.len()) {
@@ -512,9 +549,53 @@ impl<'d> Form<'d> {
                 .collect(),
             blocks: own.blocks,
             values: nodes,
+            named,
             signals: signal_forms,
         };
-        Some((form, signals.order.into_iter().map(SignalId).collect()))
+        let signals = signals.order.into_iter().map(SignalId).collect();
+        let values = values.order.into_iter().map(ProcessValueId).collect();
+        Some((form, signals, values))
+    }
+
+    /// The places of the values that are a literal index inside the array
+    /// they select from, and nothing else, each with its index.
+    fn literal_indices(&self, design: &Design, values: &[ProcessValueId]) -> Vec<(usize, i64)> {
+        let literal = |base: ProcessValueId, index: ProcessValueId| {
+            let node = &self.values[index.0 as usize];
+            let ProcessValueKind::Number(ProcessNumber::Integer(words)) = &node.kind else {
+                return None;
+            };
+            let [word] = words[..] else {
+                return None;
+            };
+            let index = i64::from(i32::try_from(word as i64).ok()?);
+            let range = process_value_layout(design, values[base.0 as usize])?.index_range()?;
+            let inside = range.left.min(range.right)..=range.left.max(range.right);
+            inside.contains(&index).then_some(index)
+        };
+        let mut found: Vec<Option<i64>> = vec![None; self.values.len()];
+        for node in &self.values {
+            if let ProcessValueKind::Index { base, index } = node.kind {
+                found[index.0 as usize] = literal(base, index);
+            }
+        }
+        found[..self.named].fill(None);
+        for node in &self.values {
+            let index = match node.kind {
+                ProcessValueKind::Index { base, index } if literal(base, index).is_some() => {
+                    Some(index)
+                }
+                _ => None,
+            };
+            for_each_process_value_dependency(&node.kind, |id| {
+                if Some(id) != index {
+                    found[id.0 as usize] = None;
+                }
+            });
+        }
+        (found.into_iter().enumerate())
+            .filter_map(|(at, index)| Some((at, index?)))
+            .collect()
     }
 
     /// A number equal forms have in common, and few others do.
@@ -529,6 +610,57 @@ impl<'d> Form<'d> {
         }
         hasher.finish()
     }
+}
+
+/// How many processes alike but for a literal index share a body.
+const MANY: usize = 32;
+
+/// `design` with each literal index that [`MANY`] processes or more, alike
+/// otherwise, have different ones of as a [`ProcessValueKind::Given`]; `None`
+/// where there is none.
+pub(in crate::llvm) fn give_indices(design: &Design) -> Option<Design> {
+    if design.process_ir.processes.len() < MANY {
+        return None;
+    }
+    // What the analyses say of a value is not known yet, and compared later.
+    let facts = HardwareValueFacts::default();
+    let ranged = Ranged::new(design);
+    // Of processes with one outline and their indices at the same places.
+    type Indices = Vec<(ProcessValueId, i64)>;
+    let mut alike: HashMap<(u64, Vec<usize>), Vec<Indices>> = HashMap::new();
+    for process in &design.process_ir.processes {
+        let Some((mut form, _, values)) = Form::of(design, &facts, &ranged, process) else {
+            continue;
+        };
+        let places = form.literal_indices(design, &values);
+        if places.is_empty() {
+            continue;
+        }
+        for &(at, _) in &places {
+            form.values[at].kind = ProcessValueKind::Given(0);
+        }
+        let indices = (places.iter())
+            .map(|&(at, index)| (values[at], index))
+            .collect();
+        let places = places.into_iter().map(|(at, _)| at).collect();
+        let key = (form.outline(), places);
+        alike.entry(key).or_default().push(indices);
+    }
+    let mut given = Vec::new();
+    for members in alike.values().filter(|members| members.len() >= MANY) {
+        for at in 0..members[0].len() {
+            if (members.iter()).any(|member| member[at].1 != members[0][at].1) {
+                given.extend(members.iter().map(|member| member[at]));
+            }
+        }
+    }
+    (!given.is_empty()).then(|| {
+        let mut design = design.clone();
+        for (id, index) in given {
+            design.process_ir.values[id.0 as usize].kind = ProcessValueKind::Given(index);
+        }
+        design
+    })
 }
 
 /// Numbers given to ids in the order they are first asked for.
@@ -623,6 +755,7 @@ impl<'d> Node<'d> {
                 }
                 owner.0 = 0;
             }
+            ProcessValueKind::Given(index) => *index = 0,
             _ => {}
         }
         let is = |facts: &[bool]| facts.get(at).copied().unwrap_or(false);
@@ -650,6 +783,7 @@ fn may_report(kind: &ProcessValueKind) -> bool {
     use ProcessBinaryOp as Op;
     match kind {
         ProcessValueKind::Number(_)
+        | ProcessValueKind::Given(_)
         | ProcessValueKind::Suffixed { .. }
         | ProcessValueKind::BitString { .. }
         | ProcessValueKind::Char(_)

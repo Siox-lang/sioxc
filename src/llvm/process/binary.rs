@@ -1085,8 +1085,11 @@ pub(super) fn dynamic_index_position<'ctx>(
     // At the index's own width, at least a word's: a valid index's position
     // is below `count` there too. It was the width of the whole array, so an
     // `i640` urem found an element of ten words.
-    let index_width = design.process_ir.values.get(index.0 as usize)?.bit_width?;
+    let of = design.process_ir.values.get(index.0 as usize)?;
+    let index_width = of.bit_width?;
     let width = index_width.max(super::super::ABI_WORD_BITS);
+    // One of these is an index inside the array.
+    let literal = matches!(of.kind, ProcessValueKind::Given(_));
     let index = process_value_at(
         context,
         module,
@@ -1131,7 +1134,7 @@ pub(super) fn dynamic_index_position<'ctx>(
             .build_int_sub(index, origin, "pv.index.position")
             .ok()?
     };
-    if within == Some(true) {
+    if literal || within == Some(true) {
         return Some(position);
     }
     builder

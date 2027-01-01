@@ -194,6 +194,9 @@ pub(crate) fn build_module_guarded<'ctx>(
         ));
     }
     super::process::validate_metadata_widths(design)?;
+    // A debugger shows a process with its own indices.
+    let given = (!debug).then(|| super::process::give_indices(design));
+    let design = given.as_ref().and_then(Option::as_ref).unwrap_or(design);
     if let Some((id, table)) = design
         .lookup_tables
         .iter()

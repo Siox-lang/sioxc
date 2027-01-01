@@ -3,6 +3,7 @@
 use super::*;
 
 /// Immutable arena facts shared by support preflight and every emitted CFG.
+#[derive(Default)]
 pub(super) struct ProcessValueSupport {
     pub(super) values: Vec<bool>,
     pub(super) meta_free: Vec<bool>,
@@ -448,6 +449,7 @@ pub(super) fn process_packed_meta_supported(
     }
     match &value.kind {
         ProcessValueKind::Number(_)
+        | ProcessValueKind::Given(_)
         | ProcessValueKind::BitString { .. }
         | ProcessValueKind::Default => true,
         ProcessValueKind::String(text) => {
@@ -690,6 +692,7 @@ pub(super) fn supported_process_values(design: &Design) -> ProcessValueSupport {
             .is_some_and(|width| width != 0 && width <= super::super::emit::LLVM_MAX_INT_BITS);
         let shape = match &value.kind {
             ProcessValueKind::Number(_)
+            | ProcessValueKind::Given(_)
             | ProcessValueKind::BitString { .. }
             | ProcessValueKind::Char(_)
             | ProcessValueKind::Default => true,
