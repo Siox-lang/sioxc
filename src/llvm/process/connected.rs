@@ -243,22 +243,54 @@ fn apart(
     for (&index, parts) in bindings.iter().zip(parts) {
         match parts {
             Some(parts) => spans.extend(parts.iter().map(|&(_, at, width)| (at, at + width))),
-            None => {
-                let projection = &storage.bindings[index].projection;
-                let Some((at, width)) = storage_binding_slice(design, storage.id, projection)
-                else {
-                    return false;
-                };
-                spans.push((at, at + width));
-                if let Some(leaf) = stored_binding_leaf(design, storage.id, projection) {
-                    let codes = leaf.offset + leaf.value;
-                    spans.push((codes, codes + leaf.codes.unwrap_or(0)));
-                }
-            }
+            None => match binding_spans(design, storage, &storage.bindings[index]) {
+                Some(of) => spans.extend(of),
+                None => return false,
+            },
         }
     }
     spans.sort_unstable();
     spans.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+}
+
+/// Where the value of `binding` starts and ends in `storage`, and where its
+/// codes do.
+fn binding_spans(
+    design: &Design,
+    storage: &crate::ir::ProcessStorage,
+    binding: &crate::ir::ProcessStorageBinding,
+) -> Option<[(u32, u32); 2]> {
+    let (at, width) = storage_binding_slice(design, storage.id, &binding.projection)?;
+    let codes = stored_binding_leaf(design, storage.id, &binding.projection)
+        .map_or((at, 0), |leaf| {
+            (leaf.offset + leaf.value, leaf.codes.unwrap_or(0))
+        });
+    Some([(at, at + width), (codes.0, codes.0 + codes.1)])
+}
+
+/// Whether the bits from `start` to `end` have one of the `width` from `first` on.
+fn overlaps((start, end): (u32, u32), (first, width): (u64, u32)) -> bool {
+    u64::from(start) < first + u64::from(width) && first < u64::from(end)
+}
+
+/// Whether the signal of `binding` has to be staged after `written` in
+/// `storage`. Whether a variant of a payload enum is the active one may be
+/// decided elsewhere, and so may where the write is, as the test runs.
+pub(super) fn touches(
+    design: &Design,
+    storage: &crate::ir::ProcessStorage,
+    binding: &crate::ir::ProcessStorageBinding,
+    written: Option<Written<'_>>,
+) -> bool {
+    let Some((first, width)) = written.and_then(|written| {
+        let first = written.offset.get_zero_extended_constant()?;
+        Some((first, written.width))
+    }) else {
+        return true;
+    };
+    !overlay_guards(design, storage, &binding.projection).is_empty()
+        || binding_spans(design, storage, binding)
+            .is_none_or(|spans| spans.iter().any(|span| overlaps(*span, (first, width))))
 }
 
 /// The shortest pattern that repeats from the start of `shapes` on, most of
@@ -290,6 +322,19 @@ pub(super) fn for_each_position<'ctx>(
     each: impl FnOnce(IntValue<'ctx>) -> Option<()>,
 ) -> Option<()> {
     let i32 = context.i32_type();
+    let ends = (i32.const_zero(), i32.const_int(rows as u64, false));
+    for_each_between(context, builder, ends, each)
+}
+
+/// Emit code for each position from `first` on and before `end`, at least one,
+/// in a loop.
+fn for_each_between<'ctx>(
+    context: &'ctx Context,
+    builder: &Builder<'ctx>,
+    (first, end): (IntValue<'ctx>, IntValue<'ctx>),
+    each: impl FnOnce(IntValue<'ctx>) -> Option<()>,
+) -> Option<()> {
+    let i32 = context.i32_type();
     let before = builder.get_insert_block()?;
     let function = before.get_parent()?;
     let body = context.append_basic_block(function, "elements");
@@ -302,13 +347,9 @@ pub(super) fn for_each_position<'ctx>(
     let next = builder
         .build_int_add(position, i32.const_int(1, false), "element.next")
         .ok()?;
-    at.add_incoming(&[
-        (&i32.const_zero(), before),
-        (&next, builder.get_insert_block()?),
-    ]);
-    let count = i32.const_int(rows as u64, false);
+    at.add_incoming(&[(&first, before), (&next, builder.get_insert_block()?)]);
     let more = builder
-        .build_int_compare(IntPredicate::ULT, next, count, "element.more")
+        .build_int_compare(IntPredicate::ULT, next, end, "element.more")
         .ok()?;
     builder.build_conditional_branch(more, body, after).ok()?;
     builder.position_at_end(after);
@@ -359,8 +400,136 @@ pub(super) fn observe_rows<'ctx>(
     })
 }
 
+/// The bits of a storage that a write gives a value: `width` of them, from
+/// `offset` on. That is `base`, or some `step`s after it.
+#[derive(Clone, Copy)]
+pub(super) struct Written<'ctx> {
+    pub(super) offset: IntValue<'ctx>,
+    pub(super) width: u32,
+    pub(super) base: u32,
+    pub(super) step: u32,
+}
+
+/// The rows that have a bit of what a write gives a value, for each place it can
+/// be at, in their order: of numbers out of range the first is reported.
+struct Touched {
+    /// Where the first place is, and how far apart they are. Places closer than
+    /// a row is wide are taken together.
+    base: u32,
+    step: u32,
+    /// Where the rows of each place start in `rows`, and where the last end.
+    starts: Vec<u32>,
+    rows: Vec<u32>,
+}
+
+/// The rows of `columns` that `written` touches, in a storage of `total` bits.
+/// `None` where they are too many for a table: of a slice much wider than the
+/// elements it can start at.
+fn touched(columns: &[Column], total: u32, written: Written<'_>) -> Option<Touched> {
+    let bits: u32 = columns.iter().map(|column| column.width).sum();
+    let count = columns.first()?.offsets.len();
+    let mut entries = 0;
+    let mut step = written.step;
+    if step == 0 {
+        return None;
+    }
+    while step.checked_mul(2)? <= bits {
+        step *= 2;
+    }
+    let reach = i64::from(step - written.step + written.width);
+    let base = written.base % step;
+    let (from, by) = (i64::from(base), i64::from(step));
+    let mut places = vec![Vec::new(); (total - base).div_ceil(step) as usize];
+    for row in 0..count {
+        for column in columns {
+            let at = i64::from(column.offsets[row]) - from;
+            let first = ((at - reach).div_euclid(by) + 1).max(0) as usize;
+            let end = (at + i64::from(column.width) + by - 1).div_euclid(by) as usize;
+            for place in places.iter_mut().take(end).skip(first) {
+                if place.last() == Some(&(row as u32)) {
+                    continue;
+                }
+                place.push(row as u32);
+                entries += 1;
+                if entries > 8 * count {
+                    return None;
+                }
+            }
+        }
+    }
+    let ends = places.iter().scan(0, |end, rows| {
+        *end += rows.len() as u32;
+        Some(*end)
+    });
+    Some(Touched {
+        base,
+        step,
+        starts: std::iter::once(0).chain(ends).collect(),
+        rows: places.concat(),
+    })
+}
+
+/// Emit code for each row in `touched` by a write at `offset`, in a loop.
+fn for_each_touched<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    touched: &Touched,
+    offset: IntValue<'ctx>,
+    each: impl FnOnce(IntValue<'ctx>) -> Option<()>,
+) -> Option<()> {
+    let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
+    let number = |number: u32| offset.get_type().const_int(u64::from(number), false);
+    let after = builder
+        .build_int_sub(offset, number(touched.base), "written.after")
+        .ok()?;
+    let place = builder
+        .build_int_unsigned_div(after, number(touched.step), "written.place")
+        .ok()?;
+    let place = fit(builder, place, 32)?;
+    let next = place.get_type().const_int(1, false);
+    let next = (builder.build_int_add(place, next, "written.next")).ok()?;
+    let first = entry_of(module, builder, &touched.starts, place)?;
+    let end = entry_of(module, builder, &touched.starts, next)?;
+    let function = builder.get_insert_block()?.get_parent()?;
+    let rows = context.append_basic_block(function, "written.rows");
+    let done = context.append_basic_block(function, "written.done");
+    let any = builder
+        .build_int_compare(IntPredicate::ULT, first, end, "written.any")
+        .ok()?;
+    builder.build_conditional_branch(any, rows, done).ok()?;
+    builder.position_at_end(rows);
+    for_each_between(context, builder, (first, end), |at| {
+        each(entry_of(module, builder, &touched.rows, at)?)
+    })?;
+    builder.build_unconditional_branch(done).ok()?;
+    builder.position_at_end(done);
+    Some(())
+}
+
+/// The rows of `columns` that have one of the `width` bits from `first` on.
+fn columns_at(columns: &[Column], first: u64, width: u32) -> Vec<Column> {
+    let rows: Vec<usize> = (0..columns.first().map_or(0, |column| column.offsets.len()))
+        .filter(|&row| {
+            (columns.iter()).any(|column| {
+                let at = column.offsets[row];
+                overlaps((at, at + column.width), (first, width))
+            })
+        })
+        .collect();
+    (columns.iter())
+        .map(|column| Column {
+            width: column.width,
+            signals: (column.signals.as_ref())
+                .map(|signals| rows.iter().map(|&row| signals[row]).collect()),
+            offsets: rows.iter().map(|&row| column.offsets[row]).collect(),
+        })
+        .collect()
+}
+
 /// Stage on the signals of `columns` what the state `name`, of `total` bits,
-/// has for them. What is outside the range of one is reported at `span`.
+/// has for them, or for those that share a bit with what is `written`. What is
+/// outside the range of one is reported at `span`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stage_rows<'ctx>(
     context: &'ctx Context,
@@ -368,12 +537,24 @@ pub(super) fn stage_rows<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
     (name, total): (&str, u32),
-    columns: &[Column],
+    (columns, written): (&[Column], Option<Written<'ctx>>),
     (span, range_sites): (siox::diag::Span, &HashMap<siox::diag::Span, u32>),
 ) -> Option<()> {
     let pointer = state_slot(module, builder, name)?.0;
     let site = range_site(context, builder, design, span, range_sites);
-    for_each_position(context, builder, columns.first()?.offsets.len(), |at| {
+    let at_place;
+    let columns = match written {
+        Some(Written { offset, width, .. }) if offset.is_const() => {
+            at_place = columns_at(columns, offset.get_zero_extended_constant()?, width);
+            &at_place
+        }
+        _ => columns,
+    };
+    let count = columns.first()?.offsets.len();
+    if count == 0 {
+        return Some(());
+    }
+    let stage = |at| {
         for column in columns {
             let (offset, starts) = part_offset(module, builder, column, at)?;
             let part = load_bits(
@@ -399,12 +580,85 @@ pub(super) fn stage_rows<'ctx>(
             stage_signal_at(module, builder, signal, staged)?;
         }
         Some(())
-    })
+    };
+    let touched = (written.filter(|written| !written.offset.is_const()))
+        .and_then(|written| Some((written.offset, touched(columns, total, written)?)));
+    match touched {
+        Some((offset, touched)) => {
+            for_each_touched(context, module, builder, &touched, offset, stage)
+        }
+        None => for_each_position(context, builder, count, stage),
+    }
+}
+
+/// `written` in `storage`, if a signal it drives and that shares no bit with it
+/// already has or will have the value the storage has. Not one the design
+/// drives too.
+pub(super) fn written_alone<'ctx>(
+    storage: &crate::ir::ProcessStorage,
+    written: Written<'ctx>,
+) -> Option<Written<'ctx>> {
+    let shared =
+        |binding: &crate::ir::ProcessStorageBinding| binding.direction == LayoutDirection::InOut;
+    (!storage.bindings.iter().any(shared)).then_some(written)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_touches_the_rows_it_shares_a_bit_with() {
+        let context = Context::create();
+        // Rows of a flag and a number, 20 bits apart, in an order of their own.
+        let row = |at: u32| (at * 7 % 40) * 20;
+        let columns = [(0, 1), (3, 9)].map(|(within, width)| Column {
+            width,
+            signals: None,
+            offsets: (0..36).map(|at| row(at) + within).collect(),
+        });
+        // An element, its number, one of its bits, two elements, any one bit.
+        for (width, base, step) in [(20, 0, 20), (9, 3, 20), (1, 5, 20), (40, 0, 20), (1, 0, 1)] {
+            let offset = context.i64_type().const_zero();
+            let written = Written {
+                offset,
+                width,
+                base,
+                step,
+            };
+            let touched = touched(&columns, 800, written).expect("few rows");
+            assert!(
+                touched.starts.len() <= 102,
+                "{} places",
+                touched.starts.len()
+            );
+            for first in (base..=800 - width).step_by(step as usize) {
+                let place = ((first - touched.base) / touched.step) as usize;
+                let [from, to] = [place, place + 1].map(|at| touched.starts[at] as usize);
+                let found = &touched.rows[from..to];
+                assert!(found.is_sorted(), "{found:?}");
+                let shares = |row: &u32| {
+                    (columns.iter()).any(|column| {
+                        let at = column.offsets[*row as usize];
+                        overlaps((at, at + column.width), (first.into(), width))
+                    })
+                };
+                let rows: Vec<u32> = (0..36).filter(shares).collect();
+                match step {
+                    20 => assert_eq!(found, rows),
+                    _ => assert!(rows.iter().all(|row| found.contains(row)) && found.len() <= 2),
+                }
+            }
+        }
+        // Every slice of half of them would list half of the rows.
+        let half = Written {
+            offset: context.i64_type().const_zero(),
+            width: 400,
+            base: 0,
+            step: 20,
+        };
+        assert!(touched(&columns, 800, half).is_none());
+    }
 
     #[test]
     fn the_shortest_pattern_that_covers_most_is_found() {
