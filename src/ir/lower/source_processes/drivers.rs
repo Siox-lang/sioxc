@@ -20,12 +20,7 @@ pub(super) fn redirect(
 ) {
     let drivers: Vec<(SignalId, SignalId)> = (design.test_drivers.iter())
         .filter(|driver| driver.test == root_path && driver.writer == writer)
-        .filter_map(|driver| {
-            let net = design
-                .testbench_nets
-                .get(&format!("{root_path}.{}", driver.name))?;
-            Some((*net, driver.signal))
-        })
+        .map(|driver| (driver.net, driver.signal))
         .collect();
     if drivers.is_empty() {
         return;
@@ -37,32 +32,52 @@ pub(super) fn redirect(
             else {
                 continue;
             };
-            let written = &ir.values[target.0 as usize];
-            let ProcessValueKind::Signal { signals, state } = &written.kind else {
-                continue;
-            };
-            let driver = match signals.as_slice() {
-                [net] => drivers.iter().find(|(driven, _)| driven == net),
-                _ => None,
-            };
-            let Some((_, driver)) = driver else {
-                continue;
-            };
-            let id = ProcessValueId(ir.values.len() as u32);
-            let value = ProcessValue {
-                kind: ProcessValueKind::Signal {
-                    signals: vec![*driver],
-                    state: *state,
-                },
-                ..written.clone()
-            };
-            let layout = ir.value_layouts.get(target.0 as usize).cloned();
-            ir.values.push(value);
-            if let Some(layout) = layout {
-                ir.value_layouts.resize(id.0 as usize, None);
-                ir.value_layouts.push(layout);
+            if let Some(driven) = driven_place(*target, &drivers, ir) {
+                *target = driven;
             }
-            *target = id;
         }
     }
+}
+
+/// `place` with each signal that `drivers` names as its driver, or `None`
+/// where it is of none.
+fn driven_place(
+    place: ProcessValueId,
+    drivers: &[(SignalId, SignalId)],
+    ir: &mut ProcessIr,
+) -> Option<ProcessValueId> {
+    let written = ir.values[place.0 as usize].clone();
+    let mut kind = written.kind.clone();
+    match &mut kind {
+        ProcessValueKind::Signal { signals, .. } => {
+            let mut named = false;
+            for signal in signals {
+                if let Some((_, driver)) = drivers.iter().find(|(net, _)| net == signal) {
+                    (*signal, named) = (*driver, true);
+                }
+            }
+            named.then_some(())?;
+        }
+        ProcessValueKind::Field { base, .. }
+        | ProcessValueKind::Index { base, .. }
+        | ProcessValueKind::PackedSlice { base, .. } => *base = driven_place(*base, drivers, ir)?,
+        ProcessValueKind::Concat(parts) => {
+            let driven: Vec<_> = (parts.iter())
+                .map(|part| driven_place(*part, drivers, ir))
+                .collect();
+            driven.iter().flatten().next()?;
+            for (part, driven) in parts.iter_mut().zip(driven) {
+                *part = driven.unwrap_or(*part);
+            }
+        }
+        _ => return None,
+    }
+    let id = ProcessValueId(ir.values.len() as u32);
+    let layout = ir.value_layouts.get(place.0 as usize).cloned();
+    ir.values.push(ProcessValue { kind, ..written });
+    if let Some(layout) = layout {
+        ir.value_layouts.resize(id.0 as usize, None);
+        ir.value_layouts.push(layout);
+    }
+    Some(id)
 }

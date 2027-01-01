@@ -34,6 +34,7 @@ mod source_bindings;
 mod source_processes;
 mod source_values;
 mod test_drivers;
+mod test_ports;
 #[cfg(test)]
 pub(super) use source_values::digital_expression;
 mod values;
@@ -375,6 +376,11 @@ struct Lowering<'a> {
     port_aliases: HashMap<String, Vec<(SignalId, SignalId)>>,
     /// The `inout` ports that are connected to a part of a signal.
     part_ports: Vec<inouts::PartPort>,
+    /// The signals made for the drivers of a test's input ports, and those
+    /// drivers: found by their names until the items are lowered.
+    port_drivers: (Vec<u32>, Vec<TestDriver>),
+    /// The driver contexts that processes of a test have of an input port.
+    process_contexts: HashSet<u32>,
     /// The ports of each instance lowered so far, by its path, with their
     /// directions.
     instance_ports: HashMap<String, HashMap<String, Option<ast::Direction>>>,

@@ -15,8 +15,16 @@ pub(super) enum PlaceStep {
 }
 
 impl PlaceStep {
+    /// How many elements it leads to.
+    pub(super) fn labels(&self) -> u64 {
+        match self {
+            PlaceStep::At(Some((low, high))) => low.abs_diff(*high),
+            _ => 0,
+        }
+    }
+
     /// Whether this step and `other` from one place may lead to one part.
-    fn shares(&self, other: &Self) -> bool {
+    pub(super) fn shares(&self, other: &Self) -> bool {
         match (self, other) {
             (PlaceStep::Field(one), PlaceStep::Field(other)) => one == other,
             (PlaceStep::At(Some(one)), PlaceStep::At(Some(other))) => {
@@ -1135,7 +1143,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// The name that `place` starts from and the steps from there to it.
-    fn place_steps(&self, place: &ast::Expr) -> Option<(String, Vec<PlaceStep>)> {
+    pub(super) fn place_steps(&self, place: &ast::Expr) -> Option<(String, Vec<PlaceStep>)> {
         let (base, step) = match place {
             ast::Expr::Field { base, field, .. } => (base, PlaceStep::Field(field.text.clone())),
             ast::Expr::Index { base, index, .. } => {
@@ -1192,7 +1200,7 @@ impl<'a> Lowering<'a> {
         self.push_item(span, body, None, Vec::new(), Vec::new());
     }
 
-    fn push_item(
+    pub(super) fn push_item(
         &mut self,
         span: crate::diag::Span,
         body: ItemBody,

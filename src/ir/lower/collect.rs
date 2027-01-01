@@ -48,6 +48,7 @@ impl<'a> Lowering<'a> {
             implemented_traits: HashMap::new(),
             entity_params: HashMap::new(),
             start_codes: Default::default(),
+            process_contexts: HashSet::new(),
             explicit_defaults: HashMap::new(),
             encoded_enum_owners: Default::default(),
             op_impls: Default::default(),
@@ -62,6 +63,7 @@ impl<'a> Lowering<'a> {
             item_facts: Vec::new(),
             port_aliases: HashMap::new(),
             part_ports: Vec::new(),
+            port_drivers: Default::default(),
             instance_ports: HashMap::new(),
             connected_outputs: HashMap::new(),
             procedural_bounds: HashSet::new(),
@@ -722,6 +724,7 @@ impl<'a> Lowering<'a> {
         // What processes of the test drive too is a net with a driver each.
         let driven = self.drive_test_names(&impls, name, env, &bindings);
         self.reject_second_drivers(&impls, name, env, &driven);
+        let several = self.drive_test_ports(&impls, name, env, &bindings);
         for (tbname, ports) in &bindings {
             if driven.contains(tbname) {
                 continue;
@@ -740,7 +743,7 @@ impl<'a> Lowering<'a> {
             // any assignment (§3.26): the name is a net of its own type, and
             // the connection copies one to the other and checks the range.
             // So does an array of structs that is one signal, and an array of
-            // `Logic` on a port of `Bit`s.
+            // `Logic` on a port of `Bit`s, and a port with other drivers.
             let layout = self.out.place_layout(&format!("{name}.{tbname}")).cloned();
             let kernels = ports.iter().map(|&(port, _, span)| (port, span));
             for (port, span) in kernels.collect::<Vec<_>>() {
@@ -749,8 +752,9 @@ impl<'a> Lowering<'a> {
             let converts = |signal: &&SignalId| {
                 let port = &self.out.signals[signal.0 as usize].path;
                 let port = self.out.source_layouts.get(port);
-                (layout.as_ref().zip(port))
-                    .is_some_and(|(own, port)| source_processes::converts(own, port))
+                several.contains(signal)
+                    || (layout.as_ref().zip(port))
+                        .is_some_and(|(own, port)| source_processes::converts(own, port))
             };
             let other: Vec<SignalId> = (outs.iter().chain(&ins))
                 .filter(converts)

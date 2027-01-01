@@ -90,6 +90,8 @@ pub enum TestWriter {
     Process(crate::diag::Span),
     /// The assignment at this span outside a process, a process of its own.
     Statement(crate::diag::Span),
+    /// The connection at this place in [`Design::test_connections`].
+    Connection(usize),
     /// The statements outside a process, where they are one process in order.
     Legacy,
 }
@@ -101,10 +103,12 @@ pub enum TestWriter {
 pub struct TestDriver {
     /// The test's path.
     pub test: String,
-    /// The name it drives, as the test declares it.
+    /// The name it drives, as the test declares it, or the port.
     pub name: String,
     /// The process whose driver it is.
     pub writer: TestWriter,
+    /// The signal of that name, which has what its drivers resolve to.
+    pub net: SignalId,
     /// The signal that holds what it drives.
     pub signal: SignalId,
 }

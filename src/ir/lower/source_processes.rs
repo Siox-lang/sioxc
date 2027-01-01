@@ -1890,8 +1890,10 @@ impl<'a> Procedures<'a> {
             // hoist a later initializer across an earlier statement/await. DUT
             // instance declarations are not Process storage and stay outside this
             // legacy ordering rule.
-            let connections = design.test_connections.iter();
-            let connections: Vec<_> = connections.filter(|item| item.path == root_path).collect();
+            let connections = design.test_connections.iter().enumerate();
+            let connections: Vec<_> = (connections)
+                .filter(|(_, item)| item.path == root_path)
+                .collect();
             let wired = !connections.is_empty();
             // A statement outside a process that is a connection.
             let concurrent =
@@ -1989,7 +1991,7 @@ impl<'a> Procedures<'a> {
 
             // The computed connections of its instances: concurrent
             // assignments, as an entity's are.
-            for item in &connections {
+            for &(at, item) in &connections {
                 let ItemBody::Connection {
                     assignment: connection,
                     wiring,
@@ -2022,8 +2024,12 @@ impl<'a> Procedures<'a> {
                 if *wiring {
                     process.region = ProcessRegion::Wiring;
                 }
-                let writer = crate::ir::TestWriter::Statement(item.span);
-                drivers::redirect(&mut process, writer, &root_path, design, &mut process_ir);
+                for writer in [
+                    crate::ir::TestWriter::Statement(item.span),
+                    crate::ir::TestWriter::Connection(at),
+                ] {
+                    drivers::redirect(&mut process, writer, &root_path, design, &mut process_ir);
+                }
                 process_ir.processes.push(process);
                 test_processes.push(id);
             }
