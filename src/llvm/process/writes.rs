@@ -952,8 +952,10 @@ pub(super) fn write_dynamic_place<'ctx>(
                     .ok()?;
             }
             // LLVM takes long over a wide value moved by a number of bits known
-            // only as the test runs, so a wide element is stored where it lies.
-            let stored = place.width > super::super::ABI_WORD_BITS
+            // only as the test runs, and over a word put in a value of very
+            // many, so there an element is stored where it lies.
+            let stored = (place.width > super::super::ABI_WORD_BITS
+                || super::super::wide::in_memory(place.root_width))
                 && store_place_alone(context, module, builder, &name, place, value, offset)
                     .is_some();
             let value = if stored {
