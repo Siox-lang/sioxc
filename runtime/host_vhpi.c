@@ -69,6 +69,11 @@ static int sx_host_read(uint32_t port) {
         sx_outside_put_word(port, bits);
         return 1;
     }
+    if (sx_outside_port_kinds[port] == SX_OUTSIDE_ENUM) {
+        value.format = vhpiEnumVal;
+        return !vhpi_get_value(sx_host_ports[port], &value) &&
+               sx_outside_put_place(port, value.value.enumv);
+    }
     int vector = sx_outside_port_vectors[port] != 0;
     int logic = sx_host_is_logic(port);
     if (vector) {
@@ -92,6 +97,15 @@ static int sx_host_read(uint32_t port) {
 static int sx_host_write(uint32_t port) {
     uint32_t width = sx_outside_port_widths[port];
     vhpiValueT value = {0};
+    if (sx_outside_port_kinds[port] == SX_OUTSIDE_ENUM) {
+        uint32_t place;
+        if (!sx_outside_get_place(port, &place)) return 0;
+        if (!memcmp(sx_host_given[port], &place, sizeof place)) return 1;
+        memcpy(sx_host_given[port], &place, sizeof place);
+        value.format = vhpiEnumVal;
+        value.value.enumv = place;
+        return !vhpi_put_value(sx_host_ports[port], &value, vhpiDepositPropagate);
+    }
     if (sx_outside_port_kinds[port] != SX_OUTSIDE_SYMBOLS) {
         uint64_t word = sx_outside_get_word(port);
         if (!memcmp(sx_host_given[port], &word, sizeof word)) return 1;

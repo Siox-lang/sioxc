@@ -105,6 +105,34 @@ fn every_kind_of_port_comes_back_the_same() {
     passes("kinds", &[], ["all kinds the same"; 2]);
 }
 
+/// An enum is a type of a package in VHDL and its numbers in Verilog.
+#[test]
+fn every_value_of_an_enum_comes_back_the_same() {
+    for options in [&["--top", "Enums"][..], &["--top", "Enums", "-g"]] {
+        passes("enums", options, ["all values the same"; 2]);
+    }
+}
+
+/// Verilog can hold a number that no value of the enum has.
+#[test]
+fn a_number_without_a_value_ends_the_simulation() {
+    let dir = scratch("number");
+    let source = "module m; enum Level { Low = 2, High = 5 }
+        entity Echo { i: Level in, o: Level out } impl Echo { o = i; }";
+    let (built, said) = build(&dir, source, &[]);
+    assert!(built, "{said}");
+    let bench = "module tb; reg [2:0] i; wire [2:0] o; Echo dut(i, o);
+        initial begin #1 i = 5; #1 $display(\"was %0d\", o); i = 3; #1 $display(\"not reached\"); end
+        endmodule";
+    if let Some((passed, said)) = host_verilog(&dir, bench) {
+        assert!(!passed && said.contains("was 5"), "{said}");
+        assert!(!said.contains("not reached"), "{said}");
+        let reason = "Echo: a value that its type does not have, at port i";
+        assert!(said.contains(reason), "{said}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The testbenches compare the block with the same one in their language: in
 /// VHDL in each delta cycle, in Verilog in a ring of registers of both, which
 /// works only if each reads the other before the clock's edge changes it.
@@ -202,8 +230,8 @@ fn what_cannot_be_hosted_is_said() {
         "port `pin` of `P` goes both ways",
     );
     refused(
-        "module m; enum State { Idle, Run, Stop } entity E { s: State in } impl E {}",
+        "module m; enum State { Idle, Run, Stop } entity E { s: [State; 4] in } impl E {}",
         &[],
-        "port `s` is an enum",
+        "port `s` is an array of an enum",
     );
 }

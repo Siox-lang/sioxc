@@ -2726,3 +2726,9 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   that keeps its first value), so a test with a place known only at run time cannot show the fault:
   `tests/lanes_of_a_written_array.rs` has both, and looks for the shape in the IR. `set_wide_word`
   has the form too, and the pass changes it.
+
+## 2027-01-01 - Bob: enum ports of a block in another simulator (`feat/cosim-enum-ports`)
+
+- `src/cosim.rs`, `src/ir/outside.rs`, `emit_outside_ports` in `src/llvm/process/metadata.rs`,
+  `runtime/outside.*` and `runtime/host_*.c`. In VHDL an enum is a type of a package beside the
+  entity, in Verilog the numbers of the source, not the stored codes.

@@ -12,6 +12,8 @@ pub enum OutsideKind {
     Integer,
     /// The bits of an f64.
     Real,
+    /// One of [`OutsidePort::values`].
+    Enum,
 }
 
 /// One port of a hosted block: a value that is one signal. A port that is a
@@ -36,8 +38,34 @@ pub struct OutsidePort {
     pub bounds: Option<(i64, i64)>,
     /// The character of each code; `?` for a code no variant has.
     pub symbols: String,
+    /// The values of an enum, by their codes.
+    pub values: Vec<OutsideValue>,
     /// What the value is, for the host's declaration of the port.
     pub layout: SourceLayout,
+}
+
+/// A value of an enum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideValue {
+    /// What is stored for it.
+    pub code: u64,
+    /// Its number in the source.
+    pub number: i64,
+    /// Its name.
+    pub name: String,
+    /// Whether it is what an unset value of the enum is.
+    pub default: bool,
+}
+
+impl OutsidePort {
+    /// The bits the numbers of its values need, and whether one is negative.
+    pub fn number_bits(&self) -> (u32, bool) {
+        let numbers = || self.values.iter().map(|value| value.number);
+        let signed = numbers().any(|number| number < 0);
+        let bits = |number: i64| 64 - (number ^ (number >> 63)).leading_zeros();
+        let most = numbers().map(bits).max().unwrap_or(0) + u32::from(signed);
+        (most.max(1), signed)
+    }
 }
 
 /// A block another simulator hosts.
@@ -95,6 +123,7 @@ impl Design {
                 "port `{name}` is {what}, which another simulator cannot be given yet"
             ))
         };
+        let mut values = Vec::new();
         let (kind, elements, field, bounds, symbols) = match &layout.kind {
             LayoutKind::Struct {
                 view: None,
@@ -117,7 +146,26 @@ impl Design {
                 ScalarDomain::Real => (OutsideKind::Real, 1, *width, None, String::new()),
                 ScalarDomain::Enum(of) => match self.outside_symbols(of) {
                     Some(symbols) => (OutsideKind::Symbols, 1, *width, None, symbols),
-                    None => return refused("an enum"),
+                    None => {
+                        let named = self.enum_syms.get(of).into_iter().flatten();
+                        let numbers = self.enum_numbers.get(of);
+                        values = named
+                            .map(|(&code, name)| {
+                                let number = numbers.and_then(|numbers| numbers.get(&code));
+                                OutsideValue {
+                                    code,
+                                    number: *number.unwrap_or(&code) as i64,
+                                    name: name.clone(),
+                                    default: self.new_defaults.get(of) == Some(&code),
+                                }
+                            })
+                            .collect();
+                        values.sort_unstable_by_key(|value| value.code);
+                        if values.is_empty() || *width > 64 {
+                            return refused("an enum of this form");
+                        }
+                        (OutsideKind::Enum, 1, *width, None, String::new())
+                    }
                 },
                 _ => return refused("a value of this type"),
             },
@@ -158,6 +206,7 @@ impl Design {
             field,
             bounds,
             symbols,
+            values,
             layout: layout.clone(),
         });
         Ok(())

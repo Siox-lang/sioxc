@@ -117,6 +117,58 @@ int sx_outside_put(uint32_t port, const char *symbols) {
     return 1;
 }
 
+/* The number at `place` of `list`: 0 if it has none there. */
+static int sx_outside_at(const char *list, uint32_t place, uint64_t *number) {
+    for (; *list; --place) {
+        char *end;
+        *number = strtoull(list, &end, 10);
+        if (!place) return 1;
+        list = end + (*end == ' ');
+    }
+    return 0;
+}
+
+static int sx_outside_find(const char *list, uint64_t wanted, uint32_t *place) {
+    uint64_t number;
+    for (*place = 0; sx_outside_at(list, *place, &number); ++*place)
+        if (number == wanted) return 1;
+    return 0;
+}
+
+int sx_outside_get_place(uint32_t port, uint32_t *place) {
+    uint32_t field = sx_outside_port_fields[port];
+    uint32_t companion = sx_outside_port_companions[port];
+    uint64_t code = sx_read_word(sx_outside_port_signals[port], 0);
+    if (companion != UINT32_MAX) code |= sx_read_word(companion, 0) << field;
+    return sx_outside_find(sx_outside_port_codes[port], code, place);
+}
+
+int sx_outside_get_number(uint32_t port, uint64_t *number) {
+    uint32_t place;
+    return sx_outside_get_place(port, &place) &&
+           sx_outside_at(sx_outside_port_numbers[port], place, number);
+}
+
+int sx_outside_put_number(uint32_t port, uint64_t number) {
+    uint32_t place;
+    return sx_outside_find(sx_outside_port_numbers[port], number, &place) &&
+           sx_outside_put_place(port, place);
+}
+
+int sx_outside_put_place(uint32_t port, uint32_t place) {
+    uint32_t field = sx_outside_port_fields[port];
+    uint32_t companion = sx_outside_port_companions[port];
+    uint64_t code;
+    if (!sx_outside_at(sx_outside_port_codes[port], place, &code)) return 0;
+    uint64_t low = field < 64 ? code & ((uint64_t)1 << field) - 1 : code;
+    sx_deposit(sx_outside_port_signals[port], &low);
+    if (companion != UINT32_MAX) {
+        uint64_t rest = code >> field;
+        sx_deposit(companion, &rest);
+    }
+    return 1;
+}
+
 uint64_t sx_outside_get_word(uint32_t port) {
     return sx_read_word(sx_outside_port_signals[port], 0);
 }
