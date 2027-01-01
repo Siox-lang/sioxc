@@ -402,6 +402,34 @@ fn a_port_connected_twice_is_an_error() {
     }
 }
 
+/// An `inout` port shares its net only where its instance is built (#191).
+#[test]
+fn an_inout_port_connected_afterwards_is_an_error() {
+    let after = [
+        ("plain", "let io: Pad; io.p = n[0];", "io.p"),
+        (
+            "slot",
+            "let io: [Pad; 2]; for i in 0..1 { io[i].p = n[i]; }",
+            "io[1].p",
+        ),
+        (
+            "generate",
+            "for i in 0..1 { let io: Pad; io.p = n[i]; }",
+            "io_1.p",
+        ),
+    ];
+    for (name, body, port) in after {
+        for source in both(body) {
+            let said = rejected(&format!("inout_{name}"), &source);
+            let expected = format!("inout port `{port}` is connected by assignment");
+            assert!(
+                said.contains("E-P003") && said.contains(&expected),
+                "{said}"
+            );
+        }
+    }
+}
+
 /// The instances of a generate are its own: neither another iteration nor
 /// what is outside names one.
 #[test]

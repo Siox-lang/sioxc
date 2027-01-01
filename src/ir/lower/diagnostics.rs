@@ -801,10 +801,28 @@ impl<'a> Lowering<'a> {
         else {
             return None;
         };
+        // That drives the port one way: the instance's own drivers never reached
+        // the net (#191). An inout shares its net only through the construction.
+        let port = self.instance_port(target);
+        if let Some((port, Some(ast::Direction::Inout), _)) = &port {
+            let port = port.trim_start_matches(&format!("{}.", self.cur_instance_path));
+            let name = port.rsplit('.').next().unwrap_or(port);
+            self.sink.emit(
+                crate::diag::Diagnostic::error(format!(
+                    "inout port `{port}` is connected by assignment"
+                ))
+                .with_code(crate::diag::codes::TYPE_MISMATCH)
+                .at(ast::stmt_span(&statement))
+                .help(format!(
+                    "an inout port shares its net only where the instance is built: \
+                     `{{ .{name} = net }}`"
+                )),
+            );
+        }
         if !(self.is_net(target) && self.is_net(value)) {
             return None;
         }
-        let connects = match (self.instance_port(target), self.instance_port(value)) {
+        let connects = match (port, self.instance_port(value)) {
             (Some(_), _) => true,
             (None, Some((_, Some(ast::Direction::In), _))) | (None, None) => false,
             (None, Some((port, _, part))) => {

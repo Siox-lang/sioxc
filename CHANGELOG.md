@@ -397,6 +397,9 @@ assertions, and VCD export — predates this changelog. See
 - **A port that a test connects twice is an error** (E-P014), in the declaration of the
   instance and after it: `let e: Sub = { .a = x }; e.a = z;` used one of the two without a
   message. In an entity it was an error already.
+- **An `inout` port connected after its instance is declared is an error everywhere** (E-P003):
+  `e.p = n;` in a test, and for an element of an array in an entity, drove the port alone, and
+  what the instance drove never reached `n`. Connect it where the instance is built.
 - **An open side of a slice is the declared left or right**, not the low or high one: `v[..4]`
   of an `unsigned<8>`, which is `7..0`, is bits 7 to 4, and `v[4..]` bits 4 to 0. They were
   the other way round, though `unsigned<7..0>`, the same type, had it so already. `u[..4]` of
