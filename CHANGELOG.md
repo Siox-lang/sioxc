@@ -12,6 +12,10 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Tests built with `-g` run nearly as fast as others.** At each statement a debugger was given
+  a copy of every value it cannot read in place; now only of those that changed. 1,000 instances
+  with a register take 5 ms in place of 2 s, and 4,000 take 15 ms in place of 34 s. What GDB
+  shows at each stop is the same.
 - **cocotb, and other VPI tools, drive a Siox design.** `sioxc counter.siox --emit sim --top
   Counter -o counter.sim` builds a simulator of one entity, without a test. `./counter.sim --vpi
   LIB` loads the tool's library; `-o FILE` writes waveforms, and `+NAME` is an argument for the

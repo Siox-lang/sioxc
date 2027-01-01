@@ -3910,7 +3910,7 @@ fn capture_binding<'ctx>(
                     debug.copy_logic_fields(
                         builder,
                         design,
-                        binding.buffer,
+                        binding.buffer.as_pointer_value(),
                         value,
                         metadata,
                         layout,

@@ -1850,6 +1850,9 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
     ) {
         self.for_shape(commit, signal, &self.shapes(), |slot| {
             let changed = self.advance("cur", slot, "pending");
+            if self.debug.borrow().is_some() {
+                self.when(changed, || self.show_signal(slot));
+            }
             // Event is one bit regardless of the signal's packed width.
             let event = match by {
                 Publish::Staged => self.zext(changed),
@@ -1866,6 +1869,17 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             self.store("event", slot, event);
             super::process::record_change(self.ctx, &self.module, &self.builder, signal, changed);
         });
+    }
+
+    /// Have a debugger shown the value that `slot` was given.
+    fn show_signal(&self, slot: Slot<'ctx>) {
+        if let Some(mark) = self.module.get_function(super::process::MARK) {
+            let like = self.design.stored(slot.like).0;
+            let id = slot
+                .at
+                .unwrap_or_else(|| self.ctx.i32_type().const_int(u64::from(like), false));
+            self.builder.build_call(mark, &[id.into()], "").unwrap();
+        }
     }
 
     /// The signals that hold one value with each signal: the companion of a
@@ -2421,6 +2435,9 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .unwrap();
             }
         }
+        if let Some(mark) = self.module.get_function(super::process::MARK_ALL) {
+            self.builder.build_call(mark, &[], "").unwrap();
+        }
         self.builder
             .build_call(
                 self.module
@@ -2632,6 +2649,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 val
             };
             self.store("cur", SignalId(id as u32), stored);
+            self.show_signal(SignalId(id as u32).into());
             self.builder.build_unconditional_branch(done).unwrap();
         }
         self.builder.position_at_end(done);
@@ -2796,6 +2814,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 self.record_range_value(SignalId(id as u32), val, Some(first_word), 0);
             }
             if self.set_wide_word(SignalId(id as u32), word, val) {
+                self.show_signal(SignalId(id as u32).into());
                 self.builder.build_unconditional_branch(done).unwrap();
                 continue;
             }
@@ -2821,6 +2840,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             // Keep the signal's own width authoritative, as `sx_set` does.
             let stored = self.mask_to_width(merged, w, cty);
             self.store("cur", SignalId(id as u32), stored);
+            self.show_signal(SignalId(id as u32).into());
             self.builder.build_unconditional_branch(done).unwrap();
         }
         self.builder.position_at_end(done);
