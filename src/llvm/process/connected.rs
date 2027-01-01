@@ -9,9 +9,12 @@
 
 use super::*;
 
-/// Storages up to this wide have code for each binding: LLVM moves them in
-/// registers.
-const FEW_BITS: u32 = 1024;
+/// Storages up to this wide have code for each binding: LLVM moves them in a
+/// register. Of 250 bindings in 1,000 bits it took 5 s to combine the code.
+const FEW_BITS: u32 = super::super::ABI_WORD_BITS;
+
+/// Storages up to this wide observe each row with code of its own.
+const IN_LINE_BITS: u32 = 1024;
 
 /// Bindings repeated up to this many times have code of their own.
 const FEW_ROWS: usize = 32;
@@ -382,7 +385,8 @@ pub(super) fn observe_rows<'ctx>(
     columns: &[Column],
 ) -> Option<()> {
     let pointer = state_slot(module, builder, name)?.0;
-    for_each_position(context, builder, columns.first()?.offsets.len(), |at| {
+    let rows = columns.first()?.offsets.len();
+    let observe = |columns: &[Column], at: IntValue<'ctx>| {
         for column in columns {
             let value = match &column.signals {
                 Some(signals) => {
@@ -397,7 +401,13 @@ pub(super) fn observe_rows<'ctx>(
             store_bits(context, builder, pointer, total, value, offset, starts)?;
         }
         Some(())
-    })
+    };
+    // Every commit does this: each row of a few has code of its own.
+    if total <= IN_LINE_BITS {
+        let first = context.i32_type().const_zero();
+        return (0..rows).try_for_each(|row| observe(&row_of(columns, row), first));
+    }
+    for_each_position(context, builder, rows, |at| observe(columns, at))
 }
 
 /// The bits of a storage that a write gives a value: `width` of them, from
@@ -505,6 +515,17 @@ fn for_each_touched<'ctx>(
     builder.build_unconditional_branch(done).ok()?;
     builder.position_at_end(done);
     Some(())
+}
+
+/// Row `row` of `columns` alone.
+fn row_of(columns: &[Column], row: usize) -> Vec<Column> {
+    (columns.iter())
+        .map(|column| Column {
+            width: column.width,
+            signals: (column.signals.as_ref()).map(|signals| vec![signals[row]]),
+            offsets: vec![column.offsets[row]],
+        })
+        .collect()
 }
 
 /// The rows of `columns` that have one of the `width` bits from `first` on.
