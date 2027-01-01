@@ -472,8 +472,8 @@ mod tests {
              impl Device {
                  attr size = 10;
                  attr local_size: integer = 11;
-                 attr size for stored = 12;
                  let stored: [integer; 13] = 14;
+                 attr size for stored = 12;
                  type Element = [integer; 23];
                  nested: {
                      let item: [integer; 24] = 25;

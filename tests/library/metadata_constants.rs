@@ -23,12 +23,12 @@ impl Top {
     attr score = (1 + 2) * 3;
     let inherited: Cell = {};
     let defaulted: Plain = {};
-    attr score for overridden = amount(2);
     let overridden: Cell = {};
-    attr score for negative = -(4 + 2);
+    attr score for overridden = amount(2);
     let negative: Plain = {};
-    attr score for minimum = -0x8000_0000_0000_0000;
+    attr score for negative = -(4 + 2);
     let minimum: Plain = {};
+    attr score for minimum = -0x8000_0000_0000_0000;
     await 1ns;
     assert!(Top::score == 9);
     assert!(inherited::score == 42 and inherited.q == 42);
