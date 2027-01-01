@@ -400,9 +400,16 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
-- **A port that a test connects twice is an error** (E-P014), in the declaration of the
-  instance and after it: `let e: Sub = { .a = x }; e.a = z;` used one of the two without a
-  message. In an entity it was an error already.
+- **Each process and each connection of a test that assigns an input port is a driver of it**,
+  as in an entity and in VHDL. `let e: Sub = { .a = x }; process { e.a = 7; }` is an error
+  (E-P014, at the write of the process); the last value written was used without a message. So are
+  a connection after the declaration beside a process, two processes, and two connections
+  (`let e: Sub = { .a = x }; e.a = z;`). Write the port in one place: connect a signal and assign
+  that in the process. Assignments of different elements or fields are no conflict.
+- **Two drivers of a `Logic` input resolve in a test too**: different values give `'X'`, and
+  `'Z'` yields. So it is for arrays of `Logic`, `unsigned`, `signed` and every type with a
+  `Resolve`. Two connections were an error there. A process drives its type's default until it
+  assigns the port, which is `'U'` for `Logic`, as in VHDL.
 - **An `inout` port connected after its instance is declared is an error everywhere** (E-P003):
   `e.p = n;` in a test, and for an element of an array in an entity, drove the port alone, and
   what the instance drove never reached `n`. Connect it where the instance is built.
@@ -749,6 +756,9 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A number that one of several drivers of an `unsigned` gives is no metavalue.** `p = 5;` in an
+  entity whose `inout` port `p` is connected to an element of an array or a part of a vector drove
+  `XUXU`; it drives 5.
 - **An instance that a generate declares can be connected after its declaration**:
   `for i in 0..3 { let e: Sub; e.a = x[i]; y[i] = e.y; }` connects as the elements of an array
   of instances do, in a test and in an entity, in loops and `if`s with and without a label. It

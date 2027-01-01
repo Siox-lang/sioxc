@@ -2782,3 +2782,19 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   `Design::test_generates`.
 - The rule that an `inout` port is not connected by assignment (#191) is in `port_connection`, which
   every form goes through. `reject_second_drivers` counts the connections of the declarations.
+## 2027-01-01 - Jeb: two drivers of a test's port (`fix/connection-rules`)
+
+- `drive_test_ports` (`src/ir/lower/test_ports.rs`) finds what assigns each input port of a test's
+  instances: processes, connections, names bound to the port. Where two sources share a part, each
+  process and ordered connection gets a signal of its own, `PORT$sourceN`, connected to the port; the
+  rules for entities (`report_conflicts`, `resolve_writers`) then report or resolve them. A port with one
+  source is lowered as before.
+- `TestDriver` has the `net` its driver is of, and `TestWriter::Connection` is a statement outside a
+  process. The drivers are found by name until the items are lowered (`port_drivers`), and hidden then.
+- A process that assigns an element with an index known only when it runs drives the whole vector, as in VHDL.
+  A loop with constant bounds drives the elements it assigns, as in an entity.
+- `signal_layout` in the backend knew the layout of a lone signal by its path only if that was in
+  the names of the design; contributions are not. A number assigned to a contribution of a `unsigned` left
+  its codes at `'U'`, also for an `inout` port connected to an element of an array (`p = 5;` gave `XUXU`).
+- Not changed: a signal may be used above its `let` outside processes, in an entity and in a test, and so may
+  an instance.

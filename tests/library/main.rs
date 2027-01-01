@@ -200,6 +200,7 @@ mod parse_text;
 mod pattern_names;
 mod payload_enums;
 mod persistent_identities;
+mod port_drivers;
 mod port_into;
 mod port_type_namesake_view;
 mod post_connections;
