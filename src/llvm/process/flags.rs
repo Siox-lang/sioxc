@@ -332,15 +332,11 @@ pub(super) fn emit_state_helpers<'ctx>(
             let binding = match moved {
                 Moved::One(index) => &storage.bindings[index],
                 Moved::Rows(columns) => {
-                    // They are put into what the state has, and it is read back.
                     let name = storage_state_name(storage.id);
-                    store_state(module, &builder, &name, width, value)
-                        .expect("declared process storage state");
-                    let state = (name.as_str(), width);
-                    observe_rows(context, module, &builder, design, &planes, state, &columns)
-                        .expect("validated observed storage bindings");
-                    value = state_value(context, module, &builder, &name, width)
-                        .expect("declared process storage state");
+                    let state = (name.as_str(), width, value);
+                    value =
+                        observe_rows(context, module, &builder, design, &planes, state, &columns)
+                            .expect("validated observed storage bindings");
                     continue;
                 }
             };
@@ -654,13 +650,10 @@ pub(super) fn emit_state_helpers<'ctx>(
                 Moved::One(index) => &storage.bindings[index],
                 Moved::Rows(columns) => {
                     let name = storage_state_name(storage.id);
-                    store_state(module, &builder, &name, width, current)
-                        .expect("declared storage state");
-                    let state = (name.as_str(), width);
-                    observe_rows(context, module, &builder, design, &planes, state, &columns)
-                        .expect("validated observed storage bindings");
-                    current = state_value(context, module, &builder, &name, width)
-                        .expect("declared storage state");
+                    let state = (name.as_str(), width, current);
+                    current =
+                        observe_rows(context, module, &builder, design, &planes, state, &columns)
+                            .expect("validated observed storage bindings");
                     continue;
                 }
             };
