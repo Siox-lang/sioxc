@@ -1,0 +1,11 @@
+== InEntity
+none: UZZZUUZU 'Z''Z''U' ZZ
+one: UZZZUU1U '1''1''U' ZZ
+both: UZZZUUXU 'X''X''U' ZZ
+two: UZZZUU0U '0''0''U' ZZ
+clocked: UZZZ1U0U '0''0''U' ZZ
+wide: UZ101U0U '0''0''U' 10
+against: U0X01U0U '0''0''U' X0
+m: U00Z1U0U '0''0''U' 0Z
+m1: U11Z1U0U '0''0''U' 1Z
+-> ok

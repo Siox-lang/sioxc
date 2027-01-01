@@ -731,6 +731,10 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **An `inout` port on an element or a slice drives it.** `.pin = bus[1]` only read `bus[1]`:
+  what the port drove was lost without a message. It is now one more source of that part, as in
+  VHDL. A test may declare such a net too, whole or in part, and drive it by assigning the whole
+  name; that was `E-P008`. A test that writes only a part of a net on an `inout` port still is.
 - `v = v + 10; v = v + 10;` of a variable in a process no longer warns that the first
   assignment has no effect (`W-P014`): the second reads it.
 - **A number beside a vector is worked out as a number first**, then wraps or is

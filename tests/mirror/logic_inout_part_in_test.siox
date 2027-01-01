@@ -1,0 +1,24 @@
+// `inout` ports on names of a test, and on elements of them, with processes that drive the
+// same net; two outputs on one element resolve.
+module m;
+use std::logic::Logic;
+entity D { p: Logic inout, en: Logic in, v: Logic in, seen: Logic out } impl D { p = if en == '1' { v } else { 'Z' }; seen = p; }
+entity O { p: Logic out, en: Logic in, v: Logic in } impl O { p = if en == '1' { v } else { 'Z' }; }
+entity Wide { p: [Logic; 3..0] inout, en: Logic in } impl Wide { p = if en == '1' { "10HL" } else { "ZZZZ" }; }
+#[test] entity PartInTest {}
+impl PartInTest {
+  let ea: Logic = '0'; let eb: Logic = '0'; let s: Logic; let t: Logic = 'Z'; let b: [Logic; 3..0]; let o: [Logic; 3..0]; let v: [Logic; 3..0] = "ZZZZ"; let one: Logic;
+  let s1: Logic; let s2: Logic; let b1: Logic; let b2: Logic; let t1: Logic; let o1: Logic;
+  let a1: D = { .p = s, .en = ea, .v = '1', .seen = s1 }; let a2: D = { .p = s, .en = eb, .v = '0', .seen = s2 };
+  let c1: D = { .p = b[1], .en = ea, .v = '1', .seen = b1 }; let c2: D = { .p = b[1], .en = eb, .v = '0', .seen = b2 };
+  let w: Wide = { .p = v, .en = ea };
+  let e: D = { .p = t, .en = ea, .v = '1', .seen = t1 };
+  let x: O = { .p = o[1], .en = ea, .v = '1' }; let y: O = { .p = o[1], .en = eb, .v = '0' }; let z: O = { .p = o[2], .en = eb, .v = '1' };
+  let single: D = { .p = one, .en = ea, .v = '1', .seen = o1 };
+  process {
+    await 1ns; print!("none: {} {}{} {} {}{} {} {}{} {} {}{}", s, s1, s2, b, b1, b2, o, t, t1, v, one, o1);
+    ea = '1'; await 1ns; print!("a: {} {}{} {} {}{} {} {}{} {} {}{}", s, s1, s2, b, b1, b2, o, t, t1, v, one, o1);
+    eb = '1'; await 1ns; print!("both: {} {}{} {} {}{} {} {}{} {} {}{}", s, s1, s2, b, b1, b2, o, t, t1, v, one, o1);
+    t = '0'; v = "0101"; await 1ns; print!("against: {} {}{} {} {}{} {} {}{} {} {}{}", s, s1, s2, b, b1, b2, o, t, t1, v, one, o1);
+    ea = '0'; await 1ns; print!("b: {} {}{} {} {}{} {} {}{} {} {}{}", s, s1, s2, b, b1, b2, o, t, t1, v, one, o1);
+  } }

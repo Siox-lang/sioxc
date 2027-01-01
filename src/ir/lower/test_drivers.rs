@@ -40,7 +40,7 @@ pub(super) struct Written {
 }
 
 /// The name a place starts from.
-fn root(place: &ast::Expr) -> Option<&str> {
+pub(super) fn root(place: &ast::Expr) -> Option<&str> {
     match place {
         ast::Expr::Path(path) if path.segments.len() == 1 => Some(&path.segments[0].text),
         ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. } => root(base),
@@ -302,6 +302,16 @@ impl<'a> Lowering<'a> {
         whole
     }
 
+    /// Whether the test of `impls` may write `name`, or a part of it.
+    pub(super) fn test_writes(&self, impls: &[&ast::ImplDecl], name: &str) -> bool {
+        let (written, methods) = Written::of_entity(impls);
+        written.whole.contains_key(name)
+            || written.apart.contains(name)
+            || (written.passed.iter())
+                .any(|(passed, callee, at)| passed == name && !self.call_reads(callee, *at))
+            || block_locals::mentions_name(&methods, name)
+    }
+
     /// Whether the call of `callee` only reads the argument at `at`, or its
     /// receiver: an operation of the compiler's own, which takes values, or
     /// a function found by its name, with no body or with one that neither
@@ -475,7 +485,11 @@ impl<'a> Lowering<'a> {
 
     /// Give `signal` the value that `declaration`, of the name it stands for,
     /// starts with. `false` where that is no constant.
-    fn seed_test_signal(&mut self, signal: SignalId, declaration: &ast::LetDecl) -> bool {
+    pub(super) fn seed_test_signal(
+        &mut self,
+        signal: SignalId,
+        declaration: &ast::LetDecl,
+    ) -> bool {
         let Some(value) = &declaration.value else {
             return true;
         };
@@ -527,7 +541,7 @@ impl<'a> Lowering<'a> {
 
     /// A signal `name` of `test`, laid out as a name of the test is declared
     /// that is one signal.
-    fn test_signal(
+    pub(super) fn test_signal(
         &mut self,
         test: &str,
         name: &str,
