@@ -89,6 +89,7 @@ mod field_rooted_pattern_constants;
 mod finite_generic_layouts;
 mod fixed_and_printing;
 mod float_subnormals;
+mod generate_connections;
 mod generate_instance_reads;
 mod generate_signals;
 mod generic_argument_operator;

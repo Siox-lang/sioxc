@@ -726,7 +726,7 @@ impl<'a> Elaborator<'a> {
                 let child_env = param_env(&cparams);
                 // Ports this instance drives post-declaration (`inst.p = x;`)
                 // count as connected for the missing-connection check.
-                let driven = self.post_decl_driven(entity_id, &spec.name);
+                let driven = self.post_decl_driven(entity_id, &spec);
                 let unwired = spec.declared_slot
                     && driven.is_empty()
                     && array_of(&spec.name).is_some_and(|array| wired_arrays.contains(&array));
@@ -1065,6 +1065,7 @@ impl<'a> Elaborator<'a> {
                     for slot in slots {
                         out.push(InstanceSpec {
                             name: at.name(&format!("{}{slot}", l.name.text)),
+                            declared: Some((l.span, format!("{}{slot}", l.name.text))),
                             ty: std::borrow::Cow::Borrowed(base),
                             args: Vec::new(),
                             attrs: &l.attrs,
@@ -1079,6 +1080,7 @@ impl<'a> Elaborator<'a> {
         if let Some((ty, args, span)) = self.instance_let(l, tparams) {
             out.push(InstanceSpec {
                 name: at.name(&l.name.text),
+                declared: Some((l.span, l.name.text.clone())),
                 ty,
                 args,
                 attrs: &l.attrs,
@@ -1117,6 +1119,7 @@ impl<'a> Elaborator<'a> {
             } => {
                 out.push(InstanceSpec {
                     name: render_signal(target, env, self.source()),
+                    declared: None,
                     ty: match self.declarations.normalize_type(ty) {
                         Some(ty) => ty,
                         None => return,
@@ -1352,14 +1355,29 @@ impl<'a> Elaborator<'a> {
     /// The ports of instance `inst` (inside entity `entity_name`'s impls) that
     /// are driven post-declaration by `inst.port = ...` statements — the third
     /// struct-style connection form (`let dut: E; dut.a = a;`).
-    fn post_decl_driven(&self, entity_id: DefId, inst: &str) -> HashSet<String> {
+    /// One that a generate declares is connected in the block that declares it.
+    fn post_decl_driven(&self, entity_id: DefId, spec: &InstanceSpec<'_>) -> HashSet<String> {
         let mut out = HashSet::new();
-        if let Some(impls) = self.impls.get(&entity_id) {
-            for im in impls {
-                for item in &im.items {
-                    if let ImplItem::Stmt(s) = item {
-                        collect_field_assign_ports(s, inst, &mut out);
-                    }
+        let impls = self.impls.get(&entity_id).into_iter().flatten();
+        let statements: Vec<&Stmt> = (impls.flat_map(|im| &im.items))
+            .filter_map(|item| match item {
+                ImplItem::Stmt(statement) => Some(statement),
+                _ => None,
+            })
+            .collect();
+        let generated = (spec.declared.as_ref()).and_then(|(span, name)| {
+            let block = statements.iter().find_map(|s| declaring_block(s, *span))?;
+            Some((block, name))
+        });
+        match generated {
+            Some((block, name)) => {
+                for statement in &block.stmts {
+                    collect_field_assign_ports(statement, name, &mut out);
+                }
+            }
+            None => {
+                for statement in statements {
+                    collect_field_assign_ports(statement, &spec.name, &mut out);
                 }
             }
         }
@@ -1909,6 +1927,9 @@ impl<'a> Elaborator<'a> {
 struct InstanceSpec<'a> {
     /// Instance name as written at the construction site.
     name: String,
+    /// The `let` that declares it and its name there, which is not `name` in a
+    /// generate; of an element of an array, that of the element (`e[1]`).
+    declared: Option<(Span, String)>,
     /// Entity type being instantiated, with its generic arguments.
     ty: Cow<'a, Type>,
     /// Port connections written at this site.
@@ -2213,6 +2234,36 @@ fn render_expr(e: &Expr) -> String {
         Expr::Index { base, index, .. } => format!("{}[{}]", render_expr(base), render_expr(index)),
         _ => "?".to_string(),
     }
+}
+
+/// The block of the generate `statement` with the `let` at `span`.
+fn declaring_block(statement: &Stmt, span: Span) -> Option<&Block> {
+    let mut blocks = Vec::new();
+    match statement {
+        Stmt::For { body, .. } => blocks.push(body),
+        Stmt::If(first) => {
+            let mut link = Some(first);
+            while let Some(current) = link {
+                blocks.push(&current.then);
+                link = match current.else_.as_deref() {
+                    Some(ElseBranch::Block(block)) => {
+                        blocks.push(block);
+                        None
+                    }
+                    Some(ElseBranch::If(next)) => Some(next),
+                    None => None,
+                };
+            }
+        }
+        _ => {}
+    }
+    blocks.into_iter().find_map(|block| {
+        let declares = |nested: &Stmt| matches!(nested, Stmt::Let(l) if l.span == span);
+        match block.stmts.iter().any(declares) {
+            true => Some(block),
+            false => (block.stmts.iter()).find_map(|nested| declaring_block(nested, span)),
+        }
+    })
 }
 
 /// Render the local signal a port connects to. Bare paths render as their name;
