@@ -52,6 +52,7 @@ mod copy_payload_enums;
 mod core_library;
 mod custom_operators;
 mod debug_info;
+mod declare_before_use;
 mod declared_widths;
 mod default_logic_role;
 mod delegating_generic_bodies;

@@ -400,6 +400,18 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A signal or an instance is declared above its first use**, in an entity and in a test, as in
+  VHDL. `y = s; let s: integer = 2;` is an error (E-P001) that names the line of the `let`, with a
+  fix that moves it where that is enough. It ran before, but `let a: integer = b + 1; let b: integer = 4;`
+  in a test gave 1. The `let` is in scope to the end of its entity, scoped block or generate,
+  in connections, initial values, types and processes; where a process stands counts, and no `let` is
+  in scope in its own initial value. Two instances that feed each other are declared first and
+  connected after: `let e1: A; let e2: A; e1.a = e2.y; e2.a = e1.n;`. Items of a module, and the
+  `const`s and `fn`s of an `impl`, can still be used above their declaration: there Siox differs
+  from VHDL on purpose.
+- A variable of a process that is used above its `let` is reported with the line of the `let` and
+  the same fix. An unknown name in the type of a variable, `let c: [integer; n::length];`, is
+  reported as that, where "no native code for something here" was.
 - **Each process and each connection of a test that assigns an input port is a driver of it**,
   as in an entity and in VHDL. `let e: Sub = { .a = x }; process { e.a = 7; }` is an error
   (E-P014, at the write of the process); the last value written was used without a message. So are
@@ -756,6 +768,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A port connected to a signal of a labelled block works in a test**: with
+  `b: { let s: integer = 1; let e: Sub = { .a = s }; }` the instance read 0, without a message.
 - **A number that one of several drivers of an `unsigned` gives is no metavalue.** `p = 5;` in an
   entity whose `inout` port `p` is connected to an element of an array or a part of a vector drove
   `XUXU`; it drives 5.

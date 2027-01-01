@@ -7,6 +7,11 @@
 //! (`x#s1`, which no source can spell, as a macro's `x#1`). A `static let` is
 //! known in its whole block, as Rust's `static`.
 //!
+//! **Signals** and instances are in scope after their `let` too, as in VHDL: in
+//! the rest of the implementation, scoped block or generate body it stands in,
+//! processes and nested bodies included. Above it, the name is unknown
+//! (E-P001). Where a process runs has no part in it, nor has a label.
+//!
 //! **The `unused_variable` lint** (W-P023), rustc's `unused_variables`: a `let`
 //! of a function or process, a value parameter, a name a pattern binds or a
 //! loop variable that nothing reads. The walk sees the expanded modules before
@@ -20,15 +25,18 @@
 //! - Entity-level `let`s and generate loops are not variables: they are
 //!   signals, instances and hierarchy, which have lints of their own.
 
-use crate::diag::{codes, Applicability, Diagnostic, DiagnosticSink, FileId, Span, SuggestionEdit};
+use crate::diag::{
+    codes, Applicability, Diagnostic, DiagnosticSink, FileId, SourceMap, Span, SuggestionEdit,
+};
 use crate::syntax::ast::*;
 use crate::syntax::sum;
 use crate::syntax::walk::{self, Visit};
 use std::collections::HashMap;
 
-/// Give each `let` that hides a name read above it a name of its own, and hold
-/// a warning for every unused variable; see [`DiagnosticSink::hold`].
-pub(crate) fn resolve(modules: &mut [Module], sink: &mut DiagnosticSink) {
+/// Give each `let` that hides a name read above it a name of its own, report
+/// signals used above theirs, and hold a warning for every unused variable; see
+/// [`DiagnosticSink::hold`]. `sources` has the text that a fix moves.
+pub(crate) fn resolve(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticSink) {
     for module in modules {
         if sink.is_silenced(module.span.file) {
             continue;
@@ -37,6 +45,8 @@ pub(crate) fn resolve(modules: &mut [Module], sink: &mut DiagnosticSink) {
         for item in &mut module.items {
             names.item(item);
         }
+        let text = sources.get(module.span.file).map_or("", |it| &it.text);
+        names.report_above(text, sink);
         for warning in names.warnings(module.span.file) {
             sink.hold(warning);
         }
@@ -59,6 +69,14 @@ struct Variable {
     /// Its name in later passes, where an outer one of its name is mentioned
     /// in its block above it.
     renamed: Option<String>,
+    /// A `let` outside processes: a signal or an instance.
+    is_signal: bool,
+    /// Where its `let` is, and whether that names nothing declared since its
+    /// first use above it.
+    declaration: Option<(Span, bool)>,
+    /// Its uses above its `let` that no outer name answers to, each with the
+    /// statement or member of the `let`'s own body that it is in.
+    above: Vec<(Span, Span)>,
 }
 
 /// A name of a scope, and whether its declaration was passed.
@@ -67,12 +85,24 @@ struct Binding {
     is_declared: bool,
 }
 
+/// The names of a body, in their order.
+#[derive(Default)]
+struct Scope {
+    bindings: Vec<Binding>,
+    /// The places in `bindings` of each name.
+    named: HashMap<String, Vec<usize>>,
+    /// The statement or member that the walk is in.
+    current: Option<Span>,
+}
+
 #[derive(Default)]
 struct Names {
     variables: Vec<Variable>,
     /// Innermost last.
-    scopes: Vec<Vec<Binding>>,
+    scopes: Vec<Scope>,
     renames: usize,
+    /// The variables mentioned so far.
+    mentioned: Vec<usize>,
 }
 
 impl Names {
@@ -86,12 +116,65 @@ impl Names {
                 }
             }
             Item::Impl(implementation) => {
-                for member in &mut implementation.items {
-                    self.member(member);
-                }
+                self.members(&mut implementation.items);
             }
             _ => {}
         }
+    }
+
+    /// An implementation's members or a scoped block's.
+    fn members(&mut self, members: &mut [ImplItem]) {
+        self.scopes.push(Scope::default());
+        for member in members.iter() {
+            if let ImplItem::Let(declaration) = member {
+                self.declare_signal(&declaration.name);
+            }
+        }
+        let mut next = 0;
+        for member in members {
+            let mentioned = self.mentioned.len();
+            self.enter_statement(crate::syntax::pretty::impl_item_span(member));
+            self.member(member);
+            if let ImplItem::Let(declaration) = member {
+                self.declared(next, declaration, mentioned);
+                next += 1;
+            }
+        }
+        self.scopes.pop();
+    }
+
+    fn declare_signal(&mut self, name: &Ident) {
+        let variable = self.declare(name);
+        self.variables[variable].is_signal = true;
+        self.bind_in_scope(variable, false);
+    }
+
+    /// Bind `variable` in the innermost scope.
+    fn bind_in_scope(&mut self, variable: usize, is_declared: bool) {
+        let scope = self.scopes.last_mut().expect("the body's own");
+        let name = self.variables[variable].name.clone();
+        (scope.named.entry(name).or_default()).push(scope.bindings.len());
+        scope.bindings.push(Binding {
+            variable,
+            is_declared,
+        });
+    }
+
+    fn enter_statement(&mut self, span: Span) {
+        self.scopes.last_mut().expect("the body's own").current = Some(span);
+    }
+
+    /// The walk passed `declaration`, the `let` at place `next` of its scope,
+    /// before which `mentioned` variables were mentioned.
+    fn declared(&mut self, next: usize, declaration: &LetDecl, mentioned: usize) {
+        let binding = &mut self.scopes.last_mut().expect("the body's own").bindings[next];
+        binding.is_declared = true;
+        let variable = binding.variable;
+        let above = self.variables[variable].above.first();
+        let since = above.map_or(u32::MAX, |(_, user)| user.start);
+        let movable =
+            (self.mentioned[mentioned..].iter()).all(|&it| self.variables[it].span.start < since);
+        self.variables[variable].declaration = Some((declaration.span, movable));
     }
 
     fn member(&mut self, member: &mut ImplItem) {
@@ -99,11 +182,7 @@ impl Names {
             ImplItem::Fn(function) => self.function(function),
             ImplItem::Process(process) => self.block(&mut process.body),
             ImplItem::Stmt(statement) => self.structural(statement),
-            ImplItem::Block(block) => {
-                for member in &mut block.items {
-                    self.member(member);
-                }
-            }
+            ImplItem::Block(block) => self.members(&mut block.items),
             _ => walk::visit_impl_item(member, self),
         }
     }
@@ -113,9 +192,16 @@ impl Names {
     fn structural(&mut self, statement: &mut Stmt) {
         match statement {
             Stmt::Process(process) => self.block(&mut process.body),
-            Stmt::For { range, body, .. } => {
+            Stmt::For {
+                var, range, body, ..
+            } => {
                 walk::visit_expr(range, self);
+                let variable = self.declare(var);
+                self.variables[variable].is_signal = true;
+                self.scopes.push(Scope::default());
+                self.bind_in_scope(variable, true);
                 self.structural_block(body);
+                self.scopes.pop();
             }
             Stmt::If(chain) => self.structural_if(chain),
             Stmt::Let(_) | Stmt::Assign { .. } | Stmt::Expr(_) => walk::visit_stmt(statement, self),
@@ -124,9 +210,23 @@ impl Names {
     }
 
     fn structural_block(&mut self, block: &mut Block) {
-        for statement in &mut block.stmts {
-            self.structural(statement);
+        self.scopes.push(Scope::default());
+        for statement in &block.stmts {
+            if let Stmt::Let(declaration) = statement {
+                self.declare_signal(&declaration.name);
+            }
         }
+        let mut next = 0;
+        for statement in &mut block.stmts {
+            let mentioned = self.mentioned.len();
+            self.enter_statement(stmt_span(statement));
+            self.structural(statement);
+            if let Stmt::Let(declaration) = statement {
+                self.declared(next, declaration, mentioned);
+                next += 1;
+            }
+        }
+        self.scopes.pop();
     }
 
     fn structural_if(&mut self, chain: &mut IfStmt) {
@@ -143,16 +243,12 @@ impl Names {
         let Some(body) = &mut function.body else {
             return;
         };
-        let mut scope = Vec::new();
+        self.scopes.push(Scope::default());
         for name in function.params.iter().filter_map(|p| p.name.as_ref()) {
             let variable = self.declare(name);
             self.variables[variable].is_parameter = true;
-            scope.push(Binding {
-                variable,
-                is_declared: true,
-            });
+            self.bind_in_scope(variable, true);
         }
-        self.scopes.push(scope);
         if let Some(result) = &mut function.ret {
             walk::visit_type(result, self);
         }
@@ -164,23 +260,23 @@ impl Names {
     }
 
     fn block(&mut self, block: &mut Block) {
-        let mut scope = Vec::new();
+        self.scopes.push(Scope::default());
         for statement in &block.stmts {
             if let Stmt::Let(declaration) = statement {
-                scope.push(Binding {
-                    variable: self.declare(&declaration.name),
-                    is_declared: declaration.is_static,
-                });
+                let variable = self.declare(&declaration.name);
+                self.bind_in_scope(variable, declaration.is_static);
             }
         }
-        self.scopes.push(scope);
         let mut next = 0;
         for statement in &mut block.stmts {
+            let mentioned = self.mentioned.len();
+            self.enter_statement(stmt_span(statement));
             self.statement(statement);
             if let Stmt::Let(declaration) = statement {
-                let binding = &mut self.scopes.last_mut().expect("the block's own")[next];
-                binding.is_declared = true;
-                if let Some(name) = &self.variables[binding.variable].renamed {
+                self.declared(next, declaration, mentioned);
+                let scope = self.scopes.last().expect("the block's own");
+                let variable = scope.bindings[next].variable;
+                if let Some(name) = &self.variables[variable].renamed {
                     declaration.name.text.clone_from(name);
                 }
                 next += 1;
@@ -216,10 +312,8 @@ impl Names {
             } => {
                 walk::visit_expr(range, self);
                 let variable = self.declare(var);
-                self.scopes.push(vec![Binding {
-                    variable,
-                    is_declared: true,
-                }]);
+                self.scopes.push(Scope::default());
+                self.bind_in_scope(variable, true);
                 self.block(body);
                 self.scopes.pop();
             }
@@ -246,7 +340,7 @@ impl Names {
 
     fn arms(&mut self, arms: &mut [MatchArm]) {
         for arm in arms {
-            self.scopes.push(Vec::new());
+            self.scopes.push(Scope::default());
             self.pattern(&mut arm.pattern, false);
             self.block(&mut arm.body);
             self.scopes.pop();
@@ -305,7 +399,7 @@ impl Names {
 
     /// Bind a pattern's name in the arm's scope, once for `A(x) | B(x)`.
     fn bind(&mut self, name: &Ident, is_field: bool) {
-        for binding in self.scopes.last().expect("the arm's own") {
+        for binding in &self.scopes.last().expect("the arm's own").bindings {
             let variable = &mut self.variables[binding.variable];
             if variable.name == name.text {
                 variable.again.push((name.span, is_field));
@@ -314,13 +408,7 @@ impl Names {
         }
         let variable = self.declare(name);
         self.variables[variable].is_field = is_field;
-        self.scopes
-            .last_mut()
-            .expect("the arm's own")
-            .push(Binding {
-                variable,
-                is_declared: true,
-            });
+        self.bind_in_scope(variable, true);
     }
 
     fn declare(&mut self, name: &Ident) -> usize {
@@ -333,6 +421,9 @@ impl Names {
             is_read: false,
             assigned: Vec::new(),
             renamed: None,
+            is_signal: false,
+            declaration: None,
+            above: Vec::new(),
         });
         self.variables.len() - 1
     }
@@ -340,26 +431,31 @@ impl Names {
     /// The declaration `name` means: the nearest one above it. A `let` below
     /// it in a block on the way gets another name.
     fn lookup(&mut self, name: &mut Ident) -> Option<&mut Variable> {
-        for binding in self
-            .scopes
-            .iter()
-            .rev()
-            .flat_map(|scope| scope.iter().rev())
-        {
+        // The nearest `let` below the mention, and what is in between.
+        let mut below = None;
+        for (scope, binding) in (self.scopes.iter().rev()).flat_map(|scope| {
+            (scope.named.get(&name.text).into_iter().flatten().rev())
+                .map(move |&at| (scope, &scope.bindings[at]))
+        }) {
             let variable = &mut self.variables[binding.variable];
-            if variable.name != name.text {
-                continue;
-            }
             if binding.is_declared {
+                self.mentioned.push(binding.variable);
                 if let Some(renamed) = &variable.renamed {
                     name.text.clone_from(renamed);
                 }
                 return Some(&mut self.variables[binding.variable]);
             }
-            if variable.renamed.is_none() {
+            if below.is_none() {
+                below = scope.current.map(|user| (binding.variable, user));
+            }
+            if variable.renamed.is_none() && !variable.is_signal {
                 self.renames += 1;
                 variable.renamed = Some(format!("{}#s{}", name.text, self.renames));
             }
+        }
+        if let Some((variable, user)) = below {
+            self.mentioned.push(variable);
+            self.variables[variable].above.push((name.span, user));
         }
         None
     }
@@ -395,13 +491,52 @@ impl Names {
         }
     }
 
+    /// Report each signal that is used above its `let`, at its first use, and
+    /// say where the `let` is of a local, which is unknown there if nothing
+    /// outside the body has its name. `text` is the module's.
+    fn report_above(&self, text: &str, sink: &mut DiagnosticSink) {
+        let mut reports = Vec::new();
+        for variable in &self.variables {
+            let Some((declaration, movable)) = variable.declaration else {
+                continue;
+            };
+            for (at, &(name, user)) in variable.above.iter().enumerate() {
+                let fix = (at == 0 && movable).then(|| moved(text, user, declaration));
+                let say = |error: Diagnostic| {
+                    if declaration.start <= name.start && name.end <= declaration.end {
+                        return error.help("a `let` is in scope after it, not in its own value");
+                    }
+                    error
+                        .label(variable.span, "declared here, below its use")
+                        .help("declare it above: a `let` is in scope after it")
+                        .suggest_edits(
+                            fix.flatten().unwrap_or_default(),
+                            Applicability::MachineApplicable,
+                        )
+                };
+                if !variable.is_signal {
+                    sink.expect_unknown(name, say(Diagnostic::error("")));
+                } else if at == 0 {
+                    let message = format!("unknown value `{}`", variable.name);
+                    let error = Diagnostic::error(message).with_code(codes::UNKNOWN_NAME);
+                    reports.push(say(error.at(name)));
+                }
+            }
+        }
+        reports.sort_by_key(|it| it.primary.map(|at| (at.file.0, at.start, at.expansion)));
+        for report in reports {
+            sink.emit(report);
+        }
+    }
+
     /// What to say of the module in `file`. Code a macro repeats is one
     /// variable, read if one of its expansions reads it.
     fn warnings(self, file: FileId) -> Vec<Diagnostic> {
         let mut first: HashMap<(u32, u32), usize> = HashMap::new();
         let mut merged: Vec<Variable> = Vec::new();
         for variable in self.variables {
-            if variable.span.file != file || variable.name.starts_with('_') {
+            let is_lint = !variable.is_signal && !variable.name.starts_with('_');
+            if variable.span.file != file || !is_lint {
                 continue;
             }
             let place = (variable.span.start, variable.span.end);
@@ -419,6 +554,42 @@ impl Names {
             .map(|v| v.warning())
             .collect()
     }
+}
+
+/// The edits that move the `let` at `declaration` above `user`, both of a
+/// module's `text`. `None` where a directive or comment in front of either
+/// would end up elsewhere, or a macro made one.
+fn moved(text: &str, user: Span, declaration: Span) -> Option<Vec<SuggestionEdit>> {
+    if user.expansion != 0 || declaration.expansion != 0 || user.file != declaration.file {
+        return None;
+    }
+    let alone = |at: u32| {
+        let before = text.get(..at as usize)?.trim_end();
+        before.ends_with([';', '{', '}']).then_some(before.len())
+    };
+    alone(user.start)?;
+    let start = alone(declaration.start)?;
+    let rest = text.get(declaration.end as usize..)?.lines().next()?;
+    let comment = rest.trim_start().starts_with("//");
+    let end = declaration.end as usize + if comment { rest.len() } else { 0 };
+    let source = text.get(declaration.start as usize..end)?;
+    if !source.starts_with("let") {
+        return None;
+    }
+    let line = text[..user.start as usize].rsplit('\n').next()?;
+    let gap = match line.trim().is_empty() {
+        true => format!("\n{line}"),
+        false if comment => return None,
+        false => " ".to_string(),
+    };
+    let edit = |start: u32, end: u32, replacement| SuggestionEdit {
+        span: Span::new(user.file, start..end),
+        replacement,
+    };
+    Some(vec![
+        edit(user.start, user.start, format!("{source}{gap}")),
+        edit(start as u32, end as u32, String::new()),
+    ])
 }
 
 /// Every name an expression or type mentions; a `match` in an expression has
@@ -467,10 +638,13 @@ impl Visit for Names {
         };
         match path.segments.as_slice() {
             [name] => {
-                let nearest = (self.scopes.iter().rev().flatten())
-                    .find(|binding| self.variables[binding.variable].name == name.text);
-                if let Some(binding) = nearest {
-                    self.variables[binding.variable].is_read = true;
+                let nearest = self.scopes.iter().rev().find_map(|scope| {
+                    let &at = scope.named.get(&name.text)?.first()?;
+                    Some(scope.bindings[at].variable)
+                });
+                if let Some(variable) = nearest {
+                    self.variables[variable].is_read = true;
+                    self.mentioned.push(variable);
                 }
             }
             _ => self.path(path),

@@ -2474,7 +2474,7 @@ impl SignalPaths {
 /// What the names of a testbench are connected to.
 pub(super) struct ConnectedPorts<'a> {
     functions: &'a crate::ir::FunctionIndex<'a>,
-    /// The connections of its instances to each of its names, in order.
+    /// The connections of its instances to each of its places, in order.
     connections: std::collections::HashMap<
         &'a str,
         Vec<(&'a crate::elab::Instance, &'a crate::elab::Connection)>,
@@ -2495,11 +2495,14 @@ impl<'a> ConnectedPorts<'a> {
             let child = hierarchy.instance(child);
             for connection in &child.connections {
                 let signal = connection.signal.as_str();
-                let name = &signal[..signal.find(['.', '[']).unwrap_or(signal.len())];
-                connections
-                    .entry(name)
-                    .or_default()
-                    .push((child, connection));
+                // The storage of a labelled block's signal has its label: `b.s`.
+                let ends = signal.match_indices(['.', '[']).map(|(at, _)| at);
+                for end in ends.chain([signal.len()]) {
+                    connections
+                        .entry(&signal[..end])
+                        .or_default()
+                        .push((child, connection));
+                }
             }
         }
         let contributions: std::collections::HashSet<u32> = design.contributions().collect();

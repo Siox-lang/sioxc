@@ -523,6 +523,8 @@ pub struct DiagnosticSink {
     silenced: std::collections::HashSet<FileId>,
     /// Warnings of code that is not checked yet. See [`Self::hold`].
     held: Vec<Diagnostic>,
+    /// What to add to an unknown name. See [`Self::expect_unknown`].
+    unknown: std::collections::HashMap<(FileId, u32, u32), Diagnostic>,
 }
 
 impl DiagnosticSink {
@@ -537,6 +539,14 @@ impl DiagnosticSink {
         if let Some(primary) = diag.primary {
             if self.silenced.contains(&primary.file) {
                 return;
+            }
+            if diag.code == Some(codes::UNKNOWN_NAME) && diag.help.is_none() {
+                let name = (primary.file, primary.start, primary.expansion);
+                if let Some(more) = self.unknown.remove(&name) {
+                    diag.labels.extend(more.labels);
+                    diag.help = more.help;
+                    diag.suggestions.extend(more.suggestions);
+                }
             }
             for (region, note) in &self.regions {
                 let inside = region.file == primary.file
@@ -597,6 +607,13 @@ impl DiagnosticSink {
     /// Whether what is emitted about `file` is dropped.
     pub(crate) fn is_silenced(&self, file: FileId) -> bool {
         self.silenced.contains(&file)
+    }
+
+    /// Add the labels, help and fixes of `more` to an error that the name at
+    /// `name` is unknown, if one is emitted.
+    pub(crate) fn expect_unknown(&mut self, name: Span, more: Diagnostic) {
+        self.unknown
+            .insert((name.file, name.start, name.expansion), more);
     }
 
     /// Keep a warning until the code it is about is checked: next to an error
