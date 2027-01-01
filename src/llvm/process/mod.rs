@@ -75,7 +75,7 @@ use callers::*;
 use checks::*;
 use composites::*;
 use connected::*;
-pub(super) use debug::DebugInfo;
+pub(super) use debug::{DebugInfo, MARK, MARK_ALL};
 use entry::*;
 use flags::*;
 pub(super) use flags::{declare_changes, record_change};

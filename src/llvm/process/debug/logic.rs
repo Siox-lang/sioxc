@@ -2,53 +2,8 @@
 
 use super::*;
 
-pub(super) enum LogicSource {
-    Signal(SignalId),
-    State(String),
-}
-
-impl LogicSource {
-    fn load<'ctx>(
-        &self,
-        context: &'ctx Context,
-        module: &Module<'ctx>,
-        builder: &Builder<'ctx>,
-        design: &Design,
-        width: u32,
-    ) -> IntValue<'ctx> {
-        match self {
-            // Loaded whole where it lies, which is then a copy of its bytes.
-            #[cfg(not(feature = "bitpack"))]
-            Self::Signal(signal)
-                if super::super::super::wide::in_memory(width)
-                    && design.signal_width(*signal) == Some(width) =>
-            {
-                signal_whole(module, builder, *signal)
-            }
-            Self::Signal(signal) => signal_value(
-                context,
-                module,
-                builder,
-                design,
-                &[*signal],
-                ProcessSignalState::Current,
-                width,
-            ),
-            Self::State(name) => state_value(context, module, builder, name, width),
-        }
-        .expect("declared inspection source")
-    }
-}
-
 /// Elements above this many are copied in a loop.
 const FEW_ELEMENTS: u32 = 32;
-
-pub(super) struct LogicMirror<'ctx> {
-    source: LogicSource,
-    metadata: Option<LogicSource>,
-    layout: SourceLayout,
-    buffer: GlobalValue<'ctx>,
-}
 
 /// Whether the debugger shows `layout` by its symbols: a vector beside a
 /// companion, or an array of vectors whose fields keep their codes.
@@ -138,7 +93,7 @@ pub(super) fn inspection_layout(design: &Design, layout: &SourceLayout) -> Optio
 
 /// `layout` with every span set to one placeholder, for keying what
 /// depends on its shape only.
-fn layout_shape(layout: &SourceLayout) -> SourceLayout {
+pub(super) fn layout_shape(layout: &SourceLayout) -> SourceLayout {
     let mut shape = layout.clone();
     fn erase(layout: &mut SourceLayout) {
         layout.span = Span::new(siox::diag::FileId(0), 0..0);
@@ -166,8 +121,8 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         scope: DIScope<'ctx>,
         name: &str,
         span: Span,
-        source: LogicSource,
-        metadata: Option<LogicSource>,
+        source: Source,
+        metadata: Option<Source>,
     ) {
         if !shows_logic(design, layout) {
             return;
@@ -180,13 +135,16 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         };
         let bytes =
             u32::try_from(inspection_bits(&view).unwrap() / 8).expect("validated inspection width");
-        let buffer_name = format!("sx.logic.debug.{}", self.logic_mirrors.borrow().len());
+        let number = self.logic_mirrors.get();
+        self.logic_mirrors.set(number + 1);
+        let buffer_name = format!("sx.logic.debug.{number}");
         let buffer = self.inspection_buffer(module, &buffer_name, bytes);
-        self.logic_mirrors.borrow_mut().push(LogicMirror {
+        self.mirrors.borrow_mut().push(Mirror {
             source,
             metadata,
             layout: layout.clone(),
             buffer,
+            logic: true,
         });
         let info = self.builder.create_global_variable_expression(
             scope,
@@ -203,37 +161,6 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         self.attach_global(module, &buffer_name, info);
     }
 
-    pub(super) fn refresh_logic(
-        &self,
-        module: &Module<'ctx>,
-        design: &Design,
-        builder: &Builder<'ctx>,
-    ) {
-        for mirror in self.logic_mirrors.borrow().iter() {
-            let width = mirror.layout.packed_width().unwrap();
-            let value = mirror
-                .source
-                .load(self.context, module, builder, design, width);
-            let metadata = mirror.metadata.as_ref().map(|source| {
-                source.load(
-                    self.context,
-                    module,
-                    builder,
-                    design,
-                    companion_width(width).unwrap(),
-                )
-            });
-            self.copy_logic_fields(
-                builder,
-                design,
-                mirror.buffer,
-                value,
-                metadata,
-                &mirror.layout,
-            );
-        }
-    }
-
     /// Copy `value`'s elements into `buffer` as their discriminants, through
     /// one function per layout. Unrolled at every inspection point, a
     /// 32-element local copied at each of 1800 statements made 57,600 inline
@@ -242,12 +169,11 @@ impl<'ctx> DebugInfo<'ctx, '_> {
         &self,
         builder: &Builder<'ctx>,
         design: &Design,
-        buffer: GlobalValue<'ctx>,
+        buffer: PointerValue<'ctx>,
         value: IntValue<'ctx>,
         metadata: Option<IntValue<'ctx>>,
         layout: &SourceLayout,
     ) {
-        let buffer = buffer.as_pointer_value();
         let called = self.call_logic_copier(builder, design, buffer, value, metadata, layout);
         if called.is_none() {
             self.emit_logic_fields(

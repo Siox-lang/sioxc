@@ -253,6 +253,7 @@ impl<'ctx> Codegen<'ctx, '_> {
         self.builder.position_at_end(given);
         self.builder.build_store(flag, byte.const_zero()).unwrap();
         self.move_staged(slot);
+        self.show_signal(slot);
         self.list(function, id, carried);
         self.builder.build_unconditional_branch(after).unwrap();
         self.builder.position_at_end(after);

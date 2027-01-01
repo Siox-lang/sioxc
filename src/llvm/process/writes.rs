@@ -179,18 +179,28 @@ fn write_checked_place<'ctx>(
                 insert_region(builder, current?, value, place.offset, place.width)?
             };
             store_state(module, builder, &name, place.root_width, value)?;
+            let offset = (context.i64_type()).const_int(u64::from(place.offset), false);
+            let written = written_alone(
+                design.process_ir.storages.get(storage.0 as usize)?,
+                Written {
+                    offset,
+                    width: place.width,
+                    base: place.offset,
+                    step: place.width,
+                },
+            );
             stage_storage_value(
                 context,
                 module,
                 builder,
                 design,
                 storage,
-                (value, exact),
+                (value, exact, written),
                 span,
                 range_sites,
             )?;
             if let Some(metadata) = metadata {
-                stage_storage_metadata(module, builder, design, storage, metadata)?;
+                stage_storage_metadata(module, builder, design, storage, (metadata, written))?;
             }
             Some(())
         }
@@ -688,6 +698,14 @@ pub(super) fn dynamic_place_offset<'ctx>(
     fit(builder, offset, place.root_width)
 }
 
+/// The greatest number that divides both.
+fn gcd(a: u32, b: u32) -> u32 {
+    match b {
+        0 => a,
+        _ => gcd(b, a % b),
+    }
+}
+
 /// Store `value` where it lies in the state `name` of several words: at its bytes, or in
 /// the words that hold it. `None` where it is neither, and nothing is
 /// written: the caller writes the root whole.
@@ -864,15 +882,21 @@ pub(super) fn write_dynamic_place<'ctx>(
         }
         StaticPlaceRoot::Storage(storage) => {
             let name = storage_state_name(storage);
-            // Nothing reads the whole of a storage that keeps no snapshot, has
-            // no companion and drives what it does part by part.
-            let drives = driven(
-                builder,
-                design,
-                design.process_ir.storages.get(storage.0 as usize)?,
-                &[],
+            // Nothing reads the whole of a storage whose snapshot the commit
+            // alone keeps, that has no companion and drives what it does part
+            // by part.
+            let of = design.process_ir.storages.get(storage.0 as usize)?;
+            let written = written_alone(
+                of,
+                Written {
+                    offset: fit(builder, offset, super::super::ABI_WORD_BITS)?,
+                    width: place.width,
+                    base: place.constant_offset,
+                    step: (place.indices.iter()).fold(0, |all, index| gcd(all, index.stride)),
+                },
             );
-            let alone = !storage_snapshot(module, storage)
+            let drives = driven(builder, design, of, &[]);
+            let alone = (!storage_snapshot(module, storage) || storage_seen(module, storage))
                 && storage_meta_width(design, storage).is_none()
                 && (drives.iter()).all(|moved| matches!(moved, Moved::Rows(_)));
             if alone
@@ -888,7 +912,7 @@ pub(super) fn write_dynamic_place<'ctx>(
                             builder,
                             design,
                             state,
-                            columns,
+                            (columns, written),
                             (span, range_sites),
                         )?;
                     }
@@ -945,12 +969,12 @@ pub(super) fn write_dynamic_place<'ctx>(
                 builder,
                 design,
                 storage,
-                (value, &[]),
+                (value, &[], written),
                 span,
                 range_sites,
             )?;
             if let Some(metadata) = metadata {
-                stage_storage_metadata(module, builder, design, storage, metadata)?;
+                stage_storage_metadata(module, builder, design, storage, (metadata, written))?;
             }
             Some(())
         }

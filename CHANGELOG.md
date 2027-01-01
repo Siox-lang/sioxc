@@ -12,6 +12,10 @@ assertions, and VCD export — predates this changelog. See
 ## [Unreleased]
 
 ### Added
+- **Tests built with `-g` run nearly as fast as others.** At each statement a debugger was given
+  a copy of every value it cannot read in place; now only of those that changed. 1,000 instances
+  with a register take 5 ms in place of 2 s, and 4,000 take 15 ms in place of 34 s. What GDB
+  shows at each stop is the same.
 - **cocotb, and other VPI tools, drive a Siox design.** `sioxc counter.siox --emit sim --top
   Counter -o counter.sim` builds a simulator of one entity, without a test. `./counter.sim --vpi
   LIB` loads the tool's library; `-o FILE` writes waveforms, and `+NAME` is an argument for the
@@ -59,6 +63,11 @@ assertions, and VCD export — predates this changelog. See
 - **Waveforms are written several times faster**: values are turned into text 64 bits at a
   time, not bit by bit. A pipeline of 1,000 stages over 2,000 clock cycles takes 135 ms with
   a VCD in place of 1,444, and 239 with an FST in place of 1,244. The contents are the same.
+- **A write of an element of a test's array reaches only the inputs connected to it.** It gave
+  every input of the array its value again: filling 16,000 of them took 1,324 ms and takes 12.
+- **Fixed: a write by an index could change another element.** With `let d: [unsigned<8>; 12]`
+  on the inputs of instances, `d[i] = 1` made an unset `d[3]` 255: LLVM read its codes from the
+  word that was written. Some values of 129 to 1,024 bits were concerned.
 - **An array whose elements are ports of many instances is committed once a cycle**, not
   once for each connection: 1,000 counters in one array take 56 ms in place of 1,491.
 - **Large designs simulate 15 to 22% faster**: a change wakes the processes that wait for

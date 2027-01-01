@@ -18,6 +18,7 @@ use siox::ir::{ElementSpan, ScalarDomain};
 mod inline_values;
 mod logic;
 mod parameters;
+mod refresh;
 mod strings;
 pub(super) use inline_values::{
     active_value, argument_value, call_return, call_value, capture_metadata, capture_plane,
@@ -25,8 +26,9 @@ pub(super) use inline_values::{
     requires_source_selection, selected_value, source_return_type, SourceReturn, ValueArguments,
     ValueFrame, ValueLocationGuard,
 };
-use logic::{LogicMirror, LogicSource};
 use parameters::ParameterLocation;
+use refresh::{CopyKey, Mirror, Source};
+pub(in crate::llvm) use refresh::{MARK, MARK_ALL};
 use strings::StringMirror;
 
 // DWARF standard opcodes/encodings, not Siox values or runtime layout limits.
@@ -84,7 +86,10 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     parameter_parents: RefCell<HashMap<usize, Vec<Option<u32>>>>,
     target: TargetData,
     mirrors: RefCell<Vec<Mirror<'ctx>>>,
-    logic_mirrors: RefCell<Vec<LogicMirror<'ctx>>>,
+    /// How many of them show symbols.
+    logic_mirrors: Cell<u32>,
+    /// The function that copies each shape of them.
+    copiers: RefCell<HashMap<CopyKey, FunctionValue<'ctx>>>,
     /// One element-copying function per inspected layout and widths.
     logic_copiers: RefCell<HashMap<LogicCopyKey, (FunctionValue<'ctx>, u32)>>,
     string_mirrors: RefCell<Vec<StringMirror<'ctx>>>,
@@ -103,13 +108,6 @@ pub(in crate::llvm) struct DebugInfo<'ctx, 's> {
     /// Reversible native register packing, never executable inspection storage,
     /// and where the result is read instead when that would lose bits.
     register_returns: RefCell<HashMap<FunctionValue<'ctx>, RegisterReturn<'ctx>>>,
-}
-
-struct Mirror<'ctx> {
-    source: GlobalValue<'ctx>,
-    source_bit: u64,
-    buffer: GlobalValue<'ctx>,
-    layout: SourceLayout,
 }
 
 impl<'ctx, 's> DebugInfo<'ctx, 's> {
@@ -220,7 +218,8 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
             parameter_locations: RefCell::new(HashMap::new()),
             parameter_parents: RefCell::new(HashMap::new()),
             mirrors: RefCell::new(Vec::new()),
-            logic_mirrors: RefCell::new(Vec::new()),
+            logic_mirrors: Cell::new(0),
+            copiers: RefCell::default(),
             logic_copiers: RefCell::default(),
             string_mirrors: RefCell::new(Vec::new()),
             refresh: Cell::new(None),
@@ -653,11 +652,11 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 self.namespace(owner),
                 name,
                 signal.declaration_span,
-                LogicSource::Signal(id),
+                Source::Signal(id),
                 design
                     .meta_of
                     .get(&design.stored(id).0)
-                    .map(|id| LogicSource::Signal(SignalId(*id))),
+                    .map(|id| Source::Signal(SignalId(*id))),
             );
             let normalized = needs_mirror(layout);
             let Some(ty) = self.ty(design, layout, normalized) else {
@@ -668,10 +667,9 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 (
                     self.mirror_at(
                         module,
-                        "cur",
+                        Source::Signal(id),
                         &format!("sx.signal.{}", id.0),
                         layout,
-                        offset,
                     ),
                     None,
                 )
@@ -738,10 +736,10 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 self.namespace(owner),
                 &storage.name,
                 storage.span,
-                LogicSource::State(global.clone()),
+                Source::State(global.clone()),
                 module
                     .get_global(&storage_meta_name(storage.id))
-                    .map(|_| LogicSource::State(storage_meta_name(storage.id))),
+                    .map(|_| Source::State(storage_meta_name(storage.id))),
             );
             let normalized = needs_mirror(layout);
             let Some(ty) = self.ty(design, layout, normalized) else {
@@ -771,26 +769,26 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
     }
 
     fn mirror(&self, module: &Module<'ctx>, name: &str, layout: &SourceLayout) -> String {
-        self.mirror_at(module, name, name, layout, 0)
+        self.mirror_at(module, Source::State(name.into()), name, layout)
     }
 
     fn mirror_at(
         &self,
         module: &Module<'ctx>,
-        source: &str,
+        source: Source,
         name: &str,
         layout: &SourceLayout,
-        source_bit: u64,
     ) -> String {
         let mirror_name = format!("{name}.debug");
         let bytes = u32::try_from(inspection_bits(layout).expect("concrete inspection layout") / 8)
             .expect("validated packed width");
         let buffer = self.inspection_buffer(module, &mirror_name, bytes);
         self.mirrors.borrow_mut().push(Mirror {
-            source: module.get_global(source).expect("declared state"),
-            source_bit,
-            buffer,
+            source,
+            metadata: None,
             layout: layout.clone(),
+            buffer,
+            logic: false,
         });
         mirror_name
     }
@@ -805,13 +803,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
         let buffer = module.add_global(ty, None, name);
         buffer.set_initializer(&ty.const_zero());
         buffer.set_linkage(Linkage::Internal);
-        if self.refresh.get().is_none() {
-            self.refresh.set(Some(module.add_function(
-                "sx.debug.refresh",
-                self.context.void_type().fn_type(&[], false),
-                Some(Linkage::Internal),
-            )));
-        }
+        self.declare_refresh(module);
         buffer
     }
 
@@ -1160,10 +1152,10 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
                 local_scope,
                 &local.name,
                 local.span,
-                LogicSource::State(global_name.clone()),
+                Source::State(global_name.clone()),
                 module
                     .get_global(&local_meta_name(process.id, local.id))
-                    .map(|_| LogicSource::State(local_meta_name(process.id, local.id))),
+                    .map(|_| Source::State(local_meta_name(process.id, local.id))),
             );
             let normalized = needs_mirror(layout);
             let Some(ty) = self.ty(design, layout, normalized) else {
@@ -1196,48 +1188,7 @@ impl<'ctx, 's> DebugInfo<'ctx, 's> {
     }
 
     pub fn finish(&self, module: &Module<'ctx>, design: &Design) {
-        if let Some(function) = self.refresh.get() {
-            let builder = self.context.create_builder();
-            builder.position_at_end(self.context.append_basic_block(function, "refresh"));
-            for mirror in self.mirrors.borrow().iter() {
-                let width = mirror.layout.packed_width().unwrap();
-                // A signal of a bitpacked design can start inside a byte, and
-                // share its last one.
-                let shift = (mirror.source_bit % 8) as u32;
-                let loaded = (width + shift).div_ceil(8) * 8;
-                let ty = self
-                    .context
-                    .custom_width_int_type(std::num::NonZeroU32::new(loaded).unwrap())
-                    .unwrap();
-                let pointer = unsafe {
-                    builder
-                        .build_in_bounds_gep(
-                            self.context.i8_type(),
-                            mirror.source.as_pointer_value(),
-                            &[(self.context.i64_type()).const_int(mirror.source_bit / 8, false)],
-                            "debug.source",
-                        )
-                        .unwrap()
-                };
-                let load = builder.build_load(ty, pointer, "debug.packed").unwrap();
-                load.as_instruction_value()
-                    .unwrap()
-                    .set_alignment(1)
-                    .unwrap();
-                let value = extract_region(&builder, load.into_int_value(), shift, width).unwrap();
-                self.copy_fields(
-                    &builder,
-                    mirror.buffer.as_pointer_value(),
-                    value,
-                    &mirror.layout,
-                    &mut 0,
-                    &mut 0,
-                );
-            }
-            self.refresh_logic(module, design, &builder);
-            self.refresh_strings(module, &builder);
-            builder.build_return(None).unwrap();
-        }
+        self.emit_refresh(module, design);
         self.builder.finalize();
     }
 }

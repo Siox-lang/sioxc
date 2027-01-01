@@ -2684,6 +2684,14 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   a connection computes, fails the run. cocotb does not ask for the error of a write.
 - For the VHPI server too: call it wherever a put returns an error.
 
+## 2026-12-31 - Jeb: a debugger is copied only what changed (`perf/debug-refresh`)
+
+- `sx.debug.refresh` is still called at every source boundary, but makes only the copies that are
+  due (`src/llvm/process/debug/refresh.rs`). `sx.debug.mark(signal)` makes those of a signal due.
+- **Code that writes `cur` must call `show_signal` (`emit.rs`)**, or a debugger shows the old value.
+  A debug assertion finds a function that writes `cur` and marks nothing. Stores to test storages
+  and process locals are found in the finished module, and need nothing.
+- Strings are still copied at each boundary. No runtime or ABI change.
 ## 2026-12-31 - Bob: tools drive a Siox design through VHPI (`feat/vhpi-server`)
 
 - Step 7 of `docs/proposals/vpi-vhpi.md`. Working in `runtime/serve.c`, the new `runtime/serve_vhpi.c`,
@@ -2703,3 +2711,18 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   `test_drivers.rs`; `redirect` in `src/ir/item_facts.rs`. Such a port has a second signal,
   `NAME$drive`, for what it drives; the items that write the port write that (`contributions`).
 - In a test each `inout` port is an input and an output. Not merged before Jeb's two branches.
+
+## 2026-12-31 - Jeb: a write to a test's array stages what it writes (`perf/staged-inputs`)
+
+- `stage_rows` and `stage_storage_value` take what is `Written`: a constant place picks its rows as
+  the test is built, one found as the test runs has a table of the rows for each place
+  (`connected::touched`), in the order of the connections, so that the first number out of range is
+  still the one reported. A storage with an `inout` connection stages all, as before.
+- `src/llvm/lanes.rs` runs on the finished module, after `wide.rs`: LLVM 23.1's InstCombine reads the
+  wrong word of a vector of 3, 5, 6, 10 or 12 words that an element was put in. **Build a vector of a
+  value's words with `insertelement` and an integer cast of it, as `from_lanes` does; the pass sees no
+  other form.**
+- LLVM misreads such a vector only where it finds the place itself and the compiler had not (a signal
+  that keeps its first value), so a test with a place known only at run time cannot show the fault:
+  `tests/lanes_of_a_written_array.rs` has both, and looks for the shape in the IR. `set_wide_word`
+  has the form too, and the pass changes it.
