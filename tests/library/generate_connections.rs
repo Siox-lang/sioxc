@@ -365,6 +365,43 @@ impl T {{
     ]
 }
 
+/// A port has one connection, in the declaration or after it.
+#[test]
+fn a_port_connected_twice_is_an_error() {
+    let twice = [
+        (
+            "plain",
+            "let e: Inc = { .a = x[0] }; e.a = x[1]; y[0] = e.y;",
+            "e.a",
+        ),
+        (
+            "slot",
+            "let e: [Inc; 2]; for i in 0..1 { e[i] = Inc { .a = x[i] }; } e[1].a = x[0];",
+            "e[1].a",
+        ),
+        (
+            "declared",
+            "for i in 0..1 { let e: Inc = { .a = x[i] }; e.a = x[1]; y[i] = e.y; }",
+            "e_1.a",
+        ),
+        (
+            "after",
+            "s: for i in 0..1 { let e: Inc; e.a = x[i]; e.a = x[1]; y[i] = e.y; }",
+            "s[1].e.a",
+        ),
+    ];
+    for (name, body, port) in twice {
+        for (source, path) in both(body).iter().zip(["T", "T.top"]) {
+            let said = rejected(&format!("twice_{name}"), source);
+            let expected = format!("`{path}.{port}` is driven by 2 conflicting sources");
+            assert!(
+                said.contains("E-P014") && said.contains(&expected),
+                "{said}"
+            );
+        }
+    }
+}
+
 /// The instances of a generate are its own: neither another iteration nor
 /// what is outside names one.
 #[test]

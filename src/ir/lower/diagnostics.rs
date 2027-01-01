@@ -7,6 +7,7 @@ use super::*;
 type BareAssignment = (ast::Stmt, Vec<(String, String)>);
 
 /// A step from a name to a part of it.
+#[derive(Clone)]
 pub(super) enum PlaceStep {
     Field(String),
     /// The elements between two indices, or any where they may change.
@@ -1021,7 +1022,8 @@ impl<'a> Lowering<'a> {
         let path = std::mem::replace(&mut self.cur_instance_path, test.into());
         let outer = std::mem::replace(&mut self.cur_env, env.clone());
         let assignments = self.bare_assignments(impls).unwrap_or_default();
-        let mut driven: Vec<(String, Vec<PlaceStep>, crate::diag::Span)> = Vec::new();
+        let mut driven = self.connected_inputs(impls, env);
+        let connections = driven.len();
         for (statement, instances) in &assignments {
             let mut statement = statement.clone();
             source_processes::name_built_instances(&mut statement, instances);
@@ -1037,7 +1039,15 @@ impl<'a> Lowering<'a> {
             let shares = |other: &&(String, Vec<PlaceStep>, crate::diag::Span)| {
                 other.0 == name && (other.1.iter().zip(&steps)).all(|steps| steps.0.shares(steps.1))
             };
-            if let Some((.., first)) = driven.iter().find(shares) {
+            if let Some(at) = driven.iter().position(|other| shares(&other)) {
+                let first = &driven[at].2;
+                let help = match at < connections {
+                    true => "connect the port once, where the instance is declared or after it",
+                    false => {
+                        "assignments outside a process are concurrent; to make them \
+                         one after the other, write them in a `process`"
+                    }
+                };
                 let place = crate::syntax::pretty::expr_string(target);
                 let path = format!("{}.{place}", self.cur_instance_path);
                 self.sink.emit(
@@ -1047,15 +1057,63 @@ impl<'a> Lowering<'a> {
                     .with_code(crate::diag::codes::CONFLICTING_DRIVERS)
                     .at(*first)
                     .label(*span, "conflicting source 2")
-                    .help(
-                        "assignments outside a process are concurrent; to make them \
-                         one after the other, write them in a `process`",
-                    ),
+                    .help(help),
                 );
             }
             driven.push((name, steps, *span));
         }
         (self.cur_instance_path, self.cur_env) = (path, outer);
+    }
+
+    /// The input ports that the instances of `impls` are built with.
+    fn connected_inputs(
+        &self,
+        impls: &[&ast::ImplDecl],
+        env: &HashMap<String, i64>,
+    ) -> Vec<(String, Vec<PlaceStep>, crate::diag::Span)> {
+        let mut built = Vec::new();
+        for item in impls
+            .iter()
+            .flat_map(|implementation| &implementation.items)
+        {
+            match item {
+                ast::ImplItem::Let(declaration) => {
+                    let parts = instance_let_parts(declaration, &self.free_fns);
+                    built.extend(parts.map(|(ty, args)| (declaration.name.text.clone(), ty, args)));
+                }
+                ast::ImplItem::Stmt(statement) => {
+                    let at = crate::elab::GenPath::default();
+                    gather_generate(statement, env, &at, &self.free_fns, &mut built);
+                }
+                _ => {}
+            }
+        }
+        let mut inputs = Vec::new();
+        for (name, ty, arguments) in &built {
+            let entity = self.free_fns.entity_type_id(ty);
+            let Some((id, entity)) = entity.and_then(|id| Some((id, self.free_fns.entity(id)?)))
+            else {
+                continue;
+            };
+            // Of an element of an array (`cells[1]`), the array and the index.
+            let (mut name, mut slot) = (name.as_str(), Vec::new());
+            while let Some((array, index)) = name.strip_suffix(']').and_then(|n| n.rsplit_once('['))
+            {
+                let index = index.parse().ok();
+                slot.insert(0, PlaceStep::At(index.map(|index| (index, index))));
+                name = array;
+            }
+            for (port, value) in self.norm_conns(arguments, id) {
+                let input =
+                    |p: &ast::Port| p.name.text == port && p.dir == Some(ast::Direction::In);
+                if entity.ports.iter().any(input) {
+                    let mut steps = slot.clone();
+                    steps.push(PlaceStep::Field(port));
+                    inputs.push((name.to_string(), steps, ast::expr_span(&value)));
+                }
+            }
+        }
+        inputs
     }
 
     /// The name that `place` starts from and the steps from there to it.

@@ -394,6 +394,9 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A port that a test connects twice is an error** (E-P014), in the declaration of the
+  instance and after it: `let e: Sub = { .a = x }; e.a = z;` used one of the two without a
+  message. In an entity it was an error already.
 - **An open side of a slice is the declared left or right**, not the low or high one: `v[..4]`
   of an `unsigned<8>`, which is `7..0`, is bits 7 to 4, and `v[4..]` bits 4 to 0. They were
   the other way round, though `unsigned<7..0>`, the same type, had it so already. `u[..4]` of
