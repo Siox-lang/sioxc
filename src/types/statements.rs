@@ -338,6 +338,15 @@ impl<'a> Checker<'a> {
             };
             if let Some(written) = &declaration.ty {
                 self.report_bare_generic(written);
+                let mut named = Vec::new();
+                crate::syntax::visit::read::ty(written, &mut |_| {}, &mut |part| {
+                    if let Expr::Path(path) = part {
+                        named.push(path.clone());
+                    }
+                });
+                for path in named {
+                    self.report_unknown_value(&path, &names);
+                }
             }
             if let (Some(written), None) = (&declaration.ty, &declaration.value) {
                 self.report_unsized_vector(written, &declaration.name, false);

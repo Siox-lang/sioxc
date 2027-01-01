@@ -2802,3 +2802,9 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 
 - `ConnectedPorts` (`src/ir/lower/source_processes.rs`) listed a connection under the first part of its path,
   the label for a signal of a labelled block, where `testbench_bindings` looks for `b.s`.
+- The rule is in `src/syntax/locals.rs`, the pass that has the scopes of every body, before blocks and
+  generates are rewritten: a `let` outside processes is a variable there with `is_signal`, which no
+  lint and no renaming is about. It reports E-P001 itself for signals. For a process's variables the
+  checker does, and `DiagnosticSink::expect_unknown` gives that error its label and fix.
+- `macros::expand_logged` takes the `SourceMap`, for the text that the fix moves.
+- Attributes bound above the `let` of what they are on (`attr k for s = 1; let s: ...`) are no error in this step.

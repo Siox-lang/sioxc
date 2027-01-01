@@ -79,7 +79,8 @@ pub fn expand(
     sink: &mut DiagnosticSink,
 ) -> Vec<Diagnostic> {
     let cfg = |_: &Module| CfgSet::default();
-    expand_logged(modules, operators, &cfg, sink, &mut Vec::new())
+    let sources = crate::diag::SourceMap::default();
+    expand_logged(modules, operators, &cfg, &sources, sink, &mut Vec::new())
 }
 
 /// [`expand`], also adding every expansion to `expansions`, in the order they are made.
@@ -87,6 +88,7 @@ pub fn expand_logged(
     modules: &mut [Module],
     operators: &FileOperators,
     cfg_of: &dyn Fn(&Module) -> CfgSet,
+    sources: &crate::diag::SourceMap,
     sink: &mut DiagnosticSink,
     expansions: &mut Vec<MacroExpansion>,
 ) -> Vec<Diagnostic> {
@@ -187,7 +189,7 @@ pub fn expand_logged(
         });
     }
     crate::syntax::imports::name_patterns(modules, sink);
-    crate::syntax::locals::resolve(modules, sink);
+    crate::syntax::locals::resolve(modules, sources, sink);
     warnings
 }
 
