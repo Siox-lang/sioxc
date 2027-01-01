@@ -1,5 +1,3 @@
-does not build: E-P008
-==== VHDL
 == WireInTest
 none drives: 'Z'
 a drives: '1'

@@ -723,7 +723,12 @@ impl<'a> Lowering<'a> {
                     // other: `x.a = b + 1` to an input, `y[3..0] = x.y` from
                     // an output.
                     let port = port_place(inst, field, span);
+                    let inout =
+                        (leaves.iter()).all(|(_, _, dir)| *dir == Some(ast::Direction::Inout));
                     match output {
+                        false if inout => {
+                            self.connect_part_port(inst, &sub_path, field, &leaves, written, span);
+                        }
                         false => self.connect(port, written.clone(), span),
                         true if is_place(value) => self.connect(value.clone(), port, span),
                         true => {}

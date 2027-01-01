@@ -61,6 +61,7 @@ impl<'a> Lowering<'a> {
             item_places: HashSet::new(),
             item_facts: Vec::new(),
             port_aliases: HashMap::new(),
+            part_ports: Vec::new(),
             instance_ports: HashMap::new(),
             connected_outputs: HashMap::new(),
             procedural_bounds: HashSet::new(),
@@ -560,6 +561,8 @@ impl<'a> Lowering<'a> {
             let slot = positions.next().is_some_and(|at| declared.contains(&at));
             !slot || !filled.contains(name)
         });
+        // The parts of the test's vectors that outputs and `inout` ports drive.
+        let mut parts = Vec::new();
         for (instance_name, cty, args) in instances {
             if let Some(sub) = self.free_fns.entity_type_id(&cty) {
                 let sub_path = format!("{name}.{instance_name}");
@@ -605,6 +608,20 @@ impl<'a> Lowering<'a> {
                             .map(|(name, &(signal, direction))| (name.clone(), signal, direction))
                             .collect();
                         leaves.sort_by(|a, b| a.0.cmp(&b.0));
+                        let drives = |leaf: &(_, _, _)| {
+                            matches!(leaf.2, Some(ast::Direction::Out | ast::Direction::Inout))
+                        };
+                        if self.is_vector_element(name, value) && leaves.iter().any(drives) {
+                            parts.push(inouts::TestPart {
+                                instance: instance_name.clone(),
+                                path: sub_path.clone(),
+                                port,
+                                leaves,
+                                value: value.clone(),
+                                span: ast::expr_span(written),
+                            });
+                            continue;
+                        }
                         // The connection is an assignment of the test's.
                         let path = std::mem::replace(&mut self.cur_instance_path, name.into());
                         let outer = std::mem::replace(&mut self.cur_env, env.clone());
@@ -660,6 +677,8 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+        self.connect_test_parts(&impls, name, env, parts);
+        self.split_test_inouts(name, &mut bindings);
         self.connect_bare_assignments(&impls, name, env);
         // `bindings` is a `HashMap`; link in name order so the drivers (and
         // every Process IR value numbered after them) come out the same in
@@ -705,33 +724,6 @@ impl<'a> Lowering<'a> {
         self.reject_second_drivers(&impls, name, env, &driven);
         for (tbname, ports) in &bindings {
             if driven.contains(tbname) {
-                continue;
-            }
-            // A tristate net needs one shared node that folds each driver's
-            // *expression*; the entity path builds one, this path has no
-            // testbench signal to build it on. Connecting an `inout` here used
-            // to bind nothing at all and read back high-Z, as though no one
-            // were driving — report it instead of simulating a lie.
-            if ports
-                .iter()
-                .any(|(_, d, _)| *d == Some(ast::Direction::Inout))
-            {
-                let span = ports
-                    .iter()
-                    .find(|(_, d, _)| *d == Some(ast::Direction::Inout))
-                    .map(|(_, _, span)| *span)
-                    .expect("an inout binding has a source span");
-                self.sink.emit(
-                    crate::diag::Diagnostic::error(format!(
-                        "`{tbname}` connects an `inout` port between testbench instances"
-                    ))
-                    .with_code(crate::diag::codes::INVALID_METHOD_CALL)
-                    .at(span)
-                    .help(
-                        "a shared tristate net is built inside an entity — wire the \
-                         instances there and drive that entity from the testbench",
-                    ),
-                );
                 continue;
             }
             let outs: Vec<SignalId> = ports
@@ -794,12 +786,20 @@ impl<'a> Lowering<'a> {
                 }
                 continue;
             }
+            // An `inout` port of the test reads the net it is a source of.
+            let both = (ports.iter()).find(|(port, ..)| self.reads_part(*port));
+            if let Some(&(_, _, span)) = both {
+                let base = tbname.split(['.', '[']).next().unwrap_or(tbname);
+                if self.refuse_written_inout(&impls, base, span) {
+                    continue;
+                }
+            }
             // Several outputs onto one testbench name share a net, which the
             // testbench reads: bound to each output in turn, the storage held
             // whichever came last, so a disabled tristate driver's `'Z'`
             // hid an enabled one's `'1'`. Each output drives the net in its
             // own context, folding through the type's Resolve (or E-P014).
-            if outs.len() >= 2 {
+            if outs.len() >= 2 || both.is_some() {
                 let template = self.out.signals[outs[0].0 as usize].clone();
                 let net = SignalId(self.out.signals.len() as u32);
                 let path = format!("{name}.{tbname}");
@@ -813,6 +813,14 @@ impl<'a> Lowering<'a> {
                     self.connect_whole(net, out);
                 }
                 self.out.testbench_nets.insert(path, net);
+                if both.is_some() {
+                    for &input in &ins {
+                        self.next_ctx();
+                        self.connect_whole(input, net);
+                        self.out.testbench_drives.insert(input.0, None);
+                    }
+                    continue;
+                }
             }
             if outs.is_empty() || ins.is_empty() {
                 continue;

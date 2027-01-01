@@ -2705,6 +2705,13 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - How co-simulation, VPI and VHPI work is in siox-paper, `docs/co-simulation.md`. What is left is on the
   board: "Co-simulation: what a Siox block ... cannot do yet" and "VPI, VHPI and cocotb: leftovers".
 
+## 2026-12-31 - Bob: an `inout` port on a part of a signal (`fix/inout-on-an-element`)
+
+- In `src/ir/lower` only: the new `inouts.rs`, and `body.rs`, `collect.rs`, `resolution.rs`,
+  `test_drivers.rs`; `redirect` in `src/ir/item_facts.rs`. Such a port has a second signal,
+  `NAME$drive`, for what it drives; the items that write the port write that (`contributions`).
+- In a test each `inout` port is an input and an output. Not merged before Jeb's two branches.
+
 ## 2026-12-31 - Jeb: a write to a test's array stages what it writes (`perf/staged-inputs`)
 
 - `stage_rows` and `stage_storage_value` take what is `Written`: a constant place picks its rows as

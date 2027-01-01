@@ -1,0 +1,7 @@
+== PartInTest
+none: 'Z' 'Z''Z' UUZU 'Z''Z' UZZU 'Z''Z' ZZZZ 'Z''Z'
+a: '1' '1''1' UU1U '1''1' UZ1U '1''1' 10HL '1''1'
+both: 'X' 'X''X' UUXU 'X''X' U1XU '1''1' 10HL '1''1'
+against: 'X' 'X''X' UUXU 'X''X' U1XU 'X''X' XX01 '1''1'
+b: '0' '0''0' UU0U '0''0' U10U '0''0' 0101 'Z''Z'
+-> ok
