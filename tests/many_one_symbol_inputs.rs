@@ -177,8 +177,7 @@ fn twice_the_elements_need_no_more_functions() {
     }
 }
 
-/// More signals of a test than one function commits: each has its value and
-/// the one before.
+/// Each of the many signals of a test has its value and the one before.
 #[test]
 fn many_signals_of_a_test_are_committed() {
     let n = 150;
