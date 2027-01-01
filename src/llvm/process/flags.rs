@@ -1,5 +1,7 @@
 //! Change and dirty flags, and the emitted state helper functions.
 
+use inkwell::attributes::{Attribute, AttributeLoc};
+
 use super::*;
 
 pub(super) fn storage_changed_ptr<'ctx>(
@@ -118,6 +120,10 @@ pub(super) fn storage_flag_ptr_at<'ctx>(
             .expect("valid storage change pointer")
     }
 }
+
+/// How many storages one function commits. The time LLVM takes for a block goes
+/// with the square of its length: 8,000 storages in one took 6 s.
+const COMMITTED_TOGETHER: usize = 64;
 
 /// Fill the process-frame reset/commit helpers declared before the design ABI
 /// and expose storage-change queries beside signal-change queries.
@@ -621,7 +627,26 @@ pub(super) fn emit_state_helpers<'ctx>(
         .get_function("sx.process.commit.storage")
         .expect("process storage commit declaration");
     builder.position_at_end(context.append_basic_block(commit, "entry"));
-    for storage in &design.process_ir.storages {
+    let storages = &design.process_ir.storages;
+    for (at, storage) in storages.iter().enumerate() {
+        if storages.len() > COMMITTED_TOGETHER && at % COMMITTED_TOGETHER == 0 {
+            let part = module.add_function(
+                &format!("sx.process.commit.storages.{at}"),
+                context.void_type().fn_type(&[], false),
+                Some(Linkage::Internal),
+            );
+            let alone = Attribute::get_named_enum_kind_id("noinline");
+            part.add_attribute(
+                AttributeLoc::Function,
+                context.create_enum_attribute(alone, 0),
+            );
+            if at > 0 {
+                builder.build_return(None).unwrap();
+            }
+            builder.position_at_end(commit.get_last_basic_block().expect("its entry"));
+            builder.build_call(part, &[], "").unwrap();
+            builder.position_at_end(context.append_basic_block(part, "entry"));
+        }
         let Some(width) = storage_state_width(design, storage.id) else {
             continue;
         };
@@ -943,6 +968,10 @@ pub(super) fn emit_state_helpers<'ctx>(
         record_change(context, module, &builder, source, changed);
     }
     builder.build_return(None).unwrap();
+    if storages.len() > COMMITTED_TOGETHER {
+        builder.position_at_end(commit.get_last_basic_block().expect("its entry"));
+        builder.build_return(None).unwrap();
+    }
 }
 
 /// Which storages, by id, have a change that something can observe: a
