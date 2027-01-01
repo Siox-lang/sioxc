@@ -1186,7 +1186,7 @@ fn pattern(p: &Pattern) -> String {
 }
 
 /// Render one generic argument, positional or named.
-fn generic_arg(a: &GenericArg) -> String {
+pub(crate) fn generic_arg(a: &GenericArg) -> String {
     match a {
         GenericArg::Positional(e) => expr(e),
         GenericArg::PositionalType(ty) => type_str(ty),

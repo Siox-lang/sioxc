@@ -10,7 +10,12 @@ from cocotb_siox import Siox  # noqa: E402
 
 directory = Path(sys.argv[1])
 runner = Siox()
-runner.build(sources=[here / "counter.siox"], hdl_toplevel="Counter", build_dir=directory)
+runner.build(
+    sources=[here / "counter.siox"],
+    hdl_toplevel="Counter",
+    parameters={"W": 8},
+    build_dir=directory,
+)
 runner.test(
     hdl_toplevel="Counter",
     test_module="test_counter",

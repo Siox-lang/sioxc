@@ -69,9 +69,7 @@ class Siox(Runner):
         ]
 
     def _get_parameter_options(self, parameters):
-        if parameters:
-            raise ValueError("choose an entity without parameters, which gives them their values")
-        return []
+        return []  # They are part of --top.
 
     @property
     def sim_file(self) -> Path:
@@ -81,9 +79,12 @@ class Siox(Runner):
         if self.hdl_toplevel is None:
             raise ValueError("hdl_toplevel is required for a Siox build")
         *_, source = [source.value for source in self._sources]
+        top = self.hdl_toplevel
+        if self.parameters:
+            top += f"<{', '.join(f'{name} = {value}' for name, value in self.parameters.items())}>"
         standard = os.environ.get("SIOX_STD")
         return [
-            [self.compiler, str(source), "--emit", "sim", "--top", self.hdl_toplevel]
+            [self.compiler, str(source), "--emit", "sim", "--top", top]
             + (["--std", standard] if standard else [])
             + self._get_define_options(self.defines)
             + self._get_include_options(self.includes)
