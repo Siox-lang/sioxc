@@ -59,10 +59,9 @@ pub(crate) const fn whole_words(width: u32) -> bool {
 }
 
 /// Whether bits of one word of a signal of `width` bits are staged alone
-/// (`sx.process.stage.word.masked.N`): also where its last word is not whole,
-/// if LLVM would take long over all of it.
-pub(crate) fn masked_words(width: u32) -> bool {
-    whole_words(width) || width > wide::WIDEST_IN_REGISTERS
+/// (`sx.process.stage.word.masked.N`), also where its last word is not whole.
+pub(crate) const fn masked_words(width: u32) -> bool {
+    width > 2 * ABI_WORD_BITS
 }
 
 /// The lane of word `index` (an `i32`) in a vector of a value's `count`
