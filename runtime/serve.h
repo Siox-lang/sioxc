@@ -43,7 +43,8 @@ extern const uint32_t sx_object_vectors[];
 extern const int64_t sx_object_lefts[];
 extern const int64_t sx_object_rights[];
 extern const uint32_t sx_object_signed[];
-/* The character of each code, or `Name=code` for each value of an enum. */
+/* The character of each code, or `Name=code:number` for each value of an
+ * enum: what is stored, and its number in the source. */
 extern const char *const sx_object_symbols[];
 /* The name of its type, if that is an enum or a vector with a name. */
 extern const char *const sx_object_types[];

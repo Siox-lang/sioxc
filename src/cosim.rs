@@ -7,7 +7,7 @@
 
 use crate::ir::{LayoutDirection, LayoutKind, ScalarDomain};
 use crate::ir::{OutsideBlock, OutsideKind, OutsidePort, ServedInstance};
-use crate::syntax::ast::{Direction, EntityDecl, Item};
+use crate::syntax::ast::{Direction, EntityDecl, GenericArg, Item, Type};
 
 /// The generated test, and the instance of the block in it: `runtime/outside.c`
 /// takes both out of a message.
@@ -23,7 +23,8 @@ pub(crate) fn block_path() -> String {
 pub(crate) struct Hosted {
     /// The source with the generated test after it.
     pub source: String,
-    /// The entity's name.
+    /// The entity's name; that of a generic one in another simulator has its
+    /// arguments, `Fifo_8_16`.
     pub name: String,
     /// Its ports, and which are inputs.
     pub ports: Vec<(String, bool)>,
@@ -31,11 +32,17 @@ pub(crate) struct Hosted {
 
 impl Hosted {
     /// Put the entity `top` of `source`, or its only one, in a generated test.
+    /// A generic one is named with its arguments, `Fifo<8, DEPTH = 16>`.
     /// With `served` the design is a simulator of its own, which tools drive
     /// (siox-paper, `docs/co-simulation.md`), and else a block in another one.
     pub fn new(source: &str, top: Option<&str>, served: bool) -> Result<Self, String> {
         let mut sources = crate::diag::SourceMap::new();
         let file = sources.add("outside".to_owned(), source.to_owned());
+        let (top, arguments) = match top {
+            Some(top) => chosen(top)?,
+            None => (None, Vec::new()),
+        };
+        let top = top.as_deref();
         // The operators of imported modules are not known here, so an expression
         // may not parse; the compiler reports what is really wrong. An entity
         // and its ports have none.
@@ -66,11 +73,7 @@ impl Hosted {
                 "`{name}` is a test, which drives itself; choose what it tests"
             ));
         }
-        if !entity.params.params.is_empty() {
-            return Err(format!(
-                "`{name}` is generic; choose an entity that instantiates it"
-            ));
-        }
+        let bindings = bind(entity, &arguments)?;
         let mut ports = Vec::new();
         let (mut signals, mut connected) = (String::new(), String::new());
         for port in &entity.ports {
@@ -90,20 +93,40 @@ impl Hosted {
                     ));
                 }
             };
-            let of = crate::syntax::pretty::type_str(&port.ty);
+            let mut of = port.ty.clone();
+            crate::syntax::imports::substitute_type(&mut of, &bindings);
+            let of = crate::syntax::pretty::type_str(&of);
             let port = &port.name.text;
             signals.push_str(&format!("    let {port}: {of};\n"));
             connected.push_str(&format!(" .{port} = {port},"));
             ports.push((port.clone(), input));
         }
         let connected = connected.trim_end_matches(',');
+        let (mut applied, mut named) = (name.clone(), name.clone());
+        if !arguments.is_empty() {
+            let arguments: Vec<_> = (entity.params.params.iter())
+                .map(|parameter| {
+                    crate::syntax::pretty::generic_arg(&bindings[&parameter.name.text])
+                })
+                .collect();
+            applied = format!("{name}<{}>", arguments.join(", "));
+            let word = |c: char| c.is_ascii_alphanumeric();
+            for part in arguments.iter().flat_map(|one| one.split(|c| !word(c))) {
+                if !part.is_empty() {
+                    named.push('_');
+                    named.push_str(part);
+                }
+            }
+        }
         let source = format!(
             "{source}\n#[test] entity {HOST} {{}}\nimpl {HOST} {{\n{signals}    \
-             let {INSTANCE}: {name} = {{{connected} }};\n}}\n"
+             let {INSTANCE}: {applied} = {{{connected} }};\n}}\n"
         );
         Ok(Self {
             source,
-            name: name.clone(),
+            // A tool knows the design by the entity's name; a host may have
+            // the entity with other arguments beside this one.
+            name: if served { name.clone() } else { named },
             ports,
         })
     }
@@ -170,6 +193,84 @@ impl Hosted {
     }
 }
 
+/// What `--top` names: the entity, and its arguments.
+fn chosen(top: &str) -> Result<(Option<String>, Vec<GenericArg>), String> {
+    if !top.contains('<') {
+        return Ok((Some(top.to_owned()), Vec::new()));
+    }
+    let mut sources = crate::diag::SourceMap::new();
+    let text = format!("module top; struct Top {{ of: {top} }}");
+    let file = sources.add("--top".to_owned(), text.clone());
+    let mut errors = crate::diag::DiagnosticSink::default();
+    let module = crate::syntax::parse_module(file, &text, &mut errors);
+    let of = match module.items.as_slice() {
+        [Item::Struct(structure)] if !errors.has_errors() => match structure.fields.as_slice() {
+            [field] => Some(&field.ty),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (base, arguments) = match of {
+        Some(Type::Generic { base, args, .. }) => (base.as_ref(), args.clone()),
+        // `Fifo<8>` is read as a vector of that length.
+        Some(Type::Indexed {
+            base,
+            index: Some(index),
+            vector: true,
+            ..
+        }) => (
+            base.as_ref(),
+            vec![GenericArg::Positional(index.as_ref().clone())],
+        ),
+        _ => return Err(format!("`--top {top}` is no entity with its arguments")),
+    };
+    Ok((Some(crate::syntax::pretty::type_str(base)), arguments))
+}
+
+/// The argument for each parameter of `entity`, by its name.
+fn bind(
+    entity: &EntityDecl,
+    arguments: &[GenericArg],
+) -> Result<std::collections::HashMap<String, GenericArg>, String> {
+    let name = &entity.name.text;
+    let parameters: Vec<_> = (entity.params.params.iter())
+        .map(|parameter| parameter.name.text.as_str())
+        .collect();
+    let mut bound = std::collections::HashMap::new();
+    for (position, argument) in arguments.iter().enumerate() {
+        let (of, argument) = match argument {
+            GenericArg::Named { name, value } => (
+                Some(name.text.as_str()),
+                GenericArg::Positional(value.clone()),
+            ),
+            GenericArg::NamedType { name, ty } => (
+                Some(name.text.as_str()),
+                GenericArg::PositionalType(ty.clone()),
+            ),
+            argument => (parameters.get(position).copied(), argument.clone()),
+        };
+        match of.filter(|of| parameters.contains(of)) {
+            Some(of) => drop(bound.insert(of.to_owned(), argument)),
+            None => {
+                return Err(format!(
+                    "`{name}` has no parameter for an argument of --top"
+                ))
+            }
+        }
+    }
+    if bound.len() < parameters.len() {
+        return Err(format!(
+            "`{name}` is generic; give --top its arguments, as in --top \"{name}<{}>\"",
+            (parameters
+                .iter()
+                .map(|parameter| format!("{parameter} = ..")))
+            .collect::<Vec<_>>()
+            .join(", ")
+        ));
+    }
+    Ok(bound)
+}
+
 /// The words VHDL-2019 does not allow as a name.
 const VHDL_WORDS: &str = "abs access after alias all and architecture array assert assume \
     assume_guarantee attribute begin block body buffer bus case component configuration constant \
@@ -195,8 +296,73 @@ pub(crate) fn vhdl_name(name: &str) -> String {
     }
 }
 
-fn vhdl_type(port: &OutsidePort) -> String {
+/// The enums of the ports of `block`, each with the name another language
+/// gives it: `State`, or `other_State` where two have that name.
+fn enums(block: &OutsideBlock) -> Vec<(String, &OutsidePort)> {
+    let mut found: Vec<(String, &OutsidePort)> = Vec::new();
+    for port in (block.ports.iter()).filter(|port| port.kind == OutsideKind::Enum) {
+        if found.iter().any(|(_, known)| same_enum(known, port)) {
+            continue;
+        }
+        let whole = enum_name(port).replace("::", "_");
+        let name = enum_name(port).rsplit("::").next().unwrap_or(&whole);
+        let taken = |name: &str| (found.iter()).any(|(known, _)| known.eq_ignore_ascii_case(name));
+        let mut name = if taken(name) { whole } else { name.to_owned() };
+        while taken(&name) {
+            name.push_str("_2");
+        }
+        found.push((name, port));
+    }
+    found
+}
+
+fn enum_name(port: &OutsidePort) -> &str {
+    match &port.layout.kind {
+        LayoutKind::Scalar {
+            domain: ScalarDomain::Enum(name),
+            ..
+        } => name,
+        _ => "",
+    }
+}
+
+fn same_enum(one: &OutsidePort, other: &OutsidePort) -> bool {
+    enum_name(one) == enum_name(other)
+}
+
+/// The VHDL package with `enums`, and nothing if there are none.
+fn vhdl_types(block: &OutsideBlock, enums: &[(String, &OutsidePort)]) -> String {
+    if enums.is_empty() {
+        return String::new();
+    }
+    let mut types = String::new();
+    for (name, port) in enums {
+        // VHDL has one `Run` and `RUN`, and no value named as a type beside it.
+        let mut taken: Vec<String> =
+            (enums.iter().map(|(name, _)| name.to_ascii_lowercase())).collect();
+        let mut literals = Vec::new();
+        for value in port.values.iter().map(|value| &value.name) {
+            let lower = value.to_ascii_lowercase();
+            literals.push(match value.starts_with('\'') {
+                true => value.clone(),
+                false if taken.contains(&lower) => format!("\\{value}\\"),
+                false => vhdl_name(value),
+            });
+            taken.push(lower);
+        }
+        types.push_str(&format!(
+            "  type {} is ({});\n",
+            vhdl_name(name),
+            literals.join(", ")
+        ));
+    }
+    let package = vhdl_name(&format!("{}_types", block.name));
+    format!("package {package} is\n{types}end package;\n\n")
+}
+
+fn vhdl_type(port: &OutsidePort, types: &str) -> String {
     match port.kind {
+        OutsideKind::Enum => return types.to_owned(),
         OutsideKind::Real => return "real".to_owned(),
         OutsideKind::Integer => {
             let within = |bound: i64| i32::try_from(bound).is_ok();
@@ -248,26 +414,34 @@ fn vhdl_type(port: &OutsidePort) -> String {
 /// The VHDL entity that stands for `block`, which the plugin fills.
 pub fn vhdl_shell(block: &OutsideBlock) -> String {
     let name = vhdl_name(&block.name);
+    let enums = enums(block);
+    let package = vhdl_name(&format!("{}_types", block.name));
     let ports: Vec<_> = (block.ports.iter())
         .map(|port| {
+            // Selected, since a port `state` hides the type `State`.
+            let of = (enums.iter()).find(|(_, known)| same_enum(known, port));
+            let of = of.map_or(String::new(), |(name, _)| {
+                format!("work.{package}.{}", vhdl_name(name))
+            });
             let direction = if port.input { "in" } else { "out" };
             format!(
                 "    {} : {direction} {}",
                 vhdl_name(&port.name),
-                vhdl_type(port)
+                vhdl_type(port, &of)
             )
         })
         .collect();
     format!(
         "-- Written by sioxc. The Siox block `{}` for a VHDL simulation: load its\n\
          -- library as a VHPI plugin, which reads and drives these ports.\n\
-         library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\n\n\
+         {types}library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\n\n\
          entity {name} is\n  port (\n{}\n  );\nend entity;\n\n\
          architecture siox of {name} is\n  \
          -- The plugin changes it for one more delta cycle.\n  \
          signal siox_again : bit;\nbegin\nend architecture;\n",
         block.name,
-        ports.join(";\n")
+        ports.join(";\n"),
+        types = vhdl_types(block, &enums),
     )
 }
 
@@ -318,6 +492,10 @@ pub fn verilog_shell(block: &OutsideBlock) -> String {
         let of = match (port.kind, port.bounds) {
             (OutsideKind::Real, _) => "real ".to_owned(),
             (OutsideKind::Integer, _) => "signed [63:0] ".to_owned(),
+            (OutsideKind::Enum, _) => {
+                let (bits, signed) = port.number_bits();
+                format!("{}[{}:0] ", if signed { "signed " } else { "" }, bits - 1)
+            }
             (_, None) => String::new(),
             (_, Some((left, right))) => {
                 let signed = matches!(&port.layout.kind, LayoutKind::Packed { signed: true, .. });
@@ -343,10 +521,29 @@ pub fn verilog_shell(block: &OutsideBlock) -> String {
         }
     }
     arguments.push("siox_next_again".to_owned());
+    // The values of each enum, for the module that connects this one.
+    let mut names: Vec<_> = block.ports.iter().map(|port| port.name.clone()).collect();
+    let mut values = String::new();
+    for (name, port) in enums(block) {
+        let (bits, signed) = port.number_bits();
+        let signed = if signed { "signed " } else { "" };
+        for value in &port.values {
+            let named = format!("{name}_{}", value.name.trim_matches('\''));
+            if !names.contains(&named) {
+                values.push_str(&format!(
+                    "  localparam {signed}[{}:0] {} = {};\n",
+                    bits - 1,
+                    verilog_name(&named),
+                    value.number
+                ));
+                names.push(named);
+            }
+        }
+    }
     format!(
         "// Written by sioxc. The Siox block `{name}` for a Verilog simulation, which\n\
          // loads its library.\n\
-         module {name} (\n{ports}\n);\n\
+         module {name} (\n{ports}\n);\n{values}\
          \x20 reg siox_again = 0;\n  reg siox_next_again = 0;\n{next}\
          \x20 always begin\n    $siox_{name}({arguments});\n{assigned}\
          \x20   siox_again <= siox_next_again;\n    @({changes});\n  end\nendmodule\n",

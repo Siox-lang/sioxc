@@ -2727,6 +2727,29 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   `tests/lanes_of_a_written_array.rs` has both, and looks for the shape in the IR. `set_wide_word`
   has the form too, and the pass changes it.
 
+## 2027-01-01 - Bob: enum ports of a block in another simulator (`feat/cosim-enum-ports`)
+
+- `src/cosim.rs`, `src/ir/outside.rs`, `emit_outside_ports` in `src/llvm/process/metadata.rs`,
+  `runtime/outside.*` and `runtime/host_*.c`. In VHDL an enum is a type of a package beside the
+  entity, in Verilog the numbers of the source, not the stored codes.
+
+## 2027-01-01 - Bob: several instances of a block in another simulator (`feat/cosim-instances`)
+
+- The state of a design is global data of its library. Each instance after the first loads a copy of
+  the library from memory (`sx_outside_another` in `runtime/outside.c`) and is that copy, with its own
+  callbacks. `runtime/outside.*`, `runtime/host_*.c`, `runtime/vpi.h`; the simulation runtime is as it was.
+
+## 2027-01-01 - Bob: a generic entity as the top of a co-simulation (`feat/cosim-generics`)
+
+- `src/cosim.rs` takes the arguments of a generic entity from `--top "Fifo<8, 16>"` and fills them in
+  the types of the ports of the generated test. `--emit object` takes a name only, as before.
+- On top of `feat/cosim-instances`.
+
+## 2027-01-01 - Bob: the numbers of an enum through VPI (`fix/vpi-enum-numbers`)
+
+- `sx_object_symbols` has `Name=code:number` for an enum: `runtime/serve*.c` and
+  `src/llvm/process/objects.rs`. VPI gives the number, VHPI the place, as before.
+
 ## 2027-01-01 - Jeb: arrays of one-symbol elements build in time (`perf/bit-inputs`)
 
 - An element of a packed vector is connected by a process with a literal index, where an element of an

@@ -399,7 +399,7 @@ const char *sx_serve_put(sx_node *node, const char *symbols, sx_put_how how) {
     return 0;
 }
 
-/* Whether a list of `Name=code` has this code. */
+/* Whether a list of `Name=code:number` has this code. */
 static int sx_enum_has(const char *list, uint64_t code) {
     while ((list = strchr(list, '='))) {
         char *end;
@@ -644,7 +644,7 @@ static int sx_next_time(uint64_t *time) {
 
 static int sx_simulate(void) {
     if (sx_sim_start(0)) {
-        sx_outside_report(sx_runtime_error());
+        sx_outside_report(sx_outside_name, sx_runtime_error());
         return sx_sim_finish();
     }
     sx_sim_keep_on();
@@ -669,7 +669,7 @@ static int sx_simulate(void) {
     }
     const char *error = sx_runtime_error();
     if (!error && *sx_failure) error = sx_failure;
-    if (error) sx_outside_report(error);
+    if (error) sx_outside_report(sx_outside_name, error);
     sx_run_all(SX_WHEN_ENDED);
     return sx_sim_finish() || error;
 }

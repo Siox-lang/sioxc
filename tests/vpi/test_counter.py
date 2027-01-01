@@ -21,6 +21,7 @@ async def reset(dut):
 @cocotb.test()
 async def counts(dut):
     await reset(dut)
+    assert len(dut.count) == 8  # The parameter that `run_counter.py` gives.
     assert dut.count.value == 0
     await ClockCycles(dut.clk, 5)
     # The register has not changed at the edge itself.
