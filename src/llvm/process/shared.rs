@@ -522,12 +522,7 @@ impl<'d> Form<'d> {
         let mut hasher = std::hash::DefaultHasher::new();
         (self.blocks.len(), self.locals.len(), self.values.len()).hash(&mut hasher);
         for node in &self.values {
-            (
-                std::mem::discriminant(&node.kind),
-                node.width,
-                node.reported,
-            )
-                .hash(&mut hasher);
+            (&node.kind, node.width, node.reported).hash(&mut hasher);
         }
         for signal in &self.signals {
             (signal.width, signal.companion).hash(&mut hasher);
