@@ -2754,12 +2754,18 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 
 - An element of a packed vector is connected by a process with a literal index, where an element of an
   array of `unsigned<8>` in a test is bound to the port. `give_indices` in
-  `src/llvm/process/shared.rs` has 32 processes or more that differ in such an index share a body:
+  `src/llvm/process/shared.rs` has 128 processes or more that differ in such an index share a body:
   the index becomes `ProcessValueKind::Given`, which only the emitter makes. **A `match` on
   `Number` in the backend needs an arm for `Given`.**
-- `masked_words` (`src/llvm/mod.rs`): bits of one word of a wide signal are staged alone also where
-  the signal is not whole words. `current_value` reads a wide signal in place.
-- The commit of more than 64 storages is in functions `sx.process.commit.storages.N`.
+- A connection that reads a storage of a test is woken by the change that the commit of the storages
+  records (`sx.wiring.stored` in `src/llvm/emit/wiring.rs`), and by a declaration that gives the storage its
+  first value, which is no change (`publish_storage`). It ran in every commit, and still does
+  where another simulator holds the design, or the storage has no state to compare.
+- Connections that wait for the same run as one place, up to 64, in a loop: `run_together` with a
+  table of entries for the commit alone. Not with `-g`.
+- `masked_words` (`src/llvm/mod.rs`): one word is staged of any signal above 128 bits.
+  `current_value` reads a wide signal in place. `words::Joined` puts parts into a value in registers.
+- `scripts/bench/many_ports.py OLD NEW` compares the time per cycle of two compilers.
 - Not done: thousands of signals declared one by one, all written by one process. That process is one
   block for LLVM, which takes the square of its length: 4,000 inputs 7.6 s for `Bit`, 19 s for
   `unsigned<8>`.
