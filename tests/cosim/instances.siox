@@ -1,0 +1,17 @@
+//! A stage with a register and a counter of its own; the testbenches chain
+//! many of them, each an instance of this block.
+module instances;
+use std::logic::Logic;
+use std::bits::unsigned;
+
+entity Stage { clk: Logic in, d: unsigned<8> in, q: unsigned<8> out, changes: integer<0..1000> out }
+impl Stage {
+    let count: integer<0..1000> = 0;
+    changes = count;
+    process {
+        if clk.rising() {
+            if q != d { count = count + 1; }
+            q = d;
+        }
+    }
+}

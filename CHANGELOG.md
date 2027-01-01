@@ -43,7 +43,8 @@ assertions, and VCD export — predates this changelog. See
   is as one that assigns with `<=`: it reads its inputs at the clock's edge, before any `<=`
   changes them. Verilog has `x` for `U`, `X`, `W` and `-`, and `0` and `1` for `L` and `H`.
   Ports can be `Logic`, `Bit`, `Bool`, vectors of them, `unsigned`, `signed`, `integer`, `real`,
-  enums and structs of these; not yet arrays of vectors or enums, `inout`, or a second instance.
+  enums and structs of these; not yet arrays of vectors or enums, or `inout`.
+  A host can have many instances of a block, each with its own state; a message says which one.
   An enum is a type of the package `Block_types` in `block.vhd`. In Verilog it is the number the
   source gives the value, with a constant for each: `dut.State_Run`.
 - **Assignments run together across delta cycles where no process can tell.** They store

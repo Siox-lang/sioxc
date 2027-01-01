@@ -2732,3 +2732,9 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - `src/cosim.rs`, `src/ir/outside.rs`, `emit_outside_ports` in `src/llvm/process/metadata.rs`,
   `runtime/outside.*` and `runtime/host_*.c`. In VHDL an enum is a type of a package beside the
   entity, in Verilog the numbers of the source, not the stored codes.
+
+## 2027-01-01 - Bob: several instances of a block in another simulator (`feat/cosim-instances`)
+
+- The state of a design is global data of its library. Each instance after the first loads a copy of
+  the library from memory (`sx_outside_another` in `runtime/outside.c`) and is that copy, with its own
+  callbacks. `runtime/outside.*`, `runtime/host_*.c`, `runtime/vpi.h`; the simulation runtime is as it was.

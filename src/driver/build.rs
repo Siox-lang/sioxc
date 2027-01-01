@@ -79,7 +79,7 @@ impl Product {
         match self {
             Self::Tests => &[],
             // Its own functions, also where the host has one of the same name.
-            Self::Plugin => &["-shared", "-Wl,-Bsymbolic"],
+            Self::Plugin => &["-shared", "-Wl,-Bsymbolic", "-ldl"],
             // The functions the tools call, and a commit that forces values.
             Self::Simulator => &[
                 "-Wl,--export-dynamic-symbol=vpi_*",
