@@ -79,6 +79,7 @@ pub(super) use debug::{DebugInfo, MARK, MARK_ALL};
 use entry::*;
 use flags::*;
 pub(super) use flags::{declare_changes, record_change};
+pub(super) use flags::{storage_change_known, STORAGE_WAKES};
 use frames::*;
 use functions::*;
 pub(super) use functions::{failing_call, parameter_metadata, ParameterMetadata};

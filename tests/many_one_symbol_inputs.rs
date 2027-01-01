@@ -106,6 +106,7 @@ fn each_instance_has_its_element() {
     for (ty, value, name) in TYPES {
         for (n, range, options) in [
             (70, "", &[][..]),
+            (133, "from 5", &[][..]),
             (45, "from 5", &[][..]),
             (267, "", &[][..]),
             (45, "", &["-g"][..]),
@@ -151,15 +152,19 @@ impl T {
     run_to_the_end("differ", source, &[]);
 }
 
+/// The LLVM IR of `source`.
+fn llvm_ir(name: &str, source: &str) -> String {
+    let (out, output) = sioxc(name, source, &["--emit", "llvm-ir"]);
+    match std::fs::read_to_string(out) {
+        Ok(text) => text,
+        Err(_) => String::from_utf8_lossy(&output.stdout).into_owned(),
+    }
+}
+
 /// The functions of the processes, for `n` instances.
 fn functions(ty: &str, value: &str, name: &str, n: u32) -> usize {
     let name = format!("functions_{name}_{n}");
-    let source = registers(ty, value, "", n);
-    let (out, output) = sioxc(&name, &source, &["--emit", "llvm-ir"]);
-    let text = match std::fs::read_to_string(out) {
-        Ok(text) => text,
-        Err(_) => String::from_utf8_lossy(&output.stdout).into_owned(),
-    };
+    let text = llvm_ir(&name, &registers(ty, value, "", n));
     let of_processes = |line: &&str| line.starts_with("define") && line.contains("@sx.process.");
     let count = text.lines().filter(of_processes).count();
     assert!(count > 0, "{text}");
@@ -194,4 +199,98 @@ fn many_signals_of_a_test_are_committed() {
     source += "print!(\"done\"); } }\n";
     run_to_the_end("signals", &source, &[]);
     run_to_the_end("signals_debug", &source, &["-g"]);
+}
+
+/// Two tests, so that the second starts after a reset. Each writes one element
+/// at a time, and lets time pass in which none changes.
+fn one_at_a_time(ty: &str, value: &str) -> String {
+    let at = |index: &str| value.replace('I', index);
+    let test = |name: &str, first: u32| {
+        format!(
+            r#"#[test] entity {name} {{}}
+impl {name} {{
+    let d: [{ty}; 70]; let q: [{ty}; 70]; let other: integer = 0;
+    for i in 0..69 {{ let u: Same = {{ .d = d[i], .q = q[i] }}; }}
+    process {{
+        for i in 0..69 {{ d[i] = {start}; }}
+        await 1ns;
+        for i in 0..69 {{ assert!(q[i] == {start}); }}
+        for k in 0..69 {{
+            d[k] = {next}; await 1ns;
+            other = k; await 1ns;
+            for i in 0..69 {{ assert!(q[i] == (if i <= k {{ {then} }} else {{ {start} }})); }}
+        }}
+        print!("done");
+    }}
+}}
+"#,
+            start = at(&format!("i + {first}")),
+            next = at(&format!("k + {}", first + 1)),
+            then = at(&format!("i + {}", first + 1)),
+        )
+    };
+    format!(
+        r#"module m;
+use std::logic::*;
+use std::bits::unsigned;
+enum Mode {{ Idle, Run, Stop }}
+entity Same {{ d: {ty} in, q: {ty} out }}
+impl Same {{ q = d; }}
+{}{}"#,
+        test("First", 0),
+        test("Second", 1)
+    )
+}
+
+#[test]
+fn an_element_that_changes_alone_arrives() {
+    for (ty, value, name) in TYPES {
+        run_to_the_end(&format!("alone_{name}"), &one_at_a_time(ty, value), &[]);
+    }
+}
+
+/// The values that the signals of a test start with arrive, also those that
+/// never change.
+#[test]
+fn a_value_to_start_with_arrives() {
+    let source = r#"module m;
+entity Same { d: Bit in, q: Bit out }
+impl Same { q = d; }
+entity Add { a: integer in, b: integer in, y: integer out }
+impl Add { y = a + b; }
+#[test] entity First {}
+impl First {
+    let d: [Bit; 40] = ['1'; 40]; let q: [Bit; 40];
+    for i in 0..39 { let u: Same = { .d = d[i], .q = q[i] }; }
+    let a: integer = 1; let b: integer = 20; let y: integer; let sum: integer;
+    let s: Add = {};
+    s.a = a; s.b = b + 1; y = s.y; sum = s.y + a;
+    process {
+        await 1ns;
+        for i in 0..39 { assert!(q[i] == '1'); }
+        assert!(y == 22 and sum == 23);
+        a = 2; await 1ns;
+        assert!(y == 23 and sum == 25);
+    }
+}
+#[test] entity Second {}
+impl Second {
+    let a: integer = 3; let y: integer;
+    let s: Add = {};
+    s.a = a; s.b = a * 2; y = s.y;
+    process { await 1ns; assert!(y == 9); print!("done"); }
+}
+"#;
+    run_to_the_end("start", source, &[]);
+    run_to_the_end("start_debug", source, &["-g"]);
+}
+
+/// The connections run where their array has changed, all of them in one go.
+/// Each ran in every commit, which took most of the time of a test.
+#[test]
+fn connections_wait_for_a_change() {
+    let text = llvm_ir("wait", &one_at_a_time("Bit", TYPES[0].1));
+    assert!(text.contains("@sx.wiring.stored"), "{text}");
+    assert!(!text.contains("@sx.wiring.always"), "{text}");
+    assert!(text.contains("@sx.process.together"), "{text}");
 }

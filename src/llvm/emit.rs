@@ -237,7 +237,7 @@ pub(crate) fn build_module_guarded<'ctx>(
     };
     cg.build();
     let debug_info = cg.debug.borrow();
-    let groups = super::process::emit_metadata(
+    let run = super::process::emit_metadata(
         ctx,
         &cg.module,
         design,
@@ -246,14 +246,14 @@ pub(crate) fn build_module_guarded<'ctx>(
         &bodies,
         debug_info.as_ref(),
     );
-    cg.emit_wiring();
+    cg.emit_wiring(&run.wires, &run.wire_entries);
     if design.outside.is_some() {
         cg.emit_deposit();
     }
     if (design.outside.as_ref()).is_some_and(|block| block.served.is_some()) {
         cg.emit_staged_reads();
     }
-    cg.emit_groups(&groups);
+    cg.emit_groups(&run.bundles);
     if !test_executable {
         cg.settle();
     }
@@ -280,7 +280,7 @@ pub(crate) fn build_module_guarded<'ctx>(
     super::wide::move_wide_values(ctx, &cg.module);
     super::lanes::fill_lanes(ctx, &cg.module);
     if !debug {
-        let entries = groups.iter().map(|entry| entry.function);
+        let entries = run.bundles.iter().map(|entry| entry.function);
         super::direct::store_directly(ctx, &cg.module, entries);
     }
     remove_unused_internal_functions(&cg.module);

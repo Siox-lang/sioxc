@@ -1071,9 +1071,14 @@ pub(super) fn storage_seen(module: &Module<'_>, storage: ProcessStorageId) -> bo
     module.get_global(&storage_seen_name(storage)).is_some()
 }
 
+/// Has the connections that read a storage run in the next commit. Internal to
+/// a design that has any.
+pub(in crate::llvm) const STORAGE_WAKES: &str = "sx.wiring.wake";
+
 /// Bring the seen value of `storage` up to date with the written one at
 /// once: a declaration gives the value a signal starts with, which is also
-/// its value before until it changes.
+/// its value before until it changes. The commit finds no change then, so the
+/// connections that read it are woken here.
 pub(super) fn publish_storage<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -1092,6 +1097,10 @@ pub(super) fn publish_storage<'ctx>(
         &storage_state_name(storage),
         width,
     )?;
+    if let Some(wake) = module.get_function(STORAGE_WAKES) {
+        let storage = context.i32_type().const_int(u64::from(storage.0), false);
+        builder.build_call(wake, &[storage.into()], "").ok()?;
+    }
     let snapshot = storage_snapshot(module, storage);
     store_state(module, builder, &storage_seen_name(storage), width, value)?;
     if snapshot {
@@ -1164,6 +1173,15 @@ pub(super) fn process_value_roots(process: &ProcessCfg) -> Vec<ProcessValueId> {
 /// [`observed_storages`], which decides it when the state is declared.
 pub(super) fn storage_snapshot(module: &Module<'_>, storage: ProcessStorageId) -> bool {
     module.get_global(&storage_old_name(storage)).is_some()
+}
+
+/// Whether the commit says when `storage` has changed.
+pub(in crate::llvm) fn storage_change_known(
+    module: &Module<'_>,
+    design: &Design,
+    storage: ProcessStorageId,
+) -> bool {
+    storage_snapshot(module, storage) && storage_state_width(design, storage).is_some()
 }
 
 /// The tag of `variant` in a payload enum laid out as `layout`.
