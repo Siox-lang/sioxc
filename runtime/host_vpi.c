@@ -79,11 +79,22 @@ static int sx_vpi_read(uint32_t port) {
         sx_outside_put_word(port, word);
         return 1;
     }
+    if (sx_outside_port_kinds[port] == SX_OUTSIDE_ENUM) {
+        /* An unknown value is what an unset one of the type is. */
+        if (strpbrk(digits, "xXzZ"))
+            return sx_outside_put_place(port, sx_outside_port_defaults[port]);
+        return sx_outside_put_number(port, strtoull(digits, 0, 2));
+    }
     uint32_t width = sx_outside_port_widths[port];
     if (strlen(digits) != width) return 0;
     for (uint32_t element = 0; element < width; ++element)
         sx_vpi_symbols[element] = sx_vpi_given(sx_outside_port_symbols[port], digits[element]);
     return sx_outside_put(port, sx_vpi_symbols);
+}
+
+static void sx_vpi_digits(uint64_t word, uint32_t width) {
+    for (uint32_t bit = 0; bit < width; ++bit)
+        sx_vpi_symbols[width - 1 - bit] = word >> bit & 1u ? '1' : '0';
 }
 
 static void sx_vpi_write(uint32_t port) {
@@ -95,10 +106,13 @@ static void sx_vpi_write(uint32_t port) {
         memcpy(&value.value.real, &bits, sizeof bits);
     } else {
         if (sx_outside_port_kinds[port] == SX_OUTSIDE_INTEGER) {
-            uint64_t word = sx_outside_get_word(port);
             width = 64;
-            for (uint32_t bit = 0; bit < width; ++bit)
-                sx_vpi_symbols[width - 1 - bit] = word >> bit & 1u ? '1' : '0';
+            sx_vpi_digits(sx_outside_get_word(port), width);
+        } else if (sx_outside_port_kinds[port] == SX_OUTSIDE_ENUM) {
+            uint64_t number = 0;
+            (void)sx_outside_get_number(port, &number);
+            width = (uint32_t)vpi_get(vpiSize, sx_vpi_ports[port]);
+            sx_vpi_digits(number, width);
         } else {
             sx_outside_get(port, sx_vpi_symbols);
             for (uint32_t element = 0; element < width; ++element)
@@ -150,7 +164,10 @@ static int32_t sx_vpi_step(char *data) {
     }
     for (uint32_t port = 0; port < sx_outside_port_count; ++port)
         if (sx_outside_port_inputs[port] && !sx_vpi_read(port)) {
-            sx_vpi_fail("cannot read port ", sx_outside_port_names[port]);
+            sx_vpi_fail(sx_outside_port_kinds[port] == SX_OUTSIDE_ENUM
+                            ? "a value that its type does not have, at port "
+                            : "cannot read port ",
+                        sx_outside_port_names[port]);
             return 0;
         }
     int more = sx_outside_step(sx_vpi_now());

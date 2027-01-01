@@ -42,8 +42,10 @@ assertions, and VCD export — predates this changelog. See
   change in the delta cycles where those of the same block in VHDL would. In Verilog the block
   is as one that assigns with `<=`: it reads its inputs at the clock's edge, before any `<=`
   changes them. Verilog has `x` for `U`, `X`, `W` and `-`, and `0` and `1` for `L` and `H`.
-  Ports can be `Logic`, `Bit`, `Bool`, vectors of them, `unsigned`, `signed`, `integer`, `real`
-  and structs of these; not yet enums, arrays of vectors, `inout`, or a second instance.
+  Ports can be `Logic`, `Bit`, `Bool`, vectors of them, `unsigned`, `signed`, `integer`, `real`,
+  enums and structs of these; not yet arrays of vectors or enums, `inout`, or a second instance.
+  An enum is a type of the package `Block_types` in `block.vhd`. In Verilog it is the number the
+  source gives the value, with a constant for each: `dut.State_Run`.
 - **Assignments run together across delta cycles where no process can tell.** They store
   their values directly, publish nothing and wake nobody. 200 registers with 8 assignments
   behind each take 20 ms for 5,000 clock cycles in place of 79, and 1,000 registers with one

@@ -195,8 +195,73 @@ pub(crate) fn vhdl_name(name: &str) -> String {
     }
 }
 
-fn vhdl_type(port: &OutsidePort) -> String {
+/// The enums of the ports of `block`, each with the name another language
+/// gives it: `State`, or `other_State` where two have that name.
+fn enums(block: &OutsideBlock) -> Vec<(String, &OutsidePort)> {
+    let mut found: Vec<(String, &OutsidePort)> = Vec::new();
+    for port in (block.ports.iter()).filter(|port| port.kind == OutsideKind::Enum) {
+        if found.iter().any(|(_, known)| same_enum(known, port)) {
+            continue;
+        }
+        let whole = enum_name(port).replace("::", "_");
+        let name = enum_name(port).rsplit("::").next().unwrap_or(&whole);
+        let taken = |name: &str| (found.iter()).any(|(known, _)| known.eq_ignore_ascii_case(name));
+        let mut name = if taken(name) { whole } else { name.to_owned() };
+        while taken(&name) {
+            name.push_str("_2");
+        }
+        found.push((name, port));
+    }
+    found
+}
+
+fn enum_name(port: &OutsidePort) -> &str {
+    match &port.layout.kind {
+        LayoutKind::Scalar {
+            domain: ScalarDomain::Enum(name),
+            ..
+        } => name,
+        _ => "",
+    }
+}
+
+fn same_enum(one: &OutsidePort, other: &OutsidePort) -> bool {
+    enum_name(one) == enum_name(other)
+}
+
+/// The VHDL package with `enums`, and nothing if there are none.
+fn vhdl_types(block: &OutsideBlock, enums: &[(String, &OutsidePort)]) -> String {
+    if enums.is_empty() {
+        return String::new();
+    }
+    let mut types = String::new();
+    for (name, port) in enums {
+        // VHDL has one `Run` and `RUN`, and no value named as a type beside it.
+        let mut taken: Vec<String> =
+            (enums.iter().map(|(name, _)| name.to_ascii_lowercase())).collect();
+        let mut literals = Vec::new();
+        for value in port.values.iter().map(|value| &value.name) {
+            let lower = value.to_ascii_lowercase();
+            literals.push(match value.starts_with('\'') {
+                true => value.clone(),
+                false if taken.contains(&lower) => format!("\\{value}\\"),
+                false => vhdl_name(value),
+            });
+            taken.push(lower);
+        }
+        types.push_str(&format!(
+            "  type {} is ({});\n",
+            vhdl_name(name),
+            literals.join(", ")
+        ));
+    }
+    let package = vhdl_name(&format!("{}_types", block.name));
+    format!("package {package} is\n{types}end package;\n\n")
+}
+
+fn vhdl_type(port: &OutsidePort, types: &str) -> String {
     match port.kind {
+        OutsideKind::Enum => return types.to_owned(),
         OutsideKind::Real => return "real".to_owned(),
         OutsideKind::Integer => {
             let within = |bound: i64| i32::try_from(bound).is_ok();
@@ -248,26 +313,34 @@ fn vhdl_type(port: &OutsidePort) -> String {
 /// The VHDL entity that stands for `block`, which the plugin fills.
 pub fn vhdl_shell(block: &OutsideBlock) -> String {
     let name = vhdl_name(&block.name);
+    let enums = enums(block);
+    let package = vhdl_name(&format!("{}_types", block.name));
     let ports: Vec<_> = (block.ports.iter())
         .map(|port| {
+            // Selected, since a port `state` hides the type `State`.
+            let of = (enums.iter()).find(|(_, known)| same_enum(known, port));
+            let of = of.map_or(String::new(), |(name, _)| {
+                format!("work.{package}.{}", vhdl_name(name))
+            });
             let direction = if port.input { "in" } else { "out" };
             format!(
                 "    {} : {direction} {}",
                 vhdl_name(&port.name),
-                vhdl_type(port)
+                vhdl_type(port, &of)
             )
         })
         .collect();
     format!(
         "-- Written by sioxc. The Siox block `{}` for a VHDL simulation: load its\n\
          -- library as a VHPI plugin, which reads and drives these ports.\n\
-         library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\n\n\
+         {types}library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\n\n\
          entity {name} is\n  port (\n{}\n  );\nend entity;\n\n\
          architecture siox of {name} is\n  \
          -- The plugin changes it for one more delta cycle.\n  \
          signal siox_again : bit;\nbegin\nend architecture;\n",
         block.name,
-        ports.join(";\n")
+        ports.join(";\n"),
+        types = vhdl_types(block, &enums),
     )
 }
 
@@ -318,6 +391,10 @@ pub fn verilog_shell(block: &OutsideBlock) -> String {
         let of = match (port.kind, port.bounds) {
             (OutsideKind::Real, _) => "real ".to_owned(),
             (OutsideKind::Integer, _) => "signed [63:0] ".to_owned(),
+            (OutsideKind::Enum, _) => {
+                let (bits, signed) = port.number_bits();
+                format!("{}[{}:0] ", if signed { "signed " } else { "" }, bits - 1)
+            }
             (_, None) => String::new(),
             (_, Some((left, right))) => {
                 let signed = matches!(&port.layout.kind, LayoutKind::Packed { signed: true, .. });
@@ -343,10 +420,29 @@ pub fn verilog_shell(block: &OutsideBlock) -> String {
         }
     }
     arguments.push("siox_next_again".to_owned());
+    // The values of each enum, for the module that connects this one.
+    let mut names: Vec<_> = block.ports.iter().map(|port| port.name.clone()).collect();
+    let mut values = String::new();
+    for (name, port) in enums(block) {
+        let (bits, signed) = port.number_bits();
+        let signed = if signed { "signed " } else { "" };
+        for value in &port.values {
+            let named = format!("{name}_{}", value.name.trim_matches('\''));
+            if !names.contains(&named) {
+                values.push_str(&format!(
+                    "  localparam {signed}[{}:0] {} = {};\n",
+                    bits - 1,
+                    verilog_name(&named),
+                    value.number
+                ));
+                names.push(named);
+            }
+        }
+    }
     format!(
         "// Written by sioxc. The Siox block `{name}` for a Verilog simulation, which\n\
          // loads its library.\n\
-         module {name} (\n{ports}\n);\n\
+         module {name} (\n{ports}\n);\n{values}\
          \x20 reg siox_again = 0;\n  reg siox_next_again = 0;\n{next}\
          \x20 always begin\n    $siox_{name}({arguments});\n{assigned}\
          \x20   siox_again <= siox_next_again;\n    @({changes});\n  end\nendmodule\n",

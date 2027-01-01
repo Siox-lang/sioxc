@@ -830,6 +830,9 @@ fn emit_outside_ports<'ctx>(
     table("fields", &|port| port.field);
     table("vectors", &|port| u32::from(port.bounds.is_some()));
     table("signals", &|port| port.signal.0);
+    table("defaults", &|port| {
+        (port.values.iter().position(|value| value.default)).unwrap_or(0) as u32
+    });
     table("companions", &|port| {
         port.companion.map_or(u32::MAX, |signal| signal.0)
     });
@@ -846,6 +849,23 @@ fn emit_outside_ports<'ctx>(
     };
     texts("names", &|port| siox::cosim::vhdl_name(&port.name));
     texts("symbols", &|port| port.symbols.clone());
+    let listed = |values: Vec<String>| values.join(" ");
+    texts("codes", &|port| {
+        listed(
+            (port.values.iter())
+                .map(|value| value.code.to_string())
+                .collect(),
+        )
+    });
+    texts("numbers", &|port| {
+        let unused = 64 - port.number_bits().0;
+        let bits = |number: i64| (number as u64) << unused >> unused;
+        listed(
+            (port.values.iter())
+                .map(|value| bits(value.number).to_string())
+                .collect(),
+        )
+    });
 }
 
 /// Materialize the runtime-facing test/process descriptor tables.

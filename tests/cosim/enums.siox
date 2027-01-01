@@ -1,0 +1,26 @@
+//! Enum ports: written codes, a field of a struct, a port named as its type,
+//! names that VHDL has no room for, and a state machine behind them.
+module enums;
+use std::logic::Logic;
+enum State { Idle, Run, Stop }
+enum Level { Low = 2, High = 5, high = 6, Level = 9 }
+enum Step { Up = 1, Down = -5 }
+struct Request { pub go: Logic, pub level: Level }
+
+entity Enums {
+    clk: Logic in, state: State in, request: Request in, step: Step in,
+    state_o: State out, level_o: Level out, now: State out, step_o: Step out
+}
+impl Enums {
+    let held: State = State::Idle;
+    state_o = state; level_o = request.level; now = held; step_o = step;
+    process {
+        if clk.rising() {
+            held = match held {
+                State::Idle => if request.go == '1' { State::Run } else { State::Idle },
+                State::Run => State::Stop,
+                State::Stop => State::Idle,
+            };
+        }
+    }
+}
