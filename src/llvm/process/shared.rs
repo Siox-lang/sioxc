@@ -612,8 +612,10 @@ impl<'d> Form<'d> {
     }
 }
 
-/// How many processes alike but for a literal index share a body.
-const MANY: usize = 32;
+/// How many processes alike but for a literal index share a body. With one of
+/// its own each runs up to 20% faster in an array of 64 or 128, and each takes
+/// LLVM about 2 ms: 0.4 s for 128 inputs and outputs.
+const MANY: usize = 128;
 
 /// `design` with each literal index that [`MANY`] processes or more, alike
 /// otherwise, have different ones of as a [`ProcessValueKind::Given`]; `None`

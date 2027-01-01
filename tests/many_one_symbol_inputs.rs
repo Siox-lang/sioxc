@@ -170,8 +170,8 @@ fn functions(ty: &str, value: &str, name: &str, n: u32) -> usize {
 fn twice_the_elements_need_no_more_functions() {
     for (ty, value, name) in TYPES {
         let (few, many) = (
-            functions(ty, value, name, 64),
             functions(ty, value, name, 128),
+            functions(ty, value, name, 256),
         );
         assert!(many < few + 16, "{ty}: {few} functions, then {many}");
     }
