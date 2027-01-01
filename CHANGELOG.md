@@ -409,6 +409,9 @@ assertions, and VCD export — predates this changelog. See
   connected after: `let e1: A; let e2: A; e1.a = e2.y; e2.a = e1.n;`. Items of a module, and the
   `const`s and `fn`s of an `impl`, can still be used above their declaration: there Siox differs
   from VHDL on purpose.
+- **An attribute is bound below the `let` it is on**, as in VHDL: `attr keep for s = true;` above
+  `let s: ...` is an error (E-P001), with a fix that moves the `let`. The fix for the old
+  `#[keep] let s: ...` writes it below.
 - A variable of a process that is used above its `let` is reported with the line of the `let` and
   the same fix. An unknown name in the type of a variable, `let c: [integer; n::length];`, is
   reported as that, where "no native code for something here" was.

@@ -423,3 +423,42 @@ fn a_method_uses_what_is_above_it() {
     assert_eq!(errors(&below)[0].message, "unknown value `s`");
     assert_eq!(run("method", &source(&format!("{signal} {method}"))), ["2"]);
 }
+
+/// An attribute names what is above it. Ports and entities are above every
+/// body.
+#[test]
+fn an_attribute_is_bound_below_what_it_is_on() {
+    let source = |body: &str| {
+        format!(
+            "module m; attr kind: integer for entity, let, port = 1;
+entity D {{ y: integer out }} impl D {{ attr kind for y = 3; {body} }}
+attr kind for D = 9;
+#[test] entity T {{}} impl T {{
+    let y: integer; let d: D = {{ .y = y }};
+    process {{ await 1ns; print!(\"> {{}}\", y); }}
+}}"
+        )
+    };
+    for (name, signal, attribute, rest) in [
+        (
+            "signal",
+            "let s: integer;",
+            "attr kind for s = 7;",
+            "y = s::kind;",
+        ),
+        (
+            "instance",
+            "let e: E;",
+            "attr kind for e = 7;",
+            "y = e::kind;",
+        ),
+    ] {
+        let entity = |body: String| source(&body) + "\nentity E {} impl E {}";
+        for (at, (open, close)) in [("", ""), ("b: {", "}")].into_iter().enumerate() {
+            let below = entity(format!("{open} {signal} {attribute} {rest} {close}"));
+            assert_eq!(run(&format!("{name}{at}"), &below), ["7"], "{open}");
+            let above = entity(format!("{open} {attribute} {signal} {rest} {close}"));
+            assert_eq!(run(&format!("{name}{at}"), &fixed(&above)), ["7"], "{open}");
+        }
+    }
+}

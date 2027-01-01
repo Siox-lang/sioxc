@@ -2807,4 +2807,5 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   lint and no renaming is about. It reports E-P001 itself for signals. For a process's variables the
   checker does, and `DiagnosticSink::expect_unknown` gives that error its label and fix.
 - `macros::expand_logged` takes the `SourceMap`, for the text that the fix moves.
-- Attributes bound above the `let` of what they are on (`attr k for s = 1; let s: ...`) are no error in this step.
+- An attribute bound above the `let` of what it is on is an error in a commit of its own, the last of the
+  branch. Ports, entities and a signal of another `impl` can be named anywhere.
