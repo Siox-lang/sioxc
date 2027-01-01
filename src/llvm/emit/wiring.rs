@@ -1,13 +1,14 @@
 //! The part of a commit that carries values on through the wiring: see
 //! `siox::ir::wiring`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use inkwell::module::Linkage;
 use inkwell::values::{ArrayValue, FunctionValue, IntValue, PointerValue, ValueKind};
 use inkwell::IntPredicate;
 use siox::ir::{ProcessActivation, ProcessId, ProcessSensitivity};
 
+use super::super::process;
 use super::{Codegen, Publish, STAGED_COUNT};
 
 /// Whether the wiring has yet to run since the last reset, and the root that
@@ -27,10 +28,23 @@ enum Place {
     /// Fills up a word.
     Gap,
     Wire(ProcessId),
+    /// Those of a list of wires that run as one, by its place.
+    Wires(usize),
     /// The commit of a signal that several wires write, after the last of
     /// them: an array each element of which is a connection of its own is
     /// committed once, not once for each.
     Commit(u32),
+}
+
+impl Place {
+    /// The wires that run here.
+    fn wires(self, together: &[Vec<ProcessId>]) -> Vec<ProcessId> {
+        match self {
+            Self::Wire(id) => vec![id],
+            Self::Wires(at) => together[at].clone(),
+            Self::Gap | Self::Commit(_) => Vec::new(),
+        }
+    }
 }
 
 impl<'ctx> Codegen<'ctx, '_> {
@@ -46,6 +60,8 @@ impl<'ctx> Codegen<'ctx, '_> {
         }
         let ty = self.ctx.void_type().fn_type(&[], false);
         (self.module).add_function(RUN, ty, Some(Linkage::Internal));
+        let ty = (self.ctx.void_type()).fn_type(&[word.into()], false);
+        (self.module).add_function(process::STORAGE_WAKES, ty, Some(Linkage::Internal));
     }
 
     /// Have the next commit run all the wiring of `root`, which reset.
@@ -81,27 +97,48 @@ impl<'ctx> Codegen<'ctx, '_> {
     /// list of changes and not from a test of each. A wire's bit is its place
     /// in the order, and it only wakes later ones: one pass from the lowest
     /// bit runs each once. All that differs from wire to wire is in tables.
-    pub(super) fn emit_wiring(&self) {
+    ///
+    /// The wires of each of `together` are one place, at that of the first:
+    /// they read the same, so nothing one of them waits for comes after it.
+    pub(super) fn emit_wiring(
+        &self,
+        together: &[Vec<ProcessId>],
+        entries: &[(PointerValue<'ctx>, PointerValue<'ctx>)],
+    ) {
         let Some(function) = self.module.get_function(RUN) else {
             return;
         };
         let (word, i64) = (self.ctx.i32_type(), self.i64t());
-        let (places, first_late) = self.wiring_places();
+        let (places, first_late) = self.wiring_places(together);
         let words = places.len().div_ceil(64);
-        let run_ready = self.emit_run_ready(&places, words);
+        let run_ready = self.emit_run_ready(&places, words, together, entries);
+        let wake_readers = (self.module.get_function(process::STORAGE_WAKES))
+            .expect("declared wake of the wires of a storage");
 
-        // After a reset every wire runs. One that reads a storage always does:
-        // the storages say what changed only after the signals have.
+        // After a reset every wire runs. What reads a storage is woken by its
+        // change, which is known once the storages have their values. A force
+        // needs each write, so there it always runs, and so does one whose storage
+        // has no state to compare.
+        let served = (self.design.outside.as_ref()).is_some_and(|block| block.served.is_some());
         let mut all = vec![0u64; words];
         let mut always = vec![0u64; words];
-        for (place, id) in places.iter().enumerate() {
-            let Place::Wire(id) = id else { continue };
+        let mut stored = vec![Vec::new(); self.design.process_ir.storages.len()];
+        for (place, what) in places.iter().enumerate() {
+            let Some(&id) = what.wires(together).first() else {
+                continue;
+            };
             let bit = 1 << (place % 64);
             all[place / 64] |= bit;
-            if (self.wire_reads(*id).iter())
-                .any(|read| matches!(read, ProcessSensitivity::Storage(_)))
-            {
-                always[place / 64] |= bit;
+            for read in self.wire_reads(id) {
+                let ProcessSensitivity::Storage(storage) = read else {
+                    continue;
+                };
+                let known =
+                    !served && process::storage_change_known(&self.module, self.design, *storage);
+                match known {
+                    true => stored[storage.0 as usize].push(place as u32),
+                    false => always[place / 64] |= bit,
+                }
             }
         }
         self.builder
@@ -156,7 +193,25 @@ impl<'ctx> Codegen<'ctx, '_> {
         let seen = pass(0, first_late, word.const_zero());
         let storages = (self.module.get_function("sx.process.commit.storage"))
             .expect("process storage commit declaration");
+        let changes = self.wiring_global("sx_process_change_count");
+        let before = self.word_at(changes, word.const_zero());
         self.builder.build_call(storages, &[], "").unwrap();
+        if stored.iter().any(|places| !places.is_empty()) {
+            // After a reset they run anyway, and no value is an event.
+            let look = self.ctx.append_basic_block(function, "stored");
+            let done = self.ctx.append_basic_block(function, "stored.done");
+            (self.builder.build_conditional_branch(fresh, done, look)).unwrap();
+            self.builder.position_at_end(look);
+            let after = self.word_at(changes, word.const_zero());
+            self.each(function, before, after, |index| {
+                let source = self.word_at(self.wiring_global("sx_process_changes"), index);
+                let signals = word.const_int(u64::from(self.n), false);
+                let storage = (self.builder.build_int_sub(source, signals, "storage")).unwrap();
+                (self.builder.build_call(wake_readers, &[storage.into()], "")).unwrap();
+            });
+            self.builder.build_unconditional_branch(done).unwrap();
+            self.builder.position_at_end(done);
+        }
         if words > first_late {
             pass(first_late, words, seen);
         }
@@ -166,10 +221,31 @@ impl<'ctx> Codegen<'ctx, '_> {
             .build_store(self.wiring_global(STAGED_COUNT), word.const_zero())
             .unwrap();
         self.builder.build_return(None).unwrap();
+
+        // The wires that `stored` has for a storage are ready.
+        self.builder
+            .position_at_end(self.ctx.append_basic_block(wake_readers, "entry"));
+        if stored.iter().any(|places| !places.is_empty()) {
+            let [offsets, wakes] = self.wiring_lists("sx.wiring.stored", &stored);
+            let storage = (wake_readers.get_first_param().expect("storage")).into_int_value();
+            let next = word.const_int(1, false);
+            let next = (self.builder.build_int_add(storage, next, "next")).unwrap();
+            let ends = [storage, next].map(|at| self.word_at(offsets, at));
+            self.each(wake_readers, ends[0], ends[1], |index| {
+                self.ready_place(self.word_at(wakes, index));
+            });
+        }
+        self.builder.build_return(None).unwrap();
     }
 
     /// What to do in order, and the first word of what waits for the storages.
-    fn wiring_places(&self) -> (Vec<Place>, usize) {
+    fn wiring_places(&self, together: &[Vec<ProcessId>]) -> (Vec<Place>, usize) {
+        let firsts: HashMap<ProcessId, usize> = (together.iter().enumerate())
+            .map(|(at, wires)| (wires[0], at))
+            .collect();
+        let rest: HashSet<ProcessId> = (together.iter())
+            .flat_map(|wires| wires[1..].iter().copied())
+            .collect();
         let wiring = &self.canonical.wiring;
         let mut writers: HashMap<u32, usize> = HashMap::new();
         for id in wiring.all() {
@@ -180,9 +256,14 @@ impl<'ctx> Codegen<'ctx, '_> {
         writers.retain(|_, count| *count > 1);
         let mut places = Vec::new();
         let mut add = |places: &mut Vec<Place>, ids: &[ProcessId]| {
-            for &id in ids {
-                places.push(Place::Wire(id));
-                for signal in self.wire_targets(id) {
+            for id in ids.iter().filter(|id| !rest.contains(id)) {
+                let place = match firsts.get(id) {
+                    Some(&at) => Place::Wires(at),
+                    None => Place::Wire(*id),
+                };
+                places.push(place);
+                let wires = place.wires(together);
+                for signal in wires.into_iter().flat_map(|id| self.wire_targets(id)) {
                     if let Some(left) = writers.get_mut(&signal) {
                         *left -= 1;
                         if *left == 0 {
@@ -277,7 +358,13 @@ impl<'ctx> Codegen<'ctx, '_> {
     /// Emit `i32 (from, to, seen)`: run the ready wires of the words `from` up
     /// to `to`, and those they wake. `seen` counts the changes looked at, and
     /// is returned as it then is.
-    fn emit_run_ready(&self, places: &[Place], words: usize) -> FunctionValue<'ctx> {
+    fn emit_run_ready(
+        &self,
+        places: &[Place],
+        words: usize,
+        together: &[Vec<ProcessId>],
+        entries: &[(PointerValue<'ctx>, PointerValue<'ctx>)],
+    ) -> FunctionValue<'ctx> {
         let (word, i64) = (self.ctx.i32_type(), self.i64t());
         for name in [READY, START] {
             let ty = i64.array_type(words as u32);
@@ -296,7 +383,7 @@ impl<'ctx> Codegen<'ctx, '_> {
             })
             .collect();
         for (place, what) in (0u32..).zip(places) {
-            let id = match *what {
+            match *what {
                 Place::Gap => {
                     targets.push(Vec::new());
                     continue;
@@ -305,9 +392,10 @@ impl<'ctx> Codegen<'ctx, '_> {
                     targets.push(vec![signal]);
                     continue;
                 }
-                Place::Wire(id) => id,
-            };
-            for read in self.wire_reads(id) {
+                Place::Wire(_) | Place::Wires(_) => {}
+            }
+            let wires = what.wires(together);
+            for read in self.wire_reads(wires[0]) {
                 if let ProcessSensitivity::Signal(signal) = read {
                     let wakes = &mut wakes[self.design.stored(*signal).0 as usize];
                     if wakes.last() != Some(&place) {
@@ -315,13 +403,15 @@ impl<'ctx> Codegen<'ctx, '_> {
                     }
                 }
             }
-            targets.push(self.wire_targets(id).into_iter().collect());
+            targets.push((wires.into_iter().flat_map(|id| self.wire_targets(id))).collect());
         }
         // The place that commits each of the targets; none, this one does.
         let later: Vec<Vec<u32>> = (places.iter().zip(&targets))
             .map(|(what, targets)| {
                 let place = |signal| match what {
-                    Place::Wire(_) => commits.get(signal).copied().unwrap_or(u32::MAX),
+                    Place::Wire(_) | Place::Wires(_) => {
+                        commits.get(signal).copied().unwrap_or(u32::MAX)
+                    }
                     _ => u32::MAX,
                 };
                 targets.iter().map(place).collect()
@@ -336,11 +426,22 @@ impl<'ctx> Codegen<'ctx, '_> {
         let later = (!commits.is_empty())
             .then(|| self.wiring_table("sx.wiring.later", word.const_array(&later)));
         let processes: Vec<_> = (places.iter())
-            .map(|what| match what {
-                Place::Wire(id) => word.const_int(u64::from(id.0), false),
-                _ => word.const_all_ones(),
+            .map(|what| match what.wires(together).first() {
+                Some(id) => word.const_int(u64::from(id.0), false),
+                None => word.const_all_ones(),
             })
             .collect();
+        let pointer = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let of = |place: &Place| {
+            (place.wires(together).first()).map_or([pointer.const_null(); 2], |id| {
+                entries[id.0 as usize].into()
+            })
+        };
+        let of: Vec<[_; 2]> = places.iter().map(of).collect();
+        let [codes, givens] = [("sx.wiring.code", 0), ("sx.wiring.given", 1)].map(|(name, at)| {
+            let of: Vec<_> = of.iter().map(|of| of[at]).collect();
+            self.wiring_table(name, pointer.const_array(&of))
+        });
         let processes = self.wiring_table("sx.wiring.processes", word.const_array(&processes));
 
         let ty = word.fn_type(&[word.into(); 3], false);
@@ -452,15 +553,12 @@ impl<'ctx> Codegen<'ctx, '_> {
         (self.builder.build_conditional_branch(mine, ours, wake)).unwrap();
 
         self.builder.position_at_end(ours);
-        let pointer = self.ctx.ptr_type(inkwell::AddressSpace::default());
-        let entries = self.wiring_global("sx_process_entries");
-        let code = self.element(pointer.into(), entries, process);
+        let code = self.element(pointer.into(), codes, place);
         let code = (self.builder.build_load(pointer, code, "code"))
             .unwrap()
             .into_pointer_value();
         let first = self.word_at(self.wiring_global("sx_process_initial_blocks"), process);
-        let lists = self.wiring_global("sx_process_contexts");
-        let given = self.element(pointer.into(), lists, process);
+        let given = self.element(pointer.into(), givens, place);
         let given = self.builder.build_load(pointer, given, "given").unwrap();
         let byte = self.ctx.i8_type();
         (self.builder)

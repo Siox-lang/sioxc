@@ -10,6 +10,7 @@ pub(in crate::llvm) fn meta_free_process_values(design: &Design) -> Vec<bool> {
         let free = |id: ProcessValueId| facts.get(id.0 as usize).copied().unwrap_or(false);
         let meta_free = match &value.kind {
             ProcessValueKind::Number(_)
+            | ProcessValueKind::Given(_)
             | ProcessValueKind::Suffixed { .. }
             | ProcessValueKind::BitString { .. }
             | ProcessValueKind::Char(_)
@@ -271,6 +272,7 @@ fn process_packed_meta_uncached<'ctx>(
     }
     match &value.kind {
         ProcessValueKind::Number(_)
+        | ProcessValueKind::Given(_)
         | ProcessValueKind::BitString { .. }
         | ProcessValueKind::Default => Some(ty.const_zero()),
         ProcessValueKind::String(text) => {

@@ -1197,6 +1197,9 @@ pub struct ProcessAggregateField {
 pub enum ProcessValueKind {
     /// A numeric literal without a language width ceiling.
     Number(ProcessNumber),
+    /// A literal index that each process of those with one body gives it.
+    /// Lowering makes none: the emitter does, of a [`Self::Number`].
+    Given(i64),
     /// A number interpreted through a std-defined suffix such as `ns` or
     /// `MHz`. `suffix` is the semantic dispatch symbol, not source text.
     Suffixed {
@@ -3039,6 +3042,7 @@ fn try_for_each_process_value_dependency(
             values.iter().try_for_each(|id| visit(*id))
         }
         ProcessValueKind::Number(_)
+        | ProcessValueKind::Given(_)
         | ProcessValueKind::Suffixed { .. }
         | ProcessValueKind::BitString { .. }
         | ProcessValueKind::Char(_)
@@ -3142,6 +3146,7 @@ pub(crate) fn remap_process_value_dependencies(
             values.iter_mut().for_each(remap)
         }
         ProcessValueKind::Number(_)
+        | ProcessValueKind::Given(_)
         | ProcessValueKind::Suffixed { .. }
         | ProcessValueKind::BitString { .. }
         | ProcessValueKind::Char(_)

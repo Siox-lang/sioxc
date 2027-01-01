@@ -996,6 +996,29 @@ pub(super) fn signal_value<'ctx>(
     Some(value)
 }
 
+/// What `signal` has now, in `width` bits. A value moved as memory is read
+/// where it lies: word by word it was a call for each, in one block, which took
+/// LLVM the square of their number.
+pub(super) fn current_value<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    planes: &StatePlanes,
+    signal: SignalId,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let state = ProcessSignalState::Current;
+    if super::super::wide::in_memory(design.signal_width(signal)?) {
+        let operand = signal_operand(builder, signal);
+        let value = signal_in_place(
+            context, module, builder, design, planes, signal, operand, state,
+        )?;
+        return fit(builder, value, width);
+    }
+    signal_value(context, module, builder, design, &[signal], state, width)
+}
+
 /// Where each signal's state lies in the state planes, for a process to read
 /// it in place rather than through the object ABI's word accessors.
 pub(in crate::llvm) struct StatePlanes {
@@ -1444,6 +1467,7 @@ pub(super) fn process_meta_operand_unknown<'ctx>(
     if matches!(
         &value.kind,
         ProcessValueKind::Number(_)
+            | ProcessValueKind::Given(_)
             | ProcessValueKind::BitString { .. }
             | ProcessValueKind::Char(_)
     ) {
@@ -2018,6 +2042,9 @@ fn index_never_fails(design: &Design, index: ProcessValueId, low: i64, high: i64
             && i64::try_from(words.first().copied().unwrap_or(0))
                 .is_ok_and(|index| (low..=high).contains(&index));
     }
+    if let ProcessValueKind::Given(index) = value.kind {
+        return (low..=high).contains(&index);
+    }
     let vector = matches!(
         &value.ty,
         Some(siox::types::Ty::Array { family: Some(_), len, .. })
@@ -2141,6 +2168,7 @@ pub(super) fn activity_sensitive_process_values(design: &Design) -> Vec<bool> {
                 values.iter().any(|value| has(&checked, *value))
             }
             ProcessValueKind::Number(_)
+            | ProcessValueKind::Given(_)
             | ProcessValueKind::Suffixed { .. }
             | ProcessValueKind::BitString { .. }
             | ProcessValueKind::Char(_)

@@ -407,7 +407,16 @@ fn stage_words<'ctx>(
     if design.signals.get(signal.0 as usize)?.range.is_some() {
         return None;
     }
-    // A group of the companion starts a word when the signal fills words.
+    let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
+    // A group of the companion starts a word when the signal fills words, and
+    // one of its elements otherwise.
+    let elements = total.is_multiple_of(width)
+        && super::super::ABI_WORD_BITS.is_multiple_of(width)
+        && (offset.get_zero_extended_constant())
+            .is_none_or(|offset| offset.is_multiple_of(u64::from(width)));
+    if !super::super::whole_words(total) && !elements {
+        return None;
+    }
     let companion = match (design.meta_of.get(&signal.0), metadata) {
         (Some(&companion), Some(metadata)) => {
             let companion = SignalId(companion);
@@ -416,7 +425,6 @@ fn stage_words<'ctx>(
         }
         _ => None,
     };
-    let offset = fit(builder, offset, super::super::ABI_WORD_BITS)?;
     stage_word(context, builder, stage, value, offset, width)?;
     if let Some((stage, metadata)) = companion {
         let region = place_companion(context, builder, Some(metadata), width)?;
@@ -952,8 +960,10 @@ pub(super) fn write_dynamic_place<'ctx>(
                     .ok()?;
             }
             // LLVM takes long over a wide value moved by a number of bits known
-            // only as the test runs, so a wide element is stored where it lies.
-            let stored = place.width > super::super::ABI_WORD_BITS
+            // only as the test runs, and over a word put in a value of very
+            // many, so there an element is stored where it lies.
+            let stored = (place.width > super::super::ABI_WORD_BITS
+                || super::super::wide::in_memory(place.root_width))
                 && store_place_alone(context, module, builder, &name, place, value, offset)
                     .is_some();
             let value = if stored {

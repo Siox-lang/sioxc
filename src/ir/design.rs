@@ -206,7 +206,7 @@ impl Design {
 /// A `Logic` vector additionally carries a discriminant companion plane, keyed
 /// by [`Design::meta_of`], so `'X'` and `'Z'` survive operations that a single
 /// value bit could not represent.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Design {
     /// Every scalar storage leaf, indexed by [`SignalId`].
     pub signals: Vec<Signal>,

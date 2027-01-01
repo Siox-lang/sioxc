@@ -32,21 +32,39 @@ impl<'a> Lowering<'a> {
             [] => vec![(top, 0)],
             parts => (parts.iter()).map(|&(hi, lo)| (hi.min(top), lo)).collect(),
         };
-        // Between two of these, the same contexts write every bit.
-        let starts: BTreeSet<u32> = (writers.keys())
-            .flat_map(|ctx| parts(ctx).into_iter().flat_map(|(hi, lo)| [lo, hi + 1]))
-            .collect();
-        let starts: Vec<u32> = starts.into_iter().collect();
+        // The contexts with a part that starts at a bit, and with one that ends
+        // before it. Between two of these bits, the same ones write every bit.
+        let mut bounds: BTreeMap<u32, [Vec<u32>; 2]> = BTreeMap::new();
+        for &ctx in writers.keys() {
+            for (hi, lo) in parts(&ctx) {
+                bounds.entry(lo).or_default()[0].push(ctx);
+                bounds.entry(hi + 1).or_default()[1].push(ctx);
+            }
+        }
         let mut contested: Vec<(u32, u32, BTreeSet<u32>)> = Vec::new();
-        for bounds in starts.windows(2) {
-            let (lo, hi) = (bounds[0], bounds[1] - 1);
-            let here: BTreeSet<u32> = (writers.keys().copied())
-                .filter(|ctx| parts(ctx).iter().any(|&(h, l)| l <= lo && hi <= h))
-                .collect();
+        // How many parts of each context have the bits from here on.
+        let mut here: BTreeMap<u32, u32> = BTreeMap::new();
+        let ends: Vec<u32> = bounds.keys().skip(1).map(|next| next - 1).collect();
+        for ((lo, [starting, ended]), hi) in bounds.into_iter().zip(ends) {
+            for ctx in starting {
+                *here.entry(ctx).or_default() += 1;
+            }
+            for ctx in ended {
+                let parts = here.entry(ctx).or_default();
+                *parts -= 1;
+                if *parts == 0 {
+                    here.remove(&ctx);
+                }
+            }
+            if here.len() < 2 {
+                continue;
+            }
+            let writing = || here.keys().copied();
             match contested.last_mut() {
-                _ if here.len() < 2 => {}
-                Some(last) if last.0 + 1 == lo && last.2 == here => last.0 = hi,
-                _ => contested.push((hi, lo, here)),
+                Some(last) if last.0 + 1 == lo && writing().eq(last.2.iter().copied()) => {
+                    last.0 = hi;
+                }
+                _ => contested.push((hi, lo, writing().collect())),
             }
         }
         // A vector in an element has its codes apart from its value: once.

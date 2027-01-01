@@ -885,7 +885,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     facts: &HardwareValueFacts,
     bodies: &SharedBodies,
     debug: Option<&DebugInfo<'ctx, '_>>,
-) -> Vec<BundleEntry<'ctx>> {
+) -> Scheduled<'ctx> {
     let process_ir = &design.process_ir;
     let wired: std::collections::HashSet<_> = facts.wiring.all().collect();
     let supported_values = &facts.supported;
@@ -932,8 +932,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     );
     test_name_table(context, module, design);
     source_directory(context, module, design);
-    let (members, bundle_entries) =
-        process_entry_table(context, module, design, bodies, facts, &bundles, debug);
+    let run = process_entry_table(context, module, design, bodies, facts, &bundles, debug);
     reset_process_stop(context, module);
 
     let test_flags = process_ir
@@ -980,7 +979,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
     let activations = scheduled
         .iter()
         .map(|process| match process.activation {
-            _ if wired.contains(&process.id) || members.contains(&process.id) => 4,
+            _ if wired.contains(&process.id) || run.members.contains(&process.id) => 4,
             ProcessActivation::Initialization => 2,
             ProcessActivation::TimeZero => 0,
             ProcessActivation::Reactive { .. } => 1,
@@ -1004,7 +1003,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         let ProcessActivation::Reactive { sensitivity } = &process.activation else {
             continue;
         };
-        if wired.contains(&process.id) || members.contains(&process.id) {
+        if wired.contains(&process.id) || run.members.contains(&process.id) {
             continue;
         }
         for item in sensitivity {
@@ -1085,7 +1084,7 @@ pub(in crate::llvm) fn emit_metadata<'ctx>(
         &condition_processes,
     );
     u32_table(context, module, "sx_condition_blocks", &condition_blocks);
-    bundle_entries
+    run
 }
 
 /// `lists` end to end, and where each starts, with the end of the last.

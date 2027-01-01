@@ -9,9 +9,12 @@
 
 use super::*;
 
-/// Storages up to this wide have code for each binding: LLVM moves them in
-/// registers.
-const FEW_BITS: u32 = 1024;
+/// Storages up to this wide have code for each binding: LLVM moves them in a
+/// register. Of 250 bindings in 1,000 bits it took 5 s to combine the code.
+const FEW_BITS: u32 = super::super::ABI_WORD_BITS;
+
+/// Storages up to this wide observe each row with code of its own.
+const IN_LINE_BITS: u32 = 1024;
 
 /// Bindings repeated up to this many times have code of their own.
 const FEW_ROWS: usize = 32;
@@ -369,8 +372,8 @@ fn part_offset<'ctx>(
     Some((fit(builder, offset, super::super::ABI_WORD_BITS)?, starts))
 }
 
-/// Put what the signals of `columns` are now where the state `name`, of
-/// `total` bits, has them.
+/// The `value` of the state `name`, of `total` bits, with what the signals of
+/// `columns` are now where it has them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observe_rows<'ctx>(
     context: &'ctx Context,
@@ -378,26 +381,40 @@ pub(super) fn observe_rows<'ctx>(
     builder: &Builder<'ctx>,
     design: &Design,
     planes: &StatePlanes,
-    (name, total): (&str, u32),
+    (name, total, value): (&str, u32, IntValue<'ctx>),
     columns: &[Column],
-) -> Option<()> {
+) -> Option<IntValue<'ctx>> {
+    let observed = |column: &Column, at: IntValue<'ctx>| match &column.signals {
+        Some(signals) => {
+            let state = ProcessSignalState::Current;
+            element_signal_value(context, module, builder, design, planes, signals, state, at)
+        }
+        None => Some(state_type(context, column.width).const_zero()),
+    };
+    let rows = columns.first()?.offsets.len();
+    // Every commit does this. A few words are put together in registers:
+    // stored part by part, they would be read before the stores are through.
+    if total <= IN_LINE_BITS {
+        let mut words = words::Joined::new(builder, value)?;
+        for row in 0..rows {
+            let at = context.i32_type().const_int(row as u64, false);
+            for column in columns {
+                words.put(builder, observed(column, at)?, column.offsets[row])?;
+            }
+        }
+        return words.value(builder);
+    }
+    store_state(module, builder, name, total, value)?;
     let pointer = state_slot(module, builder, name)?.0;
-    for_each_position(context, builder, columns.first()?.offsets.len(), |at| {
+    for_each_position(context, builder, rows, |at| {
         for column in columns {
-            let value = match &column.signals {
-                Some(signals) => {
-                    let state = ProcessSignalState::Current;
-                    element_signal_value(
-                        context, module, builder, design, planes, signals, state, at,
-                    )?
-                }
-                None => state_type(context, column.width).const_zero(),
-            };
             let (offset, starts) = part_offset(module, builder, column, at)?;
+            let value = observed(column, at)?;
             store_bits(context, builder, pointer, total, value, offset, starts)?;
         }
         Some(())
-    })
+    })?;
+    state_value(context, module, builder, name, total)
 }
 
 /// The bits of a storage that a write gives a value: `width` of them, from

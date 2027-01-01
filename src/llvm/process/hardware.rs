@@ -3,6 +3,7 @@
 use super::*;
 
 /// What the code of an object asks of its design.
+#[derive(Default)]
 pub(in crate::llvm) struct HardwareValueFacts {
     pub(super) supported: ProcessValueSupport,
     pub(super) activity_sensitive: Vec<bool>,

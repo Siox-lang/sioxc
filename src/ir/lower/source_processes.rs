@@ -25562,6 +25562,7 @@ fn source_value_width(
     let width = match kind {
         ProcessValueKind::Number(ProcessNumber::Integer(words)) => integer_words_width(words),
         ProcessValueKind::Number(ProcessNumber::Real(_))
+        | ProcessValueKind::Given(_)
         | ProcessValueKind::ForeignCall { .. }
         | ProcessValueKind::HostCall { .. }
         | ProcessValueKind::Format { .. } => Some(64),

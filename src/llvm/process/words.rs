@@ -246,6 +246,58 @@ fn from_lanes<'ctx>(
     fit(builder, value.into_int_value(), width)
 }
 
+/// A value that parts of are replaced, each in the words that have it: LLVM
+/// takes the square of their number over as many changes of the whole.
+pub(super) struct Joined<'ctx> {
+    ty: inkwell::types::IntType<'ctx>,
+    words: Vec<IntValue<'ctx>>,
+}
+
+impl<'ctx> Joined<'ctx> {
+    pub(super) fn new(builder: &Builder<'ctx>, value: IntValue<'ctx>) -> Option<Self> {
+        let width = value.get_type().get_bit_width();
+        let words = (0..width)
+            .step_by(WORD_BITS as usize)
+            .map(|from| {
+                let word = extract_region(builder, value, from, WORD_BITS.min(width - from))?;
+                fit(builder, word, WORD_BITS)
+            })
+            .collect::<Option<_>>()?;
+        let ty = value.get_type();
+        Some(Self { ty, words })
+    }
+
+    /// Replace the bits from `offset` on by `part`.
+    pub(super) fn put(
+        &mut self,
+        builder: &Builder<'ctx>,
+        part: IntValue<'ctx>,
+        offset: u32,
+    ) -> Option<()> {
+        let end = offset.checked_add(part.get_type().get_bit_width())?;
+        let mut from = offset;
+        while from < end {
+            let (word, bit) = (from / WORD_BITS, from % WORD_BITS);
+            let bits = (WORD_BITS - bit).min(end - from);
+            let piece = extract_region(builder, part, from - offset, bits)?;
+            let word = self.words.get_mut(word as usize)?;
+            *word = insert_region(builder, *word, piece, bit, bits)?;
+            from += bits;
+        }
+        Some(())
+    }
+
+    pub(super) fn value(self, builder: &Builder<'ctx>) -> Option<IntValue<'ctx>> {
+        let width = self.ty.get_bit_width();
+        let mut value = self.ty.const_zero();
+        for (from, word) in (0..).step_by(WORD_BITS as usize).zip(self.words) {
+            let bits = WORD_BITS.min(width - from);
+            value = insert_region(builder, value, fit(builder, word, bits)?, from, bits)?;
+        }
+        Some(value)
+    }
+}
+
 /// The lane of word `index` of `count`: see [`word_lane`].
 fn lane<'ctx>(
     builder: &Builder<'ctx>,

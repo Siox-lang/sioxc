@@ -1663,8 +1663,19 @@ pub(super) fn emit_scheduled_apply<'ctx>(
     }
 }
 
+/// What the scheduler and the commit run.
+pub(in crate::llvm) struct Scheduled<'ctx> {
+    /// The processes that run as part of another.
+    pub members: std::collections::HashSet<ProcessId>,
+    pub bundles: Vec<BundleEntry<'ctx>>,
+    /// The wires that run as one, with the first of them.
+    pub wires: Vec<Vec<ProcessId>>,
+    /// The entry of each process for the commit: the first of `wires` has that
+    /// of them all.
+    pub wire_entries: Vec<(PointerValue<'ctx>, PointerValue<'ctx>)>,
+}
+
 /// Emit the opaque function-pointer table consumed by the native scheduler.
-/// The processes that run as part of another are returned.
 pub(super) fn process_entry_table<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -1673,7 +1684,7 @@ pub(super) fn process_entry_table<'ctx>(
     facts: &HardwareValueFacts,
     bundles: &[grouped::Bundle],
     debug: Option<&DebugInfo<'ctx, '_>>,
-) -> (std::collections::HashSet<ProcessId>, Vec<BundleEntry<'ctx>>) {
+) -> Scheduled<'ctx> {
     let (supported_values, activity_values) = (&facts.supported, &facts.activity_sensitive);
     let pointer = context.ptr_type(AddressSpace::default());
     let index_sites = design.index_site_numbers();
@@ -1748,7 +1759,23 @@ pub(super) fn process_entry_table<'ctx>(
     // One that is in a group runs by itself in the first moment alone.
     let grouped = (design.run_as_one.iter()).flat_map(|group| group.members.iter().copied());
     let apart = facts.wiring.all().chain(grouped).collect();
-    let members = together::run_together(context, module, scheduled, &apart, &mut entries, debug);
+    // The wires that one change wakes, as all the elements of an array it is
+    // in: a call each, by way of the set of ready ones, is most of their time.
+    let mut wire_entries = entries.clone();
+    let wires = match debug {
+        Some(_) => Vec::new(),
+        None => {
+            let wires: std::collections::HashSet<_> = facts.wiring.all().collect();
+            let others = (scheduled.iter().map(|process| process.id))
+                .filter(|id| !wires.contains(id))
+                .collect();
+            together::run_together(context, module, scheduled, &others, &mut wire_entries, None)
+        }
+    };
+    let members = together::run_together(context, module, scheduled, &apart, &mut entries, debug)
+        .into_iter()
+        .flat_map(|group| group.into_iter().skip(1))
+        .collect();
     let groups = grouped::bundle_entries(context, module, design, facts, bundles, &mut entries);
     let (values, contexts): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
     // What each entry is called with: the list of the signals of a process
@@ -1767,5 +1794,10 @@ pub(super) fn process_entry_table<'ctx>(
         global.set_initializer(&initializer);
         global.set_constant(true);
     }
-    (members, groups)
+    Scheduled {
+        members,
+        bundles: groups,
+        wires,
+        wire_entries,
+    }
 }

@@ -263,6 +263,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
                 // caller may have built wider than its node's width, nor an
                 // inlined body, built at the reader's width.
                 ProcessValueKind::Number(_)
+                | ProcessValueKind::Given(_)
                 | ProcessValueKind::Unary { .. }
                 | ProcessValueKind::Local { .. }
                 | ProcessValueKind::Storage(_)
