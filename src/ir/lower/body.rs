@@ -1064,7 +1064,10 @@ impl<'a> Lowering<'a> {
         // Block locals are immediate values: a block that writes its own
         // runs in order, as one item, where its statements apart would each
         // see the locals as declared.
-        if assigns_block_locals(statement, &mut Vec::new()) {
+        let is_instance = |declaration: &ast::LetDecl| {
+            source_processes::declaration_is_entity(declaration, self.resolved)
+        };
+        if assigns_block_locals(statement, &mut Vec::new(), &is_instance) {
             return false;
         }
         let build = |block: &ast::Block,
@@ -1217,17 +1220,24 @@ struct GeneratePlace {
 
 /// Whether `statement` assigns a block local it or an enclosing block
 /// declared (`let pair: Pair = …; pair.first = …;`), `locals` being those in
-/// scope.
-fn assigns_block_locals(statement: &ast::Stmt, locals: &mut Vec<String>) -> bool {
+/// scope. An instance is none: `let e: Sub; e.a = x;` connects its port.
+fn assigns_block_locals(
+    statement: &ast::Stmt,
+    locals: &mut Vec<String>,
+    is_instance: &dyn Fn(&ast::LetDecl) -> bool,
+) -> bool {
     let block = |block: &ast::Block, locals: &mut Vec<String>| {
         let scope = locals.len();
-        let found = (block.stmts.iter()).any(|nested| assigns_block_locals(nested, locals));
+        let found =
+            (block.stmts.iter()).any(|nested| assigns_block_locals(nested, locals, is_instance));
         locals.truncate(scope);
         found
     };
     match statement {
         ast::Stmt::Let(declaration) => {
-            locals.push(declaration.name.text.clone());
+            if !is_instance(declaration) {
+                locals.push(declaration.name.text.clone());
+            }
             false
         }
         ast::Stmt::Assign { target, .. } => {

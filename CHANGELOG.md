@@ -737,6 +737,13 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **An instance that a generate declares can be connected after its declaration**:
+  `for i in 0..3 { let e: Sub; e.a = x[i]; y[i] = e.y; }` connects as the elements of an array
+  of instances do, in a test and in an entity, in loops and `if`s with and without a label. It
+  warned that `a` has no connection (W-P012), and then had no native code. A signal that the
+  generate declares can be what it is connected to, and the W-P012 of a port that a generate
+  does forget is there as before. An array of instances that a generate declares is E-P017 at
+  its line, not an internal message.
 - **A VPI tool sees the number of an enum's value that the source gives.** With
   `enum Mode { Idle, Load = 5, Run }` cocotb read `Load` as 1, and refused a write of 5.
 - **An `inout` port on an element or a slice drives it.** `.pin = bus[1]` only read `bus[1]`:

@@ -2749,3 +2749,17 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 
 - `sx_object_symbols` has `Name=code:number` for an enum: `runtime/serve*.c` and
   `src/llvm/process/objects.rs`. VPI gives the number, VHPI the place, as before.
+
+## 2027-01-01 - Jeb: instances of a generate are connected after their declaration (`fix/instance-in-for`)
+
+- `assigns_block_locals` (`src/ir/lower/body.rs`) took `let e: Sub; e.a = x;` in a generate for a
+  write of a block local, so the generate was lowered as one item without the names of its instances.
+  An instance is no local now, and the paths that connect by declaration do the rest.
+- `post_decl_driven` (`src/elab.rs`) looks for connections by the name in the source, in the block
+  that declares the instance; it compared that name with the built one (`e_0`), hence the W-P012.
+- `signal_names` (`src/syntax/generate.rs`): a `let` of a generate that a port is connected to after
+  the declaration is a signal, as one in the declaration is.
+- A test whose statements outside a process run in order has what such a generate builds in
+  `Design::test_generates`.
+- The rule that an `inout` port is not connected by assignment (#191) is in `port_connection`, which
+  every form goes through. `reject_second_drivers` counts the connections of the declarations.

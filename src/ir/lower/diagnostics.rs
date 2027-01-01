@@ -925,6 +925,8 @@ impl<'a> Lowering<'a> {
             };
             if assignments.is_some() || places() {
                 self.out.test_connected.insert(ast::stmt_span(statement));
+            } else if let Some(built) = self.instance_statements(statement) {
+                (self.out.test_generates).insert(ast::stmt_span(statement), built);
             }
         }
         for (statement, instances) in assignments.unwrap_or_default() {
@@ -942,6 +944,20 @@ impl<'a> Lowering<'a> {
             self.out.test_connections.push(item);
         }
         (self.cur_instance_path, self.cur_env) = (path, outer);
+    }
+
+    /// The statements that `statement` builds, a generate that names instances
+    /// it declares, if elaboration built those under other names.
+    fn instance_statements(&self, statement: &ast::Stmt) -> Option<Vec<ast::Stmt>> {
+        let leaves = self.generate_leaves(statement)?;
+        let mut renamed = false;
+        let named = |leaf: super::body::GenerateLeaf| {
+            let mut statement = leaf.statement;
+            renamed |= source_processes::name_built_instances(&mut statement, &leaf.instances);
+            statement
+        };
+        let built = leaves.built.into_iter().map(named).collect();
+        renamed.then_some(built)
     }
 
     /// The assignments of `impls` outside a process, those of a generate each

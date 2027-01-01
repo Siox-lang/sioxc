@@ -225,6 +225,9 @@ pub struct Design {
     /// The statements outside a test's processes that its connections are:
     /// no process runs these.
     pub test_connected: std::collections::HashSet<crate::diag::Span>,
+    /// What a generate with instances builds in a test whose statements
+    /// outside its processes run in order, by the generate's place.
+    pub(crate) test_generates: HashMap<crate::diag::Span, Vec<crate::syntax::ast::Stmt>>,
     /// A generic root was lowered without values for its parameters (`check`
     /// analysing a library on its own), so parts of it may not fold.
     pub parametric: bool,
