@@ -35,6 +35,10 @@ assertions, and VCD export — predates this changelog. See
   the number of instances, no longer with its square. The same holds for instances in an
   entity (16,000: 9 s in place of 49), for an instance array read by index, and for arrays
   of elements wider than 64 bits, which could take minutes.
+- **Thousands of `Bit`, `Logic`, `Bool` or enum inputs build as fast as `unsigned<8>` ones**:
+  4,000 in a test's array take 1.9 s in place of 9 to 21, and 4,000 connected inside an entity
+  2.3 to 3.1 s, of any type, in place of 21 to 36. So do small arrays of narrow vectors: 250 of
+  `unsigned<1>` take 0.5 s in place of 5.2.
 - **A Siox block inside a VHDL or Verilog simulation.** `sioxc block.siox --emit cosim --top
   Block -o block.so` writes a library, and beside it the entity `block.vhd` and the module
   `block.v` with the same ports. A testbench instantiates one of these; NVC loads the library
