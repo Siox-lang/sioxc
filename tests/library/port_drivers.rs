@@ -1,7 +1,8 @@
 //! Each process and each connection that assigns an input port of a test's
 //! instance is a driver of it, as in an entity: two of them are an error
 //! (E-P014), but for a type that resolves them. What a process wrote took the
-//! place of what the connection gave.
+//! place of what the connection gave, and two connections were an error for
+//! `Logic` too.
 #![cfg(feature = "llvm")]
 
 use siox::compiler::{CompileRequest, Compiler, Emit, SourceInput};
@@ -81,7 +82,7 @@ fn rejected(name: &str, source: &str) -> String {
 }
 
 /// The ways to drive a port twice, for an entity `$E` and two values.
-const TWICE: [(&str, &str); 3] = [
+const TWICE: [(&str, &str); 5] = [
     (
         "connected",
         "let e: $E = { .a = $1 }; process { e.a = $2; }",
@@ -91,6 +92,8 @@ const TWICE: [(&str, &str); 3] = [
         "processes",
         "let e: $E; process { e.a = $1; } process { e.a = $2; }",
     ),
+    ("both", "let e: $E = { .a = $1 }; e.a = $2;"),
+    ("statements", "let e: $E; e.a = $1; e.a = $2;"),
 ];
 
 /// A test and an entity with the same `body`.
@@ -194,10 +197,10 @@ fn parts_of_a_port_have_their_own_drivers() {
     );
     prints(
         "element",
-        "let x: [Logic; 4] = \"1010\"; let e: Vec4 = { .a = x };
+        "let x: [Logic; 4] = \"1010\"; let e: Vec4 = { .a = x }; e.a[3] = x[0];
          process { e.a[2] = '0'; await 1ns; print!(\"{}\", e.y);
                    e.a[2] = 'Z'; await 1ns; print!(\"{}\", e.y); }",
-        &["10X0", "1010"],
+        &["10XX", "101X"],
     );
     prints(
         "slots",

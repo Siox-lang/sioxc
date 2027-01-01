@@ -142,10 +142,7 @@ impl<'a> Lowering<'a> {
         ports.retain(|_, driven| {
             driven.iter().enumerate().any(|(at, one)| {
                 (driven[..at].iter()).any(|other| {
-                    // Two connections are an error in `reject_second_drivers`.
-                    let process = |one: &Driven| matches!(one.source, Source::Process(_));
                     other.source != one.source
-                        && (process(one) || process(other))
                         && (other.part.iter().zip(&one.part)).all(|steps| steps.0.shares(steps.1))
                 })
             })

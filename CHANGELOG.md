@@ -406,6 +406,10 @@ assertions, and VCD export — predates this changelog. See
   a connection after the declaration beside a process, two processes, and two connections
   (`let e: Sub = { .a = x }; e.a = z;`). Write the port in one place: connect a signal and assign
   that in the process. Assignments of different elements or fields are no conflict.
+- **Two drivers of a `Logic` input resolve in a test too**: different values give `'X'`, and
+  `'Z'` yields. So it is for arrays of `Logic`, `unsigned`, `signed` and every type with a
+  `Resolve`. Two connections were an error there. A process drives its type's default until it
+  assigns the port, which is `'U'` for `Logic`, as in VHDL.
 - **An `inout` port connected after its instance is declared is an error everywhere** (E-P003):
   `e.p = n;` in a test, and for an element of an array in an entity, drove the port alone, and
   what the instance drove never reached `n`. Connect it where the instance is built.
