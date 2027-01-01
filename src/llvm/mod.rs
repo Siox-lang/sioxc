@@ -58,6 +58,13 @@ pub(crate) const fn whole_words(width: u32) -> bool {
     width > 2 * ABI_WORD_BITS && width.is_multiple_of(ABI_WORD_BITS)
 }
 
+/// Whether bits of one word of a signal of `width` bits are staged alone
+/// (`sx.process.stage.word.masked.N`): also where its last word is not whole,
+/// if LLVM would take long over all of it.
+pub(crate) fn masked_words(width: u32) -> bool {
+    whole_words(width) || width > wide::WIDEST_IN_REGISTERS
+}
+
 /// The lane of word `index` (an `i32`) in a vector of a value's `count`
 /// 64-bit words. A bitcast lays the words out as memory does, so the low
 /// word is the first lane only on a little-endian target.

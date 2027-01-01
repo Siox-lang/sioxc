@@ -32,7 +32,7 @@ use inkwell::IntPredicate;
 
 /// Values above this many bits are moved as memory. LLVM copies up to 128
 /// bytes inline either way.
-const WIDEST_IN_REGISTERS: u32 = 1024;
+pub(super) const WIDEST_IN_REGISTERS: u32 = 1024;
 
 /// How many blocks back, each the only way here, a load is looked for.
 const BLOCKS_BACK: usize = 8;
