@@ -2798,3 +2798,7 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   its codes at `'U'`, also for an `inout` port connected to an element of an array (`p = 5;` gave `XUXU`).
 - Not changed: a signal may be used above its `let` outside processes, in an entity and in a test, and so may
   an instance.
+## 2027-01-01 - Jeb: declared above the first use (`feat/declare-before-use`)
+
+- `ConnectedPorts` (`src/ir/lower/source_processes.rs`) listed a connection under the first part of its path,
+  the label for a signal of a labelled block, where `testbench_bindings` looks for `b.s`.

@@ -756,6 +756,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A port connected to a signal of a labelled block works in a test**: with
+  `b: { let s: integer = 1; let e: Sub = { .a = s }; }` the instance read 0, without a message.
 - **A number that one of several drivers of an `unsigned` gives is no metavalue.** `p = 5;` in an
   entity whose `inout` port `p` is connected to an element of an array or a part of a vector drove
   `XUXU`; it drives 5.
