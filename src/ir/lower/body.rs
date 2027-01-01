@@ -581,37 +581,6 @@ impl<'a> Lowering<'a> {
             let norm = self.norm_conns(conns, sub_id);
             let mut aliases: HashMap<String, SignalId> = HashMap::new();
             if let Some(decl) = self.free_fns.entity(sub_id) {
-                // `child.io = io;` after the instance drives the port one way:
-                // the child's own drivers never reached the parent net (#191).
-                // An inout shares its net only through the construction.
-                for item in impls.iter().flat_map(|im| &im.items) {
-                    let ast::ImplItem::Stmt(ast::Stmt::Assign { target, span, .. }) = item else {
-                        continue;
-                    };
-                    let ast::Expr::Field { base, field, .. } = target else {
-                        continue;
-                    };
-                    let inout = decl
-                        .ports
-                        .iter()
-                        .any(|p| p.dir == Some(ast::Direction::Inout) && p.name.text == field.text);
-                    if inout && expr_path(base).as_deref() == Some(inst.as_str()) {
-                        self.sink.emit(
-                            crate::diag::Diagnostic::error(format!(
-                                "inout port `{inst}.{}` is connected by assignment",
-                                field.text
-                            ))
-                            .with_code(crate::diag::codes::TYPE_MISMATCH)
-                            .at(*span)
-                            .help(format!(
-                                "an inout port shares its net only where the instance is built: \
-                                 `let {inst}: {} = {{ .{} = net }};`",
-                                crate::syntax::pretty::type_str(cty),
-                                field.text
-                            )),
-                        );
-                    }
-                }
                 for p in &decl.ports {
                     if p.dir != Some(ast::Direction::Inout) {
                         continue;
@@ -1064,7 +1033,10 @@ impl<'a> Lowering<'a> {
         // Block locals are immediate values: a block that writes its own
         // runs in order, as one item, where its statements apart would each
         // see the locals as declared.
-        if assigns_block_locals(statement, &mut Vec::new()) {
+        let is_instance = |declaration: &ast::LetDecl| {
+            source_processes::declaration_is_entity(declaration, self.resolved)
+        };
+        if assigns_block_locals(statement, &mut Vec::new(), &is_instance) {
             return false;
         }
         let build = |block: &ast::Block,
@@ -1217,17 +1189,24 @@ struct GeneratePlace {
 
 /// Whether `statement` assigns a block local it or an enclosing block
 /// declared (`let pair: Pair = …; pair.first = …;`), `locals` being those in
-/// scope.
-fn assigns_block_locals(statement: &ast::Stmt, locals: &mut Vec<String>) -> bool {
+/// scope. An instance is none: `let e: Sub; e.a = x;` connects its port.
+fn assigns_block_locals(
+    statement: &ast::Stmt,
+    locals: &mut Vec<String>,
+    is_instance: &dyn Fn(&ast::LetDecl) -> bool,
+) -> bool {
     let block = |block: &ast::Block, locals: &mut Vec<String>| {
         let scope = locals.len();
-        let found = (block.stmts.iter()).any(|nested| assigns_block_locals(nested, locals));
+        let found =
+            (block.stmts.iter()).any(|nested| assigns_block_locals(nested, locals, is_instance));
         locals.truncate(scope);
         found
     };
     match statement {
         ast::Stmt::Let(declaration) => {
-            locals.push(declaration.name.text.clone());
+            if !is_instance(declaration) {
+                locals.push(declaration.name.text.clone());
+            }
             false
         }
         ast::Stmt::Assign { target, .. } => {

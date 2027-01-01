@@ -400,6 +400,12 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A port that a test connects twice is an error** (E-P014), in the declaration of the
+  instance and after it: `let e: Sub = { .a = x }; e.a = z;` used one of the two without a
+  message. In an entity it was an error already.
+- **An `inout` port connected after its instance is declared is an error everywhere** (E-P003):
+  `e.p = n;` in a test, and for an element of an array in an entity, drove the port alone, and
+  what the instance drove never reached `n`. Connect it where the instance is built.
 - **An open side of a slice is the declared left or right**, not the low or high one: `v[..4]`
   of an `unsigned<8>`, which is `7..0`, is bits 7 to 4, and `v[4..]` bits 4 to 0. They were
   the other way round, though `unsigned<7..0>`, the same type, had it so already. `u[..4]` of
@@ -743,6 +749,13 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **An instance that a generate declares can be connected after its declaration**:
+  `for i in 0..3 { let e: Sub; e.a = x[i]; y[i] = e.y; }` connects as the elements of an array
+  of instances do, in a test and in an entity, in loops and `if`s with and without a label. It
+  warned that `a` has no connection (W-P012), and then had no native code. A signal that the
+  generate declares can be what it is connected to, and the W-P012 of a port that a generate
+  does forget is there as before. An array of instances that a generate declares is E-P017 at
+  its line, not an internal message.
 - **A VPI tool sees the number of an enum's value that the source gives.** With
   `enum Mode { Idle, Load = 5, Run }` cocotb read `Load` as 1, and refused a write of 5.
 - **An `inout` port on an element or a slice drives it.** `.pin = bus[1]` only read `bus[1]`:
