@@ -14,8 +14,6 @@
 
 /* The arguments of the call: the ports, then the signal for another call. */
 static vpiHandle *sx_vpi_ports;
-/* The instance they are of. */
-static vpiHandle sx_vpi_call;
 /* Room for the widest port, and a zero. */
 static char *sx_vpi_symbols;
 static char sx_vpi_task[256];
@@ -23,9 +21,12 @@ static int sx_vpi_started;
 static int sx_vpi_stopped;
 static uint32_t sx_vpi_turn;
 
+/* Runs the instance of one library. */
+typedef void (*sx_vpi_runner)(void);
+
 static void sx_vpi_fail(const char *what, const char *name) {
     if (!sx_vpi_stopped) {
-        vpi_printf("%s: %s%s\n", sx_outside_name, what, name);
+        vpi_printf("%s: %s%s\n", sx_outside_label(), what, name);
         if (vpip_set_return_value) vpip_set_return_value(1);
         vpi_control(vpiFinish, 1);
     }
@@ -146,34 +147,27 @@ static int sx_vpi_start(vpiHandle call) {
             return 0;
         }
     }
-    sx_vpi_call = call;
     sx_vpi_started = 1;
     if (!sx_outside_start()) return 1;
     sx_vpi_fail("the block did not start", "");
     return 0;
 }
 
-static int32_t sx_vpi_step(char *data) {
-    (void)data;
-    if (sx_vpi_stopped) return 0;
-    vpiHandle call = vpi_handle(vpiSysTfCall, 0);
-    if (!sx_vpi_started && !sx_vpi_start(call)) return 0;
-    if (call != sx_vpi_call) {
-        sx_vpi_fail("more than one instance of it, and one is supported", "");
-        return 0;
-    }
+/* Run one delta cycle of this library's instance. */
+static void sx_vpi_step(void) {
+    if (sx_vpi_stopped) return;
     for (uint32_t port = 0; port < sx_outside_port_count; ++port)
         if (sx_outside_port_inputs[port] && !sx_vpi_read(port)) {
             sx_vpi_fail(sx_outside_port_kinds[port] == SX_OUTSIDE_ENUM
                             ? "a value that its type does not have, at port "
                             : "cannot read port ",
                         sx_outside_port_names[port]);
-            return 0;
+            return;
         }
     int more = sx_outside_step(sx_vpi_now());
     if (more < 0) {
         sx_vpi_fail("the block failed", "");
-        return 0;
+        return;
     }
     for (uint32_t port = 0; port < sx_outside_port_count; ++port)
         if (!sx_outside_port_inputs[port]) sx_vpi_write(port);
@@ -183,7 +177,6 @@ static int32_t sx_vpi_step(char *data) {
         value.value.str = turn;
         vpi_put_value(sx_vpi_ports[sx_outside_port_count], &value, 0, vpiNoDelay);
     }
-    return 0;
 }
 
 static int32_t sx_vpi_end(s_cb_data *data) {
@@ -198,12 +191,44 @@ static int32_t sx_vpi_end(s_cb_data *data) {
     return 0;
 }
 
-static void sx_vpi_register(void) {
-    snprintf(sx_vpi_task, sizeof sx_vpi_task, "$siox_%s", sx_outside_name);
-    s_vpi_systf_data task = {.type = vpiSysTask, .tfname = sx_vpi_task, .calltf = sx_vpi_step};
-    vpi_register_systf(&task);
+/* Be the instance that makes `call`, and give what runs it; a copy of the
+ * library is called from the first. */
+sx_vpi_runner sx_vpi_attach(vpiHandle call) {
+    vpiHandle scope = vpi_handle(vpiScope, call);
+    sx_outside_place_at(scope ? vpi_get_str(vpiFullName, scope) : 0);
     s_cb_data end = {.reason = cbEndOfSimulation, .cb_rtn = sx_vpi_end};
     vpi_register_cb(&end);
+    (void)sx_vpi_start(call);
+    return sx_vpi_step;
+}
+
+/* The task: each instance of the module has a call of its own. */
+static int32_t sx_vpi_called(char *data) {
+    (void)data;
+    static int taken;
+    vpiHandle call = vpi_handle(vpiSysTfCall, 0);
+    sx_vpi_runner run;
+    *(void **)&run = vpi_get_userdata(call);
+    if (!run) {
+        const char *error = 0;
+        sx_vpi_runner (*attach)(vpiHandle) = sx_vpi_attach;
+        if (taken) *(void **)&attach = sx_outside_another("sx_vpi_attach", &error);
+        taken = 1;
+        if (!attach) {
+            sx_vpi_fail("no copy of its library for another instance: ", error);
+            return 0;
+        }
+        run = attach(call);
+        vpi_put_userdata(call, *(void **)&run);
+    }
+    run();
+    return 0;
+}
+
+static void sx_vpi_register(void) {
+    snprintf(sx_vpi_task, sizeof sx_vpi_task, "$siox_%s", sx_outside_name);
+    s_vpi_systf_data task = {.type = vpiSysTask, .tfname = sx_vpi_task, .calltf = sx_vpi_called};
+    vpi_register_systf(&task);
 }
 
 /* What the host looks up in a library. */

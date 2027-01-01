@@ -127,10 +127,18 @@ fn a_number_without_a_value_ends_the_simulation() {
     if let Some((passed, said)) = host_verilog(&dir, bench) {
         assert!(!passed && said.contains("was 5"), "{said}");
         assert!(!said.contains("not reached"), "{said}");
-        let reason = "Echo: a value that its type does not have, at port i";
+        let reason = "Echo (tb.dut): a value that its type does not have, at port i";
         assert!(said.contains(reason), "{said}");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Each instance of the block has its own state: twenty in a chain.
+#[test]
+fn instances_do_not_share_what_they_hold() {
+    let [first, last] = [60 * 37 % 256, 41 * 37 % 256];
+    let report = format!("stages end with {first} and {last}");
+    passes("instances", &[], [&report; 2]);
 }
 
 /// The testbenches compare the block with the same one in their language: in
@@ -169,7 +177,7 @@ end architecture;
     if let Some((passed, said)) = host(&dir, bench) {
         assert!(!passed && said.contains("was fine"), "{said}");
         assert!(!said.contains("not reached"), "{said}");
-        assert!(said.contains("Ranged: the block failed"), "{said}");
+        assert!(said.contains("): the block failed"), "{said}");
         assert!(
             said.contains("`Ranged.o` left its range 0..9 (it was 12)"),
             "{said}"
@@ -188,22 +196,30 @@ endmodule
     if let Some((passed, said)) = host_verilog(&dir, verilog) {
         assert!(!passed && said.contains("was fine"), "{said}");
         assert!(!said.contains("not reached"), "{said}");
-        assert!(said.contains("Ranged: the block failed"), "{said}");
+        assert!(said.contains("): the block failed"), "{said}");
         assert!(
             said.contains("`Ranged.o` left its range 0..9 (it was 12)"),
             "{said}"
         );
     }
-    let twice = verilog.replace("  initial begin", "  Ranged two(i, );\n  initial begin");
+    // Of two instances the message says which, and the other was fine.
+    let twice = verilog.replace("  initial begin", "  Ranged two(64'd4, );\n  initial begin");
     if let Some((passed, said)) = host_verilog(&dir, &twice) {
-        assert!(!passed && said.contains("more than one instance"), "{said}");
+        assert!(!passed && said.contains("was fine"), "{said}");
+        assert!(said.contains("Ranged (tb.dut): the block failed"), "{said}");
+        assert!(!said.contains("tb.two"), "{said}");
     }
     let twice = bench.replace(
         "  process begin",
-        "  two : entity work.ranged port map (i, open);\n  process begin",
+        "  two : entity work.ranged port map (4, open);\n  process begin",
     );
     if let Some((passed, said)) = host(&dir, &twice) {
-        assert!(!passed && said.contains("more than one instance"), "{said}");
+        assert!(!passed && said.contains("was fine"), "{said}");
+        assert!(
+            said.contains("Ranged (:TB:DUT): the block failed"),
+            "{said}"
+        );
+        assert!(!said.contains(":TWO"), "{said}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

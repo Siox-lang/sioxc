@@ -30,7 +30,7 @@ static uint64_t sx_host_unit = 1;
 static void sx_host_end_of_processes(const vhpiCbDataT *data);
 
 static void sx_host_fail(const char *what, const char *name) {
-    if (!sx_host_stopped) vhpi_assert(vhpiFailure, "%s: %s%s", sx_outside_name, what, name);
+    if (!sx_host_stopped) vhpi_assert(vhpiFailure, "%s: %s%s", sx_outside_label(), what, name);
     sx_host_stopped = 1;
 }
 
@@ -185,38 +185,40 @@ static int sx_host_same(const char *left, const char *right, size_t length) {
     return 1;
 }
 
-/* Count the instances of the block below `region`, and keep one. */
-static uint32_t sx_host_find(vhpiHandleT region, vhpiHandleT *found) {
+/* The instances of the block in the host's design. */
+typedef struct {
+    vhpiHandleT *at;
+    size_t count, room;
+} sx_host_blocks;
+
+static void sx_host_find(vhpiHandleT region, sx_host_blocks *found) {
     static const char suffix[] = "-SIOX";
-    uint32_t count = 0;
     vhpiHandleT unit = vhpi_handle(vhpiDesignUnit, region);
     const char *name = unit ? (const char *)vhpi_get_str(vhpiNameP, unit) : 0;
     size_t length = strlen(sx_outside_name);
     if (name && strlen(name) == length + sizeof suffix - 1 &&
         sx_host_same(name, sx_outside_name, length) &&
         sx_host_same(name + length, suffix, sizeof suffix - 1)) {
-        *found = region;
-        ++count;
+        if (found->count == found->room) {
+            found->room = found->room ? 2 * found->room : 8;
+            vhpiHandleT *more = realloc(found->at, found->room * sizeof *more);
+            if (!more) return sx_host_fail("no memory for its instances", "");
+            found->at = more;
+        }
+        found->at[found->count++] = region;
     }
     vhpiHandleT regions = vhpi_iterator(vhpiInternalRegions, region);
-    if (!regions) return count;
-    for (vhpiHandleT below; (below = vhpi_scan(regions));) count += sx_host_find(below, found);
-    return count;
+    if (!regions) return;
+    for (vhpiHandleT below; !sx_host_stopped && (below = vhpi_scan(regions));)
+        sx_host_find(below, found);
 }
 
-static void sx_host_start(const vhpiCbDataT *data) {
-    (void)data;
-    vhpiHandleT block = 0;
-    uint32_t blocks = sx_host_find(vhpi_handle(vhpiRootInst, 0), &block);
-    if (blocks != 1) {
-        sx_host_stopped = 1;
-        /* Without the block the plugin has nothing to do. */
-        if (blocks) {
-            sx_host_stopped = 0;
-            sx_host_fail("more than one instance of it, and one is supported", "");
-        }
-        return;
-    }
+static void sx_host_end(const vhpiCbDataT *data);
+
+/* Be the block at `block`; a copy of the library is called from the first. */
+void sx_host_attach(vhpiHandleT block) {
+    sx_outside_place_at((const char *)vhpi_get_str(vhpiFullNameP, block));
+    sx_host_call(vhpiCbEndOfSimulation, sx_host_end, 0, 0);
     vhpiPhysT unit = vhpi_get_phys(vhpiResolutionLimitP, 0);
     sx_host_unit = (uint64_t)(uint32_t)unit.high << 32 | unit.low;
     if (!sx_host_unit) sx_host_unit = 1;
@@ -254,6 +256,21 @@ static void sx_host_start(const vhpiCbDataT *data) {
     sx_host_wake(0);
 }
 
+static void sx_host_start(const vhpiCbDataT *data) {
+    (void)data;
+    sx_host_blocks blocks = {0};
+    sx_host_find(vhpi_handle(vhpiRootInst, 0), &blocks);
+    /* Without the block the plugin has nothing to do. */
+    for (size_t block = 0; block < blocks.count && !sx_host_stopped; ++block) {
+        const char *error = 0;
+        void (*attach)(vhpiHandleT) = sx_host_attach;
+        if (block) *(void **)&attach = sx_outside_another("sx_host_attach", &error);
+        if (attach) attach(blocks.at[block]);
+        else sx_host_fail("no copy of its library for another instance: ", error);
+    }
+    free(blocks.at);
+}
+
 static void sx_host_end(const vhpiCbDataT *data) {
     (void)data;
     if (!sx_host_ports) return;
@@ -272,7 +289,6 @@ static void sx_host_end(const vhpiCbDataT *data) {
 
 static void sx_host_register(void) {
     sx_host_call(vhpiCbStartOfSimulation, sx_host_start, 0, 0);
-    sx_host_call(vhpiCbEndOfSimulation, sx_host_end, 0, 0);
 }
 
 /* What the host looks up in a plugin. */

@@ -175,6 +175,9 @@ typedef struct {
 SX_WEAK vpiHandle vpi_register_systf(const s_vpi_systf_data *task);
 SX_WEAK vpiHandle vpi_register_cb(s_cb_data *data);
 SX_WEAK vpiHandle vpi_handle(int32_t type, vpiHandle reference);
+SX_WEAK int32_t vpi_put_userdata(vpiHandle call, void *data);
+SX_WEAK void *vpi_get_userdata(vpiHandle call);
+SX_WEAK char *vpi_get_str(int32_t property, vpiHandle object);
 SX_WEAK vpiHandle vpi_iterate(int32_t type, vpiHandle reference);
 SX_WEAK vpiHandle vpi_scan(vpiHandle iterator);
 SX_WEAK int32_t vpi_get(int32_t property, vpiHandle object);
@@ -188,7 +191,6 @@ SX_WEAK int32_t vpi_control(int32_t operation, ...);
 #ifdef SX_SERVE_VPI
 extern vpiHandle vpi_handle_by_name(const char *name, vpiHandle scope);
 extern vpiHandle vpi_handle_by_index(vpiHandle object, int32_t index);
-extern char *vpi_get_str(int32_t property, vpiHandle object);
 extern int32_t vpi_get_vlog_info(s_vpi_vlog_info *info);
 extern int32_t vpi_chk_error(s_vpi_error_info *info);
 extern int32_t vpi_remove_cb(vpiHandle callback);

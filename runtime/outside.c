@@ -1,9 +1,15 @@
+#define _GNU_SOURCE
 #include "outside.h"
 #include "process.h"
 
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 extern const uint32_t sx_outside_port_signals[];
 /* The signal with the higher bits of each element's code, or UINT32_MAX. */
@@ -17,10 +23,53 @@ static uint64_t *sx_outside_value;
 static uint64_t *sx_outside_rest;
 static int sx_outside_failed;
 
+/* The block and its place in the host, once it has one. */
+static char *sx_outside_where;
+
+const char *sx_outside_label(void) { return sx_outside_where ? sx_outside_where : sx_outside_name; }
+
+void sx_outside_place_at(const char *path) {
+    size_t room = strlen(sx_outside_name) + (path ? strlen(path) : 0) + 4;
+    if (!path || !(sx_outside_where = malloc(room))) return;
+    snprintf(sx_outside_where, room, "%s (%s)", sx_outside_name, path);
+}
+
+static int sx_outside_copy(int from, int to) {
+    char part[1 << 16];
+    for (ssize_t got; (got = read(from, part, sizeof part)) != 0;) {
+        if (got < 0) return 0;
+        for (ssize_t done = 0, put; done < got; done += put)
+            if ((put = write(to, part + done, (size_t)(got - done))) <= 0) return 0;
+    }
+    return 1;
+}
+
+void *sx_outside_another(const char *name, const char **error) {
+    Dl_info own;
+    /* The loader takes a file it has loaded for the same library, so this is a
+     * file of its own, in memory. It stays open: the next one would have its
+     * name, by which the loader knows it too. */
+    int from = dladdr(sx_outside_name, &own) ? open(own.dli_fname, O_RDONLY | O_CLOEXEC) : -1;
+    int to = from < 0 ? -1 : memfd_create(sx_outside_name, MFD_CLOEXEC);
+    int copied = to >= 0 && sx_outside_copy(from, to);
+    *error = strerror(errno);
+    if (from >= 0) close(from);
+    if (!copied) {
+        if (to >= 0) close(to);
+        return 0;
+    }
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/fd/%d", to);
+    void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    void *found = library ? dlsym(library, name) : 0;
+    if (!found) *error = dlerror();
+    return found;
+}
+
 static size_t sx_outside_words(uint64_t bits) { return (size_t)((bits + 63) / 64); }
 
 static int sx_outside_fail(void) {
-    if (!sx_outside_failed) sx_outside_report(sx_runtime_error());
+    if (!sx_outside_failed) sx_outside_report(sx_outside_label(), sx_runtime_error());
     sx_outside_failed = 1;
     return 0;
 }
@@ -36,7 +85,7 @@ int sx_outside_start(void) {
     sx_outside_value = malloc(most * sizeof(uint64_t));
     sx_outside_rest = malloc(most * sizeof(uint64_t));
     if (!sx_outside_value || !sx_outside_rest) {
-        fprintf(stderr, "%s: no memory for its ports\n", sx_outside_name);
+        fprintf(stderr, "%s: no memory for its ports\n", sx_outside_label());
         return 1;
     }
     sx_outside_failed = 0;
@@ -57,6 +106,8 @@ int sx_outside_finish(void) {
     free(sx_outside_rest);
     sx_outside_value = 0;
     sx_outside_rest = 0;
+    free(sx_outside_where);
+    sx_outside_where = 0;
     return result || sx_outside_failed;
 }
 

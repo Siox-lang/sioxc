@@ -36,11 +36,20 @@ extern const char *const sx_outside_port_numbers[];
 /* The place of the one that an unset value of the enum is. */
 extern const uint32_t sx_outside_port_defaults[];
 
-/* Say `error` of the run, or that it failed. The block is an instance of a
+/* The block and where the host has it, `Top (tb.dut)`, for a message. */
+const char *sx_outside_label(void);
+void sx_outside_place_at(const char *path);
+
+/* The state of a design is global data of its library, so each further instance
+ * of the block has a copy of the library to itself: the function `name` of a
+ * new one, or 0, and why. */
+void *sx_outside_another(const char *name, const char **error);
+
+/* Say `error` of the run of `block`, or that it failed. It is an instance of a
  * generated test (src/cosim.rs), of which the user knows nothing. */
-static inline void sx_outside_report(const char *error) {
+static inline void sx_outside_report(const char *block, const char *error) {
     static const char instance[] = "SioxOutsideHost.siox_block";
-    fprintf(stderr, "%s: ", sx_outside_name);
+    fprintf(stderr, "%s: ", block);
     if (!error) error = "failed";
     for (const char *at; (at = strstr(error, instance)); error = at + sizeof instance - 1)
         fprintf(stderr, "%.*s%s", (int)(at - error), error, sx_outside_name);
