@@ -2744,3 +2744,8 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - `src/cosim.rs` takes the arguments of a generic entity from `--top "Fifo<8, 16>"` and fills them in
   the types of the ports of the generated test. `--emit object` takes a name only, as before.
 - On top of `feat/cosim-instances`.
+
+## 2027-01-01 - Bob: the numbers of an enum through VPI (`fix/vpi-enum-numbers`)
+
+- `sx_object_symbols` has `Name=code:number` for an enum: `runtime/serve*.c` and
+  `src/llvm/process/objects.rs`. VPI gives the number, VHPI the place, as before.

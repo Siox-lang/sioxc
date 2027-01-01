@@ -67,9 +67,10 @@ Probe.level -2.5
 Probe.digit -7
 Probe.count 0000000000000000000001000000000000000000000000000000000000000001
 Probe.on 1
-Probe.mode Load
-Probe.modes[0] 1
-Probe.modes[0] Load
+Probe.mode Run
+Probe.mode 6
+Probe.modes[0] 6
+Probe.modes[0] Run
 Probe.digit: error Probe.digit: nothing can be written in a read-only callback
 4 changed Probe.up to 0001
 5 changed Probe.up to 0111

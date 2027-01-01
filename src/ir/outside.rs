@@ -148,16 +148,12 @@ impl Design {
                     Some(symbols) => (OutsideKind::Symbols, 1, *width, None, symbols),
                     None => {
                         let named = self.enum_syms.get(of).into_iter().flatten();
-                        let numbers = self.enum_numbers.get(of);
                         values = named
-                            .map(|(&code, name)| {
-                                let number = numbers.and_then(|numbers| numbers.get(&code));
-                                OutsideValue {
-                                    code,
-                                    number: *number.unwrap_or(&code) as i64,
-                                    name: name.clone(),
-                                    default: self.new_defaults.get(of) == Some(&code),
-                                }
+                            .map(|(&code, name)| OutsideValue {
+                                code,
+                                number: self.enum_number(of, code) as i64,
+                                name: name.clone(),
+                                default: self.new_defaults.get(of) == Some(&code),
                             })
                             .collect();
                         values.sort_unstable_by_key(|value| value.code);

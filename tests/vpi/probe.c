@@ -216,6 +216,7 @@ static int32_t own_read(s_cb_data *data) {
     said("Probe.count", vpiBinStrVal);
     said("Probe.on", vpiIntVal);
     said("Probe.mode", vpiStringVal);
+    said("Probe.mode", vpiIntVal);
     said("Probe.modes[0]", vpiIntVal);
     said("Probe.modes[0]", vpiStringVal);
     put_number("Probe.digit", 3);
@@ -248,7 +249,7 @@ static int32_t own(s_cb_data *data) {
     put("Probe.on", "1", vpiNoDelay, 0);
     put("Probe.bus.valid", "H", vpiNoDelay, 0);
     put("Probe.bus.data", "UWL-", vpiNoDelay, 0);
-    put_number("Probe.mode", 1);
+    put_number("Probe.mode", 6);
     put_number("Probe.d", 7);
     put("Probe.d[3]", "1", vpiNoDelay, 0);
     put("Probe.d[2]", "0", vpiNoDelay, 0);
@@ -265,7 +266,7 @@ static int32_t refused(s_cb_data *data) {
     vpi_printf("%llu writes\n", now());
     const char *which = getenv("PROBE");
     if (!strcmp(which, "range")) put_number("Probe.digit", 30);
-    if (!strcmp(which, "enum")) put_number("Probe.mode", 6);
+    if (!strcmp(which, "enum")) put_number("Probe.mode", 1);
     if (!strcmp(which, "force")) put("Probe.q", "1", vpiForceFlag, 0);
     if (!strcmp(which, "later")) {
         s_vpi_value value = {.format = vpiIntVal, .value.integer = -30};

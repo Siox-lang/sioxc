@@ -230,13 +230,16 @@ impl Objects {
 }
 
 /// How the values of an enum are shown, and the list of them: a character for
-/// each code, or `Name=code` with a blank between.
-fn enum_values(design: &Design, name: &str) -> (Kind, String) {
-    if let Some(symbols) = design.outside_symbols(name) {
+/// each code, or `Name=code:number` with a blank between.
+fn enum_values(design: &Design, owner: &str) -> (Kind, String) {
+    if let Some(symbols) = design.outside_symbols(owner) {
         return (Kind::Symbols, symbols);
     }
-    let mut values: Vec<_> = (design.enum_syms.get(name).into_iter().flatten())
-        .map(|(code, name)| (*code, format!("{name}={code}")))
+    let mut values: Vec<_> = (design.enum_syms.get(owner).into_iter().flatten())
+        .map(|(code, name)| {
+            let number = design.enum_number(owner, *code) as i64;
+            (*code, format!("{name}={code}:{number}"))
+        })
         .collect();
     values.sort();
     let values: Vec<_> = values.into_iter().map(|(_, text)| text).collect();
