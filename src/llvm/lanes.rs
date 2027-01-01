@@ -14,6 +14,9 @@
 //! Both forms here end in such a cast: `from_lanes`, of the writes of a
 //! process, and `set_wide_word`, of the words a tool sets.
 //!
+//! The fault is llvm/llvm-project#234330, with the fix #241554. This pass can go
+//! once the LLVM we build against has that fix.
+//!
 //! Run on the finished module, whoever emitted the code.
 
 use inkwell::context::Context;
