@@ -427,7 +427,7 @@ impl Design {
     }
 
     /// The number the source gives the variant of `name` stored as `code`.
-    pub(crate) fn enum_number(&self, name: &str, code: u64) -> u64 {
+    pub fn enum_number(&self, name: &str, code: u64) -> u64 {
         let numbers = self.enum_numbers.get(name);
         let number = numbers.and_then(|numbers| numbers.get(&code));
         number.copied().unwrap_or(code)

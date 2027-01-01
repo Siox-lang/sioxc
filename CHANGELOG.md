@@ -737,6 +737,8 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A VPI tool sees the number of an enum's value that the source gives.** With
+  `enum Mode { Idle, Load = 5, Run }` cocotb read `Load` as 1, and refused a write of 5.
 - **An `inout` port on an element or a slice drives it.** `.pin = bus[1]` only read `bus[1]`:
   what the port drove was lost without a message. It is now one more source of that part, as in
   VHDL. A test may declare such a net too, whole or in part, and drive it by assigning the whole

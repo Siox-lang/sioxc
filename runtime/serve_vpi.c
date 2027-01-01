@@ -179,13 +179,33 @@ static int32_t sx_vpi_bound(const sx_node *node, int left) {
     return (int32_t)(left ? sx_object_lefts[node->entry] : sx_object_rights[node->entry]);
 }
 
+/* Find a value of an enum in its list of `Name=code:number`, by its number or
+ * else by its code, and give both. What a tool sees is the number, as the
+ * source has it, in the 32 bits of an `int`. */
+static const char *sx_vpi_enum_value(const sx_node *node, int by_number, uint64_t *code,
+                                     uint64_t *number) {
+    for (const char *at = sx_object_symbols[node->entry]; *at;) {
+        char *end;
+        uint64_t stored = strtoull(at + strcspn(at, "=") + 1, &end, 10);
+        uint64_t written = (uint64_t)strtoll(end + 1, &end, 10);
+        if (by_number ? (uint32_t)written == (uint32_t)*number : stored == *code) {
+            *code = stored;
+            *number = written;
+            return at;
+        }
+        at = end + (*end == ' ');
+    }
+    return 0;
+}
+
 /* The value as digits 0, 1, x and z, the first the leftmost, and a zero. */
 static char *sx_vpi_bits(const sx_node *node) {
     uint32_t size = sx_vpi_size(node);
     char *bits = sx_vpi_buffer(&sx_vpi_digits, &sx_vpi_digit_room, (size_t)size + 1);
     bits[size] = 0;
     if (sx_vpi_kind(node) != SX_SYMBOLS) {
-        uint64_t value = sx_serve_get_word(node);
+        uint64_t value = sx_serve_get_word(node), code = value;
+        if (sx_vpi_kind(node) == SX_ENUM) (void)sx_vpi_enum_value(node, 0, &code, &value);
         for (uint32_t bit = 0; bit < size; ++bit)
             bits[size - 1 - bit] = bit < 64 && value >> bit & 1 ? '1' : '0';
         return bits;
@@ -208,6 +228,11 @@ static const char *sx_vpi_put_bits(sx_node *node, char *bits, sx_put_how how) {
         for (uint32_t at = 0; at < size; ++at)
             value = value << 1 | (bits[at] == '1' || bits[at] == 'H' || bits[at] == 'h');
         if (sx_vpi_kind(node) == SX_SMALL) value = (uint64_t)(int64_t)(int32_t)value;
+        if (sx_vpi_kind(node) == SX_ENUM) {
+            uint64_t number = value;
+            /* A code that no value has is refused. */
+            if (!sx_vpi_enum_value(node, 1, &value, &number)) value = UINT64_MAX;
+        }
         return sx_serve_put_word(node, value, how);
     }
     const char *known = sx_object_symbols[node->entry];
@@ -519,21 +544,15 @@ static char *sx_vpi_characters(const char *bits) {
     return text;
 }
 
-/* The name in a list of `Name=code`. */
+/* The name of the value that an enum has. */
 static char *sx_vpi_variant(const sx_node *node) {
-    uint64_t code = sx_serve_get_word(node);
-    for (const char *at = sx_object_symbols[node->entry]; *at;) {
-        size_t length = strcspn(at, "=");
-        char *end;
-        if (strtoull(at + length + 1, &end, 10) == code) {
-            char *text = sx_vpi_buffer(&sx_vpi_text, &sx_vpi_room, length + 1);
-            memcpy(text, at, length);
-            text[length] = 0;
-            return text;
-        }
-        at = *end ? end + 1 : end;
-    }
-    return sx_vpi_copied("");
+    uint64_t code = sx_serve_get_word(node), number;
+    const char *found = sx_vpi_enum_value(node, 0, &code, &number);
+    size_t length = found ? strcspn(found, "=") : 0;
+    char *text = sx_vpi_buffer(&sx_vpi_text, &sx_vpi_room, length + 1);
+    if (found) memcpy(text, found, length);
+    text[length] = 0;
+    return text;
 }
 
 static double sx_vpi_real(const sx_node *node) {

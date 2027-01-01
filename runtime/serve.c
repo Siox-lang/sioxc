@@ -399,7 +399,7 @@ const char *sx_serve_put(sx_node *node, const char *symbols, sx_put_how how) {
     return 0;
 }
 
-/* Whether a list of `Name=code` has this code. */
+/* Whether a list of `Name=code:number` has this code. */
 static int sx_enum_has(const char *list, uint64_t code) {
     while ((list = strchr(list, '='))) {
         char *end;
