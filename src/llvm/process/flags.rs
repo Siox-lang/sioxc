@@ -350,13 +350,13 @@ pub(super) fn emit_state_helpers<'ctx>(
             let signal_width = design
                 .signal_width(binding.signal)
                 .expect("validated observed signal width");
-            let mut observed = signal_value(
+            let mut observed = current_value(
                 context,
                 module,
                 &builder,
                 design,
-                &[binding.signal],
-                ProcessSignalState::Current,
+                &planes,
+                binding.signal,
                 signal_width,
             )
             .expect("validated observed storage binding");
@@ -405,13 +405,13 @@ pub(super) fn emit_state_helpers<'ctx>(
                     .get(&binding.signal.0)
                     .copied()
                     .map(|companion| {
-                        signal_value(
+                        current_value(
                             context,
                             module,
                             &builder,
                             design,
-                            &[SignalId(companion)],
-                            ProcessSignalState::Current,
+                            &planes,
+                            SignalId(companion),
                             binding_meta_width,
                         )
                         .expect("validated observed metadata binding")
@@ -670,13 +670,13 @@ pub(super) fn emit_state_helpers<'ctx>(
             let signal_width = design
                 .signal_width(binding.signal)
                 .expect("validated observed signal width");
-            let mut observed = signal_value(
+            let mut observed = current_value(
                 context,
                 module,
                 &builder,
                 design,
-                &[binding.signal],
-                ProcessSignalState::Current,
+                &planes,
+                binding.signal,
                 signal_width,
             )
             .expect("validated observed storage binding");
@@ -725,13 +725,13 @@ pub(super) fn emit_state_helpers<'ctx>(
                     .get(&binding.signal.0)
                     .copied()
                     .map(|companion| {
-                        signal_value(
+                        current_value(
                             context,
                             module,
                             &builder,
                             design,
-                            &[SignalId(companion)],
-                            ProcessSignalState::Current,
+                            &planes,
+                            SignalId(companion),
                             binding_meta_width,
                         )
                         .expect("validated observed metadata binding")

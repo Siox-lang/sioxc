@@ -996,6 +996,29 @@ pub(super) fn signal_value<'ctx>(
     Some(value)
 }
 
+/// What `signal` has now, in `width` bits. A value moved as memory is read
+/// where it lies: word by word it was a call for each, in one block, which took
+/// LLVM the square of their number.
+pub(super) fn current_value<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    design: &Design,
+    planes: &StatePlanes,
+    signal: SignalId,
+    width: u32,
+) -> Option<IntValue<'ctx>> {
+    let state = ProcessSignalState::Current;
+    if super::super::wide::in_memory(design.signal_width(signal)?) {
+        let operand = signal_operand(builder, signal);
+        let value = signal_in_place(
+            context, module, builder, design, planes, signal, operand, state,
+        )?;
+        return fit(builder, value, width);
+    }
+    signal_value(context, module, builder, design, &[signal], state, width)
+}
+
 /// Where each signal's state lies in the state planes, for a process to read
 /// it in place rather than through the object ABI's word accessors.
 pub(in crate::llvm) struct StatePlanes {
