@@ -7,7 +7,7 @@
 
 use crate::ir::{LayoutDirection, LayoutKind, ScalarDomain};
 use crate::ir::{OutsideBlock, OutsideKind, OutsidePort, ServedInstance};
-use crate::syntax::ast::{Direction, EntityDecl, Item};
+use crate::syntax::ast::{Direction, EntityDecl, GenericArg, Item, Type};
 
 /// The generated test, and the instance of the block in it: `runtime/outside.c`
 /// takes both out of a message.
@@ -23,7 +23,8 @@ pub(crate) fn block_path() -> String {
 pub(crate) struct Hosted {
     /// The source with the generated test after it.
     pub source: String,
-    /// The entity's name.
+    /// The entity's name; that of a generic one in another simulator has its
+    /// arguments, `Fifo_8_16`.
     pub name: String,
     /// Its ports, and which are inputs.
     pub ports: Vec<(String, bool)>,
@@ -31,11 +32,17 @@ pub(crate) struct Hosted {
 
 impl Hosted {
     /// Put the entity `top` of `source`, or its only one, in a generated test.
+    /// A generic one is named with its arguments, `Fifo<8, DEPTH = 16>`.
     /// With `served` the design is a simulator of its own, which tools drive
     /// (siox-paper, `docs/co-simulation.md`), and else a block in another one.
     pub fn new(source: &str, top: Option<&str>, served: bool) -> Result<Self, String> {
         let mut sources = crate::diag::SourceMap::new();
         let file = sources.add("outside".to_owned(), source.to_owned());
+        let (top, arguments) = match top {
+            Some(top) => chosen(top)?,
+            None => (None, Vec::new()),
+        };
+        let top = top.as_deref();
         // The operators of imported modules are not known here, so an expression
         // may not parse; the compiler reports what is really wrong. An entity
         // and its ports have none.
@@ -66,11 +73,7 @@ impl Hosted {
                 "`{name}` is a test, which drives itself; choose what it tests"
             ));
         }
-        if !entity.params.params.is_empty() {
-            return Err(format!(
-                "`{name}` is generic; choose an entity that instantiates it"
-            ));
-        }
+        let bindings = bind(entity, &arguments)?;
         let mut ports = Vec::new();
         let (mut signals, mut connected) = (String::new(), String::new());
         for port in &entity.ports {
@@ -90,20 +93,40 @@ impl Hosted {
                     ));
                 }
             };
-            let of = crate::syntax::pretty::type_str(&port.ty);
+            let mut of = port.ty.clone();
+            crate::syntax::imports::substitute_type(&mut of, &bindings);
+            let of = crate::syntax::pretty::type_str(&of);
             let port = &port.name.text;
             signals.push_str(&format!("    let {port}: {of};\n"));
             connected.push_str(&format!(" .{port} = {port},"));
             ports.push((port.clone(), input));
         }
         let connected = connected.trim_end_matches(',');
+        let (mut applied, mut named) = (name.clone(), name.clone());
+        if !arguments.is_empty() {
+            let arguments: Vec<_> = (entity.params.params.iter())
+                .map(|parameter| {
+                    crate::syntax::pretty::generic_arg(&bindings[&parameter.name.text])
+                })
+                .collect();
+            applied = format!("{name}<{}>", arguments.join(", "));
+            let word = |c: char| c.is_ascii_alphanumeric();
+            for part in arguments.iter().flat_map(|one| one.split(|c| !word(c))) {
+                if !part.is_empty() {
+                    named.push('_');
+                    named.push_str(part);
+                }
+            }
+        }
         let source = format!(
             "{source}\n#[test] entity {HOST} {{}}\nimpl {HOST} {{\n{signals}    \
-             let {INSTANCE}: {name} = {{{connected} }};\n}}\n"
+             let {INSTANCE}: {applied} = {{{connected} }};\n}}\n"
         );
         Ok(Self {
             source,
-            name: name.clone(),
+            // A tool knows the design by the entity's name; a host may have
+            // the entity with other arguments beside this one.
+            name: if served { name.clone() } else { named },
             ports,
         })
     }
@@ -168,6 +191,84 @@ impl Hosted {
             served: Some(instances),
         }
     }
+}
+
+/// What `--top` names: the entity, and its arguments.
+fn chosen(top: &str) -> Result<(Option<String>, Vec<GenericArg>), String> {
+    if !top.contains('<') {
+        return Ok((Some(top.to_owned()), Vec::new()));
+    }
+    let mut sources = crate::diag::SourceMap::new();
+    let text = format!("module top; struct Top {{ of: {top} }}");
+    let file = sources.add("--top".to_owned(), text.clone());
+    let mut errors = crate::diag::DiagnosticSink::default();
+    let module = crate::syntax::parse_module(file, &text, &mut errors);
+    let of = match module.items.as_slice() {
+        [Item::Struct(structure)] if !errors.has_errors() => match structure.fields.as_slice() {
+            [field] => Some(&field.ty),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (base, arguments) = match of {
+        Some(Type::Generic { base, args, .. }) => (base.as_ref(), args.clone()),
+        // `Fifo<8>` is read as a vector of that length.
+        Some(Type::Indexed {
+            base,
+            index: Some(index),
+            vector: true,
+            ..
+        }) => (
+            base.as_ref(),
+            vec![GenericArg::Positional(index.as_ref().clone())],
+        ),
+        _ => return Err(format!("`--top {top}` is no entity with its arguments")),
+    };
+    Ok((Some(crate::syntax::pretty::type_str(base)), arguments))
+}
+
+/// The argument for each parameter of `entity`, by its name.
+fn bind(
+    entity: &EntityDecl,
+    arguments: &[GenericArg],
+) -> Result<std::collections::HashMap<String, GenericArg>, String> {
+    let name = &entity.name.text;
+    let parameters: Vec<_> = (entity.params.params.iter())
+        .map(|parameter| parameter.name.text.as_str())
+        .collect();
+    let mut bound = std::collections::HashMap::new();
+    for (position, argument) in arguments.iter().enumerate() {
+        let (of, argument) = match argument {
+            GenericArg::Named { name, value } => (
+                Some(name.text.as_str()),
+                GenericArg::Positional(value.clone()),
+            ),
+            GenericArg::NamedType { name, ty } => (
+                Some(name.text.as_str()),
+                GenericArg::PositionalType(ty.clone()),
+            ),
+            argument => (parameters.get(position).copied(), argument.clone()),
+        };
+        match of.filter(|of| parameters.contains(of)) {
+            Some(of) => drop(bound.insert(of.to_owned(), argument)),
+            None => {
+                return Err(format!(
+                    "`{name}` has no parameter for an argument of --top"
+                ))
+            }
+        }
+    }
+    if bound.len() < parameters.len() {
+        return Err(format!(
+            "`{name}` is generic; give --top its arguments, as in --top \"{name}<{}>\"",
+            (parameters
+                .iter()
+                .map(|parameter| format!("{parameter} = ..")))
+            .collect::<Vec<_>>()
+            .join(", ")
+        ));
+    }
+    Ok(bound)
 }
 
 /// The words VHDL-2019 does not allow as a name.

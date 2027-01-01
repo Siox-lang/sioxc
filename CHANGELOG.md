@@ -25,7 +25,7 @@ assertions, and VCD export — predates this changelog. See
   time step, in the order in which Icarus Verilog does it. A write of a value that the type
   does not have, and a force of what a connection computes, ends the run as failed, as an
   assignment out of range does; cocotb by itself would go on. `Logic` is `0`, `1`, `x` or `z` there.
-  Not yet: ports with a view, generic entities.
+  Not yet: ports with a view.
 - **VHPI tools drive a Siox design too**: `./counter.sim --vhpi LIB`, and in cocotb
   `runner.test(..., hdl_toplevel_lang="vhdl")`. The tool sees the design as one of VHDL: all
   nine values of `Logic`, structs as records, enums with their names, and the delta cycles and
@@ -47,6 +47,9 @@ assertions, and VCD export — predates this changelog. See
   A host can have many instances of a block, each with its own state; a message says which one.
   An enum is a type of the package `Block_types` in `block.vhd`. In Verilog it is the number the
   source gives the value, with a constant for each: `dut.State_Run`.
+- **A generic entity can be the top of `--emit cosim` and `--emit sim`**, with its arguments:
+  `--top "Fifo<8, DEPTH = 16>"`. For another simulator that block is `Fifo_8_16`, so one
+  simulation can have several sizes. In cocotb they are `parameters={"WIDTH": 8, ..}` of `build`.
 - **Assignments run together across delta cycles where no process can tell.** They store
   their values directly, publish nothing and wake nobody. 200 registers with 8 assignments
   behind each take 20 ms for 5,000 clock cycles in place of 79, and 1,000 registers with one

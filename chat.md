@@ -2738,3 +2738,9 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - The state of a design is global data of its library. Each instance after the first loads a copy of
   the library from memory (`sx_outside_another` in `runtime/outside.c`) and is that copy, with its own
   callbacks. `runtime/outside.*`, `runtime/host_*.c`, `runtime/vpi.h`; the simulation runtime is as it was.
+
+## 2027-01-01 - Bob: a generic entity as the top of a co-simulation (`feat/cosim-generics`)
+
+- `src/cosim.rs` takes the arguments of a generic entity from `--top "Fifo<8, 16>"` and fills them in
+  the types of the ports of the generated test. `--emit object` takes a name only, as before.
+- On top of `feat/cosim-instances`.

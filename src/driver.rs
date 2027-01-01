@@ -43,7 +43,8 @@ struct Cli {
     /// Print compiler-owned information without reading source or writing artifacts.
     #[arg(long, value_enum, value_delimiter = ',')]
     print: Vec<PrintRequest>,
-    /// The root entity to build (default: the sole uninstantiated entity).
+    /// The root entity to build (default: the sole uninstantiated entity). With `--emit
+    /// cosim` and `--emit sim` a generic one has its arguments: `--top "Fifo<8, DEPTH = 16>"`.
     #[arg(long)]
     top: Option<String>,
     /// Output path: a native object, a test executable, or the text of an
