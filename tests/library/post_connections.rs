@@ -189,8 +189,7 @@ impl Tb {{ let x: integer; let y: integer; {body} }}
 }
 
 /// Without one, two assignments that share a bit are two drivers, as in an
-/// entity. Those of a whole name of a type that has `Resolve` resolve, as in
-/// VHDL; they were E-P014 too.
+/// entity. Those of a type that has `Resolve` resolve, as in VHDL.
 #[test]
 fn two_assignments_are_two_drivers() {
     for (name, body) in [
@@ -203,7 +202,10 @@ fn two_assignments_are_two_drivers() {
             "field",
             "let p: Pair; p.v = 1; p = Pair { .v = 1, .w = 2 };",
         ),
-        ("slice", "let u: unsigned<8>; u[7..4] = 3; u[4..0] = 4;"),
+        (
+            "slice",
+            "let u: [Bit; 8]; u[0..4] = \"00110\"; u[4..7] = \"0100\";",
+        ),
         (
             "generate",
             "let v: [integer; 4]; for i in 0..3 { v[i] = i; } v[2] = 5;",

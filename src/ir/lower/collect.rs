@@ -679,7 +679,6 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        self.connect_test_parts(&impls, name, env, parts);
         self.split_test_inouts(name, &mut bindings);
         self.connect_bare_assignments(&impls, name, env);
         // `bindings` is a `HashMap`; link in name order so the drivers (and
@@ -722,7 +721,8 @@ impl<'a> Lowering<'a> {
         }
         let path = std::mem::replace(&mut self.cur_instance_path, name.into());
         // What processes of the test drive too is a net with a driver each.
-        let driven = self.drive_test_names(&impls, name, env, &bindings);
+        let driven = self.drive_test_names(&impls, name, env, &bindings, &parts);
+        self.connect_test_parts(&impls, name, env, parts);
         self.reject_second_drivers(&impls, name, env, &driven);
         let several = self.drive_test_ports(&impls, name, env, &bindings);
         for (tbname, ports) in &bindings {

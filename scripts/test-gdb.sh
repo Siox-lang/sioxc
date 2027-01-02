@@ -8,7 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 command -v gdb >/dev/null
 cargo build --locked --manifest-path "$root/Cargo.toml" --bin sioxc
-compiler="$root/target/debug/sioxc"
+compiler="${CARGO_TARGET_DIR:-$root/target}/debug/sioxc"
 
 read -r -d '' check <<'PYTHON' || true
 import gdb, os
