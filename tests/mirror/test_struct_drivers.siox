@@ -1,0 +1,109 @@
+// A process of a test drives the fields of a struct and the elements of an
+// array that it assigns, and no other, as it does those of a vector.
+module m;
+use std::logic::*;
+use std::bits::unsigned;
+
+struct Bus { pub a: Logic, pub v: unsigned<4>, pub n: integer }
+struct Two { pub a: Logic, pub b: Logic }
+struct Words { pub a: [Logic; 4], pub b: [Logic; 4] }
+
+entity Out { i: Logic in, o: Logic out }
+impl Out { o = i; }
+entity Pass { i: Logic in, o: Logic out }
+impl Pass { o = i; }
+
+#[test] entity Fields {}
+impl Fields {
+    let s: Bus;
+    process { s.a = '0'; s.n = 1; }
+    process { s.a = '1'; s.v = "0101"; await 1ns; print!("a {} v {} n {}", s.a, s.v[0], s.n); s.a = 'Z'; await 1ns; print!("a {}", s.a); }
+}
+
+#[test] entity InField {}
+impl InField {
+    let s: Bus;
+    process { s.v[1] = '0'; }
+    process { s.v[1] = '1'; s.v[0] = '1'; await 1ns; print!("v {}{}{}{}", s.v[3], s.v[2], s.v[1], s.v[0]); }
+}
+
+#[test] entity FieldOnPort {}
+impl FieldOnPort {
+    let s: Bus; let i: Logic = '1'; let seen: Logic;
+    let p: Out = { .i = i, .o = s.a };
+    let q: Pass = { .i = s.a, .o = seen };
+    process {
+        await 1ns; print!("a {} seen {}", s.a, seen);
+        s.a = '0'; await 1ns; print!("a {} seen {}", s.a, seen);
+        s.a = 'Z'; await 1ns; print!("a {} seen {}", s.a, seen);
+    }
+}
+
+#[test] entity ElementOnPort {}
+impl ElementOnPort {
+    let s: Bus; let i: Logic = '1';
+    let p: Out = { .i = i, .o = s.v[2] };
+    process {
+        await 1ns; print!("v {}{}", s.v[2], s.v[1]);
+        s.v[2] = '0'; await 1ns; print!("v {}{}", s.v[2], s.v[1]);
+    }
+}
+
+#[test] entity StructStarted {}
+impl StructStarted {
+    let s: Bus = Bus { .a = '1', .v = "0000", .n = 7 };
+    process { await 1ns; s.a = '0'; }
+    process { print!("a {} n {}", s.a, s.n); await 2ns; print!("a {} n {}", s.a, s.n); s.a = '0'; s.n = 8; await 1ns; print!("a {} n {}", s.a, s.n); }
+}
+
+#[test] entity Elements {}
+impl Elements {
+    let w: [Bus; 2];
+    process { w[0].a = '0'; w[1].a = '1'; }
+    process { w[1].a = '0'; w[0].n = 4; await 1ns; print!("{} {} {}", w[0].a, w[1].a, w[0].n); }
+}
+
+// A whole struct drives each field.
+#[test] entity WholeStruct {}
+impl WholeStruct {
+    let w: [Words; 2]; let c: Words;
+    struct_: process { w[0] = Words { .a = "0000", .b = "1111" }; }
+    part: process { w[0].b = "1100"; await 1ns; print!("{} {}", w[0].a, w[0].b); c = w[0]; await 1ns; print!("{} {}", c.a, c.b); }
+}
+
+// An element that the run picks may be any: a driver of all.
+#[test] entity StructIndex {}
+impl StructIndex {
+    let w: [Words; 2]; let k: integer = 1;
+    process { w[0].a = "1111"; }
+    process { w[k].a = "0000"; await 1ns; print!("{} {}", w[0].a, w[1].a); }
+}
+
+#[test] entity ArrayApart {}
+impl ArrayApart {
+    let s: [integer; 3] = [0, 0, 0];
+    process { s[0] = 1; }
+    process { s[1] = 2; await 1ns; print!("{} {} {}", s[0], s[1], s[2]); }
+}
+
+// An `inout` port on a struct that a process assigns too.
+entity Hold { p: Two inout, en: Logic in }
+impl Hold { p.a = if en == '1' { '1' } else { 'Z' }; p.b = 'Z'; }
+#[test] entity InoutStruct {}
+impl InoutStruct {
+    let t: Two; let en: Logic = '1';
+    let d: Hold = { .p = t, .en = en };
+    process {
+        t.a = '0'; await 1ns; print!("{}{}", t.a, t.b);
+        t.a = 'Z'; t.b = '0'; await 1ns; print!("{}{}", t.a, t.b);
+        en = '0'; await 1ns; print!("{}{}", t.a, t.b);
+    }
+}
+
+// Elements that nothing drives keep what their type starts with.
+#[test] entity Undriven {}
+impl Undriven {
+    let u: unsigned<4>;
+    process { u[1] = '1'; }
+    process { u[1] = '0'; await 1ns; print!("{}{}{}{}", u[3], u[2], u[1], u[0]); }
+}

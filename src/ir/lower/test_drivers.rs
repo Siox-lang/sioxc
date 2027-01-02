@@ -239,37 +239,125 @@ pub(super) struct NamePlace {
     pub span: crate::diag::Span,
 }
 
-/// Whether two of `sources` drive one part of a name, each given as the parts
-/// that it drives.
-fn contested(sources: &[Vec<Vec<PlaceStep>>]) -> bool {
-    let shares = |one: &Vec<PlaceStep>, other: &Vec<PlaceStep>| {
-        one.iter().zip(other).all(|(one, other)| one.shares(other))
-    };
-    sources.iter().enumerate().any(|(at, one)| {
-        (sources[..at].iter())
-            .any(|other| (one.iter()).any(|one| other.iter().any(|other| shares(one, other))))
+/// Whether two sources of a name, each given as the parts that it drives, have
+/// a part in common.
+fn share(one: &[Vec<PlaceStep>], other: &[Vec<PlaceStep>]) -> bool {
+    one.iter().any(|one| {
+        (other.iter()).any(|other| one.iter().zip(other).all(|(one, other)| one.shares(other)))
     })
 }
 
-/// `place`, a part of a name of a test, as that part of `name`.
-fn renamed(place: &ast::Expr, name: &str) -> Option<ast::Expr> {
+/// Whether two of `sources` drive one part of a name.
+fn contested(sources: &[Vec<Vec<PlaceStep>>]) -> bool {
+    (sources.iter().enumerate())
+        .any(|(at, one)| sources[..at].iter().any(|other| share(one, other)))
+}
+
+/// The group of each of `sources`, no two of one group driving one part.
+fn disjoint(sources: &[Vec<Vec<PlaceStep>>]) -> Vec<usize> {
+    let mut groups: Vec<Vec<Vec<PlaceStep>>> = Vec::new();
+    (sources.iter())
+        .map(|source| {
+            let free = groups.iter().position(|known| !share(known, source));
+            let at = free.unwrap_or(groups.len());
+            match groups.get_mut(at) {
+                Some(group) => group.extend_from_slice(source),
+                None => groups.push(source.clone()),
+            }
+            at
+        })
+        .collect()
+}
+
+/// The steps that `suffix`, the end of the path of a signal, is: `[2].a`.
+fn suffix_steps(suffix: &str) -> Vec<PlaceStep> {
+    (suffix.split(['.', '[']).filter(|step| !step.is_empty()))
+        .map(|step| match step.strip_suffix(']') {
+            Some(label) => PlaceStep::At(label.parse().ok().map(|label| (label, label))),
+            None => PlaceStep::Field(step.to_string()),
+        })
+        .collect()
+}
+
+/// Which of `places` are of the signal at `leaf` of a name, each with the
+/// number of its steps that lead to the signal; none where the whole signal is
+/// assigned, which it is where the places are not known. `None` where no place
+/// is of it.
+fn places_in<'p>(
+    places: &'p [NamePlace],
+    leaf: &[PlaceStep],
+) -> Option<Vec<(&'p NamePlace, usize)>> {
+    if places.is_empty() {
+        return Some(Vec::new());
+    }
+    let shares =
+        |place: &&NamePlace| (place.steps.iter().zip(leaf)).all(|(one, other)| one.shares(other));
+    let of: Vec<&NamePlace> = places.iter().filter(shares).collect();
+    if of.is_empty() {
+        return None;
+    }
+    let within = (of.iter()).all(|place| place.steps.len() > leaf.len());
+    Some(match within {
+        true => of.into_iter().map(|place| (place, leaf.len())).collect(),
+        false => Vec::new(),
+    })
+}
+
+/// Whether what `layout` describes is signals: each element is known.
+fn is_signals(layout: &SourceLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Packed { .. } | LayoutKind::Scalar { .. } => true,
+        LayoutKind::Struct { fields, .. } => fields.iter().all(|field| is_signals(&field.layout)),
+        LayoutKind::Array { range, element } => range.is_some() && is_signals(element),
+        LayoutKind::Opaque { .. } => false,
+    }
+}
+
+/// `place`, whose last `steps` lead from a signal of a test to a part of it, as
+/// that part of the signal `name`.
+fn renamed(place: &ast::Expr, steps: usize, name: &str) -> Option<ast::Expr> {
+    // What is known of the place by its span is of the net.
+    let at = |span: crate::diag::Span| crate::diag::Span::new(span.file, span.start..span.start);
+    if steps == 0 {
+        return Some(signal_place(name, at(ast::expr_span(place))));
+    }
     let mut renamed_place = place.clone();
     match &mut renamed_place {
-        ast::Expr::Path(path) => {
-            let [segment] = path.segments.as_mut_slice() else {
-                return None;
-            };
-            // What is known of the name by its span is of the net.
-            let span = crate::diag::Span::new(path.span.file, path.span.start..path.span.start);
-            (segment.text, segment.span, path.span) = (name.to_string(), span, span);
-        }
         ast::Expr::Field { base, span, .. } | ast::Expr::Index { base, span, .. } => {
-            **base = renamed(base, name)?;
-            *span = crate::diag::Span::new(span.file, span.start..span.start);
+            **base = renamed(base, steps - 1, name)?;
+            *span = at(*span);
         }
         _ => return None,
     }
     Some(renamed_place)
+}
+
+/// The signal called `name`, which may be a path: `s$source0[1].a`.
+fn signal_place(name: &str, span: crate::diag::Span) -> ast::Expr {
+    let (root, rest) = name.split_at(name.find(['.', '[']).unwrap_or(name.len()));
+    let text = |text: &str| ast::Ident {
+        text: text.to_string(),
+        span,
+    };
+    let root = ast::Expr::Path(ast::Path {
+        segments: vec![text(root)],
+        span,
+    });
+    (suffix_steps(rest).into_iter()).fold(root, |base, step| match step {
+        PlaceStep::Field(field) => ast::Expr::Field {
+            base: Box::new(base),
+            field: text(&field),
+            span,
+        },
+        PlaceStep::At(label) => ast::Expr::Index {
+            base: Box::new(base),
+            index: Box::new(ast::Expr::Int {
+                text: label.map_or(0, |label| label.0).to_string(),
+                span,
+            }),
+            span,
+        },
+    })
 }
 
 impl<'a> Lowering<'a> {
@@ -468,10 +556,7 @@ impl<'a> Lowering<'a> {
             };
             let bound: Vec<&(String, Vec<TestPort>)> =
                 (bindings.iter().filter(|(bound, _)| within(bound))).collect();
-            let ports = || bound.iter().flat_map(|(_, ports)| ports);
             let direction = |wanted| move |port: &&TestPort| port.1 == Some(wanted);
-            let outputs = ports().filter(direction(ast::Direction::Out)).count();
-            let inputs = ports().filter(direction(ast::Direction::In)).count();
             // What each process drives of it, and what the ports on a part do.
             let driven: Vec<Vec<NamePlace>> = (writers.iter())
                 .map(|writer| places.remove(&(name.clone(), *writer)).unwrap_or_default())
@@ -484,30 +569,29 @@ impl<'a> Lowering<'a> {
                     false => places.iter().map(|place| place.steps.clone()).collect(),
                 })
                 .collect();
-            sources.extend(std::iter::repeat_n(vec![Vec::new()], outputs));
+            for (bound, ports) in &bound {
+                let outputs = ports.iter().filter(direction(ast::Direction::Out)).count();
+                let of = vec![suffix_steps(&bound[name.len()..])];
+                sources.extend(std::iter::repeat_n(of, outputs));
+            }
             sources.extend(on_part().map(|part| {
                 let steps = self.place_steps(&part.value);
                 vec![steps.map_or_else(Vec::new, |(_, steps)| steps)]
             }));
-            // A part of the name bound to a port as storage, an `inout` port,
-            // and a port of another range, are connected as they were.
+            // An `inout` port and a port of another range are connected as
+            // they were.
+            let one_way = |(_, direction, _): &TestPort| {
+                matches!(direction, Some(ast::Direction::In | ast::Direction::Out))
+            };
             if !(both_ways || contested(&sources))
-                || bound.iter().any(|(bound, _)| *bound != name)
-                || inputs + outputs != ports().count()
-                || bound
-                    .iter()
-                    .any(|(bound, ports)| self.converts(test, bound, ports))
+                || (bound.iter()).any(|(bound, ports)| {
+                    !ports.iter().all(one_way) || self.converts(test, bound, ports)
+                })
             {
                 continue;
             }
-            let layout = self.out.place_layout(&format!("{test}.{name}")).cloned();
-            let single = |layout: &SourceLayout| {
-                matches!(
-                    layout.kind,
-                    LayoutKind::Packed { .. } | LayoutKind::Scalar { .. }
-                )
-            };
-            let Some(layout) = layout.filter(single) else {
+            let path = format!("{test}.{name}");
+            let Some(layout) = self.out.place_layout(&path).cloned() else {
                 continue;
             };
             let declaration = (impls
@@ -519,60 +603,93 @@ impl<'a> Lowering<'a> {
                 }
                 _ => None,
             });
-            let Some(declaration) = declaration else {
+            let Some(declaration) = declaration.filter(|_| is_signals(&layout)) else {
                 continue;
             };
             let declared = declaration.name.span;
+            // Each signal of the name, by what follows the name in its path.
+            let before = self.out.signals.len();
+            self.test_signal(test, &name, &layout, declared);
+            let nets: Vec<(String, SignalId)> = (self.out.signals[before..].iter())
+                .zip(before as u32..)
+                .map(|(signal, id)| (signal.path[path.len()..].to_string(), SignalId(id)))
+                .collect();
+            let at_port = |bound: &str| {
+                let suffix = &bound[name.len()..];
+                (nets.iter()).find_map(|(known, net)| (known == suffix).then_some(*net))
+            };
             // Each driver starts with what the name is declared with, which
-            // the first of them tells to be a constant or not.
-            let driver = |at: usize| format!("{name}$driver{at}");
-            let first = self.test_signal(test, &driver(0), &layout, declared);
-            if !self.seed_test_signal(first, declaration) {
-                self.discard_test_signal(first, &format!("{test}.{}", driver(0)));
+            // may be no constant.
+            if bound.iter().any(|(bound, _)| at_port(bound).is_none())
+                || !self.seed_test_signals(&nets, declaration)
+            {
+                self.discard_test_signals(before);
                 continue;
             }
-            let net = self.test_signal(test, &name, &layout, declared);
-            self.seed_test_signal(net, declaration);
-            (self.out.testbench_nets).insert(format!("{test}.{name}"), net);
+            for (suffix, net) in &nets {
+                (self.out.testbench_nets).insert(format!("{path}{suffix}"), *net);
+            }
+            // Processes that share no part have one signal for what they drive,
+            // as of a thousand rounds of a generate each drives an element.
+            let apart = disjoint(&sources[..writers.len()]);
+            let mut signals: HashMap<(usize, &str), SignalId> = HashMap::new();
             for (at, writer) in writers.into_iter().enumerate() {
-                let signal = match at {
-                    0 => first,
-                    _ => {
-                        let signal = self.test_signal(test, &driver(at), &layout, declared);
-                        self.seed_test_signal(signal, declaration);
-                        signal
-                    }
-                };
                 let site = match writer {
                     TestWriter::Process(span) | TestWriter::Statement(span) => span,
                     TestWriter::Connection(at) => self.out.test_connections[at].span,
                     TestWriter::Legacy => declared,
                 };
                 self.next_ctx_at(site);
-                self.connect_driven(net, signal, &driver(at), &driven[at]);
-                // The storage that drives it may hold any code.
-                if self.carries_metavalues(signal) {
-                    self.driven_companion(signal);
+                for (suffix, net) in &nets {
+                    let Some(places) = places_in(&driven[at], &suffix_steps(suffix)) else {
+                        continue;
+                    };
+                    let driver = format!("{name}$source{}{suffix}", apart[at]);
+                    let signal = match signals.get(&(apart[at], suffix.as_str())) {
+                        Some(signal) => *signal,
+                        None => {
+                            let known = self.out.signals[net.0 as usize].path.clone();
+                            let Some(layout) = self.out.source_layouts.get(&known).cloned() else {
+                                continue;
+                            };
+                            let signal = self.test_signal(test, &driver, &layout, declared);
+                            self.start_as(signal, *net);
+                            signals.insert((apart[at], suffix.as_str()), signal);
+                            signal
+                        }
+                    };
+                    self.connect_driven(*net, signal, &driver, &places);
+                    // The storage that drives it may hold any code.
+                    if self.carries_metavalues(signal) && !self.start_codes.contains_key(&signal.0)
+                    {
+                        self.driven_companion(signal);
+                    }
+                    // Hidden once the connections, which name it, are lowered.
+                    self.port_drivers.1.push(TestDriver {
+                        test: test.to_string(),
+                        name: name.clone(),
+                        writer,
+                        net: *net,
+                        signal,
+                    });
                 }
-                // Hidden once the connections, which name it, are lowered.
-                self.port_drivers.1.push(TestDriver {
-                    test: test.to_string(),
-                    name: name.clone(),
-                    writer,
-                    net,
-                    signal,
-                });
             }
-            for &(port, direction, span) in ports() {
-                self.check_kernels(port, &format!("{test}.{name}"), &name, span);
-                self.next_ctx_at(span);
-                match direction {
-                    Some(ast::Direction::Out) => self.connect_whole(net, port),
-                    _ => {
-                        self.connect_whole(port, net);
-                        self.out.testbench_drives.insert(port.0, None);
+            for (bound, ports) in bound {
+                let Some(net) = at_port(bound) else {
+                    continue;
+                };
+                for &(port, direction, span) in ports {
+                    self.check_kernels(port, &format!("{test}.{bound}"), bound, span);
+                    self.next_ctx_at(span);
+                    match direction {
+                        Some(ast::Direction::Out) => self.connect_whole(net, port),
+                        _ => {
+                            self.connect_whole(port, net);
+                            self.out.testbench_drives.insert(port.0, None);
+                        }
                     }
                 }
+                connected.insert(bound.clone());
             }
             connected.insert(name);
         }
@@ -580,52 +697,47 @@ impl<'a> Lowering<'a> {
         connected
     }
 
-    /// Connect to the vector `net` of a test what a process of the test
-    /// assigns of it, at `places`, as it is in `driver`, the signal called
-    /// `name`.
+    /// Connect to the signal `net` of a test what a process of the test
+    /// assigns of it, at `places`, or the whole where there are none, as it is
+    /// in `driver`, the signal called `name`.
     fn connect_driven(
         &mut self,
         net: SignalId,
         driver: SignalId,
         name: &str,
-        places: &[NamePlace],
+        places: &[(&NamePlace, usize)],
     ) {
-        // An element that the run picks may be any: a driver of all.
-        let part = |place: &&NamePlace| {
-            !place.steps.is_empty()
-                && !(place.steps.iter()).any(|step| matches!(step, PlaceStep::At(None)))
-        };
-        let steps = || places.iter().map(|place| place.steps.as_slice());
-        let whole = places.is_empty() || places.iter().filter(part).count() < places.len();
-        if whole || self.covers(net, steps()) {
+        let part = |&(place, from): &(&NamePlace, usize)| place.steps[from..].to_vec();
+        let steps: Vec<Vec<PlaceStep>> = places.iter().map(part).collect();
+        if places.is_empty() || self.covers(net, steps.iter().map(Vec::as_slice)) {
             self.connect_whole(net, driver);
             return;
         }
         // One of each, and none within another.
-        let mut places: Vec<&NamePlace> = places.iter().collect();
-        places.sort_by_key(|place| std::cmp::Reverse(place.steps.last().map(PlaceStep::labels)));
+        let mut places = places.to_vec();
+        places
+            .sort_by_key(|(place, _)| std::cmp::Reverse(place.steps.last().map(PlaceStep::labels)));
         let mut known: Vec<&NamePlace> = Vec::new();
-        for place in places {
-            if !(known.iter()).any(|known| test_ports::within(&place.steps, &known.steps)) {
-                known.push(place);
+        for (place, from) in places {
+            if (known.iter()).any(|known| test_ports::within(&place.steps, &known.steps)) {
+                continue;
             }
-        }
-        for NamePlace { place, span, .. } in known {
-            let Some(value) = renamed(place, name) else {
+            known.push(place);
+            let Some(value) = renamed(&place.place, place.steps.len() - from, name) else {
                 continue;
             };
             let assignment = Box::new(ast::Stmt::Assign {
                 label: None,
-                target: place.clone(),
+                target: place.place.clone(),
                 value,
                 after: None,
-                span: *span,
+                span: place.span,
             });
             let body = ItemBody::Connection {
                 assignment,
                 wiring: true,
             };
-            self.push_item(*span, body, None, Vec::new(), Vec::new());
+            self.push_item(place.span, body, None, Vec::new(), Vec::new());
         }
     }
 
@@ -651,28 +763,52 @@ impl<'a> Lowering<'a> {
         signal: SignalId,
         declaration: &ast::LetDecl,
     ) -> bool {
-        let Some(value) = &declaration.value else {
-            return true;
-        };
-        let Some(ty) = &declaration.ty else {
-            return false;
+        self.seed_test_signals(&[(String::new(), signal)], declaration)
+    }
+
+    /// Give `signals`, each with what follows the name in its path, the value
+    /// that `declaration`, of that name, starts with.
+    fn seed_test_signals(
+        &mut self,
+        signals: &[(String, SignalId)],
+        declaration: &ast::LetDecl,
+    ) -> bool {
+        let (Some(ty), value) = (&declaration.ty, &declaration.value) else {
+            return declaration.value.is_none();
         };
         let name = &declaration.name.text;
-        let known = self.locals.insert(name.clone(), signal);
-        let seeded = self.seed_initializer(name, value, ty);
-        self.locals.remove(name);
-        self.locals.extend(known.map(|known| (name.clone(), known)));
+        let known: Vec<_> = (signals.iter())
+            .map(|(suffix, signal)| {
+                let named = format!("{name}{suffix}");
+                let known = self.locals.insert(named.clone(), *signal);
+                (named, known)
+            })
+            .collect();
+        let seeded = match value {
+            Some(value) => self.seed_initializer(name, value, ty),
+            None => {
+                self.seed_default(name, ty);
+                true
+            }
+        };
+        for (named, known) in known {
+            self.locals.remove(&named);
+            self.locals.extend(known.map(|known| (named, known)));
+        }
         seeded
     }
 
-    /// Take back `signal`, the last one made, at `path`: nothing names it.
-    fn discard_test_signal(&mut self, signal: SignalId, path: &str) {
-        self.out.signals.truncate(signal.0 as usize);
-        self.out.source_layouts.remove(path);
-        self.sig_type.remove(&signal.0);
-        self.composite_elements.remove(&signal.0);
-        self.code_elements.remove(&signal.0);
-        self.out.array_element_enums.remove(&signal.0);
+    /// Take back the signals from `first` on, the last ones made: nothing
+    /// names them. The name they are of keeps its layout.
+    fn discard_test_signals(&mut self, first: usize) {
+        for id in first as u32..self.out.signals.len() as u32 {
+            self.sig_type.remove(&id);
+            self.composite_elements.remove(&id);
+            self.code_elements.remove(&id);
+            self.start_codes.remove(&id);
+            self.out.array_element_enums.remove(&id);
+        }
+        self.out.signals.truncate(first);
     }
 
     /// Let each `inout` port of the instance at `path` that the source of its
@@ -700,8 +836,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// A signal `name` of `test`, laid out as a name of the test is declared
-    /// that is one signal.
+    /// The signals of `name` of `test`, laid out as a name of the test is
+    /// declared: the first of them.
     pub(super) fn test_signal(
         &mut self,
         test: &str,
@@ -710,12 +846,26 @@ impl<'a> Lowering<'a> {
         span: crate::diag::Span,
     ) -> SignalId {
         let signal = SignalId(self.out.signals.len() as u32);
-        // Only the signal is wanted: the name stays what it was.
-        let known = self.locals.remove(name);
+        // Only the signals are wanted: the name stays what it was.
+        let several = matches!(
+            layout.kind,
+            LayoutKind::Struct { .. } | LayoutKind::Array { .. }
+        );
+        let of_name = |known: &str| {
+            known == name
+                || several
+                    && (known.strip_prefix(name)).is_some_and(|rest| rest.starts_with(['.', '[']))
+        };
+        let known: Vec<_> = match several {
+            true => self.locals.extract_if(|known, _| of_name(known)).collect(),
+            false => self.locals.remove_entry(name).into_iter().collect(),
+        };
         self.add_layout_signal(test, name, layout, span);
-        self.locals.remove(name);
-        self.locals
-            .extend(known.map(|known| (name.to_string(), known)));
+        match several {
+            true => self.locals.retain(|known, _| !of_name(known)),
+            false => drop(self.locals.remove(name)),
+        }
+        self.locals.extend(known);
         signal
     }
 }
