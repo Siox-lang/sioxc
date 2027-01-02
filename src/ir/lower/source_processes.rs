@@ -2674,14 +2674,18 @@ pub(super) fn testbench_bindings(
     // A name that processes of the test drive reads the net they drive.
     let drivers = &design.test_drivers;
     if (drivers.iter()).any(|driver| driver.test == root_path && driver.name == storage) {
-        if let Some(net) = design.testbench_nets.get(&format!("{root_path}.{storage}")) {
-            bindings.clear();
-            bindings.push(ProcessStorageBinding {
-                projection: String::new(),
-                signal: *net,
+        bindings.clear();
+        let path = format!("{root_path}.{storage}");
+        let nets = design.signals_below(&ports.signals, &path).into_iter();
+        bindings.extend(nets.filter_map(|signal| {
+            let named = &design.signals[signal.0 as usize].path;
+            let net = design.testbench_nets.get(named) == Some(&signal);
+            net.then(|| ProcessStorageBinding {
+                projection: named[path.len()..].to_string(),
+                signal,
                 direction: LayoutDirection::Out,
-            });
-        }
+            })
+        }));
     }
     bindings.sort_by(|left, right| {
         left.projection
@@ -25857,7 +25861,15 @@ fn signal_reference(
     // the others.
     let stored = assignment_base(expression)
         .and_then(|path| testbench_storage(path, process.owner, context));
-    if stored.is_some() {
+    let driven = || {
+        // But of a name that processes of the test drive all are.
+        let name = assignment_base(expression).and_then(|path| path.segments.first());
+        name.is_some_and(|name| {
+            (context.design.test_drivers.iter())
+                .any(|driver| driver.test == context.root_path && driver.name == name.text)
+        })
+    };
+    if stored.is_some() && !driven() {
         return None;
     }
     let signals: Vec<_> = (signals.into_iter())

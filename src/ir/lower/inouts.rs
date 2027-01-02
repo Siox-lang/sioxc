@@ -183,17 +183,18 @@ impl<'a> Lowering<'a> {
             labels.sort_unstable();
             let shared = labels.windows(2).any(|pair| pair[1].0 <= pair[0].1);
             // What processes of the test drive beside them is a net by now.
-            let mut net = (self.out.testbench_nets.get(&format!("{test}.{name}"))).copied();
-            if net.is_none() && (inout.is_some() || shared) {
+            let mut net = (self.port_drivers.1.iter())
+                .any(|driver| driver.test == test && driver.name == name);
+            if !net && (inout.is_some() || shared) {
                 match inout {
                     Some(span) if self.refuse_written_inout(impls, &name, span) => continue,
                     None if self.test_writes(impls, &name) => {}
-                    _ => net = self.test_vector(impls, test, &name),
+                    _ => net = self.test_vector(impls, test, &name).is_some(),
                 }
             }
             for part in parts {
                 let place = body::port_place(&part.instance, &part.port, part.span);
-                self.test_wiring = net.is_none();
+                self.test_wiring = !net;
                 match part.inout() {
                     true => self.connect_part_port(
                         &part.instance,

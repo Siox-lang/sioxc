@@ -114,7 +114,7 @@ fn a_written_variable_is_a_second_driver() {
     // resolve on in one connection; the input reads the net.
     assert!(storage.contains("-Out->"), "{storage}");
     assert!(!storage.contains("-In->"), "{storage}");
-    assert!(ir.contains("signal T.w$driver0 : 8"), "{ir}");
+    assert!(ir.contains("signal T.w$source0 : 8"), "{ir}");
     assert_eq!(wiring(&ir), 1, "{ir}");
     let printed = run("written_run", WRITTEN);
     let lines: Vec<&str> = (printed.lines())

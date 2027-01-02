@@ -1,0 +1,33 @@
+module m; use std::logic::*;
+
+// A testbench whose connections and process each drive the same inputs.
+entity Dut { a: Logic in, v: [Logic; 4] in, u: unsigned<4> in, y: Logic out, w: [Logic; 4] out, z: unsigned<4> out }
+impl Dut { y = a; w = v; z = u; }
+
+#[test] entity Tb {}
+impl Tb {
+    let x: Logic = '0';
+    let k: Logic = '0';
+    let e: Dut = { .a = x, .v = "0101", .u = 3 };
+    e.a = k;
+    e.v = "01ZZ";
+
+    process {
+        e.a = 'Z'; e.u = "ZZZZ"; e.v[0] = 'Z';
+        await 1ns; print!("1 {} {} {} {} {} {}", e.a, e.v, e.u, e.y, e.w, e.z);
+        e.a = '1';
+        await 1ns; print!("2 {} {} {} {} {} {}", e.a, e.v, e.u, e.y, e.w, e.z);
+        x = '1'; k = '1'; e.v[0] = '1'; e.u = 7;
+        await 1ns; print!("3 {} {} {} {} {} {}", e.a, e.v, e.u, e.y, e.w, e.z);
+        x = 'Z'; k = 'Z'; e.a = 'L'; e.u = 3;
+        await 1ns; print!("4 {} {} {} {} {} {}", e.a, e.v, e.u, e.y, e.w, e.z);
+        e.a = 'Z';
+        await 1ns; print!("5 {} {} {} {} {} {}", e.a, e.v, e.u, e.y, e.w, e.z);
+    }
+    process {
+        for i in 1..5 {
+            await e.a::event;
+            print!("event {} {}", e.a::old, e.a);
+        }
+    }
+}

@@ -456,8 +456,19 @@ impl<'a> Lowering<'a> {
         }
         let place = |(writer, place, span): (TestWriter, ast::Expr, crate::diag::Span)| {
             let name = root(&place).filter(|name| names.contains(*name))?;
-            let (_, steps) = self.place_steps(&place)?;
+            let (_, mut steps) = self.place_steps(&place)?;
             let name = name.to_string();
+            // An element that the run picks may be any: what it is one of.
+            let known = |step: &PlaceStep| !matches!(step, PlaceStep::At(None));
+            let fixed = steps.iter().take_while(|step| known(step)).count();
+            let mut place = place;
+            for _ in fixed..steps.len() {
+                let (ast::Expr::Field { base, .. } | ast::Expr::Index { base, .. }) = place else {
+                    return None;
+                };
+                place = *base;
+            }
+            steps.truncate(fixed);
             Some(NamePlace {
                 name,
                 writer,

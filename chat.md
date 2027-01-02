@@ -2827,3 +2827,14 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   `inout` port on a part is no error (E-P008) any more beside a process that assigns another part, or the same.
 - The drivers are hidden after the items are lowered (`port_drivers`): their connections name them.
 - Not here: a struct or an array of several signals, where two processes still write one storage.
+
+## 2027-01-02 - Bob: and those of structs and arrays (`fix/test-struct-drivers`)
+
+- `drive_test_names` makes each signal of a name a net (`seed_test_signals`, `testbench_nets` by the path of
+  each), and gives a process a driver, `NAME$sourceN` and what follows in the path, for those signals only
+  that it assigns something of (`places_in`). `$driverN` is the name of contributions, which collided.
+- `signal_reference` takes such a name as its signals, as in an entity, where it is a net of processes.
+- `test_name_writes` cuts a place at the first index known only when it runs: a driver of all before it.
+- A vector without a start value began at `'0'` in place of `'U'` where it is such a net (since #1144): `seed_default`.
+- `tests/mirror/port_drivers` is Jeb's, recorded with NVC 1.23.1.
+- Processes that share no part share one driver signal (`disjoint`): a signal each was quadratic for a generate.
