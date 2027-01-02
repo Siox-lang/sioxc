@@ -1,0 +1,34 @@
+// A process of a test without `await` follows what it reads, as one of an
+// entity does and as VHDL's `process (all)`. What it reads under an event does
+// not wake it.
+module m;
+use std::logic::Bit;
+
+#[test] entity Follows {}
+impl Follows {
+    let b: integer = 0; let c: integer; let e: integer; let held: integer = 0;
+    let a: [integer; 3] = [0, 0, 0]; let sum: integer;
+    add: process { c = b + 1; }
+    copy: process { if b::event { e = b; held = c; } }
+    total: process { let t: integer = 0; for i in 0..2 { t = t + a[i]; } sum = t; }
+    show: process { print!("b {}", b); }
+    drive: process {
+        await 1ns; b = 5; a[1] = 3;
+        await 1ns; print!("c {} e {} held {} sum {}", c, e, held, sum);
+        b = 6; a = [1, 2, 3];
+        await 1ns; print!("c {} e {} held {} sum {}", c, e, held, sum);
+    }
+}
+
+// One that reads a signal that nothing changes runs once.
+#[test] entity ReadsOnly {}
+impl ReadsOnly { let b: integer = 4; show: process { print!("b {}", b); } }
+
+// Registers in a test, on a clock from a process.
+#[test] entity Registers {}
+impl Registers {
+    let clk: Bit = '0'; let n: integer = 0; let m: integer = 0;
+    gen: process { clk = not clk after 5ns; }
+    count: process { if clk.rising() { n = n + 1; m = n; } }
+    look: process { await 52ns; print!("n {} m {}", n, m); }
+}

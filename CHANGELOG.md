@@ -400,6 +400,10 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A process of a test without `await` follows what it reads**, as one of an entity does and as
+  VHDL's `process (all)`. `process { c = b + 1; }` ran once, at time zero; now `c` follows `b`, and a
+  process that only checks or prints `b` runs again when `b` changes. `process { clk = not clk after
+  5ns; }` is a clock, where it toggled once. A process that waits still runs its statements once.
 - **A signal or an instance is declared above its first use**, in an entity and in a test, as in
   VHDL. `y = s; let s: integer = 2;` is an error (E-P001) that names the line of the `let`, with a
   fix that moves it where that is enough. It ran before, but `let a: integer = b + 1; let b: integer = 4;`

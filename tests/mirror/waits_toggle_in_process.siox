@@ -1,11 +1,11 @@
-// `clk = not clk after 5ns;` inside a process is one delayed write, made once:
-// a process runs its statements once. Only the statement outside a process
-// runs free, as VHDL's concurrent `clk <= not clk after 5 ns;` does.
+// `clk = not clk after 5ns;` is one delayed write. Alone in a process it is made
+// again at each change of `clk`, as in VHDL's `process (all)`: a clock. After a
+// wait it is made once: a process that waits runs its statements once.
 module m;
 use std::logic::Bit;
 use std::sim::now;
 
-// The statement alone in a process.
+// The statement alone in a process: a clock.
 #[test] entity ToggleAlone {}
 impl ToggleAlone {
     let clk: Bit = '0';

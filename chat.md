@@ -2808,3 +2808,10 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   checker does, and `DiagnosticSink::expect_unknown` gives that error its label and fix.
 - `macros::expand_logged` takes the `SourceMap`, for the text that the fix moves.
 - Attributes bound above the `let` of what they are on (`attr k for s = 1; let s: ...`) are no error in this step.
+
+## 2027-01-02 - Bob: a test's process without `await` follows what it reads (`feat/test-process-follows-reads`)
+
+- By the owner: as VHDL. `follow_reads` (`src/ir/lower/source_processes.rs`) makes such a process
+  `Reactive` with the sensitivity of `sensitivity::of_blocks`; one that suspends, or reads nothing, stays
+  `TimeZero`. It is lowered as a process of a test before that, so its matches still warn of a metavalue.
+- A reactive process does not keep a test going, as a connection does not.

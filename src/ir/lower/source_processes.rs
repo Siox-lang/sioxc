@@ -2042,10 +2042,6 @@ impl<'a> Procedures<'a> {
                             .label
                             .as_ref()
                             .map(|label| format!("{root_path}::{}", label.text));
-                        // A process runs its statements once, from time zero,
-                        // whatever they are: `process { clk = not clk after
-                        // 5ns; }` is one delayed write, as in VHDL. Only the
-                        // statement outside a process runs free (below).
                         let mut lowered = {
                             let mut context =
                                 self.context(design, &mut process_ir, &root_path, &parameters);
@@ -2067,6 +2063,7 @@ impl<'a> Procedures<'a> {
                             design,
                             &mut process_ir,
                         );
+                        follow_reads(&mut lowered, design, &process_ir);
                         process_ir.processes.push(lowered);
                         test_processes.push(id);
                     }
@@ -2322,6 +2319,22 @@ pub(crate) fn finish_items(design: &Design, process_ir: &mut ProcessIr, items: &
             ),
         };
         process_ir.processes[at] = process;
+    }
+}
+
+/// Wake `process`, of a test, on what it reads, as VHDL's `process (all)` and as
+/// one of an entity. One that waits runs once, and so does one that reads
+/// nothing.
+fn follow_reads(process: &mut ProcessCfg, design: &Design, process_ir: &ProcessIr) {
+    let waits = (process.blocks.iter())
+        .any(|block| matches!(block.terminator, ProcessTerminator::Suspend { .. }));
+    if waits {
+        return;
+    }
+    let sensitivity =
+        crate::ir::sensitivity::of_blocks(&process.blocks, process_ir, &design.meta_of);
+    if !sensitivity.is_empty() {
+        process.activation = ProcessActivation::Reactive { sensitivity };
     }
 }
 
