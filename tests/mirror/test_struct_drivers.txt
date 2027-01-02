@@ -1,0 +1,42 @@
+== Fields
+a 'X' v '1' n 1
+a '0'
+-> ok
+== InField
+v 'U''U''X''1'
+-> ok
+== FieldOnPort
+a 'U' seen 'U'
+a 'X' seen 'X'
+a '1' seen '1'
+-> ok
+== ElementOnPort
+v 'U''U'
+v 'X''U'
+-> ok
+== StructStarted
+a '1' n 7
+a 'X' n 7
+a '0' n 8
+-> ok
+== Elements
+'0' 'X' 4
+-> ok
+== WholeStruct
+0000 11XX
+0000 11XX
+-> ok
+== StructIndex
+UUUU 0000
+-> ok
+== ArrayApart
+1 2 0
+-> ok
+== InoutStruct
+'X''U'
+'1''0'
+'Z''0'
+-> ok
+== Undriven
+'U''U''X''U'
+-> ok

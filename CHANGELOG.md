@@ -775,8 +775,9 @@ assertions, and VCD export — predates this changelog. See
 - **A process of a test drives the parts of a vector that it assigns.** Where two sources shared an
   element of a vector, and one of them assigned only a part, the last write won. They resolve now, as
   in an entity and in VHDL: with `'1'` from an output on `b[1]`, `b[1] = '0';` gives `'X'`, and `'Z'`
-  gives `'1'`. Where the type has no `Resolve` it is E-P014. An `inout` port on a part of a
-  vector may stand beside processes that assign the vector, which was E-P008.
+  gives `'1'`. Where the type has no `Resolve` it is E-P014.
+  The same holds for the fields of a struct and the elements of an array. An
+  `inout` port may stand beside processes that assign what it is on, which was E-P008.
 - **A port connected to a signal of a labelled block works in a test**: with
   `b: { let s: integer = 1; let e: Sub = { .a = s }; }` the instance read 0, without a message.
 - **A number that one of several drivers of an `unsigned` gives is no metavalue.** `p = 5;` in an

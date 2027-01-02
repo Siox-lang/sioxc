@@ -73,24 +73,6 @@ impl T {
     }
 }
 
-/// A process that assigns a struct, which is several signals, has no driver of
-/// its own for it yet.
-#[test]
-fn a_struct_that_the_test_writes_is_refused() {
-    let (built, text) = run(
-        "refused",
-        "module m;\nuse std::logic::Logic;\nstruct Two { pub a: Logic, pub b: Logic }\n\
-         entity D { p: Two inout }\nimpl D { p.a = '1'; p.b = '1'; }\n\
-         #[test] entity T {}\nimpl T { let t: Two; let d: D = { .p = t };\n\
-         process { t.a = '0'; await 1ns; } }\n",
-    );
-    assert!(!built, "{text}");
-    assert!(
-        text.contains("error[E-P008]: `t` is on an `inout` port"),
-        "{text}"
-    );
-}
-
 /// Two sources of one element of a type without `Resolve` are an error, as in
 /// an entity, and of different elements are none.
 #[test]
@@ -110,4 +92,30 @@ fn an_element_has_one_source_without_resolve() {
     );
     let (built, text) = run("apart", &source(2));
     assert!(built && text.contains("b 0010"), "{text}");
+}
+
+/// So are two of one field of a struct, or one element of an array.
+#[test]
+fn a_field_has_one_source_without_resolve() {
+    for (name, declared, shared, apart) in [
+        ("field", "s: S", "s.n", "s.m"),
+        ("element", "s: [integer; 3]", "s[0]", "s[1]"),
+        ("inner", "s: [S; 2]", "s[0].n", "s[1].n"),
+    ] {
+        let source = |other: &str| {
+            format!(
+                "module m;\nstruct S {{ pub n: integer, pub m: integer }}\n#[test] entity T {{}}\n\
+                 impl T {{ let {declared};\nprocess {{ {shared} = 1; }}\n\
+                 process {{ {other} = 2; await 1ns; print!(\"{{}} {{}}\", {shared}, {other}); }} }}\n"
+            )
+        };
+        let (built, text) = run(&format!("{name}_shared"), &source(shared));
+        assert!(!built, "{name}: {text}");
+        assert!(
+            text.contains("error[E-P014]") && text.contains("2 conflicting sources"),
+            "{name}: {text}"
+        );
+        let (built, text) = run(&format!("{name}_apart"), &source(apart));
+        assert!(built && text.contains("1 2"), "{name}: {text}");
+    }
 }

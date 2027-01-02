@@ -7,8 +7,11 @@ entity tb is end;
 architecture sim of tb is
   signal x, k: std_logic := '0';
   signal a, y: std_logic; signal v, w: std_logic_vector(0 to 3); signal u, z: unsigned(3 downto 0);
+  -- As `print!` shows an `unsigned`: a number where every element is one.
+  function num(v: unsigned) return string is
+  begin if is_x(v) then return to_string(v); end if; return integer'image(to_integer(v)); end;
   procedure show(n: integer; a: std_logic; v: std_logic_vector; u: unsigned; y: std_logic; w: std_logic_vector; z: unsigned) is
-  begin report integer'image(n) & " " & to_string(a) & " " & to_string(v) & " " & to_string(u) & " " & to_string(y) & " " & to_string(w) & " " & to_string(z); end;
+  begin report integer'image(n) & " " & std_logic'image(a) & " " & to_string(v) & " " & num(u) & " " & std_logic'image(y) & " " & to_string(w) & " " & num(z); end;
 begin
   e: entity work.dut port map (a, v, u, y, w, z);
   a <= x; v <= "0101"; u <= to_unsigned(3, 4);
@@ -24,7 +27,7 @@ begin
   process begin
     for i in 1 to 5 loop
       wait until a'event;
-      report "event " & time'image(now) & " " & to_string(a'last_value) & " " & to_string(a);
+      report "event " & std_logic'image(a'last_value) & " " & std_logic'image(a);
     end loop;
     wait;
   end process;
