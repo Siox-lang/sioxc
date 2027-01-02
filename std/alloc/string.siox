@@ -25,6 +25,18 @@ impl From<String> for String {
     }
 }
 
+fn is_space(c: Char) -> Bool {
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r';
+}
+
+fn without_return(line: String) -> String {
+    let length: integer = line::length;
+    if length == 0 or line[length - 1] != '\r' { return line; }
+    let rest: String = "";
+    if length > 1 { rest = line[0 .. length - 2]; }
+    return rest;
+}
+
 impl String {
     // The number of characters.
     pub fn len() -> integer {
@@ -198,6 +210,13 @@ impl String {
         return None;
     }
 
+    // The characters from `first` on.
+    fn from_position(first: integer) -> String {
+        let rest: String = "";
+        if first < self::length { rest = self[first .. self::length - 1]; }
+        return rest;
+    }
+
     // The text without the whitespace `trim` takes away, at its start only.
     pub fn trim_start() -> String {
         let first: integer = 0;
@@ -231,13 +250,6 @@ impl String {
         let rest: String = "";
         if count > 0 { rest = self[0 .. count - 1]; }
         return Some(rest);
-    }
-
-    // The characters from `first` on.
-    fn from_position(first: integer) -> String {
-        let rest: String = "";
-        if first < self::length { rest = self[first .. self::length - 1]; }
-        return rest;
     }
 
     // The lines, without their line breaks (`"\n"` or `"\r\n"`). A break at the
@@ -310,18 +322,6 @@ impl Ord<String> for String {
     fn le(rhs: String) -> Bool {
         return not (rhs < self);
     }
-}
-
-fn without_return(line: String) -> String {
-    let length: integer = line::length;
-    if length == 0 or line[length - 1] != '\r' { return line; }
-    let rest: String = "";
-    if length > 1 { rest = line[0 .. length - 2]; }
-    return rest;
-}
-
-fn is_space(c: Char) -> Bool {
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r';
 }
 
 // A value as a `String`: the text `print!("{}", x)` writes, as Rust's

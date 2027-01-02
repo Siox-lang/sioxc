@@ -8,12 +8,13 @@ const STEP: integer = 5;
 const LIMIT: integer = STEP * 4;
 const TABLE: [integer; 4] = [10, 20, 40, 80];
 const STAGES: integer = 2;
-const FROM_CALL: integer = clamp(STEP * 100);
 
 fn clamp(v: integer) -> integer {
     if v > LIMIT { return LIMIT; }
     return v;
 }
+
+const FROM_CALL: integer = clamp(STEP * 100);
 
 fn mix(a: integer, b: integer) -> integer {
     let t: integer = a * 2;

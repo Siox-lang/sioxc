@@ -102,10 +102,15 @@ impl Test {
                 .replace("-> Packet {", "-> PacketAlias {")
                 .replace(", Bool> for unsigned", ", Decision> for unsigned")
                 .replace("-> Bool {", "-> Decision {");
-            source.push_str(&format!(
-                "\ntype Narrow = Shape;\ntype Shape = {constraint};\n\
-                 type PacketAlias = Packet;\ntype Decision = Bool;\n"
-            ));
+            source = source.replace(
+                "use std::bits::unsigned;\n",
+                &format!(
+                    "use std::bits::unsigned;\ntype Shape = {constraint};\ntype Narrow = Shape;\n\
+                     type Decision = Bool;\n"
+                ),
+            );
+            let packet = "struct Packet { pub value: unsigned<8> }\n";
+            source = source.replace(packet, &format!("{packet}type PacketAlias = Packet;\n"));
         }
         let mut traces = Vec::new();
         for debug in [false, true] {

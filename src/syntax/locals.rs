@@ -29,26 +29,43 @@ use crate::diag::{
     codes, Applicability, Diagnostic, DiagnosticSink, FileId, SourceMap, Span, SuggestionEdit,
 };
 use crate::syntax::ast::*;
+use crate::syntax::order::{self, Order, Role};
 use crate::syntax::sum;
 use crate::syntax::walk::{self, Visit};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Give each `let` that hides a name read above it a name of its own, report
-/// signals used above theirs, and hold a warning for every unused variable; see
+/// signals used above theirs and [items](order) above their declaration, take
+/// out forward declarations, and hold a warning for every unused variable; see
 /// [`DiagnosticSink::hold`]. `sources` has the text that a fix moves.
 pub(crate) fn resolve(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticSink) {
-    for module in modules {
-        if sink.is_silenced(module.span.file) {
+    for at in 0..modules.len() {
+        if sink.is_silenced(modules[at].span.file) {
             continue;
         }
-        let mut names = Names::default();
-        for item in &mut module.items {
-            names.item(item);
-        }
+        let order = Order::of(modules, at);
+        let module = &mut modules[at];
+        let names = Names::of(module, order);
         let text = sources.get(module.span.file).map_or("", |it| &it.text);
+        names.order.report(text, sink);
         names.report_above(text, sink);
+        order::take_forward(module, sink);
         for warning in names.warnings(module.span.file) {
             sink.hold(warning);
+        }
+    }
+}
+
+/// Put the items of an expanded `module` above what uses them, as its source
+/// has to have them: the passes add theirs at the end, and forward
+/// declarations are gone.
+pub(crate) fn in_order(module: &mut Module) {
+    // ponytail: a walk for each change, for a dump; sort once if it is slow.
+    for _ in 0..=module.items.len() * 2 {
+        let order = Order::of(std::slice::from_ref(module), 0);
+        let names = Names::of(&mut module.clone(), order);
+        if !names.order.settle(module) {
+            break;
         }
     }
 }
@@ -91,6 +108,9 @@ struct Scope {
     bindings: Vec<Binding>,
     /// The places in `bindings` of each name.
     named: HashMap<String, Vec<usize>>,
+    /// Names that are no variables and hide the module's: type parameters,
+    /// associated types and a block's imports.
+    others: HashSet<String>,
     /// The statement or member that the walk is in.
     current: Option<Span>,
 }
@@ -103,23 +123,83 @@ struct Names {
     renames: usize,
     /// The variables mentioned so far.
     mentioned: Vec<usize>,
+    /// The module's items, and what names them.
+    order: Order,
 }
 
 impl Names {
+    /// What `module` names, its renamed locals written into it.
+    fn of(module: &mut Module, order: Order) -> Self {
+        let mut names = Names {
+            order,
+            ..Names::default()
+        };
+        for (at, item) in module.items.iter_mut().enumerate() {
+            names.order.place = (at, None);
+            names.item(item);
+        }
+        names
+    }
+
     fn item(&mut self, item: &mut Item) {
+        let others = match item {
+            Item::Struct(it) => params(&it.params),
+            Item::View(it) => params(&it.params),
+            Item::Enum(it) => params(&it.params),
+            Item::Entity(it) => params(&it.params),
+            Item::Trait(it) => params(&it.params),
+            Item::Impl(it) => {
+                let types = it.items.iter().filter_map(|member| match member {
+                    ImplItem::Type { name, .. } => Some(name.text.clone()),
+                    _ => None,
+                });
+                params(&it.params).into_iter().chain(types).collect()
+            }
+            Item::Using(Using {
+                kind: UsingKind::Alias { params: it, .. },
+                ..
+            }) => params(it),
+            _ => HashSet::new(),
+        };
+        self.scopes.push(Scope {
+            others,
+            ..Scope::default()
+        });
         match item {
             Item::Fn(function) => self.function(function),
-            Item::Const(constant) => walk::visit_expr(&mut constant.value, self),
             Item::Trait(declaration) => {
+                walk::visit_params(&mut declaration.params, self);
                 for function in &mut declaration.items {
                     self.function(function);
                 }
             }
             Item::Impl(implementation) => {
+                walk::visit_params(&mut implementation.params, self);
+                walk::visit_type(&mut implementation.target, self);
+                if let Some(path) = &implementation.trait_ {
+                    self.order.path(path, Role::Type);
+                }
+                for argument in &mut implementation.trait_args {
+                    walk::visit_generic_arg(argument, self);
+                }
                 self.members(&mut implementation.items);
             }
-            _ => {}
+            Item::Using(Using {
+                kind: UsingKind::Import { base, .. },
+                ..
+            }) => self.order.path(base, Role::Type),
+            Item::AttrBinding(binding) => {
+                self.order.attribute(&binding.name.segments[0]);
+                if let Some(object) = &binding.object {
+                    let segments = vec![object.clone()];
+                    let span = object.span;
+                    self.order.path(&Path { segments, span }, Role::Type);
+                }
+                walk::visit_expr(&mut binding.value, self);
+            }
+            _ => walk::visit_item(item, self),
         }
+        self.scopes.pop();
     }
 
     /// An implementation's members or a scoped block's.
@@ -131,7 +211,11 @@ impl Names {
             }
         }
         let mut next = 0;
-        for member in members {
+        let is_root = self.order.place.1.is_none();
+        for (at, member) in members.iter_mut().enumerate() {
+            if is_root {
+                self.order.place.1 = Some(at);
+            }
             let mentioned = self.mentioned.len();
             self.enter_statement(crate::syntax::pretty::impl_item_span(member));
             self.member(member);
@@ -139,6 +223,9 @@ impl Names {
                 self.declared(next, declaration, mentioned);
                 next += 1;
             }
+        }
+        if is_root {
+            self.order.place.1 = None;
         }
         self.scopes.pop();
     }
@@ -188,6 +275,7 @@ impl Names {
                 if let Some(object) = &binding.object {
                     self.lookup(&mut object.clone());
                 }
+                self.order.attribute(&binding.name.segments[0]);
                 walk::visit_impl_item(member, self);
             }
             _ => walk::visit_impl_item(member, self),
@@ -247,10 +335,24 @@ impl Names {
     }
 
     fn function(&mut self, function: &mut FnDecl) {
+        self.scopes.push(Scope {
+            others: params(&function.generics),
+            ..Scope::default()
+        });
+        let signature = std::mem::replace(&mut self.order.in_signature, true);
+        walk::visit_params(&mut function.generics, self);
         let Some(body) = &mut function.body else {
+            let names = function.params.iter().filter_map(|it| it.name.as_ref());
+            let scope = self.scopes.last_mut().expect("the function's own");
+            scope.others.extend(names.map(|it| it.text.clone()));
+            let types = function.params.iter_mut().filter_map(|it| it.ty.as_mut());
+            for ty in types.chain(&mut function.ret) {
+                walk::visit_type(ty, self);
+            }
+            self.order.in_signature = signature;
+            self.scopes.pop();
             return;
         };
-        self.scopes.push(Scope::default());
         for name in function.params.iter().filter_map(|p| p.name.as_ref()) {
             let variable = self.declare(name);
             self.variables[variable].is_parameter = true;
@@ -262,6 +364,7 @@ impl Names {
         for ty in function.params.iter_mut().filter_map(|p| p.ty.as_mut()) {
             walk::visit_type(ty, self);
         }
+        self.order.in_signature = signature;
         self.block(body);
         self.scopes.pop();
     }
@@ -272,6 +375,16 @@ impl Names {
             if let Stmt::Let(declaration) = statement {
                 let variable = self.declare(&declaration.name);
                 self.bind_in_scope(variable, declaration.is_static);
+            }
+            if let Stmt::Use(Using {
+                kind: UsingKind::Import { base, names },
+                ..
+            }) = statement
+            {
+                self.order.path(base, Role::Type);
+                let scope = self.scopes.last_mut().expect("the block's own");
+                let names = names.iter().map(|it| it.binding().text.clone());
+                scope.others.extend(names);
             }
         }
         let mut next = 0;
@@ -473,6 +586,17 @@ impl Names {
         };
         if let Some(variable) = self.lookup(name) {
             variable.is_read = true;
+            return;
+        }
+        self.item_path(path, Role::Value);
+    }
+
+    /// A path that no variable answers to.
+    fn item_path(&mut self, path: &Path, role: Role) {
+        let first = path.segments.first().map(|it| &it.text);
+        let is_other = |name| self.scopes.iter().any(|it| it.others.contains(name));
+        if !first.is_some_and(is_other) {
+            self.order.path(path, role);
         }
     }
 
@@ -599,6 +723,10 @@ fn moved(text: &str, user: Span, declaration: Span) -> Option<Vec<SuggestionEdit
     ])
 }
 
+fn params(params: &Params) -> HashSet<String> {
+    (params.params.iter().map(|it| it.name.text.clone())).collect()
+}
+
 /// Every name an expression or type mentions; a `match` in an expression has
 /// scopes of its own.
 impl Visit for Names {
@@ -619,8 +747,13 @@ impl Visit for Names {
                 type_args,
                 qualifier,
                 args,
+                bang,
                 ..
             } if matches!(callee.as_ref(), Expr::Path(_)) => {
+                // `print!` is built in by now, whatever `print` is.
+                if let (Expr::Path(path), false) = (callee.as_ref(), *bang) {
+                    self.item_path(path, Role::Call);
+                }
                 for argument in type_args {
                     walk::visit_generic_arg(argument, self);
                 }
@@ -632,6 +765,14 @@ impl Visit for Names {
                 }
                 return false;
             }
+            Expr::Call { callee, .. } => {
+                if let Expr::Field { base, field, .. } = callee.as_ref() {
+                    if matches!(base.as_ref(), Expr::Path(path) if path.is_name("self")) {
+                        self.order.member(field);
+                    }
+                }
+            }
+            Expr::SysAttr { attr, .. } => self.order.attribute(attr),
             _ => {}
         }
         true
@@ -640,8 +781,10 @@ impl Visit for Names {
     /// An argument of a type may read a value (`Word<x::length>`, `Word<N>`).
     /// A name alone may be a type's as well, whatever local has it.
     fn ty(&mut self, ty: &mut Type) {
-        let Type::Path(path) = ty else {
-            return;
+        let path = match ty {
+            Type::Path(path) => path,
+            Type::View { view, .. } => return self.item_path(view, Role::Type),
+            _ => return,
         };
         match path.segments.as_slice() {
             [name] => {
@@ -652,6 +795,8 @@ impl Visit for Names {
                 if let Some(variable) = nearest {
                     self.variables[variable].is_read = true;
                     self.mentioned.push(variable);
+                } else {
+                    self.item_path(path, Role::Type);
                 }
             }
             _ => self.path(path),

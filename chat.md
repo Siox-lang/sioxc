@@ -2840,3 +2840,15 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - A vector without a start value began at `'0'` in place of `'U'` where it is such a net (since #1144): `seed_default`.
 - `tests/mirror/port_drivers` is Jeb's, recorded with NVC 1.23.1.
 - Processes that share no part share one driver signal (`disjoint`): a signal each was quadratic for a generate.
+## 2027-01-02 - Jeb: an item above its use (`feat/items-in-order`)
+
+- `src/syntax/order.rs` has the rule. `src/syntax/locals.rs` gives it each path that no local answers to,
+  after macros are expanded; it compares the places of the two items in the module, so what a macro makes
+  stands where it was called. A macro's own place is checked in `Expander`, where its declaration still is.
+- One constant, `USE_ABOVE`, decides between an error and a warning.
+- `take_forward` pairs forward declarations with their bodies and removes them: no later pass sees one.
+- Not checked: operators, and methods of another `impl` block, which depend on types.
+- `--emit expanded` prints items in order (`locals::in_order`), with forward declarations where they are
+  needed: passes put the types they make at the end of a module, and its output has to compile.
+- `std::fixed`, `std::float`, `std::bits`, `std::alloc::string` and `core::attrs` are the same lines in
+  another order, with helpers first.

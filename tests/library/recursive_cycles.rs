@@ -53,9 +53,15 @@ const FUNCTIONS: &str = r#"module app;
 use std::logic::*;
 struct W(unsigned<8>);
 fn n(w: W) -> unsigned<8> { return unsigned<8>(w); }
+fn fb(a: W, b: W) -> W;
 fn fa(a: W, b: W) -> W { if n(b) == 0 { return W(1); } return fb(a, W(n(b) - 1)); }
 fn fb(a: W, b: W) -> W { let r: W = fa(a, b); return W(n(r) + 1); }
-impl W { pub fn mh(b: W) -> W { let r: W = hm(self, b); return W(n(r) + 1); }
+fn hm(a: W, b: W) -> W;
+fn c2(a: W, b: W) -> W;
+fn e2(a: W, k: integer) -> integer;
+impl W { pub fn m2(b: W) -> W;
+  pub static fn s2(a: W, b: W) -> W;
+  pub fn mh(b: W) -> W { let r: W = hm(self, b); return W(n(r) + 1); }
   pub fn m1(b: W) -> W { if n(b) == 0 { return W(1); } return self.m2(W(n(b) - 1)); }
   pub fn m2(b: W) -> W { let r: W = self.m1(b); return W(n(r) + 1); }
   pub static fn s1(a: W, b: W) -> W { if n(b) == 0 { return W(1); } return W::s2(a, W(n(b) - 1)); }
@@ -68,24 +74,29 @@ impl W { pub fn mh(b: W) -> W { let r: W = hm(self, b); return W(n(r) + 1); }
 fn hm(a: W, b: W) -> W { if n(b) == 0 { return W(1); } return a.mh(W(n(b) - 1)); }
 fn c2(a: W, b: W) -> W { return a.c3(b); }
 fn e2(a: W, k: integer) -> integer { let t: integer = a.e1(k); return t; }
+fn help(a: W, b: W) -> W;
 impl Mul<W, W> for W { fn mul(rhs: W) -> W { let r: W = help(self, rhs); return W(n(r) + 1); } }
 fn help(a: W, b: W) -> W { if n(b) == 0 { return W(1); } return a * W(n(b) - 1); }
 impl Add<W, W> for W { fn add(rhs: W) -> W { if n(rhs) == 0 { return W(1); } return self - W(n(rhs) - 1); } }
 impl Sub<W, W> for W { fn sub(rhs: W) -> W { let r: W = self + rhs; return W(n(r) + 1); } }
+fn down(a: W) -> W;
 impl Neg<W> for W { fn neg() -> W { if n(self) == 0 { return W(1); } let r: W = down(self); return W(n(r) + 1); } }
 fn down(a: W) -> W { return -W(n(a) - 1); }
+trait Copyish { fn val() -> integer; }
+fn g2<T: Copyish>(x: T, k: integer) -> integer;
 fn g1<T: Copyish>(x: T, k: integer) -> integer { if k == 0 { return x.val(); } return g2(x, k - 1) + 1; }
 fn g2<T: Copyish>(x: T, k: integer) -> integer { let r: integer = g1(x, k); return r; }
 fn v1(x: unsigned<8>, k: integer) -> integer { if k == 0 { return integer(x); } return v1(x, k - 1) + 1; }
 fn v2(x: unsigned<8>, k: integer) -> unsigned<8> { if k == 0 { return x; } return v2(x, k - 1) + 1; }
 fn v3(x: unsigned<8>, k: integer) -> unsigned<8> { if k == 0 { return x; } return v3(x, k - 1); }
 fn v4(x: unsigned<8>) -> unsigned<8> { return v4(x); }
-trait Copyish { fn val() -> integer; }
 impl Copyish for W { fn val() -> integer { return integer(n(self)); } }
 impl Copyish for integer { fn val() -> integer { return self; } }
 struct Box2 { pub v: integer }
+fn bx(b: Box2, k: integer) -> integer;
 impl Box2 { pub fn a(k: integer) -> integer { if k == 0 { return self.v; } return bx(self, k - 1) + 1; } }
 fn bx(b: Box2, k: integer) -> integer { let r: integer = b.a(k); return r; }
+fn eb(k: integer) -> integer;
 fn ea(k: integer) -> integer { if k == 0 { return 100; } return eb(k - 1) + 1; }
 fn eb(k: integer) -> integer { let r: integer = ea(k); return r; }
 "#;

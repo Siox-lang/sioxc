@@ -161,7 +161,7 @@ pub fn visit_let(declaration: &mut LetDecl, f: &mut impl Visit) {
     }
 }
 
-fn visit_params(params: &mut Params, f: &mut impl Visit) {
+pub(crate) fn visit_params(params: &mut Params, f: &mut impl Visit) {
     for parameter in &mut params.params {
         if let Some(bound) = &mut parameter.bound {
             visit_type(bound, f);

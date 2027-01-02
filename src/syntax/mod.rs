@@ -17,6 +17,7 @@ pub mod lexer;
 pub(crate) mod locals;
 pub mod macros;
 pub mod methods;
+mod order;
 pub mod parser;
 pub mod pretty;
 pub mod sum;
@@ -191,6 +192,23 @@ pub fn unsigned_literal_value(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Messages and fixes about an `extern` block are about all of it.
+    #[test]
+    fn an_extern_block_begins_at_extern() {
+        let text =
+            "module m; extern \"C\" { fn putchar(c: integer) -> integer; } const K: integer = 1;";
+        let mut sink = crate::diag::DiagnosticSink::new();
+        let module = parse_module(crate::diag::FileId(0), text, &mut sink);
+        let Some(ast::Item::ExternBlock { span, .. }) = module.items.first() else {
+            panic!("no extern block");
+        };
+        let whole = &text[span.start as usize..span.end as usize];
+        assert!(
+            whole.starts_with("extern \"C\"") && whole.ends_with('}'),
+            "{whole}"
+        );
+    }
 
     /// The prefix table is the single source of truth for the alphabet and the
     /// digit width, and the two derived accessors have to stay consistent with
