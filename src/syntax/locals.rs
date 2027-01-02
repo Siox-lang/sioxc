@@ -10,7 +10,7 @@
 //! **Signals** and instances are in scope after their `let` too, as in VHDL: in
 //! the rest of the implementation, scoped block or generate body it stands in,
 //! processes and nested bodies included. Above it, the name is unknown
-//! (E-P001). Where a process runs has no part in it, nor has a label.
+//! (E-P001), for an attribute bound to it too. Where a process runs has no part in it, nor has a label.
 //!
 //! **The `unused_variable` lint** (W-P023), rustc's `unused_variables`: a `let`
 //! of a function or process, a value parameter, a name a pattern binds or a
@@ -183,6 +183,13 @@ impl Names {
             ImplItem::Process(process) => self.block(&mut process.body),
             ImplItem::Stmt(statement) => self.structural(statement),
             ImplItem::Block(block) => self.members(&mut block.items),
+            ImplItem::AttrBinding(binding) => {
+                // What it is on is named as in any other use.
+                if let Some(object) = &binding.object {
+                    self.lookup(&mut object.clone());
+                }
+                walk::visit_impl_item(member, self);
+            }
             _ => walk::visit_impl_item(member, self),
         }
     }
