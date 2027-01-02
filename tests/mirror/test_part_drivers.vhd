@@ -94,6 +94,15 @@ begin
   process begin u(4 downto 0) <= "11111"; wait for 1 ns; report "u " & to_string(u); u(4 downto 3) <= "ZZ"; wait for 1 ns; report "u " & integer'image(to_integer(u)); wait; end process;
 end;
 
+library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;
+entity concurrent is end;
+architecture t of concurrent is
+  signal u : unsigned(7 downto 0);
+begin
+  u(7 downto 4) <= "0011"; u(4 downto 0) <= "00100";
+  process begin wait for 1 ns; report "u " & to_string(u); wait; end process;
+end;
+
 library ieee; use ieee.std_logic_1164.all;
 entity rounds is end;
 architecture t of rounds is

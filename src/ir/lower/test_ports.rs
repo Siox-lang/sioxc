@@ -451,9 +451,8 @@ impl<'a> Lowering<'a> {
             .collect();
         for (at, item) in self.out.test_connections.iter().enumerate() {
             let place = connected_place(item).filter(|_| item.path == test);
-            written.extend(
-                place.map(|place| (TestWriter::Connection(at), place.clone(), item.span)),
-            );
+            written
+                .extend(place.map(|place| (TestWriter::Connection(at), place.clone(), item.span)));
         }
         let place = |(writer, place, span): (TestWriter, ast::Expr, crate::diag::Span)| {
             let name = root(&place).filter(|name| names.contains(*name))?;

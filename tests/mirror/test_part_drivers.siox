@@ -76,6 +76,14 @@ impl Slices {
     process { u[4..0] = "11111"; await 1ns; print!("u {}", u); u[4..3] = "ZZ"; await 1ns; print!("u {}", u); }
 }
 
+// Assignments outside a process too.
+#[test] entity Concurrent {}
+impl Concurrent {
+    let u: unsigned<8>;
+    u[7..4] = "0011"; u[4..0] = "00100";
+    process { await 1ns; print!("u {}", u); }
+}
+
 // Each round of a generate is a source of what it assigns.
 #[test] entity Rounds {}
 impl Rounds {

@@ -29,6 +29,9 @@ b 0X00
 u 000XX111
 u 7
 -> ok
+== Concurrent
+u 001X0100
+-> ok
 == Rounds
 b 11X1
 -> ok

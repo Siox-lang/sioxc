@@ -417,8 +417,7 @@ impl<'a> Lowering<'a> {
             inner.statement(statement, TestWriter::Legacy);
         }
         let name = parameter.text.as_str();
-        !inner.assigns(name)
-            && !inner.passed.iter().any(|(passed, ..)| passed == name)
+        !inner.assigns(name) && !inner.passed.iter().any(|(passed, ..)| passed == name)
     }
 
     /// Whether the call of `callee` is known to assign the argument at `at`,
