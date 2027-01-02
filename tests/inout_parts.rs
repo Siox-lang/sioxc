@@ -73,18 +73,41 @@ impl T {
     }
 }
 
-/// A test that writes another part of the vector has no driver for it yet.
+/// A process that assigns a struct, which is several signals, has no driver of
+/// its own for it yet.
 #[test]
-fn a_part_that_the_test_writes_is_refused() {
+fn a_struct_that_the_test_writes_is_refused() {
     let (built, text) = run(
         "refused",
-        "module m;\nuse std::logic::Logic;\nentity D { p: Logic inout }\nimpl D { p = '1'; }\n\
-         #[test] entity T {}\nimpl T { let b: [Logic; 4]; let d: D = { .p = b[1] };\n\
-         process { b[2] = '0'; await 1ns; } }\n",
+        "module m;\nuse std::logic::Logic;\nstruct Two { pub a: Logic, pub b: Logic }\n\
+         entity D { p: Two inout }\nimpl D { p.a = '1'; p.b = '1'; }\n\
+         #[test] entity T {}\nimpl T { let t: Two; let d: D = { .p = t };\n\
+         process { t.a = '0'; await 1ns; } }\n",
     );
     assert!(!built, "{text}");
     assert!(
-        text.contains("error[E-P008]: `b` is on an `inout` port"),
+        text.contains("error[E-P008]: `t` is on an `inout` port"),
         "{text}"
     );
+}
+
+/// Two sources of one element of a type without `Resolve` are an error, as in
+/// an entity, and of different elements are none.
+#[test]
+fn an_element_has_one_source_without_resolve() {
+    let source = |element: usize| {
+        format!(
+            "module m;\nuse std::logic::Bit;\n#[test] entity T {{}}\nimpl T {{ let b: [Bit; 4];\n\
+             process {{ b[1] = '0'; }}\n\
+             process {{ b[{element}] = '1'; await 1ns; print!(\"b {{}}\", b); }} }}\n"
+        )
+    };
+    let (built, text) = run("shared", &source(1));
+    assert!(!built, "{text}");
+    assert!(
+        text.contains("error[E-P014]: `T.b[1]` is driven by 2 conflicting sources"),
+        "{text}"
+    );
+    let (built, text) = run("apart", &source(2));
+    assert!(built && text.contains("b 0010"), "{text}");
 }

@@ -1,0 +1,42 @@
+== TwoOutputs
+b UX0U
+-> ok
+== OutputAndWrite
+b UUUU
+b UXUU
+b U1UU
+-> ok
+== InoutAndWrite
+b UU0U seen 'U'
+b UX0U seen 'X'
+b U10U seen '1'
+b UZ0U seen 'Z'
+b U00U seen '0'
+-> ok
+== InoutApart
+b U10U seen '1'
+-> ok
+== TwoProcesses
+b UXU1
+-> ok
+== RunTimeIndex
+b UXUU
+-> ok
+== WholeAndPart
+b 0X00
+-> ok
+== Slices
+u 000XX111
+u 7
+-> ok
+== Rounds
+b 11X1
+-> ok
+== Started
+b 0101
+b X101
+b 1001
+-> ok
+== Separate
+b 0110
+-> ok
