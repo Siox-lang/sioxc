@@ -32,3 +32,12 @@ impl Registers {
     count: process { if clk.rising() { n = n + 1; m = n; } }
     look: process { await 52ns; print!("n {} m {}", n, m); }
 }
+
+// A `static let` is a variable that every call shares: it wakes nothing.
+fn next() -> integer { static let n: integer = 10; n = n + 1; return n; }
+#[test] entity Shares {}
+impl Shares {
+    let b: integer = 0;
+    count: process { print!("b {} next {}", b, next()); }
+    drive: process { await 1ns; b = 1; await 1ns; print!("last {}", next()); }
+}

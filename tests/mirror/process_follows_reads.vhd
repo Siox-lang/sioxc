@@ -37,3 +37,19 @@ begin
   count : process (clk) begin if clk'event and clk = '1' then n <= n + 1; m <= n; end if; end process;
   look : process begin wait for 52 ns; report "n " & integer'image(n) & " m " & integer'image(m); wait; end process;
 end;
+
+entity shares is end;
+architecture t of shares is
+  type counter is protected
+    impure function next_one return integer;
+  end protected;
+  type counter is protected body
+    variable n : integer := 10;
+    impure function next_one return integer is begin n := n + 1; return n; end;
+  end protected body;
+  shared variable c : counter;
+  signal b : integer := 0;
+begin
+  count : process (all) begin report "b " & integer'image(b) & " next " & integer'image(c.next_one); end process;
+  drive : process begin wait for 1 ns; b <= 1; wait for 1 ns; report "last " & integer'image(c.next_one); wait; end process;
+end;

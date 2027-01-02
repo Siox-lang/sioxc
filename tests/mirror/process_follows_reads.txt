@@ -11,3 +11,8 @@ b 4
 == Registers
 n 5 m 4
 -> ok
+== Shares
+b 0 next 11
+b 1 next 12
+last 13
+-> ok

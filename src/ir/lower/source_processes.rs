@@ -2324,15 +2324,21 @@ pub(crate) fn finish_items(design: &Design, process_ir: &mut ProcessIr, items: &
 
 /// Wake `process`, of a test, on what it reads, as VHDL's `process (all)` and as
 /// one of an entity. One that waits runs once, and so does one that reads
-/// nothing.
+/// nothing but variables, which wake nothing.
 fn follow_reads(process: &mut ProcessCfg, design: &Design, process_ir: &ProcessIr) {
     let waits = (process.blocks.iter())
         .any(|block| matches!(block.terminator, ProcessTerminator::Suspend { .. }));
     if waits {
         return;
     }
-    let sensitivity =
+    let mut sensitivity =
         crate::ir::sensitivity::of_blocks(&process.blocks, process_ir, &design.meta_of);
+    sensitivity.retain(|read| match read {
+        crate::ir::ProcessSensitivity::Storage(id) => {
+            !process_ir.storages[id.0 as usize].is_variable()
+        }
+        crate::ir::ProcessSensitivity::Signal(_) => true,
+    });
     if !sensitivity.is_empty() {
         process.activation = ProcessActivation::Reactive { sensitivity };
     }
