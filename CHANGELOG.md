@@ -404,15 +404,23 @@ assertions, and VCD export — predates this changelog. See
   VHDL's `process (all)`. `process { c = b + 1; }` ran once, at time zero; now `c` follows `b`, and a
   process that only checks or prints `b` runs again when `b` changes. `process { clk = not clk after
   5ns; }` is a clock, where it toggled once. A process that waits still runs its statements once.
+- **An item of a module is declared above its first use**, as in VHDL: a `const`, `fn`, `extern "C"`
+  function, `struct`, `enum`, `type`, `view`, `trait`, `entity`, `attr` or `macro`, and a `use` above
+  what it imports. So are the `const`s and `fn`s of a plain `impl`. Else the name is an unknown one
+  (E-P001), with the line of the declaration and a fix that moves it together with what it needs.
+  That holds also where a library has an item of the name: with your own `max` further down, `max(a, b)`
+  took yours, and is an error now. An item may use itself. Functions that call each other need a **forward
+  declaration**: `fn odd(n: integer) -> integer;` above, and the body below in the same module or
+  `impl`, with the same signature. The `impl` of an entity may stay below its instances, the functions
+  of a trait and of an `impl Trait for T` have no order, and a module is visible as a whole in the
+  modules that import it, also where two import each other.
 - **A signal or an instance is declared above its first use**, in an entity and in a test, as in
   VHDL. `y = s; let s: integer = 2;` is an error (E-P001) that names the line of the `let`, with a
   fix that moves it where that is enough. It ran before, but `let a: integer = b + 1; let b: integer = 4;`
   in a test gave 1. The `let` is in scope to the end of its entity, scoped block or generate,
   in connections, initial values, types and processes; where a process stands counts, and no `let` is
   in scope in its own initial value. Two instances that feed each other are declared first and
-  connected after: `let e1: A; let e2: A; e1.a = e2.y; e2.a = e1.n;`. Items of a module, and the
-  `const`s and `fn`s of an `impl`, can still be used above their declaration: there Siox differs
-  from VHDL on purpose.
+  connected after: `let e1: A; let e2: A; e1.a = e2.y; e2.a = e1.n;`.
 - **An attribute is bound below the `let` it is on**, as in VHDL: `attr keep for s = true;` above
   `let s: ...` is an error (E-P001), with a fix that moves the `let`. The fix for the old
   `#[keep] let s: ...` writes it below.

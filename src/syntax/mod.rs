@@ -17,6 +17,7 @@ pub mod lexer;
 pub(crate) mod locals;
 pub mod macros;
 pub mod methods;
+mod order;
 pub mod parser;
 pub mod pretty;
 pub mod sum;

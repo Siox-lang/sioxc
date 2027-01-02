@@ -2829,3 +2829,16 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   `inout` port on a part is no error (E-P008) any more beside a process that assigns another part, or the same.
 - The drivers are hidden after the items are lowered (`port_drivers`): their connections name them.
 - Not here: a struct or an array of several signals, where two processes still write one storage.
+
+## 2027-01-02 - Jeb: an item above its use (`feat/items-in-order`)
+
+- `src/syntax/order.rs` has the rule. `src/syntax/locals.rs` gives it each path that no local answers to,
+  after macros are expanded; it compares the places of the two items in the module, so what a macro makes
+  stands where it was called. A macro's own place is checked in `Expander`, where its declaration still is.
+- One constant, `USE_ABOVE`, decides between an error and a warning.
+- `take_forward` pairs forward declarations with their bodies and removes them: no later pass sees one.
+- Not checked: operators, and methods of another `impl` block, which depend on types.
+- `--emit expanded` prints items in order (`locals::in_order`), with forward declarations where they are
+  needed: passes put the types they make at the end of a module, and its output has to compile.
+- `std::fixed`, `std::float`, `std::bits`, `std::alloc::string` and `core::attrs` are the same lines in
+  another order, with helpers first.

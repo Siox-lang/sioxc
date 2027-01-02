@@ -33,6 +33,7 @@ fn pure_recursive_functions_run() {
         "module r;\n\
          fn fact(n: integer) -> integer { if n <= 1 { return 1; } return n * fact(n - 1); }\n\
          fn fib(n: integer) -> integer { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\n\
+         fn odd(n: integer) -> Bool;\n\
          fn even(n: integer) -> Bool { if n == 0 { return true; } return odd(n - 1); }\n\
          fn odd(n: integer) -> Bool { if n == 0 { return false; } return even(n - 1); }\n\
          #[test] entity T {}\n\
@@ -288,6 +289,7 @@ fn recursion_with_loops_runs_natively() {
         "native",
         "module r;\nuse std::bits::unsigned;\n\
          fn fibl(n: integer) -> integer { if n < 2 { return n; } let a: integer = 0; for i in 1..2 { a = a + fibl(n - i); } return a; }\n\
+         fn even(n: integer) -> Bool;\n\
          fn odd(n: integer) -> Bool { let t: integer = n; while t > 1 { t = t - 2; if t == 7 { return even(6); } } return t == 1; }\n\
          fn even(n: integer) -> Bool { for i in 0..0 { if n == 0 { return true; } } return odd(n - 1); }\n\
          fn keepx(n: integer, v: unsigned<4>) -> unsigned<4> {\n\
@@ -318,7 +320,7 @@ fn recursion_with_loops_runs_natively() {
     for part in [
         "|55 true true ",
         "division by zero",
-        "native.siox:11:77",
+        "native.siox:12:77",
         "small=10000",
         "recursion in `deep` is too deep for the native stack",
         "1 passed; 2 failed",

@@ -36,10 +36,11 @@
 use crate::syntax::cfg::CfgSet;
 use std::collections::{HashMap, HashSet};
 
-use crate::diag::{codes, Diagnostic, DiagnosticSink, Span};
+use crate::diag::{codes, Applicability, Diagnostic, DiagnosticSink, Span};
 use crate::syntax::ast::*;
 use crate::syntax::item_names::{absolute, ItemNames};
 use crate::syntax::lang_names::LangNames;
+use crate::syntax::order;
 use crate::syntax::parser::{FileOperators, Parser};
 use crate::syntax::token::TokenKind;
 
@@ -114,6 +115,9 @@ pub fn expand_logged(
             operators,
             cfg: std::rc::Rc::new(cfg_of(module)),
             sink: &mut *sink,
+            source: sources.get(module.span.file).map_or("", |it| &it.text),
+            item: module.span,
+            reported: HashSet::new(),
             module: name,
             args: std::mem::take(&mut module.macro_args),
             lints: Vec::new(),
@@ -216,6 +220,9 @@ struct Imports {
     modules: HashMap<String, Vec<String>>,
     /// Each glob's module, and whether it is `pub`.
     globs: Vec<(String, bool)>,
+    /// Where each binding, or glob's module with `::*`, is written: the name
+    /// and the whole `use`.
+    sites: HashMap<String, (Span, Span)>,
 }
 
 impl Index {
@@ -237,12 +244,18 @@ impl Index {
                     Item::Using(Using {
                         is_pub,
                         kind: UsingKind::Import { base, names },
-                        ..
+                        span,
                     }) => {
                         let base = absolute(&segments(base), &here);
                         for leaf in names {
                             let mut full = base.clone();
                             full.extend(leaf.via.iter().map(|v| v.text.clone()));
+                            let binding = match leaf.glob {
+                                true => format!("{}::*", full.join("::")),
+                                false => leaf.binding().text.clone(),
+                            };
+                            let site = (leaf.binding().span, *span);
+                            imports.sites.entry(binding).or_insert(site);
                             if leaf.glob {
                                 imports.globs.push((full.join("::"), *is_pub));
                                 continue;
@@ -347,8 +360,13 @@ struct Expander<'a> {
     /// The `#[cfg]`/`cfg!` options expansions are parsed under.
     cfg: std::rc::Rc<CfgSet>,
     sink: &'a mut DiagnosticSink,
-    /// The module being expanded.
+    /// The module being expanded, and its source.
     module: String,
+    source: &'a str,
+    /// Its item being expanded.
+    item: Span,
+    /// The macros and imports reported to stand below their use.
+    reported: HashSet<Span>,
     /// Its macro calls' argument tokens, including the expansions' own.
     args: MacroArgTable,
     /// Lint directives the expansions wrote.
@@ -392,6 +410,7 @@ impl Expander<'_> {
                 let (owner, leaf) = full.split_at(full.len() - 1);
                 let found = self.index.export(&owner.join("::"), &leaf[0], 0)?;
                 self.used.insert((self.module.clone(), name.clone()));
+                self.check_import(name, name, path.span);
                 self.check_visible(&found, &owner.join("::"), path.span);
                 return Some(found);
             }
@@ -399,15 +418,17 @@ impl Expander<'_> {
                 imports
                     .globs
                     .iter()
-                    .find_map(|(glob, _)| index.export(glob, name, 0))
+                    .find_map(|(glob, _)| Some((index.export(glob, name, 0)?, glob)))
             });
+            if let Some((found, glob)) = glob {
+                self.check_import(name, &format!("{glob}::*"), path.span);
+                return Some(found);
+            }
             // Beneath everything, the preludes: `assert!` and the other
             // built-in macros are `core`'s.
-            return glob.or_else(|| {
-                ["core::prelude", "std::prelude"]
-                    .iter()
-                    .find_map(|prelude| index.export(prelude, name, 0))
-            });
+            return ["core::prelude", "std::prelude"]
+                .iter()
+                .find_map(|prelude| index.export(prelude, name, 0));
         }
         let (owner, name) = abs.split_at(abs.len() - 1);
         let mut owner = owner.to_vec();
@@ -419,6 +440,29 @@ impl Expander<'_> {
         let last = path.segments.last().map_or(path.span, |s| s.span);
         self.check_visible(&found, &owner, last);
         Some(found)
+    }
+
+    /// Report a macro `name` used above the import at `site`.
+    fn check_import(&mut self, name: &str, site: &str, at: Span) {
+        let sites = self.index.imports.get(&self.module).map(|it| &it.sites);
+        if let Some(&(declared, whole)) = sites.and_then(|it| it.get(site)) {
+            self.check_order(name, at, declared, whole);
+        }
+    }
+
+    /// Report a macro used at `at`, in this module's source, above its
+    /// declaration there. What a macro expands to stands where it was called.
+    fn check_order(&mut self, name: &str, at: Span, declared: Span, whole: Span) {
+        let is_above = whole.start <= self.item.start;
+        if at.file != whole.file || is_above || !self.reported.insert(declared) {
+            return;
+        }
+        let edits = order::move_above(self.source, &[whole], self.item);
+        self.sink.emit(
+            order::unknown("macro", name, at, declared)
+                .help(order::DECLARE_ABOVE)
+                .suggest_edits(edits.unwrap_or_default(), Applicability::MachineApplicable),
+        );
     }
 
     /// Report a private macro used from another module, unless the use was
@@ -513,6 +557,9 @@ impl Expander<'_> {
             );
             return None;
         };
+        if key.0 == self.module {
+            self.check_order(name, span, form.name.span, form.span);
+        }
         let tokens = self.substitute(&form, &args, &key.0, span)?;
 
         let mut scratch = DiagnosticSink::new();
@@ -932,6 +979,9 @@ impl Expander<'_> {
     fn items(&mut self, items: Vec<Item>, depth: usize) -> Vec<Item> {
         let mut out = Vec::with_capacity(items.len());
         for mut item in items {
+            if depth == 0 {
+                self.item = crate::syntax::pretty::item_span(&item);
+            }
             match &mut item {
                 Item::MacroCall { path, span } => {
                     let span = *span;

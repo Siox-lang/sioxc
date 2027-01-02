@@ -151,6 +151,7 @@ mod issues_board4;
 mod issues_board5;
 mod issues_board6;
 mod issues_board7;
+mod items_in_order;
 mod iteration;
 mod kernel_identity_checks;
 mod last_checker_spellings;

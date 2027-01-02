@@ -174,6 +174,7 @@ fn kept(x: integer) -> integer { return 7 / x + x * 3 - x * x + 5 * x; }
     if n < 3 { return deeper(n - 1 + inverse(n) * 0); }
     return deeper(n - 1);
 }
+#[track_caller] fn around(n: integer) -> integer;
 fn between(n: integer) -> integer { let r: integer = /*!*/around(n - 1); return r + 1; }
 #[track_caller] fn around(n: integer) -> integer {
     let t: integer = 0;
@@ -556,9 +557,9 @@ entity Assigned { x: integer in, y: integer out }
 impl Assigned { y = 1 + /*!*/inverse(x); }
 entity Processed { x: integer in, y: integer out }
 impl Processed { process { if x == 5 { y = kept(6); } else { y = 1 + /*!*/kept(x); } } }
+#[track_caller] fn entry(a: [integer; 3], i: integer) -> integer { return a[i]; }
 entity Indexed { x: integer in, y: integer out }
 impl Indexed { let a: [integer; 3] = [1, 2, 3]; process { y = /*!*/entry(a, x); } }
-#[track_caller] fn entry(a: [integer; 3], i: integer) -> integer { return a[i]; }
 "#;
     let source = |entity: &str, bad: i32| {
         format!(

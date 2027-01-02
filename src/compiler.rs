@@ -1119,6 +1119,7 @@ impl Compiler {
                             whole.items.extend(module.items.iter().cloned());
                         }
                     }
+                    crate::syntax::locals::in_order(&mut whole);
                     pretty::print_module(&whole)
                 })
                 .map(Artifact::Text);

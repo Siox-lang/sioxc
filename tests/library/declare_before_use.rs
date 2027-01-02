@@ -388,21 +388,6 @@ impl Add {{ y = if a < 3 {{ a + 1 }} else {{ a }}; n = a; }}\n"
     }
 }
 
-/// Items of a module, and an implementation's `const`, have no order.
-#[test]
-fn items_have_no_order() {
-    let source = "module m;
-#[test] entity T {} impl T {
-    let y: integer; let d: D = { .y = y };
-    process { await 1ns; print!(\"> {}\", y); }
-}
-entity D { y: integer out } impl D { y = twice(K) + L; const L: integer = 1; }
-fn twice(n: integer) -> integer { return n + same(n); }
-fn same(n: integer) -> integer { return n; }
-const K: integer = 2;";
-    assert_eq!(run("items", source), ["5"]);
-}
-
 /// The place of a method of an entity counts as that of a process does.
 #[test]
 fn a_method_uses_what_is_above_it() {
@@ -453,7 +438,8 @@ attr kind for D = 9;
             "y = e::kind;",
         ),
     ] {
-        let entity = |body: String| source(&body) + "\nentity E {} impl E {}";
+        let entity =
+            |body: String| source(&body).replace("\nentity D", "\nentity E {} impl E {}\nentity D");
         for (at, (open, close)) in [("", ""), ("b: {", "}")].into_iter().enumerate() {
             let below = entity(format!("{open} {signal} {attribute} {rest} {close}"));
             assert_eq!(run(&format!("{name}{at}"), &below), ["7"], "{open}");
