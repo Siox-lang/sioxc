@@ -102,6 +102,23 @@ step() {
     fail=1
     return 1
 }
+# Tests that need one of these pass without it, and `cargo test` hides what a
+# passing test prints: half of the co-simulation tests were left out of a green
+# run for want of Icarus, and nothing said so.
+missing=()
+for program in clang gdb llvm-dwarfdump nvc iverilog; do
+    command -v "$program" >/dev/null || missing+=("$program")
+done
+"${SIOX_COCOTB_PYTHON:-python3}" -c \
+    'import cocotb, sys; sys.exit(not cocotb.__version__.startswith("2."))' \
+    2>/dev/null || missing+=("cocotb 2 (SIOX_COCOTB_PYTHON names a Python that has it)")
+say_missing() {
+    local program
+    for program in "${missing[@]}"; do
+        echo "NOT TESTED: what needs $program, which is not found"
+    done
+}
+say_missing
 step "fmt"                       "${cargo[@]}" fmt --all --check
 step "registry ratchet"          python3 "$(dirname "$0")/check_registries.py"
 step "diagnostic runners"        python3 -m unittest discover -s "$(dirname "$0")" -p '*_test.py' -v
@@ -130,4 +147,5 @@ if [ "$built" = 1 ]; then
 else
     printf '%-44s %s\n' "corpus" "SKIPPED (build failed; the binary on disk is stale)"
 fi
+say_missing
 exit $fail
