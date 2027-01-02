@@ -357,13 +357,17 @@ impl Order {
             };
             let error = unknown(what, &declared.name, mention.span, declared.span);
             let user = self.user(mention.place, declared);
-            let (help, edits) = if self.needs(declared.place, user) && declared.signature.is_some()
-            {
+            let is_cycle = self.needs(declared.place, user);
+            let (help, edits) = if is_cycle && declared.signature.is_some() {
                 let help = format!(
                     "they call each other: declare it above with `fn {}(..);`, without a body",
                     declared.name
                 );
                 (help, self.forward(text, user, declared))
+            } else if is_cycle {
+                // No order is right.
+                let help = "each is defined in terms of the other: take one of the uses out";
+                (help.to_string(), None)
             } else {
                 let help = DECLARE_ABOVE.to_string();
                 let mut moved = Vec::new();

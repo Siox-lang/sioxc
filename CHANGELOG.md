@@ -414,6 +414,9 @@ assertions, and VCD export — predates this changelog. See
   `impl`, with the same signature. The `impl` of an entity may stay below its instances, the functions
   of a trait and of an `impl Trait for T` have no order, and a module is visible as a whole in the
   modules that import it, also where two import each other.
+- `--emit expanded` prints the items of a module in order, and a forward declaration where functions
+  call each other: what expansion makes, such as the struct of an enum with data, was at the end,
+  below its uses.
 - **A function without a body in an `impl` is an error** (E-P003) if it is no forward declaration. It was
   accepted, and only a call of it failed.
 - **A signal or an instance is declared above its first use**, in an entity and in a test, as in

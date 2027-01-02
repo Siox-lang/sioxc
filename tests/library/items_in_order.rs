@@ -3,7 +3,9 @@
 //! Functions that call each other have a forward declaration.
 #![cfg(feature = "llvm")]
 
-use siox::compiler::{Compilation, CompileRequest, Compiler, Emit, ModuleSource, SourceInput};
+use siox::compiler::{
+    Compilation, CompileRequest, Compiler, Emit, Extern, ModuleSource, SourceInput,
+};
 use siox::diag::{Applicability, Diagnostic, Severity};
 use std::process::Command;
 
@@ -610,4 +612,91 @@ fn a_method_has_a_body() {
     for source in [of_impl, of_trait] {
         assert_eq!(messages(source), ["method `b` has no body"]);
     }
+}
+
+/// Types defined in terms of each other have no right order: no fix moves one.
+#[test]
+fn a_cycle_of_types_has_no_fix() {
+    let source = "module m; struct A { pub b: B } struct B { pub a: A }";
+    let compilation = compile(request("types", source, Emit::Metadata));
+    let errors = errors(&compilation);
+    assert_eq!(errors[0].message, "unknown type `B`");
+    assert!(errors[0].suggestions.is_empty());
+    let said = compilation.render_diagnostics();
+    assert!(said.contains("`m::A` contains itself"), "{said}");
+}
+
+/// Whatever is made of a program, in every way of compiling it: only what
+/// stops at the parsed text, for formatting and the like, does not check.
+#[test]
+fn every_way_of_compiling_has_the_rule() {
+    let items = "pub const A: integer = B; pub const B: integer = 2;";
+    let entity = "pub entity E { y: integer out } impl E { y = A; }";
+    let whole = format!("module m; {items} {entity} {}", test("", "A"));
+    let top = || Some("E".to_string());
+    let said = |name: &str, request: CompileRequest| {
+        let compilation = compile(request);
+        assert!(!compilation.succeeded(), "{name}");
+        let errors = errors(&compilation);
+        let messages: Vec<_> = errors.iter().map(|it| it.message.as_str()).collect();
+        assert_eq!(messages, ["unknown value `B`"], "{name}");
+    };
+    for emit in [
+        Emit::Metadata,
+        Emit::TestPlan,
+        Emit::Expanded,
+        Emit::Tree,
+        Emit::Ir,
+        Emit::Groups,
+        Emit::LlvmIr,
+        Emit::object(),
+        Emit::TestExecutable,
+        Emit::Outside { top: top() },
+        Emit::Simulator { top: top() },
+    ] {
+        let name = format!("{emit:?}");
+        said(&name, request("way", &whole, emit));
+    }
+    for emit in [Emit::Source, Emit::Ast, Emit::Tokens] {
+        assert!(compile(request("parsed", &whole, emit)).succeeded());
+    }
+    let ir = |source: &str| request("way", source, Emit::Ir);
+    said(
+        "library",
+        request("way", &whole, Emit::object()).with_library(true),
+    );
+    said("tests", ir(&whole).with_tests(true));
+    said("debug", ir(&whole).with_debug(true));
+    said("units", ir(&whole).with_separate_units(true));
+    let module = format!("module dep; {items}");
+    let source = ModuleSource::new("dep", SourceInput::memory("dep.siox", module));
+    let importer = ir("module m; use dep::A; const C: integer = A;");
+    said("module", importer.with_module_sources([source]));
+}
+
+/// A compiled library is checked when it is made. One with forward
+/// declarations works for the program that uses it.
+#[test]
+fn a_compiled_library_has_forward_declarations() {
+    let source = "module dep;
+fn odd(n: integer) -> integer;
+pub fn even(n: integer) -> integer { return if n == 0 { 2 } else { odd(n - 1) }; }
+fn odd(n: integer) -> integer { return if n == 0 { 1 } else { even(n - 1) }; }
+pub struct S<T> { pub v: T }
+impl<T> S<T> {
+    fn o(n: integer) -> T;
+    pub fn e(n: integer) -> T { return if n == 0 { v } else { self.o(n - 1) }; }
+    fn o(n: integer) -> T { return self.e(n - 1); }
+}";
+    let library = compile(request("dep.sioxlib", source, Emit::Metadata));
+    assert!(library.succeeded(), "{}", library.render_diagnostics());
+    let path = std::env::temp_dir()
+        .join(format!("siox_items_in_order_{}", std::process::id()))
+        .join("dep.sioxlib");
+    let name = "dep".to_string();
+    let user = "module m; use dep::{even, S}; ".to_string()
+        + &test("let s: S<integer> = { .v = 0 };", "even(4) + s.e(4)");
+    let request = request("user", &user, Emit::TestExecutable);
+    let request = request.with_libraries([Extern { name, path }], []);
+    assert_eq!(runs("user", request), ["2"]);
 }
