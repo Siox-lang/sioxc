@@ -818,7 +818,7 @@ impl<'a> Parser<'a> {
 
         // `extern "C" { fn ...; }` — a foreign-function block.
         if is_extern && self.at(TokenKind::StrLit) {
-            let start = self.span();
+            let start = item_start;
             if is_pub {
                 self.error_at(
                     self.prev_span(),
