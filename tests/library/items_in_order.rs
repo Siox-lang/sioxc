@@ -601,3 +601,13 @@ fn route(m: Msg) -> integer { return match m { Msg::A => even(4), Msg::B(p) => p
     };
     assert_eq!(run("expanded", text), ["2"]);
 }
+
+/// A method without one was accepted, and only a call of it failed.
+#[test]
+fn a_method_has_a_body() {
+    let of_impl = "module m; struct S { pub v: integer } impl S { fn b() -> integer; }";
+    let of_trait = "module m; trait Two { fn b() -> integer; } struct S { pub v: integer } impl Two for S { fn b() -> integer; }";
+    for source in [of_impl, of_trait] {
+        assert_eq!(messages(source), ["method `b` has no body"]);
+    }
+}

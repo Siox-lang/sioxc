@@ -161,6 +161,10 @@ impl<'a> Checker<'a> {
             let ImplItem::Fn(function) = item else {
                 continue;
             };
+            if function.body.is_none() {
+                let help = "write it below, or in place of the `;`".to_string();
+                self.no_body(function, "method", help);
+            }
             if function.is_pub && im.trait_.is_some() {
                 self.error_with_help(
                     codes::PRIVATE_MEMBER,

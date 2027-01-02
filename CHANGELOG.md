@@ -414,6 +414,8 @@ assertions, and VCD export — predates this changelog. See
   `impl`, with the same signature. The `impl` of an entity may stay below its instances, the functions
   of a trait and of an `impl Trait for T` have no order, and a module is visible as a whole in the
   modules that import it, also where two import each other.
+- **A function without a body in an `impl` is an error** (E-P003) if it is no forward declaration. It was
+  accepted, and only a call of it failed.
 - **A signal or an instance is declared above its first use**, in an entity and in a test, as in
   VHDL. `y = s; let s: integer = 2;` is an error (E-P001) that names the line of the `let`, with a
   fix that moves it where that is enough. It ran before, but `let a: integer = b + 1; let b: integer = 4;`
