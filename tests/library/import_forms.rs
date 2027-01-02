@@ -13,9 +13,9 @@ const SHAPES: &[(&str, &str)] = &[
          pub struct Packet<T> { pub valid: Bit, pub data: T }\n\
          pub type Pair<T> = Packet<T>;\n\
          pub type Hue = super::colors::Color;\n\
-         pub type ChainedWord = WordAlias;\n\
-         pub type WordAlias = WordBase;\n\
          pub type WordBase = unsigned<6..4>;\n\
+         pub type WordAlias = WordBase;\n\
+         pub type ChainedWord = WordAlias;\n\
          pub fn double(x: integer) -> integer { return x * 2; }\n\
          pub const SIDES: integer = 4;\n",
     ),
@@ -231,10 +231,10 @@ fn every_import_form_resolves() {
          use std::{math::{self, PI}, numeric::{Word8 = Byte}};\n\
          use shapes::geometry::*;\n\
          use shapes::colors::{self, Color::{self, Red}};\n\
-         use self::Mode::{Fast, Slow};\n\
          use shapes::facade;\n\
          pub use shapes::colors::HUES;\n\
          enum Mode { Fast, Slow }\n\
+         use self::Mode::{Fast, Slow};\n\
          fn f(m: Mode, k: Corner) -> integer {\n\
              use shapes::colors::double;\n\
              use shapes::geometry::Corner::*;\n\

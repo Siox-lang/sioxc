@@ -231,9 +231,8 @@ const S: integer = sum_to(4);
 const D: integer = digits(5);
 const W: unsigned<8> = wrapped(100);
 const F: integer = first_over(50);
-const TABLE: [unsigned<8>; 2] = make();
-
 fn make() -> [unsigned<8>; 2] { return [11, 22]; }
+const TABLE: [unsigned<8>; 2] = make();
 
 entity Leaf { val: Bit out }
 impl Leaf { val = '1'; }

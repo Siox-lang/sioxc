@@ -11,24 +11,24 @@ fn resolved_trait_defaults_keep_native_overrides_and_module_identity() {
         directory.join("providers/left.siox"),
         "module providers::left;
          pub struct Token { pub value: integer }
-         impl Meter for Token {}
          pub trait Meter {
              static fn tag() -> integer { return 11; }
              fn measure() -> integer { return self.value + 10; }
-         }",
+         }
+         impl Meter for Token {}",
     )
     .unwrap();
     std::fs::write(
         directory.join("providers/right.siox"),
         "module providers::right;
          pub struct Token { pub value: integer }
-         impl Meter for Token {
-             static fn tag() -> integer { return 22; }
-             fn measure() -> integer { return self.value + 20; }
-         }
          pub trait Meter {
              static fn tag() -> integer { return 99; }
              fn measure() -> integer { return 99; }
+         }
+         impl Meter for Token {
+             static fn tag() -> integer { return 22; }
+             fn measure() -> integer { return self.value + 20; }
          }",
     )
     .unwrap();

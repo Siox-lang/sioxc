@@ -71,9 +71,9 @@ fn a_generic_function_nothing_calls() {
         // Called too, what is wrong is said once.
         (
             "generic_called",
-            "fn f<T>(a: T) -> integer { return g(a, 1, 2); } fn g(a: integer) -> integer { return a; }
+            "fn g(a: integer) -> integer { return a; } fn f<T>(a: T) -> integer { return g(a, 1, 2); }
              #[test] entity T {} impl T { process { print!(\"{} {}\", f(1), f('1')); } }",
-            &["E-P003 2:35 `g` takes 1 argument(s) but 3 were given"],
+            &["E-P003 2:77 `g` takes 1 argument(s) but 3 were given"],
         ),
     ]);
 }

@@ -83,7 +83,7 @@ fn failed_cfg_initializer_reads_name_the_read_expression() {
         );
         let column = declaration.find("read<").unwrap() + 1;
         let src = format!(
-            "module m;\n#[test] entity T {{}}\nimpl T {{\n{declaration}\n    let later: integer = unexpected();\n}}\nfn unexpected() -> integer {{ return putchar(81); }}\nextern \"C\" {{ fn putchar(value: integer) -> integer; }}\n"
+            "module m; extern \"C\" {{ fn putchar(value: integer) -> integer; }} fn unexpected() -> integer {{ return putchar(81); }}\n#[test] entity T {{}}\nimpl T {{\n{declaration}\n    let later: integer = unexpected();\n}}\n"
         );
         let out = run(name, &src);
         assert!(

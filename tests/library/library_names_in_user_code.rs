@@ -367,8 +367,8 @@ fn user_read_initializes() {
             &[],
             r##"module input;
 use std::bits::unsigned;
-const A: [unsigned<8>; 3] = read(3);
 fn read(n: integer) -> [unsigned<8>; 3] { return [1, 2, 3]; }
+const A: [unsigned<8>; 3] = read(3);
 entity E { a: integer in, o: unsigned<8> out }
 impl E { let rom: [unsigned<8>; 3] = read(3); o = rom[a]; }
 #[test]
