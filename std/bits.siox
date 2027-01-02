@@ -762,6 +762,15 @@ impl unsigned {
         return Some(self * rhs);
     }
 
+    // `self * rhs` as `*` has it, and whether it overflowed: the product at
+    // twice the width has a `'1'` in its upper half.
+    pub fn overflowing_mul(rhs: unsigned) -> (unsigned, Bool) {
+        let wide: unsigned<2 * self::length> = resize(self, 2 * self::length);
+        wide = wide * resize(rhs, 2 * self::length);
+        let product: unsigned<self::length> = resize(wide, self::length);
+        return (product, (wide >> self::length) != 0);
+    }
+
     // `self * rhs`, or the largest value when that overflows.
     pub fn saturating_mul(rhs: unsigned) -> unsigned {
         let product: (unsigned, Bool) = self.overflowing_mul(rhs);
@@ -780,15 +789,6 @@ impl unsigned {
     pub fn overflowing_sub(rhs: unsigned) -> (unsigned, Bool) {
         let difference: unsigned<self::length> = self - rhs;
         return (difference, self < rhs);
-    }
-
-    // `self * rhs` as `*` has it, and whether it overflowed: the product at
-    // twice the width has a `'1'` in its upper half.
-    pub fn overflowing_mul(rhs: unsigned) -> (unsigned, Bool) {
-        let wide: unsigned<2 * self::length> = resize(self, 2 * self::length);
-        wide = wide * resize(rhs, 2 * self::length);
-        let product: unsigned<self::length> = resize(wide, self::length);
-        return (product, (wide >> self::length) != 0);
     }
 
     // `self / rhs`, or `None` when `rhs` is zero.
@@ -964,6 +964,15 @@ impl signed {
         return self - rhs;
     }
 
+    // `self * rhs` as `*` has it, and whether it overflowed: the product at
+    // twice the width is another number.
+    pub fn overflowing_mul(rhs: signed) -> (signed, Bool) {
+        let wide: signed<2 * self::length> = signed<2 * self::length>(self);
+        wide = wide * signed<2 * self::length>(rhs);
+        let product: signed<self::length> = signed<self::length>(wide);
+        return (product, signed<2 * self::length>(product) != wide);
+    }
+
     // `self * rhs`, or the nearest bound when that overflows.
     pub fn saturating_mul(rhs: signed) -> signed {
         let product: (signed, Bool) = self.overflowing_mul(rhs);
@@ -987,13 +996,11 @@ impl signed {
         return (difference, (self < 0) != (rhs < 0) and (difference < 0) != (self < 0));
     }
 
-    // `self * rhs` as `*` has it, and whether it overflowed: the product at
-    // twice the width is another number.
-    pub fn overflowing_mul(rhs: signed) -> (signed, Bool) {
-        let wide: signed<2 * self::length> = signed<2 * self::length>(self);
-        wide = wide * signed<2 * self::length>(rhs);
-        let product: signed<self::length> = signed<self::length>(wide);
-        return (product, signed<2 * self::length>(product) != wide);
+    // `-self`, or `None` for the smallest value, which has none.
+    pub fn checked_neg() -> Option<signed> {
+        let opposite: signed<self::length> = -self;
+        if self < 0 and opposite < 0 { return None; }
+        return Some(opposite);
     }
 
     // `self / rhs`, or `None` when `rhs` is zero or the quotient overflows
@@ -1010,13 +1017,6 @@ impl signed {
         let opposite: signed<self::length> = -self;
         if rhs == -1 and self < 0 and opposite < 0 { return None; }
         return Some(self % rhs);
-    }
-
-    // `-self`, or `None` for the smallest value, which has none.
-    pub fn checked_neg() -> Option<signed> {
-        let opposite: signed<self::length> = -self;
-        if self < 0 and opposite < 0 { return None; }
-        return Some(opposite);
     }
 
     // The magnitude, or `None` for the smallest value, which has none.
@@ -1107,6 +1107,17 @@ impl From<[Logic]> for signed {
     }
 }
 
+// A vector's elements as a `Logic[]`, the leftmost first.
+fn elements<T>(value: T) -> [Logic] {
+    let r: [Logic; value::length];
+    // By its own labels: `u[7..4]` counts from 7 down, an `unsigned<0..3>` up.
+    let step: integer = if value::ascending { 1 } else { 0 - 1 };
+    for k in 0..value::length - 1 {
+        r[k] = value[value::left + step * k];
+    }
+    return r;
+}
+
 // `[Logic](u)` and `[Logic; 8](u)` (VHDL's `std_logic_vector(u)`): the
 // elements in order, the leftmost the most significant, metavalues kept.
 impl From<unsigned> for [Logic] {
@@ -1139,15 +1150,4 @@ impl From<[Logic]> for [Bit] {
         for k in 0..value::length - 1 { r[k] = Bit(value[value::left + step * k]); }
         return r;
     }
-}
-
-// A vector's elements as a `Logic[]`, the leftmost first.
-fn elements<T>(value: T) -> [Logic] {
-    let r: [Logic; value::length];
-    // By its own labels: `u[7..4]` counts from 7 down, an `unsigned<0..3>` up.
-    let step: integer = if value::ascending { 1 } else { 0 - 1 };
-    for k in 0..value::length - 1 {
-        r[k] = value[value::left + step * k];
-    }
-    return r;
 }
