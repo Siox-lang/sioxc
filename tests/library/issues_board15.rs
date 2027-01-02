@@ -82,8 +82,8 @@ fn issue_911_multi_segment_module_renamed() {
     let (_, out) = mounted(
         "multi",
         "module vendor::uart;
-pub fn baud() -> integer { return vendor::uart::fast(); }
-pub fn fast() -> integer { return 9600; }",
+pub fn fast() -> integer { return 9600; }
+pub fn baud() -> integer { return vendor::uart::fast(); }",
         APP,
     );
     assert!(out.contains("baud=9600"), "{out}");

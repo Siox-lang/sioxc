@@ -261,7 +261,7 @@ fn a_bound_value_must_match_the_declared_type() {
     let body = |binding: &str| {
         count(&format!(
             "{DECL}entity E {{ c: Bit in, y: Bit out }}\n\
-                 impl E {{ attr {binding}; let p: Pll = {{ .clk = c }}; y = p.locked; }}\n"
+                 impl E {{ let p: Pll = {{ .clk = c }}; attr {binding}; y = p.locked; }}\n"
         ))
     };
 
@@ -311,9 +311,9 @@ fn integer_metadata_materializes_defaults_bindings_and_reads() {
         entity E { p: integer out }
         attr score for E = amount(7);
         impl E {
+            let v: integer = 0;
             attr score for p = -(3 + 4);
             attr score for v = 5 * 2;
-            let v: integer = 0;
             p = E::score + v::score;
         }"]);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
@@ -498,7 +498,7 @@ fn named_attribute_targets_compare_resolved_types_not_spelling() {
     let right = "module right; pub entity Gate {}";
     let caller = "module caller; use tag = left::tag; use A = left::Gate; use B = right::Gate;
         entity Top {}
-        impl Top { attr tag for a = 1; let a: A = {}; attr tag for b = 1; let b: B = {}; }";
+        impl Top { let a: A = {}; attr tag for a = 1; let b: B = {}; attr tag for b = 1; }";
     let (_, sink) = checked_metadata(&[left, right, caller]);
     let errors: Vec<_> = sink
         .diagnostics()
@@ -571,7 +571,7 @@ fn renamed_standard_metadata_retains_its_compiler_role() {
         pub attr keep: integer for let = 0;
         attr lang for keep = \"metadata_keep\";";
     let source = "module m; use preserve = core::attrs::keep;
-        entity E {} impl E { attr preserve for x = 2; let x: integer = 0; }";
+        entity E {} impl E { let x: integer = 0; attr preserve for x = 2; }";
     let (_, sink) = checked_metadata(&[core, source]);
     assert!(!sink.has_errors(), "{:?}", sink.diagnostics());
     assert_eq!(

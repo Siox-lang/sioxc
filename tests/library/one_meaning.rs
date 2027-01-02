@@ -724,7 +724,7 @@ fn written(at: usize, row: &Row, place: Place) -> String {
     };
     match place {
         Place::Constant => format!(
-            "{constants} const R{at}: {ty} = f{at}({known}); {function} {}",
+            "{constants} {function} const R{at}: {ty} = f{at}({known}); {}",
             test(clock, &format!("R{at}"))
         ),
         Place::ConstantFunction => format!(

@@ -2807,6 +2807,8 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   lint and no renaming is about. It reports E-P001 itself for signals. For a process's variables the
   checker does, and `DiagnosticSink::expect_unknown` gives that error its label and fix.
 - `macros::expand_logged` takes the `SourceMap`, for the text that the fix moves.
+- An attribute bound above the `let` of what it is on is an error in a commit of its own, the last of the
+  branch. Ports, entities and a signal of another `impl` can be named anywhere.
 - Attributes bound above the `let` of what they are on (`attr k for s = 1; let s: ...`) are no error in this step.
 
 ## 2027-01-02 - Bob: a test's process without `await` follows what it reads (`feat/test-process-follows-reads`)
@@ -2838,3 +2840,15 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 - A vector without a start value began at `'0'` in place of `'U'` where it is such a net (since #1144): `seed_default`.
 - `tests/mirror/port_drivers` is Jeb's, recorded with NVC 1.23.1.
 - Processes that share no part share one driver signal (`disjoint`): a signal each was quadratic for a generate.
+## 2027-01-02 - Jeb: an item above its use (`feat/items-in-order`)
+
+- `src/syntax/order.rs` has the rule. `src/syntax/locals.rs` gives it each path that no local answers to,
+  after macros are expanded; it compares the places of the two items in the module, so what a macro makes
+  stands where it was called. A macro's own place is checked in `Expander`, where its declaration still is.
+- One constant, `USE_ABOVE`, decides between an error and a warning.
+- `take_forward` pairs forward declarations with their bodies and removes them: no later pass sees one.
+- Not checked: operators, and methods of another `impl` block, which depend on types.
+- `--emit expanded` prints items in order (`locals::in_order`), with forward declarations where they are
+  needed: passes put the types they make at the end of a module, and its output has to compile.
+- `std::fixed`, `std::float`, `std::bits`, `std::alloc::string` and `core::attrs` are the same lines in
+  another order, with helpers first.

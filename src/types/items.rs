@@ -4,6 +4,12 @@
 use super::*;
 
 impl<'a> Checker<'a> {
+    /// Report a `kind` that stops at its signature.
+    pub(super) fn no_body(&mut self, function: &FnDecl, kind: &str, help: String) {
+        let message = format!("{kind} `{}` has no body", function.name.text);
+        self.error_with_help(codes::TYPE_MISMATCH, function.name.span, message, help);
+    }
+
     /// Type-check one top-level item.
     pub(super) fn check_item(&mut self, item: &Item) {
         self.check_item_shapes(item);
@@ -123,15 +129,11 @@ impl<'a> Checker<'a> {
                 // call nothing could run, or passed a string as a word
                 // (#193, #194).
                 if f.body.is_none() {
-                    self.error_with_help(
-                        codes::TYPE_MISMATCH,
-                        f.name.span,
-                        format!("function `{}` has no body", f.name.text),
-                        format!(
-                            "give it one, or declare a C function: `extern \"C\" {{ fn {}(..) -> ..; }}`",
-                            f.name.text
-                        ),
+                    let help = format!(
+                        "give it one, or declare a C function: `extern \"C\" {{ fn {}(..) -> ..; }}`",
+                        f.name.text
                     );
+                    self.no_body(f, "function", help);
                 }
                 if let Some(body) = f.body.as_ref().filter(|_| !f.generics.params.is_empty()) {
                     for statement in &body.stmts {

@@ -1011,7 +1011,7 @@ fn sep(i: usize, len: usize) -> &'static str {
 }
 
 /// The extent of a top-level item.
-fn item_span(item: &Item) -> crate::diag::Span {
+pub(crate) fn item_span(item: &Item) -> crate::diag::Span {
     match item {
         Item::Using(u) => u.span,
         Item::Const(c) => c.span,

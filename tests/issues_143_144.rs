@@ -133,16 +133,16 @@ impl NestedCustomOperatorsTest {
 
 const ALIAS: &str = r#"module operator_alias_result_test;
 
+// Alias chains must keep both the width and the declared labels.
+type Shape = unsigned<6..4>;
+type Small = Shape;
+
 impl BinaryOperator<"clip_alias", unsigned, Small> for unsigned {
     attr precedence = 35;
     fn apply(rhs: unsigned) -> Small {
         return unsigned<6..4>(self + rhs);
     }
 }
-
-// Forward alias chains must keep both the width and the declared labels.
-type Small = Shape;
-type Shape = unsigned<6..4>;
 
 entity Probe {
     a: unsigned<8> in,

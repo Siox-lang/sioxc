@@ -978,8 +978,8 @@ mod tests {
              entity Other {}\n\
              entity Top { y: unsigned<8> out }\n\
              impl Top {\n\
-               attr speed for fast = 7;\n\
                let fast: unsigned<8>;\n\
+               attr speed for fast = 7;\n\
                let p: Pll = {};\n\
                let o: Other = {};\n\
                y = fast::speed + p::speed + o::speed + Pll::speed;\n\
@@ -1019,10 +1019,10 @@ mod tests {
              attr flag: Bool for let = false;\n\
              entity T { y: unsigned<8> out }\n\
              impl T {\n\
+               let v: unsigned<8>;\n\
                attr speed for ghost = 1;\n\
                attr flag for v = true;\n\
                attr flag for v = false;\n\
-               let v: unsigned<8>;\n\
                y = v::speed;\n\
              }\n\
              attr speed = 3;\n\

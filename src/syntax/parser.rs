@@ -818,7 +818,7 @@ impl<'a> Parser<'a> {
 
         // `extern "C" { fn ...; }` — a foreign-function block.
         if is_extern && self.at(TokenKind::StrLit) {
-            let start = self.span();
+            let start = item_start;
             if is_pub {
                 self.error_at(
                     self.prev_span(),
@@ -1238,8 +1238,6 @@ impl<'a> Parser<'a> {
                             ],
                             applicability,
                         );
-                    } else if object.is_some() {
-                        diagnostic = diagnostic.suggest(attr.span, replacement, applicability);
                     }
                 }
             }
@@ -2141,7 +2139,12 @@ impl<'a> Parser<'a> {
                 let name = self.parse_ident();
                 let declaration = self.parse_let_rest(attrs, start, name);
                 let name = declaration.name.text.clone();
-                self.reject_metadata(&declaration.attrs, Some(&name), None, "write");
+                // Below the `let`, where its name is known.
+                let after = Span {
+                    start: declaration.span.end,
+                    ..declaration.span
+                };
+                self.reject_metadata(&declaration.attrs, Some(&name), Some(after), "write");
                 Some(ImplItem::Let(declaration))
             }
             TokenKind::Fn => {

@@ -27,10 +27,10 @@ attr test for IdentityTest = 21;
 impl IdentityTest {
     let left: L = {};
     let right: R = {};
+    let both: L = {};
     attr left_label for both = 13;
     attr right_label for both = false;
     attr keep for both = 19;
-    let both: L = {};
     await 1ns;
     assert!(left::left_label == 7 and left.value == 7);
     assert!(right::right_label and right.value == 11);
@@ -123,7 +123,7 @@ fn metadata_aliases_keep_type_errors_and_duplicate_binding_checks() {
 use R = metadata_right::Data;
 use tag = metadata_right::label;
 entity E {}
-impl E { attr tag for child = 13; let child: R = {}; }
+impl E { let child: R = {}; attr tag for child = 13; }
 "#;
     let bad = compiler().compile(CompileRequest::new(
         SourceInput::memory(dir.join("invalid.siox"), source),

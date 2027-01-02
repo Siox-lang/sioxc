@@ -89,8 +89,8 @@ fn a_field_names_a_variant_or_a_constant_in_scope() {
         r#"module m;
 use shapes::*;
 use shapes::Dir::*;
-use self::Level::High;
 enum Level { Low, High }
+use self::Level::High;
 enum Cmd { Pair { a: Level, b: integer }, Tup((Level, integer)), Deep((Level, (integer, integer))) }
 fn some(x: integer) -> Option<integer> { return Some(x); }
 fn dir(o: Option<Dir>) -> integer { return match o { Some(Up) => 1, Some(Down) => 2, None => 3 }; }

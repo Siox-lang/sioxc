@@ -27,6 +27,7 @@ fn poly(x: integer, a: integer, b: integer, c: integer) -> integer {
 fn fact(n: integer) -> integer { if n <= 1 { return 1; } return n * fact(n - 1); }
 fn fib(n: integer) -> integer { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
 fn gcd(a: integer, b: integer) -> integer { if b == 0 { return a; } return gcd(b, a % b); }
+fn odd(n: integer) -> Bool;
 fn even(n: integer) -> Bool { if n == 0 { return true; } return odd(n - 1); }
 fn odd(n: integer) -> Bool { if n == 0 { return false; } return even(n - 1); }
 fn ones(v: unsigned<8>) -> integer {

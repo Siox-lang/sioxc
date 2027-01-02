@@ -309,7 +309,7 @@ fn a_named_alias_target_does_not_match_an_unrelated_entity() {
 use entity_alias_provider::specific;
 entity Other {}
 entity Top {}
-impl Top { attr specific for bad = 4; let bad: Other = {}; }
+impl Top { let bad: Other = {}; attr specific for bad = 4; }
 "#;
     let compiled = compiler.compile(CompileRequest::new(
         SourceInput::memory(dir.join("target.siox"), source),
