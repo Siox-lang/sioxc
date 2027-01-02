@@ -263,6 +263,7 @@ impl<'ctx, 'checks> ProcessValueCache<'ctx, 'checks> {
                 // caller may have built wider than its node's width, nor an
                 // inlined body, built at the reader's width.
                 ProcessValueKind::Number(_)
+                | ProcessValueKind::Given(_)
                 | ProcessValueKind::Unary { .. }
                 | ProcessValueKind::Local { .. }
                 | ProcessValueKind::Storage(_)
@@ -1232,6 +1233,9 @@ pub(super) fn signal_layout<'a>(
     signals: &[SignalId],
 ) -> Option<&'a SourceLayout> {
     let first = design.signals.get(signals.first()?.0 as usize)?;
+    if let ([_], Some(layout)) = (signals, design.source_layouts.get(&first.path)) {
+        return Some(layout);
+    }
     // The names above it, itself first.
     let roots = (first.path.char_indices().rev())
         .filter(|(_, character)| matches!(character, '.' | '['))

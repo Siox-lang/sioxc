@@ -237,7 +237,7 @@ impl Flat<'_> {
                     self.sink.emit(
                         Diagnostic::error("a scoped block holds signals, instances and processes")
                             .with_code(codes::UNSUPPORTED_EXPR)
-                            .at(impl_item_span(&item))
+                            .at(crate::syntax::pretty::impl_item_span(&item))
                             .help(
                                 "functions, constants and mode fields belong at the \
                                  implementation root, shared by every `impl` of the entity",
@@ -661,20 +661,5 @@ fn collect_payload_bindings(pattern: &Pattern, names: &mut HashSet<String>) {
             names.insert(path.segments[0].text.clone());
         }
         other => pattern_bindings(other, names),
-    }
-}
-
-fn impl_item_span(item: &ImplItem) -> Span {
-    match item {
-        ImplItem::Type { span, .. } => *span,
-        ImplItem::Const(c) => c.span,
-        ImplItem::Let(l) => l.span,
-        ImplItem::Fn(f) => f.span,
-        ImplItem::ModeField { span, .. } => *span,
-        ImplItem::Process(p) => p.span,
-        ImplItem::Stmt(s) => crate::syntax::ast::stmt_span(s),
-        ImplItem::AttrBinding(b) => b.span,
-        ImplItem::Attr(a) => a.span,
-        ImplItem::Block(b) => b.span,
     }
 }

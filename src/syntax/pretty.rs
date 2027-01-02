@@ -1031,7 +1031,7 @@ fn item_span(item: &Item) -> crate::diag::Span {
 }
 
 /// The extent of an implementation member.
-fn impl_item_span(item: &ImplItem) -> crate::diag::Span {
+pub(crate) fn impl_item_span(item: &ImplItem) -> crate::diag::Span {
     match item {
         ImplItem::Type { span, .. } => *span,
         ImplItem::Const(c) => c.span,

@@ -29,8 +29,8 @@ const MOST: usize = 64;
 /// The entry of each scheduled process and what it is called with.
 pub(super) type Entries<'ctx> = Vec<(PointerValue<'ctx>, PointerValue<'ctx>)>;
 
-/// Give the first process of each group the entry of the group. The rest are
-/// returned: the scheduler does not run them.
+/// Give the first process of each group the entry of the group, and return the
+/// processes of each: the scheduler, or the commit, runs the first alone.
 pub(super) fn run_together<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -38,7 +38,7 @@ pub(super) fn run_together<'ctx>(
     apart: &HashSet<ProcessId>,
     entries: &mut Entries<'ctx>,
     debug: Option<&DebugInfo<'ctx, '_>>,
-) -> HashSet<ProcessId> {
+) -> Vec<Vec<ProcessId>> {
     let mut quiet = Quiet::new(module);
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut open: HashMap<(u32, Vec<u64>), usize> = HashMap::new();
@@ -73,13 +73,13 @@ pub(super) fn run_together<'ctx>(
     }
 
     let mut written = HashMap::new();
-    let mut members = HashSet::new();
+    let mut members = Vec::new();
     for mut group in groups {
         if group.len() < 2 {
             continue;
         }
         let first = group[0];
-        members.extend(group[1..].iter().map(|&at| scheduled[at].id));
+        members.push(group.iter().map(|&at| scheduled[at].id).collect());
         // Those with the same entry beside each other, to be one loop.
         let mut order = HashMap::new();
         for &at in &group {

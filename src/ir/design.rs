@@ -90,6 +90,8 @@ pub enum TestWriter {
     Process(crate::diag::Span),
     /// The assignment at this span outside a process, a process of its own.
     Statement(crate::diag::Span),
+    /// The connection at this place in [`Design::test_connections`].
+    Connection(usize),
     /// The statements outside a process, where they are one process in order.
     Legacy,
 }
@@ -101,10 +103,12 @@ pub enum TestWriter {
 pub struct TestDriver {
     /// The test's path.
     pub test: String,
-    /// The name it drives, as the test declares it.
+    /// The name it drives, as the test declares it, or the port.
     pub name: String,
     /// The process whose driver it is.
     pub writer: TestWriter,
+    /// The signal of that name, which has what its drivers resolve to.
+    pub net: SignalId,
     /// The signal that holds what it drives.
     pub signal: SignalId,
 }
@@ -206,7 +210,7 @@ impl Design {
 /// A `Logic` vector additionally carries a discriminant companion plane, keyed
 /// by [`Design::meta_of`], so `'X'` and `'Z'` survive operations that a single
 /// value bit could not represent.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Design {
     /// Every scalar storage leaf, indexed by [`SignalId`].
     pub signals: Vec<Signal>,
@@ -225,6 +229,9 @@ pub struct Design {
     /// The statements outside a test's processes that its connections are:
     /// no process runs these.
     pub test_connected: std::collections::HashSet<crate::diag::Span>,
+    /// What a generate with instances builds in a test whose statements
+    /// outside its processes run in order, by the generate's place.
+    pub(crate) test_generates: HashMap<crate::diag::Span, Vec<crate::syntax::ast::Stmt>>,
     /// A generic root was lowered without values for its parameters (`check`
     /// analysing a library on its own), so parts of it may not fold.
     pub parametric: bool,

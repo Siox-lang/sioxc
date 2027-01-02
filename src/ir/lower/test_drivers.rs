@@ -356,6 +356,25 @@ impl<'a> Lowering<'a> {
             && !inner.passed.iter().any(|(passed, ..)| passed == name)
     }
 
+    /// Whether the call of `callee` is known to assign the argument at `at`,
+    /// or its receiver.
+    pub(super) fn call_writes(&self, callee: &ast::Expr, at: Option<usize>) -> bool {
+        match at {
+            Some(_) => self.free_fns.get(callee).is_some() && !self.call_reads(callee, at),
+            None => (self
+                .free_fns
+                .get(callee)
+                .and_then(|function| function.body.as_ref()))
+            .is_some_and(|body| {
+                let mut inner = Written::default();
+                for statement in &body.stmts {
+                    inner.statement(statement, TestWriter::Legacy);
+                }
+                inner.whole.contains_key("self") || inner.apart.contains("self")
+            }),
+        }
+    }
+
     /// Make each name of the test `test` that its processes drive beside
     /// other sources a net, with a signal for what each process drives, and
     /// connect the ports in `bindings` that are bound to it. Gives the names
@@ -436,7 +455,7 @@ impl<'a> Lowering<'a> {
                 };
                 let site = match writer {
                     TestWriter::Process(span) | TestWriter::Statement(span) => span,
-                    TestWriter::Legacy => declared,
+                    TestWriter::Connection(_) | TestWriter::Legacy => declared,
                 };
                 self.next_ctx_at(site);
                 self.connect_whole(net, signal);
@@ -448,6 +467,7 @@ impl<'a> Lowering<'a> {
                     test: test.to_string(),
                     name: name.clone(),
                     writer,
+                    net,
                     signal,
                 });
             }

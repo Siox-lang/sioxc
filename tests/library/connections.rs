@@ -365,3 +365,28 @@ impl T {
     );
     assert!(out.contains("35 36 60 60\n60 61\n"), "{out}");
 }
+
+/// A signal of a labelled block of a test is connected as one outside it: the
+/// ports were left alone, and read 0.
+#[test]
+fn signals_of_a_labelled_block_connect_in_a_test() {
+    let out = run(
+        "block",
+        r#"module v;
+struct P { pub a: integer, pub b: integer }
+entity Sub { a: integer in, p: P in, v: [integer; 2] in, y: integer out } impl Sub { y = a + p.b + v[1]; }
+#[test] entity T {}
+impl T {
+    outer: {
+        b: {
+            let s: integer = 1; let q: P; let v: [integer; 3]; let r: P;
+            let c: Sub = { .a = s, .p = q, .v = v[1..2], .y = r.b };
+            q.b = 20; v[2] = 300;
+            process { await 1ns; print!("> {}", r.b); s = 2; await 1ns; print!("> {}", r.b); }
+        }
+    }
+}
+"#,
+    );
+    assert!(out.contains("> 321\n> 322"), "{out}");
+}

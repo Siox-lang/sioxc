@@ -285,8 +285,11 @@ impl<'a> Lowering<'a> {
         // Point at each contributing connection when we know where it came
         // from. Each source is named by its process or assignment label when
         // it has one: `conflicting source 2 (`sum`)`.
-        let sites: Vec<(crate::diag::Span, String)> = contexts
-            .iter()
+        // A process of a test that writes a connected port comes first: it is
+        // the mistake.
+        let (processes, others): (Vec<u32>, Vec<u32>) =
+            (contexts.iter()).partition(|&ctx| self.process_contexts.contains(ctx));
+        let sites: Vec<(crate::diag::Span, String)> = (processes.iter().chain(&others))
             .filter_map(|c| {
                 let span = self.ctx_span.get(c).copied()?;
                 let name = self

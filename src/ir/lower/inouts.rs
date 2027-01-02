@@ -102,8 +102,35 @@ impl<'a> Lowering<'a> {
         written
     }
 
+    /// Add the signals of `name`, laid out as a port of the instance `inst` at
+    /// `path`, and no port of its source.
+    pub(super) fn add_port_signal(
+        &mut self,
+        path: &str,
+        inst: &str,
+        name: &str,
+        layout: &SourceLayout,
+        span: crate::diag::Span,
+    ) {
+        self.add_layout_signal(path, name, layout, span);
+        // Named as the ports of the instance are where it is built.
+        let own = |known: &str| {
+            (known.strip_prefix(name))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+        };
+        let names: Vec<String> = (self.locals.keys())
+            .filter(|known| own(known))
+            .cloned()
+            .collect();
+        for known in names {
+            if let Some(signal) = self.locals.remove(&known) {
+                self.locals.insert(format!("{inst}.{known}"), signal);
+            }
+        }
+    }
+
     /// Start `drive` as `port` starts.
-    fn start_as(&mut self, drive: SignalId, port: SignalId) {
+    pub(super) fn start_as(&mut self, drive: SignalId, port: SignalId) {
         self.out.signals[drive.0 as usize].init = self.out.signals[port.0 as usize].init.clone();
         if let Some(codes) = self.start_codes.get(&port.0).cloned() {
             self.start_codes.insert(drive.0, codes);
@@ -232,21 +259,7 @@ impl<'a> Lowering<'a> {
         };
         let name = format!("{field}$drive");
         let before = self.out.signals.len();
-        self.add_layout_signal(path, &name, &layout, span);
-        // Named as the ports of the instance are where it is built.
-        let own = |known: &str| {
-            (known.strip_prefix(&name))
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
-        };
-        let names: Vec<String> = (self.locals.keys())
-            .filter(|known| own(known))
-            .cloned()
-            .collect();
-        for known in names {
-            if let Some(signal) = self.locals.remove(&known) {
-                self.locals.insert(format!("{inst}.{known}"), signal);
-            }
-        }
+        self.add_port_signal(path, inst, &name, &layout, span);
         for signal in before..self.out.signals.len() {
             let drive = SignalId(signal as u32);
             let suffix = &self.out.signals[signal].path[path.len() + 1 + name.len()..];
@@ -262,6 +275,9 @@ impl<'a> Lowering<'a> {
 
     /// Point what the items write as such a port at what the port drives.
     pub(super) fn drive_part_ports(&mut self) {
+        let (signals, drivers) = std::mem::take(&mut self.port_drivers);
+        self.out.metavalue_temps.extend(signals);
+        self.out.test_drivers.extend(drivers);
         for PartPort { port, drive, read } in std::mem::take(&mut self.part_ports) {
             // Found by its name until now; it is no signal of the source.
             self.out.metavalue_temps.insert(drive.0);

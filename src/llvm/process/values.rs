@@ -1315,6 +1315,7 @@ fn process_value_built<'ctx>(
             index_sites,
             cache,
         )?,
+        ProcessValueKind::Given(index) => index_operand(builder, id, *index, ty)?,
         ProcessValueKind::Number(ProcessNumber::Integer(words))
         | ProcessValueKind::BitString { words, .. } => ty.const_int_arbitrary_precision(words),
         ProcessValueKind::Number(ProcessNumber::Real(bits)) => ty.const_int(*bits, false),

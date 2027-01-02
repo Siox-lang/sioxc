@@ -2749,3 +2749,62 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
 
 - `sx_object_symbols` has `Name=code:number` for an enum: `runtime/serve*.c` and
   `src/llvm/process/objects.rs`. VPI gives the number, VHPI the place, as before.
+
+## 2027-01-01 - Jeb: arrays of one-symbol elements build in time (`perf/bit-inputs`)
+
+- An element of a packed vector is connected by a process with a literal index, where an element of an
+  array of `unsigned<8>` in a test is bound to the port. `give_indices` in
+  `src/llvm/process/shared.rs` has 128 processes or more that differ in such an index share a body:
+  the index becomes `ProcessValueKind::Given`, which only the emitter makes. **A `match` on
+  `Number` in the backend needs an arm for `Given`.**
+- A connection that reads a storage of a test is woken by the change that the commit of the storages
+  records (`sx.wiring.stored` in `src/llvm/emit/wiring.rs`), and by a declaration that gives the storage its
+  first value, which is no change (`publish_storage`). It ran in every commit, and still does
+  where another simulator holds the design, or the storage has no state to compare.
+- Connections that wait for the same run as one place, up to 64, in a loop: `run_together` with a
+  table of entries for the commit alone. Not with `-g`.
+- `masked_words` (`src/llvm/mod.rs`): one word is staged of any signal above 128 bits.
+  `current_value` reads a wide signal in place. `words::Joined` puts parts into a value in registers.
+- `scripts/bench/many_ports.py OLD NEW` compares the time per cycle of two compilers.
+- Not done: thousands of signals declared one by one, all written by one process. That process is one
+  block for LLVM, which takes the square of its length: 4,000 inputs 7.6 s for `Bit`, 19 s for
+  `unsigned<8>`.
+## 2027-01-01 - Jeb: instances of a generate are connected after their declaration (`fix/instance-in-for`)
+
+- `assigns_block_locals` (`src/ir/lower/body.rs`) took `let e: Sub; e.a = x;` in a generate for a
+  write of a block local, so the generate was lowered as one item without the names of its instances.
+  An instance is no local now, and the paths that connect by declaration do the rest.
+- `post_decl_driven` (`src/elab.rs`) looks for connections by the name in the source, in the block
+  that declares the instance; it compared that name with the built one (`e_0`), hence the W-P012.
+- `signal_names` (`src/syntax/generate.rs`): a `let` of a generate that a port is connected to after
+  the declaration is a signal, as one in the declaration is.
+- A test whose statements outside a process run in order has what such a generate builds in
+  `Design::test_generates`.
+- The rule that an `inout` port is not connected by assignment (#191) is in `port_connection`, which
+  every form goes through. `reject_second_drivers` counts the connections of the declarations.
+## 2027-01-01 - Jeb: two drivers of a test's port (`fix/connection-rules`)
+
+- `drive_test_ports` (`src/ir/lower/test_ports.rs`) finds what assigns each input port of a test's
+  instances: processes, connections, names bound to the port. Where two sources share a part, each
+  process and ordered connection gets a signal of its own, `PORT$sourceN`, connected to the port; the
+  rules for entities (`report_conflicts`, `resolve_writers`) then report or resolve them. A port with one
+  source is lowered as before.
+- `TestDriver` has the `net` its driver is of, and `TestWriter::Connection` is a statement outside a
+  process. The drivers are found by name until the items are lowered (`port_drivers`), and hidden then.
+- A process that assigns an element with an index known only when it runs drives the whole vector, as in VHDL.
+  A loop with constant bounds drives the elements it assigns, as in an entity.
+- `signal_layout` in the backend knew the layout of a lone signal by its path only if that was in
+  the names of the design; contributions are not. A number assigned to a contribution of a `unsigned` left
+  its codes at `'U'`, also for an `inout` port connected to an element of an array (`p = 5;` gave `XUXU`).
+- Not changed: a signal may be used above its `let` outside processes, in an entity and in a test, and so may
+  an instance.
+## 2027-01-01 - Jeb: declared above the first use (`feat/declare-before-use`)
+
+- `ConnectedPorts` (`src/ir/lower/source_processes.rs`) listed a connection under the first part of its path,
+  the label for a signal of a labelled block, where `testbench_bindings` looks for `b.s`.
+- The rule is in `src/syntax/locals.rs`, the pass that has the scopes of every body, before blocks and
+  generates are rewritten: a `let` outside processes is a variable there with `is_signal`, which no
+  lint and no renaming is about. It reports E-P001 itself for signals. For a process's variables the
+  checker does, and `DiagnosticSink::expect_unknown` gives that error its label and fix.
+- `macros::expand_logged` takes the `SourceMap`, for the text that the fix moves.
+- Attributes bound above the `let` of what they are on (`attr k for s = 1; let s: ...`) are no error in this step.

@@ -1890,8 +1890,10 @@ impl<'a> Procedures<'a> {
             // hoist a later initializer across an earlier statement/await. DUT
             // instance declarations are not Process storage and stay outside this
             // legacy ordering rule.
-            let connections = design.test_connections.iter();
-            let connections: Vec<_> = connections.filter(|item| item.path == root_path).collect();
+            let connections = design.test_connections.iter().enumerate();
+            let connections: Vec<_> = (connections)
+                .filter(|(_, item)| item.path == root_path)
+                .collect();
             let wired = !connections.is_empty();
             // A statement outside a process that is a connection.
             let concurrent =
@@ -1989,7 +1991,7 @@ impl<'a> Procedures<'a> {
 
             // The computed connections of its instances: concurrent
             // assignments, as an entity's are.
-            for item in &connections {
+            for &(at, item) in &connections {
                 let ItemBody::Connection {
                     assignment: connection,
                     wiring,
@@ -2022,8 +2024,12 @@ impl<'a> Procedures<'a> {
                 if *wiring {
                     process.region = ProcessRegion::Wiring;
                 }
-                let writer = crate::ir::TestWriter::Statement(item.span);
-                drivers::redirect(&mut process, writer, &root_path, design, &mut process_ir);
+                for writer in [
+                    crate::ir::TestWriter::Statement(item.span),
+                    crate::ir::TestWriter::Connection(at),
+                ] {
+                    drivers::redirect(&mut process, writer, &root_path, design, &mut process_ir);
+                }
                 process_ir.processes.push(process);
                 test_processes.push(id);
             }
@@ -2468,7 +2474,7 @@ impl SignalPaths {
 /// What the names of a testbench are connected to.
 pub(super) struct ConnectedPorts<'a> {
     functions: &'a crate::ir::FunctionIndex<'a>,
-    /// The connections of its instances to each of its names, in order.
+    /// The connections of its instances to each of its places, in order.
     connections: std::collections::HashMap<
         &'a str,
         Vec<(&'a crate::elab::Instance, &'a crate::elab::Connection)>,
@@ -2489,11 +2495,14 @@ impl<'a> ConnectedPorts<'a> {
             let child = hierarchy.instance(child);
             for connection in &child.connections {
                 let signal = connection.signal.as_str();
-                let name = &signal[..signal.find(['.', '[']).unwrap_or(signal.len())];
-                connections
-                    .entry(name)
-                    .or_default()
-                    .push((child, connection));
+                // The storage of a labelled block's signal has its label: `b.s`.
+                let ends = signal.match_indices(['.', '[']).map(|(at, _)| at);
+                for end in ends.chain([signal.len()]) {
+                    connections
+                        .entry(&signal[..end])
+                        .or_default()
+                        .push((child, connection));
+                }
             }
         }
         let contributions: std::collections::HashSet<u32> = design.contributions().collect();
@@ -3440,19 +3449,22 @@ fn lower_legacy_process(
     let all_items =
         crate::testbench::implementation_items(context.modules, context.resolved, entity);
     let instance_arrays = instance_arrays(all_items.iter().copied(), context.resolved);
+    let generates = &context.design.test_generates;
     let mut current = Some(ProcessBlockId(0));
     for item in items {
         let Some(block) = current else { break };
         current = match item {
-            ImplItem::Stmt(statement) if !instance_arrays.is_empty() => {
+            ImplItem::Stmt(statement) => {
+                let built = generates.get(&ast::stmt_span(statement));
                 let mut block = Some(block);
-                for statement in instance_array_statements(statement, &instance_arrays) {
-                    let Some(at) = block else { break };
-                    block = lower_statement(&statement, context, &mut process, at);
+                for statement in built.map_or(std::slice::from_ref(statement), Vec::as_slice) {
+                    for statement in instance_array_statements(statement, &instance_arrays) {
+                        let Some(at) = block else { break };
+                        block = lower_statement(&statement, context, &mut process, at);
+                    }
                 }
                 block
             }
-            ImplItem::Stmt(statement) => lower_statement(statement, context, &mut process, block),
             // An instance is there from the start, as in VHDL.
             ImplItem::Let(declaration) if declaration_is_entity(declaration, context.resolved) => {
                 Some(block)
@@ -3576,7 +3588,7 @@ fn declaration_type_definition(
     }
 }
 
-fn declaration_is_entity(declaration: &ast::LetDecl, resolved: &Resolved) -> bool {
+pub(super) fn declaration_is_entity(declaration: &ast::LetDecl, resolved: &Resolved) -> bool {
     declaration
         .ty
         .as_ref()
@@ -4758,9 +4770,11 @@ fn assignment_base(target: &ast::Expr) -> Option<&ast::Path> {
 /// Write into `statement` the names elaboration built a generate's
 /// `instances` under, which it reads by the names they are declared by:
 /// `s.y` in `for i in 0..N { let s: Sub = {}; y[i] = s.y; }` is `s_0.y`.
-pub(super) fn name_built_instances(statement: &mut Stmt, instances: &[(String, String)]) {
+/// Whether it reads any.
+pub(super) fn name_built_instances(statement: &mut Stmt, instances: &[(String, String)]) -> bool {
+    let mut named = false;
     if instances.iter().all(|(declared, built)| declared == built) {
-        return;
+        return named;
     }
     crate::syntax::walk::walk_stmt(statement, &mut |expression| {
         let head = match expression {
@@ -4772,10 +4786,12 @@ pub(super) fn name_built_instances(statement: &mut Stmt, instances: &[(String, S
             let built = (instances.iter().rev()).find(|(declared, _)| *declared == head.text);
             if let Some((_, built)) = built {
                 head.text = built.clone();
+                named = true;
             }
         }
         true
     });
+    named
 }
 
 /// The statement at `span` inside the generate `statement`: one it builds.
@@ -25562,6 +25578,7 @@ fn source_value_width(
     let width = match kind {
         ProcessValueKind::Number(ProcessNumber::Integer(words)) => integer_words_width(words),
         ProcessValueKind::Number(ProcessNumber::Real(_))
+        | ProcessValueKind::Given(_)
         | ProcessValueKind::ForeignCall { .. }
         | ProcessValueKind::HostCall { .. }
         | ProcessValueKind::Format { .. } => Some(64),

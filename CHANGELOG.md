@@ -35,6 +35,12 @@ assertions, and VCD export — predates this changelog. See
   the number of instances, no longer with its square. The same holds for instances in an
   entity (16,000: 9 s in place of 49), for an instance array read by index, and for arrays
   of elements wider than 64 bits, which could take minutes.
+- **Arrays of `Bit`, `Logic`, `Bool` or an enum between instances build and run in time.**
+  4,000 inputs in a test's array build in 1.9 to 2.4 s in place of 17 to 36, and 4,000 connected
+  inside an entity in 2.3 to 3.2 s, of any type, in place of 23 to 38. 250 of `unsigned<1>` take
+  0.7 s in place of 7. A connection runs when its array changes, no longer in every step of a
+  test: a test that writes one `Bit` of an array in each clock cycle runs 3 times as fast with 34
+  elements, 5 times with 200 and 18 times with 1,000. `scripts/bench/many_ports.py` measures it.
 - **A Siox block inside a VHDL or Verilog simulation.** `sioxc block.siox --emit cosim --top
   Block -o block.so` writes a library, and beside it the entity `block.vhd` and the module
   `block.v` with the same ports. A testbench instantiates one of these; NVC loads the library
@@ -394,6 +400,31 @@ assertions, and VCD export — predates this changelog. See
   `auto-load safe-path` widened, so plain functions won instead.)
 
 ### Changed
+- **A signal or an instance is declared above its first use**, in an entity and in a test, as in
+  VHDL. `y = s; let s: integer = 2;` is an error (E-P001) that names the line of the `let`, with a
+  fix that moves it where that is enough. It ran before, but `let a: integer = b + 1; let b: integer = 4;`
+  in a test gave 1. The `let` is in scope to the end of its entity, scoped block or generate,
+  in connections, initial values, types and processes; where a process stands counts, and no `let` is
+  in scope in its own initial value. Two instances that feed each other are declared first and
+  connected after: `let e1: A; let e2: A; e1.a = e2.y; e2.a = e1.n;`. Items of a module, and the
+  `const`s and `fn`s of an `impl`, can still be used above their declaration: there Siox differs
+  from VHDL on purpose.
+- A variable of a process that is used above its `let` is reported with the line of the `let` and
+  the same fix. An unknown name in the type of a variable, `let c: [integer; n::length];`, is
+  reported as that, where "no native code for something here" was.
+- **Each process and each connection of a test that assigns an input port is a driver of it**,
+  as in an entity and in VHDL. `let e: Sub = { .a = x }; process { e.a = 7; }` is an error
+  (E-P014, at the write of the process); the last value written was used without a message. So are
+  a connection after the declaration beside a process, two processes, and two connections
+  (`let e: Sub = { .a = x }; e.a = z;`). Write the port in one place: connect a signal and assign
+  that in the process. Assignments of different elements or fields are no conflict.
+- **Two drivers of a `Logic` input resolve in a test too**: different values give `'X'`, and
+  `'Z'` yields. So it is for arrays of `Logic`, `unsigned`, `signed` and every type with a
+  `Resolve`. Two connections were an error there. A process drives its type's default until it
+  assigns the port, which is `'U'` for `Logic`, as in VHDL.
+- **An `inout` port connected after its instance is declared is an error everywhere** (E-P003):
+  `e.p = n;` in a test, and for an element of an array in an entity, drove the port alone, and
+  what the instance drove never reached `n`. Connect it where the instance is built.
 - **An open side of a slice is the declared left or right**, not the low or high one: `v[..4]`
   of an `unsigned<8>`, which is `7..0`, is bits 7 to 4, and `v[4..]` bits 4 to 0. They were
   the other way round, though `unsigned<7..0>`, the same type, had it so already. `u[..4]` of
@@ -737,6 +768,18 @@ assertions, and VCD export — predates this changelog. See
   and native testbenches, including values wider than one ABI word.
 
 ### Fixed
+- **A port connected to a signal of a labelled block works in a test**: with
+  `b: { let s: integer = 1; let e: Sub = { .a = s }; }` the instance read 0, without a message.
+- **A number that one of several drivers of an `unsigned` gives is no metavalue.** `p = 5;` in an
+  entity whose `inout` port `p` is connected to an element of an array or a part of a vector drove
+  `XUXU`; it drives 5.
+- **An instance that a generate declares can be connected after its declaration**:
+  `for i in 0..3 { let e: Sub; e.a = x[i]; y[i] = e.y; }` connects as the elements of an array
+  of instances do, in a test and in an entity, in loops and `if`s with and without a label. It
+  warned that `a` has no connection (W-P012), and then had no native code. A signal that the
+  generate declares can be what it is connected to, and the W-P012 of a port that a generate
+  does forget is there as before. An array of instances that a generate declares is E-P017 at
+  its line, not an internal message.
 - **A VPI tool sees the number of an enum's value that the source gives.** With
   `enum Mode { Idle, Load = 5, Run }` cocotb read `Load` as 1, and refused a write of 5.
 - **An `inout` port on an element or a slice drives it.** `.pin = bus[1]` only read `bus[1]`:

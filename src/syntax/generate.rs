@@ -1,6 +1,7 @@
 //! Signals declared in a generate `for` or `if` (VHDL's signals in a
 //! `generate` block). A `let` in a generate body that a process of the body
-//! uses, or that a port of an instance of the body is connected to, is a
+//! uses, or that a port of an instance of the body is connected to (in its
+//! declaration or after it, `s.a = r; r = s.y;`), is a
 //! signal of that scope, not a temporary (a process wrote the temporary to
 //! no effect, and a port has no temporary to be); one the concurrent
 //! statements alone use stays an immediate block local. Before scoped blocks are flattened, this pass
@@ -271,6 +272,7 @@ pub fn hoist(modules: &mut [Module], sources: &SourceMap, sink: &mut DiagnosticS
                 spans: &mut spans,
                 sink,
                 structs: Vec::new(),
+                instances: Vec::new(),
             };
             hoist_items(&mut implementation.items, &entity, &mut pass);
             structs.append(&mut pass.structs);
@@ -371,6 +373,8 @@ struct Hoist<'a> {
     sink: &'a mut DiagnosticSink,
     /// The records of labelled generates.
     structs: Vec<StructDecl>,
+    /// The instances of the generates around the body at hand.
+    instances: Vec<String>,
 }
 
 impl Hoist<'_> {
@@ -463,7 +467,15 @@ impl Hoist<'_> {
         // one the concurrent statements alone use stays the immediate block
         // local it was (it may even shadow a port), computed where it stands.
         let mut in_processes = HashSet::new();
-        signal_names(&mut block.clone(), self.is_entity, &mut in_processes);
+        signal_names(
+            &mut block.clone(),
+            self.is_entity,
+            &self.instances,
+            &mut in_processes,
+        );
+        self.reject_instance_arrays(block);
+        let around = self.instances.len();
+        (self.instances).extend(instance_names(block, self.is_entity));
         let mut renames: HashMap<String, Vec<Step>> = HashMap::new();
         let mut kept = Vec::with_capacity(block.stmts.len());
         for mut statement in std::mem::take(&mut block.stmts) {
@@ -572,6 +584,7 @@ impl Hoist<'_> {
             kept.push(statement);
         }
         block.stmts = kept;
+        self.instances.truncate(around);
         if renames.is_empty() {
             return;
         }
@@ -579,6 +592,39 @@ impl Hoist<'_> {
         let mut shadowed = HashSet::new();
         for statement in &mut block.stmts {
             rewrite_stmt_scoped(statement, &renames, &mut shadowed, spans);
+        }
+    }
+
+    /// Report the arrays of instances that the generate body `block` declares
+    /// and uses: only an implementation has those.
+    fn reject_instance_arrays(&mut self, block: &Block) {
+        for statement in &block.stmts {
+            let Stmt::Let(declaration) = statement else {
+                continue;
+            };
+            let Some(ty @ Type::Indexed { .. }) = &declaration.ty else {
+                continue;
+            };
+            let name = &declaration.name.text;
+            let uses = |statement: &Stmt| {
+                let mut names = HashSet::new();
+                collect_free_stmt(&mut statement.clone(), &mut HashSet::new(), &mut names);
+                names.contains(name)
+            };
+            if head(ty).is_some_and(self.is_entity) && block.stmts.iter().any(uses) {
+                self.sink.emit(
+                    Diagnostic::error(format!(
+                        "`{name}` is an array of instances in a generate, which is not \
+                         supported yet"
+                    ))
+                    .with_code(codes::UNSUPPORTED_EXPR)
+                    .at(declaration.span)
+                    .help(
+                        "declare the array outside the generate, or one instance in a \
+                         `for` of the generate",
+                    ),
+                );
+            }
         }
     }
 
@@ -868,9 +914,19 @@ fn array_root(e: &Expr) -> Option<&Path> {
 /// Every plain name read or written free inside a process of a generate body,
 /// nested generate bodies included, respecting process-local `let`/`for`
 /// shadowing (#846); and every name a connection of an instance of the body
-/// reads (`let s: Sub = { .a = a, .y = m };`), which a port is connected to.
-fn signal_names(block: &mut Block, is_entity: &dyn Fn(&Path) -> bool, names: &mut HashSet<String>) {
+/// reads (`let s: Sub = { .a = a, .y = m };`), which a port is connected to,
+/// as it is where the connection stands after it (`s.a = a; m = s.y;`).
+/// `instances` are those of the generates around the block.
+fn signal_names(
+    block: &mut Block,
+    is_entity: &dyn Fn(&Path) -> bool,
+    instances: &[String],
+    names: &mut HashSet<String>,
+) {
     let instance = |ty: &Type| head(ty).is_some_and(is_entity);
+    let mut instances = instances.to_vec();
+    instances.extend(instance_names(block, is_entity));
+    let instances = instances.as_slice();
     for statement in &mut block.stmts {
         match statement {
             Stmt::Process(process) => {
@@ -893,24 +949,72 @@ fn signal_names(block: &mut Block, is_entity: &dyn Fn(&Path) -> bool, names: &mu
                     collect_free_expr(value, &HashSet::new(), names);
                 }
             }
-            Stmt::For { body, .. } => signal_names(body, is_entity, names),
+            Stmt::Assign {
+                target,
+                value,
+                after: None,
+                ..
+            } => {
+                let other = match (is_port(target, instances), is_port(value, instances)) {
+                    (true, _) => value,
+                    (false, true) => target,
+                    (false, false) => continue,
+                };
+                collect_free_expr(other, &HashSet::new(), names);
+            }
+            Stmt::For { body, .. } => signal_names(body, is_entity, instances, names),
             Stmt::If(chain) => {
-                signal_names(&mut chain.then, is_entity, names);
+                signal_names(&mut chain.then, is_entity, instances, names);
                 let mut link = chain.else_.as_deref_mut();
                 while let Some(branch) = link {
                     match branch {
                         ElseBranch::Block(block) => {
-                            signal_names(block, is_entity, names);
+                            signal_names(block, is_entity, instances, names);
                             link = None;
                         }
                         ElseBranch::If(next) => {
-                            signal_names(&mut next.then, is_entity, names);
+                            signal_names(&mut next.then, is_entity, instances, names);
                             link = next.else_.as_deref_mut();
                         }
                     }
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// The instances, and the arrays of them, that `block` declares.
+fn instance_names(block: &Block, is_entity: &dyn Fn(&Path) -> bool) -> Vec<String> {
+    let names = block.stmts.iter().filter_map(|statement| match statement {
+        Stmt::Let(declaration) => (declaration.ty.as_ref().and_then(head))
+            .is_some_and(is_entity)
+            .then(|| declaration.name.text.clone()),
+        _ => None,
+    });
+    names.collect()
+}
+
+/// Whether `place` is a port of one of `instances` or a part of one, as it is
+/// or converted.
+fn is_port(place: &Expr, instances: &[String]) -> bool {
+    let (mut at, mut field) = (place, false);
+    loop {
+        at = match at {
+            Expr::Field { base, .. } => {
+                field = true;
+                base
+            }
+            Expr::Index { base, .. } => base,
+            Expr::Call { args, .. } if !field => match args.as_slice() {
+                [argument] => argument,
+                _ => return false,
+            },
+            Expr::Path(path) => {
+                return field
+                    && matches!(path.segments.as_slice(), [name] if instances.contains(&name.text))
+            }
+            _ => return false,
         }
     }
 }

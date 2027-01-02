@@ -1981,8 +1981,14 @@ impl Frontend<'_> {
         sink.silence(written.iter().map(|module| module.span.file));
         modules.extend(written.iter().cloned());
         let expansions = &mut result.macro_expansions;
-        let warnings =
-            crate::syntax::macros::expand_logged(modules, operators, self.cfg_of, sink, expansions);
+        let warnings = crate::syntax::macros::expand_logged(
+            modules,
+            operators,
+            self.cfg_of,
+            sources,
+            sink,
+            expansions,
+        );
         crate::syntax::generate::hoist(modules, sources, sink);
         crate::syntax::blocks::flatten(modules, sink);
         crate::syntax::assoc::substitute(modules, sink);

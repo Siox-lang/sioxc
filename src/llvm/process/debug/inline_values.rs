@@ -269,6 +269,7 @@ pub(super) fn aggregate_returns(
         let safe = matches!(
             value.kind,
             ProcessValueKind::Number(_)
+                | ProcessValueKind::Given(_)
                 | ProcessValueKind::BitString { .. }
                 | ProcessValueKind::Char(_)
                 | ProcessValueKind::Signal { .. }
@@ -758,6 +759,7 @@ fn aggregate_evaluation_order(
             let transparent = matches!(
                 value.kind,
                 ProcessValueKind::Number(_)
+                    | ProcessValueKind::Given(_)
                     | ProcessValueKind::BitString { .. }
                     | ProcessValueKind::Char(_)
                     | ProcessValueKind::Parameter { .. }
@@ -1655,6 +1657,7 @@ fn argument_boundary_width(design: &Design, id: ProcessValueId) -> Option<u32> {
         && matches!(
             node.kind,
             ProcessValueKind::Number(_)
+                | ProcessValueKind::Given(_)
                 | ProcessValueKind::BitString { .. }
                 | ProcessValueKind::Char(_)
                 | ProcessValueKind::Signal { .. }
@@ -3557,6 +3560,7 @@ fn always_computes(design: &Design, from: ProcessValueId, target: ProcessValueId
             ) => {}
             Some(
                 ProcessValueKind::Number(_)
+                | ProcessValueKind::Given(_)
                 | ProcessValueKind::Suffixed { .. }
                 | ProcessValueKind::BitString { .. }
                 | ProcessValueKind::Char(_)

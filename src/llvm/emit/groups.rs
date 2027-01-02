@@ -339,16 +339,18 @@ impl<'ctx> Codegen<'ctx, '_> {
                 let stored = self.builder.build_store(place, values[1]).unwrap();
                 stored.set_alignment(1).unwrap();
                 done();
-
+            }
+            if super::super::masked_words(width) {
                 let (_, slot, values) =
                     self.stage_helper(&name("word.masked."), None, &[word, i64, i64], like);
-                let place = self.word_slot_ptr("cur", slot, values[0]);
+                let bits = [values[1], values[2]];
+                let (place, [value, mask]) = self.masked_word("cur", slot, values[0], bits);
                 let held = self.builder.build_load(i64, place, "held").unwrap();
                 let held = held.into_int_value();
                 (held.as_instruction().expect("a load"))
                     .set_alignment(1)
                     .unwrap();
-                let merged = self.merged(held, values[1], values[2]);
+                let merged = self.merged(held, value, mask);
                 let stored = self.builder.build_store(place, merged).unwrap();
                 stored.set_alignment(1).unwrap();
                 done();

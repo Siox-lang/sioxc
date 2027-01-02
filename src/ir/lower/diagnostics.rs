@@ -7,6 +7,7 @@ use super::*;
 type BareAssignment = (ast::Stmt, Vec<(String, String)>);
 
 /// A step from a name to a part of it.
+#[derive(Clone)]
 pub(super) enum PlaceStep {
     Field(String),
     /// The elements between two indices, or any where they may change.
@@ -14,8 +15,16 @@ pub(super) enum PlaceStep {
 }
 
 impl PlaceStep {
+    /// How many elements it leads to.
+    pub(super) fn labels(&self) -> u64 {
+        match self {
+            PlaceStep::At(Some((low, high))) => low.abs_diff(*high),
+            _ => 0,
+        }
+    }
+
     /// Whether this step and `other` from one place may lead to one part.
-    fn shares(&self, other: &Self) -> bool {
+    pub(super) fn shares(&self, other: &Self) -> bool {
         match (self, other) {
             (PlaceStep::Field(one), PlaceStep::Field(other)) => one == other,
             (PlaceStep::At(Some(one)), PlaceStep::At(Some(other))) => {
@@ -800,10 +809,28 @@ impl<'a> Lowering<'a> {
         else {
             return None;
         };
+        // That drives the port one way: the instance's own drivers never reached
+        // the net (#191). An inout shares its net only through the construction.
+        let port = self.instance_port(target);
+        if let Some((port, Some(ast::Direction::Inout), _)) = &port {
+            let port = port.trim_start_matches(&format!("{}.", self.cur_instance_path));
+            let name = port.rsplit('.').next().unwrap_or(port);
+            self.sink.emit(
+                crate::diag::Diagnostic::error(format!(
+                    "inout port `{port}` is connected by assignment"
+                ))
+                .with_code(crate::diag::codes::TYPE_MISMATCH)
+                .at(ast::stmt_span(&statement))
+                .help(format!(
+                    "an inout port shares its net only where the instance is built: \
+                     `{{ .{name} = net }}`"
+                )),
+            );
+        }
         if !(self.is_net(target) && self.is_net(value)) {
             return None;
         }
-        let connects = match (self.instance_port(target), self.instance_port(value)) {
+        let connects = match (port, self.instance_port(value)) {
             (Some(_), _) => true,
             (None, Some((_, Some(ast::Direction::In), _))) | (None, None) => false,
             (None, Some((port, _, part))) => {
@@ -925,6 +952,8 @@ impl<'a> Lowering<'a> {
             };
             if assignments.is_some() || places() {
                 self.out.test_connected.insert(ast::stmt_span(statement));
+            } else if let Some(built) = self.instance_statements(statement) {
+                (self.out.test_generates).insert(ast::stmt_span(statement), built);
             }
         }
         for (statement, instances) in assignments.unwrap_or_default() {
@@ -942,6 +971,20 @@ impl<'a> Lowering<'a> {
             self.out.test_connections.push(item);
         }
         (self.cur_instance_path, self.cur_env) = (path, outer);
+    }
+
+    /// The statements that `statement` builds, a generate that names instances
+    /// it declares, if elaboration built those under other names.
+    fn instance_statements(&self, statement: &ast::Stmt) -> Option<Vec<ast::Stmt>> {
+        let leaves = self.generate_leaves(statement)?;
+        let mut renamed = false;
+        let named = |leaf: super::body::GenerateLeaf| {
+            let mut statement = leaf.statement;
+            renamed |= source_processes::name_built_instances(&mut statement, &leaf.instances);
+            statement
+        };
+        let built = leaves.built.into_iter().map(named).collect();
+        renamed.then_some(built)
     }
 
     /// The assignments of `impls` outside a process, those of a generate each
@@ -1015,7 +1058,8 @@ impl<'a> Lowering<'a> {
             let Some((name, steps)) = self.place_steps(target) else {
                 continue;
             };
-            if nets.contains(&name) {
+            // A port has its drivers in `drive_test_ports`.
+            if nets.contains(&name) || self.instance_port(target).is_some() {
                 continue;
             }
             let shares = |other: &&(String, Vec<PlaceStep>, crate::diag::Span)| {
@@ -1043,7 +1087,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// The name that `place` starts from and the steps from there to it.
-    fn place_steps(&self, place: &ast::Expr) -> Option<(String, Vec<PlaceStep>)> {
+    pub(super) fn place_steps(&self, place: &ast::Expr) -> Option<(String, Vec<PlaceStep>)> {
         let (base, step) = match place {
             ast::Expr::Field { base, field, .. } => (base, PlaceStep::Field(field.text.clone())),
             ast::Expr::Index { base, index, .. } => {
@@ -1100,7 +1144,7 @@ impl<'a> Lowering<'a> {
         self.push_item(span, body, None, Vec::new(), Vec::new());
     }
 
-    fn push_item(
+    pub(super) fn push_item(
         &mut self,
         span: crate::diag::Span,
         body: ItemBody,

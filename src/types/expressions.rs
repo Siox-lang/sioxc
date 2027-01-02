@@ -1476,43 +1476,45 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
-                // Enum variants may be used unqualified (`return Equal;`).
-                // Resolution intentionally leaves those to type context, so
-                // they are known values even without a span -> DefId entry.
-                let unqualified_variant = || {
-                    path.segments.first().is_some_and(|name| {
-                        path.segments.len() == 1
-                            && self.enum_values.owners().any(|owner| {
-                                self.enum_member_names(owner).is_some_and(|mut variants| {
-                                    variants.any(|variant| variant == name.text)
-                                })
-                            })
-                    })
-                };
-                if !local
-                    && self.resolved.resolved(path.span).is_none()
-                    && self.declarations.enum_owner(path).is_none()
-                    && !unqualified_variant()
-                {
-                    self.error(
-                        codes::UNKNOWN_NAME,
-                        path.span,
-                        format!(
-                            "unknown value `{}`",
-                            path.segments
-                                .iter()
-                                .map(|segment| segment.text.as_str())
-                                .collect::<Vec<_>>()
-                                .join("::")
-                        ),
-                    );
-                }
+                self.report_unknown_value(path, sym);
             }
             Expr::Int { .. } => {
                 self.type_literals(&Ty::Integer, e, LiteralSite::Default, sym);
             }
             Expr::CharLit { .. } | Expr::StrLit { .. } => {}
         }
+    }
+
+    /// Report `path` if it names no value.
+    pub(super) fn report_unknown_value(&mut self, path: &Path, sym: &HashMap<String, Ty>) {
+        let name = match path.segments.as_slice() {
+            [name] => Some(&name.text),
+            _ => None,
+        };
+        // Enum variants may be used unqualified (`return Equal;`).
+        // Resolution intentionally leaves those to type context, so
+        // they are known values even without a span -> DefId entry.
+        let unqualified_variant = |name: &String| {
+            self.enum_values.owners().any(|owner| {
+                self.enum_member_names(owner)
+                    .is_some_and(|mut variants| variants.any(|variant| variant == *name))
+            })
+        };
+        if name.is_some_and(|name| sym.contains_key(name))
+            || self.resolved.resolved(path.span).is_some()
+            || self.declarations.enum_owner(path).is_some()
+            || name.is_some_and(unqualified_variant)
+        {
+            return;
+        }
+        let path_text: Vec<_> = (path.segments.iter())
+            .map(|segment| segment.text.as_str())
+            .collect();
+        self.error(
+            codes::UNKNOWN_NAME,
+            path.span,
+            format!("unknown value `{}`", path_text.join("::")),
+        );
     }
 
     /// Record that a function calls another one, or does in the instantiation of it

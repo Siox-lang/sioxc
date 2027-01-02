@@ -194,6 +194,9 @@ pub(crate) fn build_module_guarded<'ctx>(
         ));
     }
     super::process::validate_metadata_widths(design)?;
+    // A debugger shows a process with its own indices.
+    let given = (!debug).then(|| super::process::give_indices(design));
+    let design = given.as_ref().and_then(Option::as_ref).unwrap_or(design);
     if let Some((id, table)) = design
         .lookup_tables
         .iter()
@@ -234,7 +237,7 @@ pub(crate) fn build_module_guarded<'ctx>(
     };
     cg.build();
     let debug_info = cg.debug.borrow();
-    let groups = super::process::emit_metadata(
+    let run = super::process::emit_metadata(
         ctx,
         &cg.module,
         design,
@@ -243,14 +246,14 @@ pub(crate) fn build_module_guarded<'ctx>(
         &bodies,
         debug_info.as_ref(),
     );
-    cg.emit_wiring();
+    cg.emit_wiring(&run.wires, &run.wire_entries);
     if design.outside.is_some() {
         cg.emit_deposit();
     }
     if (design.outside.as_ref()).is_some_and(|block| block.served.is_some()) {
         cg.emit_staged_reads();
     }
-    cg.emit_groups(&groups);
+    cg.emit_groups(&run.bundles);
     if !test_executable {
         cg.settle();
     }
@@ -277,7 +280,7 @@ pub(crate) fn build_module_guarded<'ctx>(
     super::wide::move_wide_values(ctx, &cg.module);
     super::lanes::fill_lanes(ctx, &cg.module);
     if !debug {
-        let entries = groups.iter().map(|entry| entry.function);
+        let entries = run.bundles.iter().map(|entry| entry.function);
         super::direct::store_directly(ctx, &cg.module, entries);
     }
     remove_unused_internal_functions(&cg.module);
@@ -1504,7 +1507,8 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                     .unwrap();
                 self.mark_staged(signal);
                 self.builder.build_return(None).unwrap();
-
+            }
+            if super::masked_words(width) {
                 // Bits of one word, merged as `sx.process.stage.masked.iN`
                 // merges bits of the whole: the first write of a delta
                 // stages the committed value to merge into, and each write
@@ -1541,7 +1545,7 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
                 self.mark_staged(signal);
                 self.builder.build_unconditional_branch(patch).unwrap();
                 self.builder.position_at_end(patch);
-                let pointer = self.word_slot_ptr("pending", slot, at);
+                let (pointer, [value, mask]) = self.masked_word("pending", slot, at, [value, mask]);
                 let held = self
                     .builder
                     .build_load(i64, pointer, "process.word.held")
@@ -2152,6 +2156,51 @@ impl<'ctx, 'd> Codegen<'ctx, 'd> {
             .into_int_value();
         self.store("old", slot, before);
         changed
+    }
+
+    /// Where word `word` of `slot` in `@<arr>` is, a signal of
+    /// [`super::masked_words`], and `bits` of it there. A last word that is
+    /// not whole is the last eight bytes, which hold its bits further up.
+    fn masked_word(
+        &self,
+        arr: &str,
+        slot: Slot<'ctx>,
+        word: IntValue<'ctx>,
+        bits: [IntValue<'ctx>; 2],
+    ) -> (PointerValue<'ctx>, [IntValue<'ctx>; 2]) {
+        let width = self.signal_width(slot.like);
+        if super::whole_words(width) {
+            return (self.word_slot_ptr(arr, slot, word), bits);
+        }
+        let i64 = self.i64t();
+        let eight = i64.const_int(8, false);
+        let end = self.wide_bytes(width).const_sub(eight);
+        let byte = self.fit(word, i64);
+        let byte = self.builder.build_int_mul(byte, eight, "byte").unwrap();
+        let inside = self
+            .builder
+            .build_int_compare(IntPredicate::ULE, byte, end, "inside")
+            .unwrap();
+        let at = self
+            .builder
+            .build_select(inside, byte, end, "at")
+            .unwrap()
+            .into_int_value();
+        let before = self.builder.build_int_sub(byte, at, "before").unwrap();
+        let up = self.builder.build_int_mul(before, eight, "up").unwrap();
+        // SAFETY: the eight bytes from there on lie within the signal's own.
+        let pointer = unsafe {
+            self.builder
+                .build_in_bounds_gep(
+                    self.ctx.i8_type(),
+                    self.wide_ptr(arr, slot),
+                    &[at],
+                    "word.ptr",
+                )
+                .unwrap()
+        };
+        let bits = bits.map(|bits| self.builder.build_left_shift(bits, up, "bits").unwrap());
+        (pointer, bits)
     }
 
     /// Where all of a wide `slot` is in `@<arr>`.
