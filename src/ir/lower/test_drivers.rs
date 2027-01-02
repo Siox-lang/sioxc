@@ -8,14 +8,18 @@
 //! resolve to, or is E-P014 where its type has no `Resolve`. A name with one
 //! source stays the test's own storage.
 //!
-//! The source says who writes: a process that assigns the whole name. A name
-//! that is also written in part, given to a call that may write it, or named
-//! by a method of the test, is left as it was: what writes it is not known
-//! here. So is a name of more than one signal (a struct, an array of them),
+//! A process that assigns a part of a vector drives that part, and one that
+//! assigns an element the run picks drives all. Where no part has two sources
+//! the name stays the test's own storage too.
+//!
+//! The source says who writes. A name that is given to a call that may write
+//! it, or named by a method of the test, is left as it was: what writes it is
+//! not known here. So is a name of more than one signal (a struct, an array of them),
 //! and one whose first value is no constant.
 
 use std::collections::BTreeMap;
 
+use super::diagnostics::PlaceStep;
 use super::*;
 use crate::ir::{TestDriver, TestWriter};
 use crate::syntax::walk::Visit;
@@ -29,6 +33,8 @@ pub(super) type TestPort = (SignalId, Option<ast::Direction>, crate::diag::Span)
 pub(super) struct Written {
     /// The processes that assign the whole of a name, in the order met.
     whole: BTreeMap<String, Vec<TestWriter>>,
+    /// The processes that assign a part of a name.
+    parts: BTreeMap<String, Vec<TestWriter>>,
     /// A name handed to a call, with the callee and the place among its
     /// arguments: `None` for the receiver.
     passed: Vec<(String, ast::Expr, Option<usize>)>,
@@ -83,6 +89,14 @@ impl Visit for Calls<'_> {
     }
 }
 
+/// Note that `writer` assigns `name`.
+fn note(known: &mut BTreeMap<String, Vec<TestWriter>>, name: &str, writer: TestWriter) {
+    let writers = known.entry(name.to_string()).or_default();
+    if !writers.contains(&writer) {
+        writers.push(writer);
+    }
+}
+
 impl Written {
     /// What the statements, processes and declarations of `impls` write, as
     /// far as the source says, and the names their methods use.
@@ -120,10 +134,14 @@ impl Written {
         (written, methods)
     }
 
+    /// Whether the source assigns `name`, or a part of it.
+    fn assigns(&self, name: &str) -> bool {
+        self.whole.contains_key(name) || self.parts.contains_key(name) || self.apart.contains(name)
+    }
+
     /// Whether the source may write `name`, or connects it to a port.
     pub(super) fn names(&self, name: &str) -> bool {
-        self.whole.contains_key(name)
-            || self.apart.contains(name)
+        self.assigns(name)
             || self.connected.contains(name)
             || self.passed.iter().any(|(passed, ..)| passed == name)
     }
@@ -182,18 +200,18 @@ impl Written {
     fn assigned(&mut self, target: &ast::Expr, writer: TestWriter) {
         match target {
             ast::Expr::Path(path) if path.segments.len() == 1 => {
-                let name = path.segments[0].text.clone();
-                let writers = self.whole.entry(name).or_default();
-                if !writers.contains(&writer) {
-                    writers.push(writer);
-                }
+                note(&mut self.whole, &path.segments[0].text, writer);
             }
             ast::Expr::Concat { parts, .. } | ast::Expr::Tuple { elems: parts, .. } => {
                 for part in parts {
                     self.apart.extend(root(part).map(str::to_string));
                 }
             }
-            place => self.apart.extend(root(place).map(str::to_string)),
+            place => {
+                if let Some(name) = root(place) {
+                    note(&mut self.parts, name, writer);
+                }
+            }
         }
     }
 
@@ -204,16 +222,60 @@ impl Written {
             inner.statement(statement, TestWriter::Legacy);
         }
         self.apart.extend(inner.whole.into_keys());
+        self.apart.extend(inner.parts.into_keys());
         (self.apart).extend(inner.passed.into_iter().map(|(name, ..)| name));
         self.apart.extend(inner.apart);
         self.apart.extend(inner.connected);
     }
 }
 
+/// A place that a process of a test assigns of a name of the test.
+pub(super) struct NamePlace {
+    pub name: String,
+    pub writer: TestWriter,
+    pub place: ast::Expr,
+    /// The steps from the name to it.
+    pub steps: Vec<PlaceStep>,
+    pub span: crate::diag::Span,
+}
+
+/// Whether two of `sources` drive one part of a name, each given as the parts
+/// that it drives.
+fn contested(sources: &[Vec<Vec<PlaceStep>>]) -> bool {
+    let shares = |one: &Vec<PlaceStep>, other: &Vec<PlaceStep>| {
+        one.iter().zip(other).all(|(one, other)| one.shares(other))
+    };
+    sources.iter().enumerate().any(|(at, one)| {
+        (sources[..at].iter())
+            .any(|other| (one.iter()).any(|one| other.iter().any(|other| shares(one, other))))
+    })
+}
+
+/// `place`, a part of a name of a test, as that part of `name`.
+fn renamed(place: &ast::Expr, name: &str) -> Option<ast::Expr> {
+    let mut renamed_place = place.clone();
+    match &mut renamed_place {
+        ast::Expr::Path(path) => {
+            let [segment] = path.segments.as_mut_slice() else {
+                return None;
+            };
+            // What is known of the name by its span is of the net.
+            let span = crate::diag::Span::new(path.span.file, path.span.start..path.span.start);
+            (segment.text, segment.span, path.span) = (name.to_string(), span, span);
+        }
+        ast::Expr::Field { base, span, .. } | ast::Expr::Index { base, span, .. } => {
+            **base = renamed(base, name)?;
+            *span = crate::diag::Span::new(span.file, span.start..span.start);
+        }
+        _ => return None,
+    }
+    Some(renamed_place)
+}
+
 impl<'a> Lowering<'a> {
     /// The names the test `test` declares that its processes drive, each
     /// with the processes that do: those every writer of which assigns the
-    /// whole name in a process the source shows.
+    /// name, or a part of it, in a process the source shows.
     fn test_written(
         &self,
         impls: &[&ast::ImplDecl],
@@ -262,32 +324,37 @@ impl<'a> Lowering<'a> {
         }
         // The assignments outside a process and the connections that are
         // assignments: each a process of its own.
-        let mut spans = HashSet::new();
-        for item in (self.out.test_connections.iter()).filter(|item| item.path == test) {
+        for (at, item) in self.out.test_connections.iter().enumerate() {
             let ItemBody::Connection { assignment, wiring } = &item.body else {
                 continue;
             };
             let ast::Stmt::Assign { target, .. } = assignment.as_ref() else {
                 continue;
             };
-            // One statement that a generate builds more than once is as many
-            // processes, which its span does not tell apart.
-            let again = !spans.insert(item.span);
-            match *wiring || again {
+            if item.path != test {
+                continue;
+            }
+            match wiring {
                 // An association takes no delta cycle: not as a driver does.
                 true => written.apart.extend(root(target).map(str::to_string)),
                 false => {
-                    let writer = TestWriter::Statement(item.span);
+                    let writer = TestWriter::Connection(at);
                     written.statement(assignment, writer);
                 }
             }
         }
         let Written {
             mut whole,
+            parts,
             passed,
             apart,
             ..
         } = written;
+        for (name, writers) in parts {
+            for writer in writers {
+                note(&mut whole, &name, writer);
+            }
+        }
         whole.retain(|name, _| {
             let read = (passed.iter())
                 .filter(|(passed, ..)| passed == name)
@@ -305,8 +372,7 @@ impl<'a> Lowering<'a> {
     /// Whether the test of `impls` may write `name`, or a part of it.
     pub(super) fn test_writes(&self, impls: &[&ast::ImplDecl], name: &str) -> bool {
         let (written, methods) = Written::of_entity(impls);
-        written.whole.contains_key(name)
-            || written.apart.contains(name)
+        written.assigns(name)
             || (written.passed.iter())
                 .any(|(passed, callee, at)| passed == name && !self.call_reads(callee, *at))
             || block_locals::mentions_name(&methods, name)
@@ -351,9 +417,7 @@ impl<'a> Lowering<'a> {
             inner.statement(statement, TestWriter::Legacy);
         }
         let name = parameter.text.as_str();
-        !inner.whole.contains_key(name)
-            && !inner.apart.contains(name)
-            && !inner.passed.iter().any(|(passed, ..)| passed == name)
+        !inner.assigns(name) && !inner.passed.iter().any(|(passed, ..)| passed == name)
     }
 
     /// Whether the call of `callee` is known to assign the argument at `at`,
@@ -370,7 +434,7 @@ impl<'a> Lowering<'a> {
                 for statement in &body.stmts {
                     inner.statement(statement, TestWriter::Legacy);
                 }
-                inner.whole.contains_key("self") || inner.apart.contains("self")
+                inner.assigns("self")
             }),
         }
     }
@@ -378,17 +442,26 @@ impl<'a> Lowering<'a> {
     /// Make each name of the test `test` that its processes drive beside
     /// other sources a net, with a signal for what each process drives, and
     /// connect the ports in `bindings` that are bound to it. Gives the names
-    /// in `bindings` that are connected now.
+    /// in `bindings` that are connected now. `parts` are the ports on a part
+    /// of a name, connected later.
     pub(super) fn drive_test_names(
         &mut self,
         impls: &[&ast::ImplDecl],
         test: &str,
         env: &HashMap<String, i64>,
         bindings: &[(String, Vec<TestPort>)],
+        parts: &[inouts::TestPart],
     ) -> HashSet<String> {
         let mut connected = HashSet::new();
         let outer = std::mem::replace(&mut self.cur_env, env.clone());
-        for (name, writers) in self.test_written(impls, test) {
+        let written = self.test_written(impls, test);
+        let names = written.keys().cloned().collect();
+        let mut places: HashMap<(String, TestWriter), Vec<NamePlace>> = HashMap::new();
+        for place in self.test_name_writes(impls, test, names) {
+            let by = (place.name.clone(), place.writer);
+            places.entry(by).or_default().push(place);
+        }
+        for (name, writers) in written {
             let within = |bound: &str| {
                 (bound.strip_prefix(name.as_str()))
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
@@ -399,9 +472,26 @@ impl<'a> Lowering<'a> {
             let direction = |wanted| move |port: &&TestPort| port.1 == Some(wanted);
             let outputs = ports().filter(direction(ast::Direction::Out)).count();
             let inputs = ports().filter(direction(ast::Direction::In)).count();
-            // A part of the name bound to a port, an `inout` port, and a port
-            // of another range, are connected as they were.
-            if writers.len() + outputs < 2
+            // What each process drives of it, and what the ports on a part do.
+            let driven: Vec<Vec<NamePlace>> = (writers.iter())
+                .map(|writer| places.remove(&(name.clone(), *writer)).unwrap_or_default())
+                .collect();
+            let on_part = || (parts.iter()).filter(|part| root(&part.value) == Some(name.as_str()));
+            let both_ways = on_part().any(inouts::TestPart::inout);
+            let mut sources: Vec<Vec<Vec<PlaceStep>>> = (driven.iter())
+                .map(|places| match places.is_empty() {
+                    true => vec![Vec::new()],
+                    false => places.iter().map(|place| place.steps.clone()).collect(),
+                })
+                .collect();
+            sources.extend(std::iter::repeat_n(vec![Vec::new()], outputs));
+            sources.extend(on_part().map(|part| {
+                let steps = self.place_steps(&part.value);
+                vec![steps.map_or_else(Vec::new, |(_, steps)| steps)]
+            }));
+            // A part of the name bound to a port as storage, an `inout` port,
+            // and a port of another range, are connected as they were.
+            if !(both_ways || contested(&sources))
                 || bound.iter().any(|(bound, _)| *bound != name)
                 || inputs + outputs != ports().count()
                 || bound
@@ -455,15 +545,17 @@ impl<'a> Lowering<'a> {
                 };
                 let site = match writer {
                     TestWriter::Process(span) | TestWriter::Statement(span) => span,
-                    TestWriter::Connection(_) | TestWriter::Legacy => declared,
+                    TestWriter::Connection(at) => self.out.test_connections[at].span,
+                    TestWriter::Legacy => declared,
                 };
                 self.next_ctx_at(site);
-                self.connect_whole(net, signal);
+                self.connect_driven(net, signal, &driver(at), &driven[at]);
                 // The storage that drives it may hold any code.
                 if self.carries_metavalues(signal) {
                     self.driven_companion(signal);
                 }
-                self.out.test_drivers.push(TestDriver {
+                // Hidden once the connections, which name it, are lowered.
+                self.port_drivers.1.push(TestDriver {
                     test: test.to_string(),
                     name: name.clone(),
                     writer,
@@ -486,6 +578,55 @@ impl<'a> Lowering<'a> {
         }
         self.cur_env = outer;
         connected
+    }
+
+    /// Connect to the vector `net` of a test what a process of the test
+    /// assigns of it, at `places`, as it is in `driver`, the signal called
+    /// `name`.
+    fn connect_driven(
+        &mut self,
+        net: SignalId,
+        driver: SignalId,
+        name: &str,
+        places: &[NamePlace],
+    ) {
+        // An element that the run picks may be any: a driver of all.
+        let part = |place: &&NamePlace| {
+            !place.steps.is_empty()
+                && !(place.steps.iter()).any(|step| matches!(step, PlaceStep::At(None)))
+        };
+        let steps = || places.iter().map(|place| place.steps.as_slice());
+        let whole = places.is_empty() || places.iter().filter(part).count() < places.len();
+        if whole || self.covers(net, steps()) {
+            self.connect_whole(net, driver);
+            return;
+        }
+        // One of each, and none within another.
+        let mut places: Vec<&NamePlace> = places.iter().collect();
+        places.sort_by_key(|place| std::cmp::Reverse(place.steps.last().map(PlaceStep::labels)));
+        let mut known: Vec<&NamePlace> = Vec::new();
+        for place in places {
+            if !(known.iter()).any(|known| test_ports::within(&place.steps, &known.steps)) {
+                known.push(place);
+            }
+        }
+        for NamePlace { place, span, .. } in known {
+            let Some(value) = renamed(place, name) else {
+                continue;
+            };
+            let assignment = Box::new(ast::Stmt::Assign {
+                label: None,
+                target: place.clone(),
+                value,
+                after: None,
+                span: *span,
+            });
+            let body = ItemBody::Connection {
+                assignment,
+                wiring: true,
+            };
+            self.push_item(*span, body, None, Vec::new(), Vec::new());
+        }
     }
 
     /// Whether a port of `ports`, bound to the name `bound` of `test`, holds

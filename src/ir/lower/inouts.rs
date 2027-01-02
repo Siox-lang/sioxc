@@ -29,7 +29,7 @@ pub(super) struct TestPart {
 }
 
 impl TestPart {
-    fn inout(&self) -> bool {
+    pub fn inout(&self) -> bool {
         (self.leaves.iter()).all(|(_, _, dir)| *dir == Some(ast::Direction::Inout))
     }
 }
@@ -182,8 +182,9 @@ impl<'a> Lowering<'a> {
                 .collect();
             labels.sort_unstable();
             let shared = labels.windows(2).any(|pair| pair[1].0 <= pair[0].1);
-            let mut net = None;
-            if inout.is_some() || shared {
+            // What processes of the test drive beside them is a net by now.
+            let mut net = (self.out.testbench_nets.get(&format!("{test}.{name}"))).copied();
+            if net.is_none() && (inout.is_some() || shared) {
                 match inout {
                     Some(span) if self.refuse_written_inout(impls, &name, span) => continue,
                     None if self.test_writes(impls, &name) => {}

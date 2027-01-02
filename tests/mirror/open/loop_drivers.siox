@@ -1,0 +1,13 @@
+// OPEN: two processes that assign elements of one vector, each in a loop
+// with constant bounds. In VHDL an index that is the loop's is no static name
+// (IEEE 1076, 8.1), so each process drives the whole vector, and what only one
+// assigns is `'U'` by the other. In Siox a process drives the elements that the
+// loop assigns, in an entity and in a test.
+module m;
+use std::logic::*;
+#[test] entity Loops {}
+impl Loops {
+    let b: [Logic; 6];
+    process { for i in 0..3 { b[i] = '0'; } }
+    process { for i in 2..4 { b[i] = '1'; } await 1ns; print!("b {}", b); }
+}

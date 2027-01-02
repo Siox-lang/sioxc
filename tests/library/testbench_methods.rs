@@ -19,12 +19,12 @@ fn a_test_runs_only_its_own_initializers() {
         #[test] entity First {}
         impl First {
             let value: integer = initialize(65);
-            process { assert!(value == 6, "fresh first root"); value = 99; }
+            process { assert!(value == 6, "fresh first root"); value = 99; await 1ns; }
         }
         #[test] entity Second {}
         impl Second {
             let value: integer = initialize(66);
-            process { assert!(value == 6, "fresh second root"); value = 100; }
+            process { assert!(value == 6, "fresh second root"); value = 100; await 1ns; }
         }"#;
     let binary = std::env::temp_dir().join(format!("siox_reset_filter_{}", std::process::id()));
     let compilation = Compiler::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std")).compile(

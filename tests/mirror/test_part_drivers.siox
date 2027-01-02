@@ -1,0 +1,109 @@
+// A process of a test drives the parts of a vector that it assigns, and no
+// other: two sources of one element resolve, whatever the sources are.
+module m;
+use std::logic::*;
+use std::bits::unsigned;
+
+entity Out { i: Logic in, o: Logic out }
+impl Out { o = i; }
+entity Pad { i: Logic in, io: Logic inout, seen: Logic out }
+impl Pad { io = i; seen = io; }
+
+#[test] entity TwoOutputs {}
+impl TwoOutputs {
+    let b: [Logic; 4]; let i: Logic = '1'; let j: Logic = '0';
+    let p: Out = { .i = i, .o = b[1] }; let q: Out = { .i = j, .o = b[1] };
+    process { b[2] = '0'; await 1ns; print!("b {}", b); }
+}
+
+#[test] entity OutputAndWrite {}
+impl OutputAndWrite {
+    let b: [Logic; 4]; let i: Logic = '1';
+    let p: Out = { .i = i, .o = b[1] };
+    process {
+        await 1ns; print!("b {}", b);
+        b[1] = '0'; await 1ns; print!("b {}", b);
+        b[1] = 'Z'; await 1ns; print!("b {}", b);
+    }
+}
+
+#[test] entity InoutAndWrite {}
+impl InoutAndWrite {
+    let b: [Logic; 4]; let i: Logic = '1'; let seen: Logic;
+    let p: Pad = { .i = i, .io = b[1], .seen = seen };
+    process {
+        b[2] = '0'; await 1ns; print!("b {} seen {}", b, seen);
+        b[1] = '0'; await 1ns; print!("b {} seen {}", b, seen);
+        b[1] = 'Z'; await 1ns; print!("b {} seen {}", b, seen);
+        i = 'Z'; await 1ns; print!("b {} seen {}", b, seen);
+        b[1] = '0'; await 1ns; print!("b {} seen {}", b, seen);
+    }
+}
+
+#[test] entity InoutApart {}
+impl InoutApart {
+    let b: [Logic; 4]; let i: Logic = '1'; let seen: Logic;
+    let p: Pad = { .i = i, .io = b[1], .seen = seen };
+    process { b[2] = '0'; await 1ns; print!("b {} seen {}", b, seen); }
+}
+
+#[test] entity TwoProcesses {}
+impl TwoProcesses {
+    let b: [Logic; 4];
+    process { b[1] = '0'; }
+    process { b[1] = '1'; b[3] = '1'; await 1ns; print!("b {}", b); }
+}
+
+// An element that the run picks may be any: a driver of all.
+#[test] entity RunTimeIndex {}
+impl RunTimeIndex {
+    let b: [Logic; 4]; let k: integer = 1;
+    process { b[1] = '0'; }
+    process { b[k] = '1'; await 1ns; print!("b {}", b); }
+}
+
+#[test] entity WholeAndPart {}
+impl WholeAndPart {
+    let b: [Logic; 4];
+    process { b = "0000"; }
+    process { b[1] = '1'; await 1ns; print!("b {}", b); }
+}
+
+#[test] entity Slices {}
+impl Slices {
+    let u: unsigned<8>;
+    process { u[7..3] = "00000"; }
+    process { u[4..0] = "11111"; await 1ns; print!("u {}", u); u[4..3] = "ZZ"; await 1ns; print!("u {}", u); }
+}
+
+// Assignments outside a process too.
+#[test] entity Concurrent {}
+impl Concurrent {
+    let u: unsigned<8>;
+    u[7..4] = "0011"; u[4..0] = "00100";
+    process { await 1ns; print!("u {}", u); }
+}
+
+// Each round of a generate is a source of what it assigns.
+#[test] entity Rounds {}
+impl Rounds {
+    let b: [Logic; 4];
+    for k in 0..3 { b[k] = '1'; }
+    process { b[2] = '0'; await 1ns; print!("b {}", b); }
+}
+
+// A start value is the one of every driver.
+#[test] entity Started {}
+impl Started {
+    let b: [Logic; 4] = "0101";
+    process { await 1ns; b[0] = '1'; }
+    process { print!("b {}", b); await 2ns; print!("b {}", b); b[0] = '1'; b[1] = '0'; await 1ns; print!("b {}", b); }
+}
+
+// Parts apart have one source each.
+#[test] entity Separate {}
+impl Separate {
+    let b: [Logic; 4];
+    process { b[0] = '0'; b[1] = '1'; }
+    process { b[2..3] = "10"; await 1ns; print!("b {}", b); }
+}

@@ -1,0 +1,18 @@
+== Follows
+b 0
+b 5
+c 6 e 5 held 1 sum 3
+b 6
+c 7 e 6 held 6 sum 6
+-> ok
+== ReadsOnly
+b 4
+-> ok
+== Registers
+n 5 m 4
+-> ok
+== Shares
+b 0 next 11
+b 1 next 12
+last 13
+-> ok

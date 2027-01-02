@@ -2808,3 +2808,22 @@ its range; a `match` on `integer<0..3>` covering 0 to 3 is "not exhaustive".
   checker does, and `DiagnosticSink::expect_unknown` gives that error its label and fix.
 - `macros::expand_logged` takes the `SourceMap`, for the text that the fix moves.
 - Attributes bound above the `let` of what they are on (`attr k for s = 1; let s: ...`) are no error in this step.
+
+## 2027-01-02 - Bob: a test's process without `await` follows what it reads (`feat/test-process-follows-reads`)
+
+- By the owner: as VHDL. `follow_reads` (`src/ir/lower/source_processes.rs`) makes such a process
+  `Reactive` with the sensitivity of `sensitivity::of_blocks`; one that suspends, or reads nothing, stays
+  `TimeZero`. It is lowered as a process of a test before that, so its matches still warn of a metavalue.
+- A reactive process does not keep a test going, as a connection does not.
+
+## 2027-01-02 - Bob: a process of a test drives the parts it assigns (`fix/test-part-drivers`)
+
+- `drive_test_names` left a vector that a process assigns in part as storage, where the last write won. It is a
+  net now where two sources share a part, or a part of it is on an `inout` port: each process has its
+  driver, connected for the parts it assigns only (`connect_driven`), as `drive_test_ports` does for ports.
+- `Written.parts` has the processes that assign a part; `apart` is left for names a method assigns.
+  `test_name_writes` gives the places, by the walk of `Writes`, which takes the names it is asked for.
+- The parts on ports are connected after this (`connect_test_parts`), to the net where there is one. An
+  `inout` port on a part is no error (E-P008) any more beside a process that assigns another part, or the same.
+- The drivers are hidden after the items are lowered (`port_drivers`): their connections name them.
+- Not here: a struct or an array of several signals, where two processes still write one storage.

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use super::diagnostics::PlaceStep;
-use super::test_drivers::{root, TestPort};
+use super::test_drivers::{root, NamePlace, TestPort};
 use super::*;
 use crate::ir::{TestDriver, TestWriter};
 
@@ -57,8 +57,10 @@ struct Writes {
     /// around it, with their ranges.
     hidden: Vec<String>,
     loops: Vec<(String, ast::Expr)>,
-    /// The names of the test's instances and arrays of them.
-    instances: HashSet<String>,
+    /// The names whose places are wanted: of the test's instances and arrays of
+    /// them, or of what it declares, and whether the whole of one is.
+    names: HashSet<String>,
+    whole: bool,
 }
 
 /// The arguments and receivers of the calls in a statement, each with the
@@ -227,7 +229,8 @@ impl<'a> Lowering<'a> {
                 !driven.part.is_empty()
                     && (driven.part.iter()).all(|step| !matches!(step, PlaceStep::At(None)))
             };
-            if !driven.iter().all(apart) || self.covers(signal, &driven) {
+            let steps = driven.iter().map(|one| one.part.as_slice());
+            if !driven.iter().all(apart) || self.covers(signal, steps) {
                 self.connect_whole(signal, driver);
                 continue;
             }
@@ -259,19 +262,23 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Whether `driven` are all elements of the vector `signal`, as a loop
+    /// Whether `parts` are all elements of the vector `signal`, as a loop
     /// assigns them: one connection in place of one for each.
-    fn covers(&self, signal: SignalId, driven: &[Driven]) -> bool {
+    pub(super) fn covers<'s>(
+        &self,
+        signal: SignalId,
+        parts: impl Iterator<Item = &'s [PlaceStep]>,
+    ) -> bool {
         let path = &self.out.signals[signal.0 as usize].path;
         let range = self.out.source_layouts.get(path);
         let Some(range) = range.and_then(SourceLayout::index_range) else {
             return false;
         };
-        let element = |one: &Driven| match one.part.as_slice() {
+        let element = |part: &[PlaceStep]| match part {
             [PlaceStep::At(Some((low, high)))] if low == high => Some(*low),
             _ => None,
         };
-        let elements: HashSet<i64> = driven.iter().filter_map(element).collect();
+        let elements: HashSet<i64> = parts.filter_map(element).collect();
         (range.left.min(range.right)..=range.left.max(range.right))
             .all(|label| elements.contains(&label))
     }
@@ -411,10 +418,58 @@ impl<'a> Lowering<'a> {
         let instances = (self.instance_ports.keys())
             .filter_map(|path| path.strip_prefix(&own)?.split(['.', '[']).next())
             .map(str::to_string);
-        let mut writes = Writes {
-            instances: instances.collect(),
+        let writes = Writes {
+            names: instances.collect(),
             ..Writes::default()
         };
+        self.test_places(impls, writes)
+    }
+
+    /// The places that the processes of the test `test`, its statements in
+    /// order and its assignments outside a process assign of `names`, which the
+    /// test declares.
+    pub(super) fn test_name_writes(
+        &self,
+        impls: &[&ast::ImplDecl],
+        test: &str,
+        names: HashSet<String>,
+    ) -> Vec<NamePlace> {
+        let writes = Writes {
+            names,
+            whole: true,
+            ..Writes::default()
+        };
+        let Writes {
+            writers,
+            mut places,
+            names,
+            ..
+        } = self.test_places(impls, writes);
+        let written = places.drain(..);
+        let mut written: Vec<_> = written
+            .map(|(writer, place, span)| (writers[writer], place, span))
+            .collect();
+        for (at, item) in self.out.test_connections.iter().enumerate() {
+            let place = connected_place(item).filter(|_| item.path == test);
+            written
+                .extend(place.map(|place| (TestWriter::Connection(at), place.clone(), item.span)));
+        }
+        let place = |(writer, place, span): (TestWriter, ast::Expr, crate::diag::Span)| {
+            let name = root(&place).filter(|name| names.contains(*name))?;
+            let (_, steps) = self.place_steps(&place)?;
+            let name = name.to_string();
+            Some(NamePlace {
+                name,
+                writer,
+                place,
+                steps,
+                span,
+            })
+        };
+        written.into_iter().filter_map(place).collect()
+    }
+
+    fn test_places(&self, impls: &[&ast::ImplDecl], mut writes: Writes) -> Writes {
         for item in impls.iter().flat_map(|part| &part.items) {
             let (writer, statements) = match item {
                 ast::ImplItem::Process(process) => (
@@ -511,8 +566,7 @@ impl<'a> Lowering<'a> {
         writes.hidden.truncate(scope);
     }
 
-    /// Note an assignment to `target`, if it may be a port: a part of a name
-    /// of the test, for each value of the loops that it names.
+    /// Note an assignment to `target`, if it is of one of the names, for each value of the loops that it names.
     fn assigned_place(
         &self,
         target: &ast::Expr,
@@ -526,10 +580,11 @@ impl<'a> Lowering<'a> {
             }
             return;
         }
-        let Some(name) = root(target).filter(|_| !matches!(target, ast::Expr::Path(_))) else {
+        let wanted = writes.whole || !matches!(target, ast::Expr::Path(_));
+        let Some(name) = root(target).filter(|_| wanted) else {
             return;
         };
-        if writes.hidden.iter().any(|hidden| hidden == name) || !writes.instances.contains(name) {
+        if writes.hidden.iter().any(|hidden| hidden == name) || !writes.names.contains(name) {
             return;
         }
         let mut places = vec![target.clone()];
@@ -585,7 +640,7 @@ fn connected_place(item: &crate::ir::ProceduralItem) -> Option<&ast::Expr> {
 }
 
 /// Whether the part `one` of a signal is in the part `other`.
-fn within(one: &[PlaceStep], other: &[PlaceStep]) -> bool {
+pub(super) fn within(one: &[PlaceStep], other: &[PlaceStep]) -> bool {
     one.len() >= other.len()
         && one.iter().zip(other).all(|steps| match steps {
             (PlaceStep::At(Some(one)), PlaceStep::At(Some(other))) => {
